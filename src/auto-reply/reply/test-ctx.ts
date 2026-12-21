@@ -1,4 +1,3 @@
-// Builds minimal message contexts for reply unit tests.
 import type { FinalizedRuntimeMsgContext, MsgContext } from "../templating.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 

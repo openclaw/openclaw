@@ -22,8 +22,8 @@ scenario:
     - The destination room's next model request replays the marker once as assistant history.
     - The destination turn settles after one visible recall reply.
   docsRefs:
-    - docs/refactor/conversation-transcript-ownership.md
-    - docs/channels/qa-channel.md
+    - contributing/refactor/conversation-transcript-ownership.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/sessions/confirmed-visible-message.ts
     - src/infra/outbound/deliver-core.ts

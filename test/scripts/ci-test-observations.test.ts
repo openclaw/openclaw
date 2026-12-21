@@ -3,23 +3,18 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeCiTestLaunchInputs } from "../../scripts/lib/ci-test-launch-inputs.mts";
 import { createCiTestObservationCapture } from "../../scripts/lib/ci-test-observation-capture.mts";
 import {
   collectTestObservations,
   compactTestObservations,
   decodeTestObservations,
+  maxDependencyEdges,
 } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const file = { file: "src/example.test.ts", project: "unit", pool: "forks" };
 function receipts(options: { skipped?: number; interrupted?: boolean; failed?: boolean } = {}) {
   const row = (kind: string, value: unknown) =>
@@ -216,7 +211,6 @@ describe("CI observation export", () => {
             profile: "unit-fast",
           });
         }
-        // Global setup and tests run after inventory; neither may rewrite its input identity.
         writeFileSync(configFile, "export default { changed: true };");
         writeFileSync(includeFile, "src/changed.test.ts");
         configuration.pool = "threads";
@@ -365,79 +359,284 @@ describe("CI observation export", () => {
     }
   });
 
-  it("preserves large shared dependency graphs and terminal outcomes within the export limit", () => {
+  it.each([
+    { fileCount: 789, moduleCount: 2235, prefix: "", compact: true },
+    {
+      fileCount: 2440,
+      moduleCount: 700,
+      prefix: `${"a".repeat(120)}/${"b".repeat(120)}/`,
+      compact: true,
+    },
+    { fileCount: 328, moduleCount: 16509, prefix: "", compact: true, projected: true },
+    {
+      fileCount: 500,
+      moduleCount: 16509,
+      prefix: "",
+      compact: true,
+      projected: true,
+      longDependencies: true,
+    },
+    {
+      fileCount: 600,
+      moduleCount: 16509,
+      prefix: "",
+      compact: true,
+      projected: true,
+      preserveNative: true,
+      projectedFiles: 508,
+    },
+    {
+      fileCount: 600,
+      moduleCount: 16509,
+      prefix: "",
+      compact: false,
+      projected: true,
+      preserveNative: true,
+      singleProjected: true,
+    },
+    {
+      fileCount: 201,
+      moduleCount: 16509,
+      prefix: "a/",
+      compact: true,
+      projected: true,
+      preserveNative: true,
+      distinctNative: true,
+    },
+  ])(
+    "bounds large dependency exports ($fileCount files, compact=$compact)",
+    ({
+      fileCount,
+      moduleCount,
+      prefix,
+      compact,
+      projected,
+      longDependencies,
+      preserveNative,
+      singleProjected,
+      distinctNative,
+      projectedFiles,
+    }) => {
+      const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+      try {
+        const files = Array.from({ length: fileCount }, (_, index) => ({
+          ...file,
+          file: `src/${prefix}example-${index}.test.ts`,
+        }));
+        const modules = Array.from(
+          { length: moduleCount },
+          (_, index) => `src/shared/${"a".repeat(longDependencies ? 64 : 8)}/module-${index}.ts`,
+        );
+        writeFileSync(
+          path.join(directory, "dependencies.json"),
+          JSON.stringify({
+            version: 1,
+            projects: {
+              unit: {
+                modules: projected
+                  ? [
+                      ".artifacts/vitest-workers/run-current/dist/worker.js",
+                      "src/native.ts",
+                      ...files.map((_, index) => `src/z/native-${index}.ts`),
+                    ]
+                  : modules,
+                files: {
+                  ...Object.fromEntries(
+                    files
+                      .slice(0, -1)
+                      .map((row, index) => [
+                        row.file,
+                        singleProjected && index > 0
+                          ? [1]
+                          : distinctNative
+                            ? [0, index + 2]
+                            : projected
+                              ? [0]
+                              : modules.map((_, i) => i),
+                      ]),
+                  ),
+                  ...(preserveNative ? { [files.at(-1)!.file]: [1] } : {}),
+                },
+              },
+            },
+          }),
+        );
+        const capture = createCiTestObservationCapture({
+          repositoryRoot: process.cwd(),
+          cacheDirectory: directory,
+          configFiles: [],
+          configuration: {},
+          env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
+        })!;
+        const events = receipts().map((line) => {
+          const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
+          return { kind: match[1]!, value: JSON.parse(match[2]!) };
+        });
+        capture.record("inventory", { ...events[0]!.value, files });
+        const target = path.join(directory, "observations.json");
+        const initial = JSON.parse(readFileSync(target, "utf8"));
+        for (const [index, row] of files.entries()) {
+          capture.record("module", {
+            ...events[1]!.value,
+            ...row,
+            observationFile: row.file,
+            state: index === 1 ? "failed" : "passed",
+            cases: {
+              passed: 1,
+              failed: Number(index === 1),
+              skipped: Number(index === 2),
+              pending: 0,
+            },
+          });
+        }
+        capture.record(
+          "run",
+          { ...events[2]!.value, reason: "failed", files: files.length },
+          projected
+            ? {
+                inputs: modules,
+                outputs: [".artifacts/vitest-workers/run-current/dist/worker.js"],
+              }
+            : undefined,
+        );
+        const text = readFileSync(target, "utf8");
+        const result = JSON.parse(text);
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8 * 1024 * 1024);
+        expect(result.preExecution).toEqual(initial.preExecution);
+        expect(result.observations.version).toBe(compact ? 2 : 1);
+        const decoded = decodeTestObservations(result.observations);
+        if (compact && !longDependencies) {
+          expect(Buffer.byteLength(JSON.stringify(decoded))).toBeGreaterThan(8 * 1024 * 1024);
+        }
+        if (longDependencies) {
+          expect((fileCount - 1) * moduleCount * modules[0]!.length).toBeGreaterThan(
+            512 * 1024 * 1024,
+          );
+        }
+        const invocation = decoded.invocations[0]!;
+        expect(invocation.elapsedMs).toBe(100);
+        expect(invocation.files.map((row: { outcome: string }) => row.outcome)).toEqual(
+          files.map((_, index) => (index === 1 ? "failed" : index === 2 ? "unknown" : "passed")),
+        );
+        for (const [index, row] of invocation.files.slice(0, -1).entries()) {
+          if (row.dependencies === null) {
+            expect(row).not.toHaveProperty("dependencySource");
+          }
+          if (singleProjected && index > 0) {
+            expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
+          } else if (projectedFiles === undefined || index < projectedFiles) {
+            expect(row.dependencies).toEqual(
+              projected
+                ? [
+                    ...[row.file, ...(distinctNative ? [`src/z/native-${index}.ts`] : [])].toSorted(
+                      (a, b) => a.localeCompare(b),
+                    ),
+                    ...modules.toSorted((a, b) => a.localeCompare(b)),
+                  ]
+                : [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
+            );
+            expect(row.dependencyReason).toBeUndefined();
+          } else {
+            expect(row.dependencies).toBeNull();
+            expect(row.dependencyReason).toBe("export-limit");
+          }
+        }
+        if (projectedFiles !== undefined) {
+          expect(
+            invocation.files
+              .slice(0, -1)
+              .filter((row: { dependencies: string[] | null }) => row.dependencies !== null),
+          ).toHaveLength(projectedFiles);
+          expect(
+            invocation.files.reduce(
+              (total: number, row: { dependencies: string[] | null }) =>
+                total + (row.dependencies?.length ?? 0),
+              0,
+            ),
+          ).toBeLessThanOrEqual(maxDependencyEdges);
+        }
+        if (preserveNative) {
+          expect(invocation.files.at(-1)?.dependencies).toEqual([
+            files.at(-1)!.file,
+            "src/native.ts",
+          ]);
+          expect(invocation.files.at(-1)?.dependencyReason).toBeUndefined();
+        } else {
+          expect(invocation.files.at(-1)?.dependencies).toBeNull();
+          expect(invocation.files.at(-1)?.dependencyReason).toBe("file-unavailable");
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    { native: false, extraBytes: 1 },
+    { native: false, extraBytes: 1000 },
+    { native: true, extraBytes: 1 },
+  ])("drops optional reasons before evidence at the byte limit (%j)", ({ native, extraBytes }) => {
     const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
-      const files = Array.from({ length: 789 }, (_, index) => ({
+      const files = Array.from({ length: 100 }, (_, index) => ({
         ...file,
         file: `src/example-${index}.test.ts`,
       }));
-      const modules = Array.from(
-        { length: 1077 },
-        (_, index) => `src/shared/${"a".repeat(8)}/module-${index}.ts`,
-      );
-      writeFileSync(
-        path.join(directory, "dependencies.json"),
-        JSON.stringify({
-          version: 1,
-          projects: {
-            unit: {
-              modules,
-              files: Object.fromEntries(
-                files.slice(0, -1).map((row) => [row.file, modules.map((_, i) => i)]),
-              ),
-            },
-          },
-        }),
-      );
-      const capture = createCiTestObservationCapture({
-        repositoryRoot: process.cwd(),
-        cacheDirectory: directory,
-        configFiles: [],
-        configuration: {},
-        env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory },
-      })!;
       const events = receipts().map((line) => {
         const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
         return { kind: match[1]!, value: JSON.parse(match[2]!) };
       });
-      capture.record("inventory", { ...events[0]!.value, files });
-      const target = path.join(directory, "observations.json");
-      const initial = JSON.parse(readFileSync(target, "utf8"));
-      for (const [index, row] of files.entries()) {
-        capture.record("module", {
-          ...events[1]!.value,
-          ...row,
-          observationFile: row.file,
-          state: index === 1 ? "failed" : "passed",
-          cases: {
-            passed: 1,
-            failed: Number(index === 1),
-            skipped: Number(index === 2),
-            pending: 0,
-          },
-        });
-      }
-      capture.record("run", { ...events[2]!.value, reason: "failed", files: files.length });
-      const text = readFileSync(target, "utf8");
-      const result = JSON.parse(text);
-      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8 * 1024 * 1024);
-      expect(result.preExecution).toEqual(initial.preExecution);
-      expect(result.observations.version).toBe(2);
-      const decoded = decodeTestObservations(result.observations);
-      expect(Buffer.byteLength(JSON.stringify(decoded))).toBeGreaterThan(8 * 1024 * 1024);
-      const invocation = decoded.invocations[0]!;
-      expect(invocation.elapsedMs).toBe(100);
-      expect(invocation.files.map((row: { outcome: string }) => row.outcome)).toEqual(
-        files.map((_, index) => (index === 1 ? "failed" : index === 2 ? "unknown" : "passed")),
-      );
-      for (const row of invocation.files.slice(0, -1)) {
-        expect(row.dependencies).toEqual(
-          [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
+      if (native) {
+        writeFileSync(
+          path.join(directory, "dependencies.json"),
+          JSON.stringify({
+            version: 1,
+            projects: {
+              unit: {
+                modules: files.map((_, index) => `src/dependency-${index}.ts`),
+                files: Object.fromEntries(
+                  files.slice(0, -1).map((row, index) => [row.file, [index]]),
+                ),
+              },
+            },
+          }),
         );
       }
-      expect(invocation.files.at(-1)?.dependencies).toBeNull();
+      const record = (job?: string) => {
+        const capture = createCiTestObservationCapture({
+          repositoryRoot: process.cwd(),
+          cacheDirectory: directory,
+          configFiles: [],
+          configuration: {},
+          env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory, GITHUB_JOB: job },
+        })!;
+        capture.record("inventory", { ...events[0]!.value, files });
+        const target = path.join(directory, "observations.json");
+        const initial = JSON.parse(readFileSync(target, "utf8"));
+        for (const row of files) {
+          capture.record("module", { ...events[1]!.value, ...row, observationFile: row.file });
+        }
+        capture.record("run", { ...events[2]!.value, files: files.length });
+        const text = readFileSync(target, "utf8");
+        return { initial, text, result: JSON.parse(text) };
+      };
+      const baseline = record();
+      const padding = 8 * 1024 * 1024 - Buffer.byteLength(baseline.text) + 2 + extraBytes;
+      const { initial, text, result } = record("x".repeat(padding));
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8 * 1024 * 1024);
+      expect(result.preExecution).toEqual(initial.preExecution);
+      const decoded = decodeTestObservations(result.observations);
+      expect(decoded.invocations[0]!.files).toHaveLength(files.length);
+      for (const [index, row] of decoded.invocations[0]!.files.entries()) {
+        expect(row).toMatchObject({ complete: true, outcome: "passed" });
+        expect(row.dependencies).toEqual(
+          baseline.result.observations.invocations[0].files[index].dependencies,
+        );
+        expect(row.dependencyReason).toBeUndefined();
+      }
     } finally {
+      clock.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -459,6 +658,204 @@ describe("CI observation export", () => {
     }
     compact.dependencyPaths[0] = "../outside.ts";
     expect(() => decodeTestObservations(compact)).toThrow("Invalid dependency path table");
+  });
+
+  it("decodes shared dependency sets without accepting malformed references or prefixes", () => {
+    const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+    const row = original.invocations[0]!.files[0]!;
+    const dependencyCount = 100;
+    const fileCount = 20;
+    row.dependencies = Array.from(
+      { length: dependencyCount },
+      (_, index) => `src/${index}.ts`,
+    ).toReversed();
+    original.invocations[0]!.files = Array.from({ length: fileCount }, () => ({ ...row }));
+    const stringify = vi.spyOn(JSON, "stringify");
+    let compact;
+    let listSerializations;
+    try {
+      compact = compactTestObservations(original);
+      listSerializations = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value.every(Number.isSafeInteger),
+      ).length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(listSerializations).toBe(fileCount);
+    expect(compact).toHaveProperty("dependencySets");
+    for (const entry of compact.invocations[0]!.files) {
+      expect(entry.dependencies).toBeNull();
+    }
+    const integer = vi.spyOn(Number, "isSafeInteger");
+    let decoded;
+    let integerChecks;
+    try {
+      decoded = decodeTestObservations(compact);
+      integerChecks = integer.mock.calls.length;
+    } finally {
+      integer.mockRestore();
+    }
+    expect(integerChecks).toBeLessThanOrEqual(dependencyCount + 2 + fileCount);
+    expect(decoded).toEqual(original);
+    for (const dependencySet of [-1, 0.5, 1, "0"]) {
+      const malformed = structuredClone(compact);
+      Object.assign(malformed.invocations[0]!.files[0]!, { dependencySet });
+      expect(() => decodeTestObservations(malformed)).toThrow("Invalid dependency set reference");
+    }
+    const sparseSet = [0, 0];
+    sparseSet.length = 3;
+    for (const encoded of [sparseSet, [1, 0], [0, 1], [0, 0, -1], [0, 0, 100], [0, 0, "0"]]) {
+      expect(() => decodeTestObservations({ ...compact, dependencySets: [encoded] })).toThrow(
+        "Invalid dependency set",
+      );
+    }
+    expect(() =>
+      decodeTestObservations({
+        ...compact,
+        dependencySets: [...compact.dependencySets, [0, 0, compact.dependencyPaths.length]],
+      }),
+    ).toThrow("Invalid dependency set");
+    expect(() =>
+      decodeTestObservations({
+        ...compact,
+        invocations: [
+          { ...compact.invocations[0], files: Array(83887).fill(compact.invocations[0]!.files[0]) },
+        ],
+      }),
+    ).toThrow("Dependency expansion exceeds limit");
+  });
+
+  it.each([
+    { paths: 17, existing: "none", shared: false },
+    { paths: 18, existing: "none", shared: false },
+    { paths: 19, existing: "none", shared: true },
+    { paths: 17, existing: "sets", shared: true },
+    { paths: 17, existing: "reference", shared: true },
+  ])(
+    "keeps exact format choice for $paths paths and $existing metadata",
+    ({ paths, existing, shared }) => {
+      const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+      Object.assign(original.context, { annotation: 'escaped "quotes", \\ and Unicode 🌟' });
+      const invocation = original.invocations[0]!;
+      const row = invocation.files[0]!;
+      row.dependencies = Array.from({ length: paths }, (_, index) => `src/${index}.ts`);
+      if (existing === "sets") {
+        Object.assign(original, { dependencySets: [] });
+      }
+      if (existing === "reference") {
+        Object.assign(row, { dependencySet: 0 });
+      }
+      invocation.files = Array.from({ length: 3 }, () => ({ ...row }));
+      const compact = compactTestObservations(original);
+      expect(Object.hasOwn(compact, "dependencySets")).toBe(shared);
+      for (const encodedFile of compact.invocations[0]!.files) {
+        if (shared) {
+          expect(encodedFile).toMatchObject({ dependencies: null, dependencySet: 0 });
+        } else {
+          expect(encodedFile.dependencies).toHaveLength(paths);
+        }
+      }
+      if (existing === "none") {
+        expect(decodeTestObservations(compact)).toEqual(original);
+      }
+    },
+  );
+
+  it("reports encoding sort work without counting unexecuted collection work", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/ci-observation-collection-measure.mjs", "--scenario", "small", "--counts"],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const measured = JSON.parse(result.stdout);
+    expect(measured.samples).toHaveLength(1);
+    expect(measured.samples[0]).not.toHaveProperty("sorts");
+    expect(measured.samples[0]).not.toHaveProperty("collectionMs");
+    expect(measured.samples[0]).not.toHaveProperty("collectionAndEncodingMs");
+    expect(measured.samples[0].encoding.documentSerializations).toBe(1);
+    expect(measured.samples[0].encoding.sorts).toBe(1);
+    expect(measured.samples[0].encoding.sortComparisons).toBeGreaterThan(0);
+  });
+
+  it("rejects an empty benchmark input path before selecting a workload", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/ci-observation-collection-measure.mjs", "--input="],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Input path must not be empty");
+    expect(result.stdout).toBe("");
+  });
+
+  it("normalizes captured dependency sets independently of the selected encoder", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-captured-observation-measure-"));
+    try {
+      const input = path.join(directory, "observations.json");
+      const collector = path.join(directory, "collector.mjs");
+      writeFileSync(
+        input,
+        JSON.stringify({
+          observations: {
+            version: 2,
+            context,
+            dependencyPaths: ["src/a.ts"],
+            dependencySets: [[0, 0, 0]],
+            invocations: [{ files: [{ dependencies: null, dependencySet: 0 }] }],
+          },
+        }),
+      );
+      writeFileSync(
+        collector,
+        `import assert from "node:assert/strict";
+export function decodeTestObservations() { throw new Error("Selected decoder must not run"); }
+export function compactTestObservations(observations) {
+  assert.deepEqual(observations.invocations[0].files[0].dependencies, ["src/a.ts"]);
+  return observations;
+}
+`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/perf/ci-observation-collection-measure.mjs",
+          "--input",
+          input,
+          "--collector",
+          collector,
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.samples).toHaveLength(2);
+      expect(measured.samples.every((sample: { edges: number }) => sample.edges === 1)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("measures an empty captured inventory through the benchmark CLI", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-empty-observation-measure-"));
+    try {
+      const input = path.join(directory, "observations.json");
+      writeFileSync(
+        input,
+        JSON.stringify({ version: 2, context, dependencyPaths: [], invocations: [] }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/perf/ci-observation-collection-measure.mjs", "--input", input],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.samples).toHaveLength(2);
+      expect(measured.samples.every((sample: { edges: number }) => sample.edges === 0)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("preserves the incomplete snapshot when terminal receipts cannot be exported", () => {
@@ -558,7 +955,9 @@ describe("CI observation export", () => {
     const mixed = log + "\n" + log.replaceAll("run-1", "run-2").replaceAll('"bun"', '"node"');
     expect(
       collectTestObservations(mixed, context, graph).invocations.every(
-        (run) => run.files[0]?.dependencies === null,
+        (run) =>
+          run.files[0]?.dependencies === null &&
+          run.files[0]?.dependencyReason === "ambiguous-runtime",
       ),
     ).toBe(true);
     graph.projects.unit.globalSetup = [99];
@@ -577,16 +976,34 @@ describe("CI observation export", () => {
     expect(observation).toMatchObject({
       file: `ui/${file.file}`,
       dependencies: [`ui/${file.file}`, "ui/src/example.ts"],
+      dependencySource: "vitest-module-graph",
     });
   });
 
-  it("keeps missing dependency data distinct from a completed test outcome", () => {
-    const report = collectTestObservations(receipts().join("\n"), context);
+  it.each([
+    { record: undefined, reason: "record-unavailable" },
+    { record: { version: 1, projects: {} }, reason: "project-unavailable" },
+    { record: { version: 1, projects: [] }, reason: "invalid-record" },
+    {
+      record: { version: 1, projects: { unit: { modules: [], files: {} } } },
+      reason: "file-unavailable",
+    },
+    {
+      record: {
+        version: 1,
+        projects: { unit: { modules: [], files: { [file.file]: [99] } } },
+      },
+      reason: "invalid-record",
+    },
+  ])("explains unavailable dependency evidence ($reason)", ({ record, reason }) => {
+    const report = collectTestObservations(receipts().join("\n"), context, record);
     expect(report.invocations[0]?.files[0]).toMatchObject({
       complete: true,
       outcome: "passed",
       dependencies: null,
+      dependencyReason: reason,
     });
+    expect(report.invocations[0]?.files[0]).not.toHaveProperty("dependencySource");
   });
 
   it.each(["run-fresh", "run-cache-0"])(
@@ -595,15 +1012,49 @@ describe("CI observation export", () => {
       const graph = structuredClone(dependencies);
       graph.projects.unit.modules.push(
         `.artifacts/vitest-workers/${generation}/dist/infra/runtime-process-entrypoints.js`,
+        "src/é.ts",
       );
-      graph.projects.unit.files[file.file] = [0, 1];
+      graph.projects.unit.files[file.file] = [0, 1, 2];
       const report = collectTestObservations(receipts().join("\n"), context, graph);
       expect(report.invocations[0]?.files[0]).toMatchObject({
         complete: true,
         outcome: "passed",
         dependencies: null,
+        dependencyReason: "compiled-worker",
       });
-      // Ordinary source paths in another root are not this compiler's outputs.
+      const projection = {
+        inputs: [
+          "src/worker.ts",
+          "src/worker.sql",
+          "src/optional-locale.json",
+          "src/e\u0301.ts",
+          "src/example.ts",
+          "src/worker.ts",
+        ],
+        outputs: [graph.projects.unit.modules[1]],
+      };
+      const projected = collectTestObservations(receipts().join("\n"), context, graph, projection);
+      expect(projected.invocations[0]?.files[0]).toMatchObject({
+        complete: true,
+        outcome: "passed",
+        dependencies: [
+          ...[file.file, "src/é.ts"].toSorted((a, b) => a.localeCompare(b)),
+          ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
+        ],
+        dependencyReason: undefined,
+        dependencySource: "vitest-with-compiler-build-inputs",
+      });
+      expect(decodeTestObservations(compactTestObservations(projected))).toEqual(projected);
+      for (const invalid of [
+        { ...projection, outputs: [".artifacts/vitest-workers/run-other/dist/worker.js"] },
+        { ...projection, inputs: ["../outside.ts"] },
+        { ...projection, inputs: [] },
+      ]) {
+        expect(
+          collectTestObservations(receipts().join("\n"), context, graph, invalid).invocations[0]
+            ?.files[0]?.dependencyReason,
+        ).toBe("compiled-worker");
+      }
       graph.projects.unit.modules[1] = "src/vitest-workers/worker.ts";
       expect(
         collectTestObservations(receipts().join("\n"), context, graph).invocations[0]?.files[0]

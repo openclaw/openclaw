@@ -9,7 +9,6 @@ import { hasCurrentGatewayOperatorAccess } from "../operator-access-policy.js";
 import type { GatewayClient } from "./client-types.js";
 import { catalogRegistrationSnapshot } from "./session-catalog-provider-access.js";
 
-/** Resolve presentation metadata only. Reading the row or adopting it still requires normal dispatch. */
 export function resolveSessionCatalogRoute(
   selector: SessionsCatalogRouteParams,
   client: GatewayClient | null,
@@ -32,8 +31,6 @@ export function resolveSessionCatalogRoute(
   const scopes = client?.connect.scopes ?? [];
   const authority = client?.internal?.operatorAccessAuthority;
   const requiredGrant = provider.ownedRoute?.requiredGrantPluginId;
-  // The admission owner attests the role-required policy even when several
-  // policies contribute to the same live authority.
   const canDiscoverOwned =
     client?.authenticatedUserProfile?.profileId &&
     (requiredGrant === undefined ||
@@ -75,4 +72,10 @@ export function resolveSessionCatalogRoute(
         methods: { ...available, list, read },
       }
     : null;
+}
+
+export function isSessionCatalogShareRoutePublished(routeSegment: string): boolean {
+  return [...catalogRegistrationSnapshot().shareRoutes.values()].some(
+    (route) => route.routeSegment === routeSegment,
+  );
 }

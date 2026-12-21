@@ -34,7 +34,6 @@ function prepareSetupEntryPath(
   }).modulePath;
 }
 
-/** Prepare only the setup entry selected by read-only channel resolution. */
 export async function prepareSetupChannelPluginFromManifestRecord(
   record: PluginManifestRecord,
   env: NodeJS.ProcessEnv,
@@ -83,7 +82,6 @@ export function loadSetupChannelPluginFromManifestRecord(params: {
     return moduleLoader.initialize(() => {
       const registration = resolveSetupChannelRegistration(moduleLoader(modulePath));
       if ("loadError" in registration) {
-        // Preserve the plugin's original failure, including non-Error values.
         throw registration.loadError;
       }
       if (

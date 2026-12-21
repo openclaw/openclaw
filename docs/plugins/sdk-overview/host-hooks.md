@@ -414,6 +414,11 @@ By default, paths still derive from `params.cfg.ssh.workspaceRoot` and the sandb
 scope. `preprovisionedWorkdir: { runtimeId, remoteWorkspaceDir }` adopts an existing
 placement-owned worktree without seeding or refreshing its files.
 
+Before seeding or adopting a remote runtime, the shared backend verifies custody
+of the runtime root and every ancestor. A concurrent publication winner must pass
+the same runtime-root check. See [SSH workspace ownership](/gateway/sandboxing/ssh-backend).
+Preprovisioned worktrees remain under their placement lifecycle's ownership.
+
 Initial seeding stages all required workspace trees beside the final runtime root
 and atomically publishes the complete directory without replacement. Concurrent
 publication preserves the first workspace, even if a caller later empties its

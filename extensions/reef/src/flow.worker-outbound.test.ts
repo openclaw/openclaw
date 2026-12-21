@@ -88,7 +88,6 @@ describe("Reef worker outbound composition", () => {
       transferList,
     ) {
       const commands: unknown[] = [];
-      // Decode before the native transfer detaches the sender's command buffer.
       if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
         const command: unknown = deserialize(message.input);
         commands.push(isRecord(command) ? command.type : "invalid command");
@@ -160,7 +159,6 @@ describe("Reef worker outbound composition", () => {
     ["wrong model", allow.model, { ...allow, model: "other-2026-07-12" }, "guard_failure"],
     ["floating model", "mock-latest", { ...allow, model: "mock-latest" }, "guard_failure"],
     ["wrong policy", allow.model, { ...allow, policyVersion: "v2" }, "guard_failure"],
-    // The external guard boundary must reject a structurally invalid adapter result.
     ["unknown decision", allow.model, { ...allow, decision: "maybe" }, "guard_failure"],
   ] as const)(
     "refuses %s before recording delivery or dispatching",

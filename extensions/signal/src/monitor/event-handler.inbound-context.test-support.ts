@@ -19,7 +19,6 @@ export async function signalInboundTestModule(
     ...actual,
     ...(stubEnvelope
       ? {
-          // Scheduling tests must not wait for the session filesystem/worker.
           resolveInboundSessionEnvelopeContextAsync: vi
             .fn<typeof actual.resolveInboundSessionEnvelopeContextAsync>()
             .mockImplementation(async ({ cfg }) => ({

@@ -1,16 +1,30 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
+import {
+  loadDurableComposerStore,
+  readDurableComposerDraft,
+} from "../../lib/chat/composer-draft-store.ts";
+import { updateHumanMentions } from "../../lib/chat/human-mentions.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
+import type {
+  ComposerDictationRecoveryTarget,
+  DictationDraftResult,
+} from "./composer-dictation-recovery.ts";
 import {
+  draftMetadata,
   loadChatComposerState,
   loadCapturedChatComposerState,
   markChatComposerEdit,
   persistCapturedChatComposerStateResult,
 } from "./composer-draft-storage.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
 import { reportChatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { captureChatComposerDraftSnapshot } from "./composer-persistence-snapshot.ts";
 import {
@@ -29,14 +43,11 @@ import {
 import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
+  writeDurableComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
-
-function sameMentions(a: ChatComposerPersistenceState["chatMentions"], b: typeof a) {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
-}
 
 function matchesStoredMetadata(
   stored: StoredChatComposerSnapshot | null,
@@ -45,9 +56,8 @@ function matchesStoredMetadata(
   replyTarget: ChatComposerPersistenceState["chatReplyTarget"],
 ) {
   return (
-    sameMentions(stored?.mentions, mentions) &&
-    JSON.stringify(stored?.goalMode ?? null) === JSON.stringify(goalMode ?? null) &&
-    JSON.stringify(stored?.replyTarget ?? null) === JSON.stringify(replyTarget ?? null)
+    draftMetadata(stored?.mentions, stored?.goalMode, stored?.replyTarget) ===
+    draftMetadata(mentions, goalMode, replyTarget)
   );
 }
 
@@ -79,7 +89,7 @@ function restoreChatComposerState(
     return false;
   }
   if (
-    !isIncognitoComposerScope(state, resolveUiConversationIdentity(state, sessionKey)) &&
+    !isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, sessionKey)) &&
     (!options.preserveCurrent ||
       (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
   ) {
@@ -104,8 +114,6 @@ export class ChatComposerPersistence {
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
   #durableRestoreProtected = false;
-  // A transient disconnect invalidates scope readiness, not the owner authenticated
-  // by this client. Client or Gateway replacement still fences the cached owner.
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -144,8 +152,130 @@ export class ChatComposerPersistence {
     return this.#lastPersisted?.owner;
   }
 
+  get initialRead() {
+    return this.#durablePersistence.initialRead;
+  }
+
+  get restoring(): Promise<void> {
+    return this.#durablePersistence.restoring;
+  }
+
   get draftRevision(): number {
     return this.#latestDraftRevision;
+  }
+
+  dictationRecovery(
+    sessionId: string,
+    eligible: () => boolean,
+  ): ComposerDictationRecoveryTarget | undefined {
+    const scope = this.durableScope;
+    if (!scope || !this.#ready) {
+      return undefined;
+    }
+    const identity = durableComposerScopeIdentity(scope);
+    const isCurrent = () => {
+      const active = this.durableScope;
+      return (
+        this.#ready &&
+        eligible() &&
+        active !== null &&
+        durableComposerScopeIdentity(active) === identity
+      );
+    };
+    return {
+      sessionId,
+      scopeIdentity: identity,
+      list: async () => {
+        const result = await readDurableComposerDraft(scope);
+        return isCurrent() && result.status !== "storage-failed"
+          ? (result.pendingDictationIds ?? [])
+          : [];
+      },
+      track: async (id, canTrack) => {
+        const { updatePendingComposerDictation } = await loadDurableComposerStore();
+        return (
+          (
+            await updatePendingComposerDictation(scope, {
+              add: id,
+              isCurrent: () => isCurrent() && canTrack(),
+            })
+          ).status === "persisted"
+        );
+      },
+      discard: async (id) => {
+        const { updatePendingComposerDictation } = await loadDurableComposerStore();
+        return (await updatePendingComposerDictation(scope, { remove: id })).status === "persisted";
+      },
+      commit: (id, prepare, canApply) =>
+        this.#commitDictation(id, prepare, () => isCurrent() && canApply()),
+    };
+  }
+
+  async #commitDictation(
+    recordingId: string,
+    prepare: (draft: string) => string | undefined,
+    canApply: () => boolean,
+  ): Promise<DictationDraftResult> {
+    await this.restoring;
+    const state = this.#getState();
+    if (!state || !canApply() || this.#publishing) {
+      return undefined;
+    }
+    this.persistNow();
+    const text = prepare(normalizeChatComposerDraft(state.chatMessage));
+    if (text === undefined) {
+      return undefined;
+    }
+    const revision = this.#latestDraftRevision;
+    const snapshot = this.#snapshot(state, nextDraftRevision(revision));
+    const durable = snapshot.durable;
+    if (!durable || !isChatComposerOwnerCurrent(state, snapshot.owner)) {
+      return undefined;
+    }
+    const signature = this.#currentContentSignature(state);
+    const current = () =>
+      canApply() &&
+      this.#latestDraftRevision === revision &&
+      this.#currentContentSignature(state) === signature;
+    snapshot.chatMessage = durable.text = normalizeChatComposerDraft(text);
+    snapshot.mentions = durable.mentions = updateHumanMentions(
+      state.chatMessage,
+      durable.text,
+      state.chatMentions,
+    );
+    const { result, payloadUnavailable } = await writeDurableComposerSnapshot({
+      ...durable,
+      expectedWriteId: durable.expectedRevision ? this.#lastPersisted?.durable?.writeId : undefined,
+      consumeDictation: { recordingId, isCurrent: current },
+    });
+    if (result.status === "dictation-missing") {
+      return "handled";
+    }
+    if (result.status === "conflict") {
+      if (current()) {
+        this.#durablePersistence.resetRestoreScope();
+        this.#synchronizeDurablePersistence();
+      }
+      return undefined;
+    }
+    if (result.status !== "persisted" && result.status !== "payload-too-large") {
+      reportChatComposerDraftStorageError(state, "save");
+      return undefined;
+    }
+    if (payloadUnavailable || result.status === "payload-too-large") {
+      reportChatComposerDraftStorageError(state, "save");
+    }
+    if (!current()) {
+      return "handled";
+    }
+    resetChatInputHistoryNavigation(state);
+    state.chatMessage = snapshot.chatMessage;
+    state.chatMentions = snapshot.mentions;
+    this.#latestDraftRevision = this.#committedDraftRevision = snapshot.draftRevision;
+    this.#lastPersisted = snapshot;
+    writeTabSnapshot(state, snapshot, durable.attachmentVersion);
+    this.#onRestored();
+    return "saved";
   }
 
   start() {
@@ -216,8 +346,6 @@ export class ChatComposerPersistence {
       const draftRevision = nextDraftRevision(baseline);
       this.#latestDraftRevision = draftRevision;
       this.#pending = this.#snapshot(state, draftRevision);
-      // An edit owns the draft before its debounced write. Otherwise another
-      // pane's older async action can publish over it and fence out that write.
       markChatComposerEdit(state, draftRevision);
     }
     this.#clearTimer();
@@ -245,8 +373,6 @@ export class ChatComposerPersistence {
   }
 
   persistChangedState() {
-    // Settle the old account’s already-captured durable input before replacing
-    // presentation; never mint a new write from it under the incoming account.
     if (this.#pending) {
       this.persistNow();
     }
@@ -261,7 +387,7 @@ export class ChatComposerPersistence {
     }
     return (
       (this.#pending ?? (this.#isUnchanged(state) ? this.#lastPersisted : null))?.scope ??
-      resolveUiConversationIdentity(state, state.sessionKey)
+      resolveStoredUiConversationIdentity(state, state.sessionKey)
     );
   }
 
@@ -302,9 +428,6 @@ export class ChatComposerPersistence {
       ) {
         return { status: "conflict" };
       }
-      // A newer failed attempt still represents newer pane input. An
-      // untouched pane must not mint a later revision for its stale draft and
-      // fence that edit out merely because retention evicted the stored row.
       if (revisions.latestAttempt > baseline.draftRevision) {
         return { status: "conflict" };
       }
@@ -339,14 +462,10 @@ export class ChatComposerPersistence {
     snapshot: ChatComposerDraftSnapshot,
     enforceExpectedRevision = false,
   ): ChatComposerPersistResult {
-    // Presence notifications synchronously reenter the controller. Publish this
-    // exact snapshot first; subscribers must not mint a second write for it.
     this.#pending = snapshot;
     this.#publishing = true;
     let status: ChatComposerPersistStatus;
     try {
-      // A pending snapshot may outlive its authenticated owner. Settle its
-      // durable write without publishing into another owner's tab metadata.
       status = isChatComposerOwnerCurrent(state, snapshot.owner)
         ? writeTabSnapshot(
             state,
@@ -396,7 +515,6 @@ export class ChatComposerPersistence {
 
   #isUnchanged(state: ChatComposerPersistenceState): boolean {
     const last = this.#lastPersisted;
-    // Authentication unlocks durable restoration; it does not edit the draft.
     return Boolean(
       last &&
       last.sessionKey === state.sessionKey &&
@@ -457,7 +575,7 @@ export class ChatComposerPersistence {
   }
 
   #resolveDurableScope(state: DurableChatComposerPersistenceState) {
-    const scope = resolveUiConversationIdentity(state, state.sessionKey);
+    const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
     if (isIncognitoComposerScope(state, scope)) {
       return null;
     }
@@ -481,7 +599,9 @@ export class ChatComposerPersistence {
       return;
     }
     const scope = resolveChatComposerDurableScope(state);
-    if (isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey))) {
+    if (
+      isIncognitoComposerScope(state, resolveStoredUiConversationIdentity(state, state.sessionKey))
+    ) {
       if (scope) {
         if (
           !this.#isUnchanged(state) ||
@@ -498,8 +618,6 @@ export class ChatComposerPersistence {
       return;
     }
     const previousOwner = this.#durableOwner;
-    // Draft writes notify panes synchronously. Publish the new owner before
-    // clearing the old draft so reentrant persistence cannot repeat this transition.
     this.#durableOwner = {
       client: state.client,
       gatewayOwner: scope.gatewayOwner,
@@ -518,7 +636,6 @@ export class ChatComposerPersistence {
       state.chatReplyTarget = null;
       state.chatAttachments = [];
       this.#pending = null;
-      // Read the replacement account; never clear its saved draft with old presentation.
       restoreChatComposerState(state);
       this.#lastPersisted = null;
       this.#adoptStoredBaseline(state, true);
@@ -543,8 +660,6 @@ export class ChatComposerPersistence {
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
-            // A local write has a newer revision than the one it replaced.
-            // An empty snapshot adopted on startup or restore has no edit to retry.
             const last = this.#lastPersisted;
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
@@ -580,12 +695,11 @@ export class ChatComposerPersistence {
         if (!newerCaption) {
           const current = chatDraftForPersistence(state);
           const text = normalizeChatComposerDraft(draft.text);
-          // Rehydrating the same saved input must not end live prompt navigation.
           if (
             current === state ||
             forceOwnerRestore ||
             normalizeChatComposerDraft(current.chatMessage) !== text ||
-            !sameMentions(current.chatMentions, draft.mentions)
+            draftMetadata(current.chatMentions) !== draftMetadata(draft.mentions)
           ) {
             resetChatInputHistoryNavigation(state);
             state.chatMessage = text;
@@ -594,12 +708,23 @@ export class ChatComposerPersistence {
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
         }
+        const goalMode = state.chatGoalDraftMode;
+        if (
+          goalMode?.action === "edit" &&
+          draft.goalMode?.action === "edit" &&
+          draft.goalMode.goalId === goalMode.goalId &&
+          draft.goalAttachments.length > 0 &&
+          !goalEditDrafts.has(goalMode)
+        ) {
+          goalEditDrafts.set(goalMode, {
+            ...goalMode.previousDraft,
+            chatAttachments: draft.goalAttachments,
+          });
+        }
         state.chatAttachments = draft.attachments;
         releaseChatAttachmentPayloads(displaced);
         const latest = Math.max(this.#latestDraftRevision, draft.revision);
         const adoptedRevision = forceOwnerRestore ? nextDraftRevision(latest) : latest;
-        // Storage presence notifications synchronously invalidate every pane. Adopt
-        // the complete restored draft before they can schedule another write.
         this.#committedDraftRevision = adoptedRevision;
         this.#latestDraftRevision = adoptedRevision;
         this.#lastPersisted = this.#snapshot(
@@ -608,6 +733,9 @@ export class ChatComposerPersistence {
           adoptedRevision,
           draft.attachmentVersion,
         );
+        if (!forceOwnerRestore && !newerCaption && this.#lastPersisted.durable && draft.writeId) {
+          this.#lastPersisted.durable.writeId = draft.writeId;
+        }
         writeTabSnapshot(state, this.#lastPersisted, draft.attachmentVersion);
         if ((forceOwnerRestore || newerCaption) && this.#lastPersisted.durable) {
           void this.#durablePersistence.persist({

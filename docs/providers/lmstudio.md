@@ -25,8 +25,8 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     lms daemon up
     ```
 
-    If using the desktop app, enable JIT for smooth model loading; see the
-    [LM Studio JIT and TTL guide](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict).
+    Before setup, load a model in the app or run `lms load <model>`, even with
+    [just-in-time loading](https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict) enabled.
 
   </Step>
   <Step title="Set an API key if auth is enabled">
@@ -48,13 +48,11 @@ daemon. For install and product docs, see [lmstudio.ai](https://lmstudio.ai/).
     The server URL prompt also accepts host shorthand such as `localhost:1234`.
     Invalid URLs stay in the prompt so you can correct them before model discovery.
 
-    On a fresh guided setup, OpenClaw first queries `/api/v1/models` on the
-    default or configured LM Studio host. An existing LLM is offered automatically
-    only when LM Studio reports tool training and at least 16K of effective
-    context. For loaded models, the loaded instance context takes precedence over
-    the larger advertised maximum. The same CLI/macOS setup ladder verifies the
-    route with a real completion before saving it. The automatic check never
-    downloads a model and ignores embedding-only catalog entries.
+    Fresh guided setup queries `/api/v1/models` on the default or configured LM Studio host.
+    It offers a loaded LLM only if LM Studio reports tool training and at least 16K of effective
+    context. The loaded instance's context takes precedence over the advertised maximum.
+    CLI and macOS setup both verify the route with a real completion before saving it.
+    The automatic check never downloads a model and ignores embedding-only catalog entries.
 
   </Step>
 </Steps>
@@ -84,13 +82,21 @@ configured rows and their authored metadata, including names and context limits.
 An empty configured `models` array also supports discovery on an unauthenticated
 server. `models.mode: "replace"` keeps only explicitly configured models.
 
+OpenClaw reads the total parameter count from the LM Studio [model list](https://lmstudio.ai/docs/developer/rest/list)
+during discovery. LM Studio can round this value. For example, `26B-A4B` means
+26 billion total parameters, with 4 billion active. If the count is missing or
+unrecognized, OpenClaw leaves the size unknown. Setup does not save the estimate
+in your configuration.
+
 ## Non-interactive onboarding
+
+Load your model before running either command:
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health --auth-choice lmstudio
 ```
 
-Or specify base URL, model, and API key explicitly:
+Or specify the connection details:
 
 ```bash
 openclaw onboard \
@@ -103,8 +109,8 @@ openclaw onboard \
   --custom-model-id qwen/qwen3.5-9b
 ```
 
-`--custom-model-id` takes the model key as returned by LM Studio (e.g. `qwen/qwen3.5-9b`), without
-the `lmstudio/` provider prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
+For `--custom-model-id`, use the loaded model's key (e.g. `qwen/qwen3.5-9b`) without the
+`lmstudio/` prefix. Pass `--lmstudio-api-key` (or set `LM_API_TOKEN`) for authenticated
 servers; omit it for unauthenticated servers and OpenClaw stores a local non-secret marker instead.
 `--custom-api-key` is still accepted for compatibility, but `--lmstudio-api-key` is preferred.
 
@@ -216,7 +222,9 @@ Wait for loading to finish in LM Studio and retry, or lower the model's `context
 With preload enabled, embedding requests also check that their model is loaded and route to the
 instance prepared for the configured context length. This avoids truncating input through a smaller
 loaded instance and lets memory embeddings recover after model eviction even when LM Studio JIT
-loading is disabled. Embedding model and cache identity keep the configured model key.
+loading is disabled. If you select a loaded instance by its identifier, OpenClaw uses the
+owning model's key for the embedding index and cache. An existing index built under that
+instance name needs fresh vectors. The first search can take longer while OpenClaw rebuilds it.
 If a native preload fails and the subsequent embedding request also fails, the error includes
 the context length OpenClaw attempted alongside the inference error.
 
@@ -241,6 +249,15 @@ disable OpenClaw's preload step:
   },
 }
 ```
+
+With preload disabled, OpenClaw checks the LM Studio [model list](https://lmstudio.ai/docs/developer/rest/list)
+once when the embedding provider starts. OpenClaw sends embedding requests to the owning model
+and leaves loading to LM Studio. A literal model key takes priority over an instance with the
+same name.
+
+If the model list is unavailable, OpenClaw uses the requested identifier. An explicit
+`memory.search.remote.baseUrl` skips this lookup for names without `@`. Use a stable model
+key in these cases so reassigning an instance name cannot mix embeddings from different models.
 
 ### LAN or tailnet host
 

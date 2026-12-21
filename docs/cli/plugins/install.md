@@ -118,16 +118,16 @@ ClawHub also provides plugin discovery. OpenClaw-owned
 on [npmjs.com/org/openclaw](https://www.npmjs.com/org/openclaw) or the
 [plugin inventory](/plugins/plugin-inventory). Stable official ClawHub installs
 first try the running OpenClaw version. If that build is unpublished, installation
-falls back to the original catalog candidate with a visible warning and retains
-that candidate’s integrity pin. An incompatible fallback names the required
-plugin API or OpenClaw version and asks you to upgrade or choose an explicit
-compatible plugin version.
+falls back to the original catalog candidate and retains its integrity pin. An
+incompatible fallback names the required plugin API or OpenClaw version and asks
+you to upgrade or choose an explicit compatible plugin version.
 Fresh beta-channel installs with bare/default or `@latest` intent target the
 installed core's exact beta version for eligible official npm and trusted
-official ClawHub plugins. If the core is not a beta release, they target `@beta`.
+official ClawHub plugins. If the core is not a beta release, they target the newer
+of the package's `beta` and `latest` releases.
 The selected release must exist in a declared source; pass an explicit version
 to choose another release. Doctor, onboarding, and plugin-update recovery paths
-can fall back to the recorded or default selector with a visible warning.
+can fall back to the recorded or default selector.
 On the extended-stable channel, eligible official plugins with bare/default or
 `@latest` intent resolve to the installed core version (the base release cohort
 for version-bound plugins).
@@ -140,8 +140,15 @@ pin becomes the exact replacement version on the same registry.
 
 ### Sources and locators
 
-If a local file or directory has the same name as a bare plugin ID, `plugins install`
-chooses the local path. Use `openclaw plugins install --bundled <id>` to select
+A scoped ClawHub name such as `@scope/plugin` selects the package even if a
+matching local directory exists. ClawHub package names are case-insensitive.
+The same rule applies with a version or tag,
+such as `@scope/plugin@1.2.3` or `@scope/plugin@beta`. To install the local
+directory instead, use `openclaw plugins install ./@scope/plugin` or
+`openclaw plugins install file:./@scope/plugin`.
+
+For an unscoped bare name such as `discord`, an existing local file or directory
+still takes precedence. Use `openclaw plugins install --bundled <id>` to select
 the copy included with OpenClaw from any directory.
 
 ClawHub is the default for package specs, including scoped names and optional
@@ -228,7 +235,7 @@ Community ClawHub installs check the selected release's trust record before down
 
 `plugins install` is also the install surface for hook packs that expose `openclaw.hooks` in `package.json`. Use `openclaw hooks` for filtered hook visibility and per-hook enablement, not package installation.
 
-Npm specs are **registry-only** (package name plus optional **exact version** or **dist-tag**). Git/URL/file specs and semver ranges are rejected. Dependency installs run in one managed npm project per plugin with `--ignore-scripts` for safety, even when your shell has global npm install settings. Managed plugin npm projects inherit the npm-compatible parts of OpenClaw's dependency overrides. pnpm parent-child selectors are skipped; npm aliases remain unless the installed npm version rejects them.
+Npm specs are **registry-only** (package name plus optional **exact version** or **dist-tag**). Git/URL/file specs and semver ranges are rejected. Dependency installs run in one managed npm project per plugin with `--ignore-scripts` for safety, even when your shell has global npm install settings. Registry lookups and installs use OpenClaw-owned directories. Configure your registry through user or global npm settings, or through environment variables. A project `.npmrc` in the directory where you run the command isn't used. Managed plugin npm projects inherit the npm-compatible parts of OpenClaw's dependency overrides. pnpm parent-child selectors are skipped; npm aliases remain unless the installed npm version rejects them.
 
 Use `npm:<package>` for npm resolution. Package specs without a source prefix
 default to ClawHub. Bare plugin ids without a version or tag can select a bundled
@@ -249,6 +256,8 @@ for example `npm:@scope/diffs`.
 Use `git:<repo>` to install directly from a git repository. Supported forms: `git:github.com/owner/repo`, `git:owner/repo`, full `https://`, `ssh://`, `git://`, `file://`, and `git@host:owner/repo.git` clone URLs. Add `@<ref>` or `#<ref>` to check out a branch, tag, or commit before install.
 
 For a local checkout, run `openclaw plugins install git:./my-plugin --force` from its parent directory. Use `git:../my-plugin` from a sibling directory.
+In `git:./checkouts/@acme/demo@v1`, `@acme` is a directory and `v1` is the ref. Omit `@v1` to install the default branch.
+If the tag itself contains `@`, put `#` before it: `openclaw plugins install 'git:./demo#demo@1.2.3' --force`.
 
 Git installs clone into a temporary directory, check out the requested ref when present, then use the normal plugin directory installer, so manifest validation, operator install policy, package-manager install work, and install records behave like npm installs. Recorded git installs include the source URL/ref plus the resolved commit so `openclaw plugins update` can re-resolve the source later.
 
@@ -256,7 +265,7 @@ A Git install with consistent recorded provenance is reported as `third-party-gi
 
 Reinstalling the same Git source and ref without `--force` refuses an existing managed checkout, even if the repository now declares a different plugin id. Use `openclaw plugins update <id>` for a tracked upgrade, or `openclaw plugins install git:<repo>@<ref> --force` to intentionally reinstall the same plugin id. `--force` does not migrate an existing install record to a different plugin id.
 
-After a managed host switches releases, OpenClaw refreshes Git plugin host links in the active profile and keeps each checkout and commit. Run `openclaw doctor --fix` for the affected profile from the current release, then restart its Gateway.
+After a managed host switches releases, OpenClaw refreshes Git plugin host links in the active profile and keeps each checkout and commit. Managed hosts are Git releases and OpenClaw.app's runtime builds in the same state directory; links to any other folder stay unchanged. A Gateway started from an OpenClaw.app build moves these links to that build; Doctor run from the app's terminal command leaves them unchanged, because the app's service can still run an older build. Run `openclaw doctor --fix` for the affected profile from the current release, then restart its Gateway.
 
 After installing from git, use `openclaw plugins inspect <id> --runtime --json` to verify runtime registrations such as gateway methods and CLI commands. If the plugin registered a CLI root with `api.registerCli`, run that command directly through the OpenClaw root CLI, for example `openclaw demo-plugin ping`.
 

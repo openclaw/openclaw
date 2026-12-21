@@ -2,11 +2,21 @@
 
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
+import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.GatewayIngressAuthorization
+import ai.openclaw.app.gateway.GatewayProxyCredentials
+import ai.openclaw.app.gateway.GatewayProxyPrincipal
+import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryStore
 import ai.openclaw.app.gateway.GatewayStoreMigration
+import ai.openclaw.app.gateway.StoredGatewayProxyCredentials
+import ai.openclaw.app.gateway.gatewayProxyDestination
+import ai.openclaw.app.gateway.hasGatewayDeviceTokens
 import ai.openclaw.app.node.parseHexColorArgb
+import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
 import android.content.Context
 import android.content.SharedPreferences
@@ -46,18 +56,20 @@ data class GatewayCredentials(
   val token: String? = null,
   val bootstrapToken: String? = null,
   val password: String? = null,
+  val setupTlsFingerprint: String? = null,
 ) {
   internal fun normalized(): GatewayCredentials =
     copy(
       token = token?.trim()?.takeIf { it.isNotEmpty() },
       bootstrapToken = bootstrapToken?.trim()?.takeIf { it.isNotEmpty() },
       password = password?.trim()?.takeIf { it.isNotEmpty() },
+      setupTlsFingerprint = setupTlsFingerprint?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
 
 internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
 internal val defaultSidebarPageOrder =
-  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "dreaming", "terminal", "desktop")
+  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "terminal", "desktop")
 
 internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
   val knownIds = defaultSidebarPageOrder.toSet()
@@ -256,6 +268,14 @@ class SecurePrefs(
 
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
+  private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
+
+  internal fun talkChimeEnabled(cue: TalkChime): StateFlow<Boolean> = talkChimes.getValue(cue)
+
+  internal fun setTalkChimeEnabled(
+    cue: TalkChime,
+    enabled: Boolean,
+  ) = talkChimes.getValue(cue).persistBoolean(cue.key, enabled)
 
   private val _preferredCameraFacing =
     MutableStateFlow(plainPrefs.getString(preferredCameraFacingKey, null).takeIf { it == "back" } ?: "front")
@@ -473,7 +493,94 @@ class SecurePrefs(
     token: String? = null,
     bootstrapToken: String? = null,
     password: String? = null,
-  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password))
+    setupTlsFingerprint: String? = null,
+  ) = saveGatewayCredentials(stableId, GatewayCredentials(token, bootstrapToken, password, setupTlsFingerprint))
+
+  internal fun commitBrowserSession(
+    stableId: String,
+    profileName: String,
+    epoch: String,
+    replacement: GatewayCredentials? = null,
+    pendingCleanup: Boolean = false,
+  ): Boolean =
+    synchronized(gatewayProxyLock) {
+      if (hasStagedProxyEdit(stableId)) return false
+      val updates = mutableMapOf(browserEpochKey(profileName) to epoch, directGatewayKey(stableId) to null)
+      if (pendingCleanup) updates[browserCleanupKey(profileName)] = stableId
+      commitGatewayLogin(stableId, updates, replacement)
+    }
+
+  private fun commitGatewayLogin(
+    stableId: String,
+    updates: Map<String, String?>,
+    replacement: GatewayCredentials?,
+  ): Boolean {
+    if (replacement == null) return commitSecureStrings(updates)
+    return synchronized(gatewayCredentialLock) {
+      val key = gatewayCredentialsKey(stableId)
+      if (!commitSecureStrings(updates + (key to json.encodeToString(replacement.normalized())))) return false
+      gatewayCredentialRevisions[key] = (gatewayCredentialRevisions[key] ?: 0L) + 1L
+      true
+    }
+  }
+
+  internal fun loadBrowserSessionProfiles(): Map<String, String> =
+    plainPrefs.all.entries
+      .mapNotNull { (key, value) ->
+        if (key.startsWith("gateway.browserProfile.") && value is String) {
+          key.removePrefix("gateway.browserProfile.") to value
+        } else {
+          null
+        }
+      }.toMap()
+
+  internal fun saveBrowserSessionProfile(
+    origin: String,
+    profileName: String?,
+    directGateways: Set<String> = emptySet(),
+    pendingSignOut: Boolean = false,
+  ): Boolean {
+    val key = "gateway.browserProfile.$origin"
+    val previous = plainPrefs.getString(key, null)
+    if (directGateways.isNotEmpty() && !commitSecureStrings(directGateways.associate { directGatewayKey(it) to "direct" })) return false
+    val updates = mutableMapOf(key to profileName)
+    if (pendingSignOut || profileName == null) updates["gateway.browserSignOut.$origin"] = if (pendingSignOut) "pending" else null
+    if (!commitStrings(plainPrefs, updates)) return false
+    if (!previous.isNullOrEmpty() && previous != profileName) removeSecureKeys(listOf(browserEpochKey(previous), browserCleanupKey(previous)))
+    return true
+  }
+
+  internal fun hasPendingBrowserSignOut(origin: String): Boolean = plainPrefs.contains("gateway.browserSignOut.$origin")
+
+  internal fun finishBrowserSignOut(origin: String): Boolean = commitStrings(plainPrefs, mapOf("gateway.browserSignOut.$origin" to null))
+
+  private fun browserEpochKey(profileName: String): String = "gateway.browserCredentialEpoch.$profileName"
+
+  internal fun loadBrowserCredentialEpoch(profileName: String): String? = securePrefs.getString(browserEpochKey(profileName), null)?.takeIf { it.isNotEmpty() }
+
+  private fun browserCleanupKey(profileName: String): String = "gateway.browserCleanup.$profileName"
+
+  internal fun pendingBrowserCleanup(profileName: String): String? = securePrefs.getString(browserCleanupKey(profileName), null)
+
+  internal fun finishBrowserCleanup(profileName: String) {
+    check(commitSecureStrings(mapOf(browserCleanupKey(profileName) to null))) { "Could not finish browser sign-in securely." }
+  }
+
+  private fun directGatewayKey(stableId: String): String = "gateway.browserDirect.${stableId.trim()}"
+
+  internal fun usesDirectGatewayLogin(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "direct"
+
+  internal fun usesBrowserIdentity(
+    stableId: String,
+    pending: Boolean = false,
+  ): Boolean = (pending || !usesDirectGatewayLogin(stableId)) && gatewayProxyPrincipal(stableId) == null
+
+  internal fun hasStagedProxyEdit(stableId: String): Boolean = securePrefs.getString(directGatewayKey(stableId), null) == "pending"
+
+  internal fun stagedProxyEdits(): List<String> =
+    securePrefs.all.mapNotNull { (key, value) ->
+      if (key.startsWith("gateway.browserDirect.") && value == "pending") key.removePrefix("gateway.browserDirect.") else null
+    }
 
   fun clearGatewayCredentials(stableId: String) {
     synchronized(gatewayCredentialLock) {
@@ -499,12 +606,159 @@ class SecurePrefs(
             gatewayCredentialRevisions[key] != revision -> false
             credentials.bootstrapToken == null -> true
             credentials.bootstrapToken != bootstrapToken.trim() -> false
-            else -> commitSecureStrings(mapOf(key to json.encodeToString(credentials.copy(bootstrapToken = null))))
+            else -> commitSecureStrings(mapOf(key to json.encodeToString(loadGatewayCredentials(stableId).copy(bootstrapToken = null))))
           }
         }
       }
     }
   }
+
+  internal fun promoteGatewaySetupTlsFingerprint(
+    stableId: String,
+    fingerprint: String,
+  ) {
+    gatewayRegistry
+    synchronized(gatewayCredentialLock) {
+      val credentials = loadGatewayCredentials(stableId)
+      if (credentials.setupTlsFingerprint != fingerprint) return
+      plainPrefs.edit(commit = true) { putString("gateway.tls.$stableId", fingerprint) }
+      commitSecureStrings(mapOf(gatewayCredentialsKey(stableId) to json.encodeToString(credentials.copy(setupTlsFingerprint = null))))
+    }
+  }
+
+  private val gatewayProxyLock = Any()
+  private val gatewayProxyRevisions = mutableMapOf<String, Long>()
+
+  private fun hasActiveProxyRecord(stableId: String): Boolean = securePrefs.contains(gatewayProxyKey(stableId)) && !hasStagedProxyEdit(stableId)
+
+  fun hasGatewayProxyCredentials(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      val record = gatewayProxyRecord(stableId)
+      // An unreadable record still counts so connecting surfaces its re-entry error.
+      hasActiveProxyRecord(stableId) && (record == null || record.password != null)
+    }
+
+  fun loadGatewayProxyCredentials(endpoint: GatewayEndpoint): GatewayProxyCredentials? =
+    synchronized(gatewayProxyLock) {
+      if (!hasActiveProxyRecord(endpoint.stableId)) return@synchronized null
+      val record = gatewayProxyRecord(endpoint.stableId) ?: throw IllegalStateException("Saved proxy login is unavailable. Forget this Gateway and add it again.")
+      val password = record.password ?: return@synchronized null
+      check(record.version == 1 && record.destination == gatewayProxyDestination(endpoint).toString()) {
+        "Saved proxy login does not match this secure Gateway destination. Reconfigure proxy login."
+      }
+      GatewayProxyCredentials(record.username, password)
+    }
+
+  internal fun gatewayProxyPrincipal(stableId: String): GatewayProxyPrincipal? =
+    synchronized(gatewayProxyLock) {
+      if (!hasActiveProxyRecord(stableId)) return@synchronized null
+      val record = gatewayProxyRecord(stableId)
+      // Unreadable and mid-Forget bindings fail closed. Otherwise the handshake commits device tokens
+      // before markConnected persists asynchronously, so either fact establishes the Gateway.
+      val locked =
+        record == null ||
+          record.forgetPending ||
+          gatewayRegistry.entries.value.any { it.stableId == stableId.trim() && it.lastConnectedAtMs > 0L } ||
+          hasGatewayDeviceTokens(stableId)
+      GatewayProxyPrincipal(record?.username, locked)
+    }
+
+  private fun proxySaveDestination(endpoint: GatewayEndpoint): String {
+    check(loadGatewayCustomHeaders(endpoint.stableId).keys.none { name -> name.equals("Authorization", ignoreCase = true) }) {
+      "Proxy login conflicts with an existing Authorization header."
+    }
+    return gatewayProxyDestination(endpoint).toString()
+  }
+
+  internal fun saveGatewayProxyCredentials(
+    endpoint: GatewayEndpoint,
+    credentials: GatewayProxyCredentials?,
+    stageBrowserExit: Boolean = false,
+    replacement: GatewayCredentials? = null,
+  ): GatewayProxySaveResult =
+    synchronized(gatewayProxyLock) {
+      val id = endpoint.stableId
+      if (!stageBrowserExit && hasStagedProxyEdit(id)) return@synchronized GatewayProxySaveResult.FAILED
+      if (stageBrowserExit && (usesDirectGatewayLogin(id) || hasActiveProxyRecord(id))) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      if (gatewayProxyPrincipal(id)?.admits(credentials) == false) return@synchronized GatewayProxySaveResult.ACCOUNT_LOCKED
+      val record =
+        if (credentials != null) {
+          val forgetPending = gatewayProxyRecord(id)?.forgetPending == true
+          StoredGatewayProxyCredentials(proxySaveDestination(endpoint), credentials.username, credentials.password, forgetPending = forgetPending)
+        } else {
+          // Remove keeps the account binding so switching accounts still requires Forget Gateway.
+          if (stageBrowserExit) null else gatewayProxyAccountBinding(id)
+        }
+      val saved =
+        when {
+          stageBrowserExit -> commitGatewayProxyRecord(id, record, mapOf(directGatewayKey(id) to "pending"), replacement)
+          record == null && endpoint.tlsEnabled -> commitSecureStrings(mapOf(directGatewayKey(id) to "direct"))
+          else -> commitGatewayProxyRecord(id, record)
+        }
+      if (saved) GatewayProxySaveResult.SAVED else GatewayProxySaveResult.FAILED
+    }
+
+  internal fun finishBrowserProxyEdit(
+    stableId: String,
+    activate: Boolean,
+  ): Boolean =
+    synchronized(gatewayProxyLock) {
+      if (!hasStagedProxyEdit(stableId)) return@synchronized !activate
+      val basic = securePrefs.contains(gatewayProxyKey(stableId))
+      val selection = mapOf(directGatewayKey(stableId) to if (activate && !basic) "direct" else null)
+      if (!activate && basic) commitGatewayProxyRecord(stableId, null, selection) else commitSecureStrings(selection)
+    }
+
+  private fun gatewayProxyRecord(stableId: String): StoredGatewayProxyCredentials? =
+    securePrefs.getString(gatewayProxyKey(stableId), null)?.let { raw ->
+      runCatching { json.decodeFromString<StoredGatewayProxyCredentials>(raw) }.getOrNull()
+    }
+
+  private fun gatewayProxyAccountBinding(
+    stableId: String,
+    forgetPending: Boolean = false,
+  ): StoredGatewayProxyCredentials? = gatewayProxyRecord(stableId)?.let { StoredGatewayProxyCredentials(it.destination, it.username, forgetPending = forgetPending || it.forgetPending) }
+
+  private fun commitGatewayProxyRecord(
+    stableId: String,
+    record: StoredGatewayProxyCredentials?,
+    selection: Map<String, String?> = emptyMap(),
+    replacement: GatewayCredentials? = null,
+  ): Boolean {
+    val key = gatewayProxyKey(stableId)
+    if (!commitGatewayLogin(stableId, selection + (key to record?.let { json.encodeToString(it) }), replacement)) return false
+    gatewayProxyRevisions[key] = (gatewayProxyRevisions[key] ?: 0L) + 1L
+    return true
+  }
+
+  /**
+   * Forget retires the password with Gateway auth but keeps a locked binding until local Gateway data
+   * is gone. An unreadable record stays as it is, already locked.
+   */
+  internal fun retireGatewayProxyPassword(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      val binding = gatewayProxyAccountBinding(stableId, forgetPending = true) ?: return@synchronized true
+      commitGatewayProxyRecord(stableId, binding)
+    }
+
+  internal fun clearGatewayProxyCredentials(stableId: String): Boolean =
+    synchronized(gatewayProxyLock) {
+      commitGatewayProxyRecord(stableId, null, mapOf(directGatewayKey(stableId) to null))
+    }
+
+  internal fun gatewayProxyAuthorization(endpoint: GatewayEndpoint): GatewayIngressAuthorization? =
+    synchronized(gatewayProxyLock) {
+      val credentials = loadGatewayProxyCredentials(endpoint) ?: return@synchronized null
+      val key = gatewayProxyKey(endpoint.stableId)
+      val revision = gatewayProxyRevisions[key]
+      GatewayBasicProxyAuthorization(endpoint, credentials) {
+        synchronized(gatewayProxyLock) {
+          securePrefs.contains(key) && gatewayProxyRevisions[key] == revision
+        }
+      }
+    }
+
+  private fun gatewayProxyKey(stableId: String): String = "gateway.proxy.basic.${stableId.trim()}"
 
   /**
    * Custom proxy headers are per-gateway credentials (Cloudflare Access-style service tokens).
@@ -571,16 +825,21 @@ class SecurePrefs(
     value: String,
   ): Boolean = securePrefs.edit().putString(key, value).commit()
 
-  internal fun commitSecureStrings(values: Map<String, String?>): Boolean =
-    synchronized(securePrefs) {
-      val previous = values.keys.associateWith { securePrefs.getString(it, null) }
-      val editor = securePrefs.edit()
+  internal fun commitSecureStrings(values: Map<String, String?>): Boolean = commitStrings(securePrefs, values)
+
+  private fun commitStrings(
+    store: SharedPreferences,
+    values: Map<String, String?>,
+  ): Boolean =
+    synchronized(store) {
+      val previous = values.keys.associateWith { store.getString(it, null) }
+      val editor = store.edit()
       values.forEach { (key, value) -> if (value == null) editor.remove(key) else editor.putString(key, value) }
       val committed = runCatching { editor.commit() }.getOrDefault(false)
       if (!committed) {
         // commit(false) can still publish its changes in memory. Keep failed handoffs
         // from looking complete to a later reconnect in this process.
-        securePrefs.edit {
+        store.edit {
           previous.forEach { (key, value) -> if (value == null) remove(key) else putString(key, value) }
         }
       }

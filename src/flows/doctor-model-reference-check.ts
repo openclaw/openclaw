@@ -35,7 +35,6 @@ export const modelReferenceCheck: HealthCheck = {
           }
         : undefined;
       const unknownProvider = inspection.status === "unknown-provider";
-      // Runtime discovery can publish models that offline metadata cannot enumerate.
       const modelKey = buildModelCatalogMergeKey(inspection.provider, inspection.model);
       const published = catalog?.models.some(
         ({ provider, id }) => buildModelCatalogMergeKey(provider, id) === modelKey,
@@ -81,7 +80,6 @@ export const modelReferenceCheck: HealthCheck = {
       });
       return findings;
     }
-    // Only judge the Gateway's agent-scoped utility decision when it has an ambient owner.
     const agentId = tryResolveAmbientOwnerAgentId(ctx.cfg);
     if (
       agentId &&

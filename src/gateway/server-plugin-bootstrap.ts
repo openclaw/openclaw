@@ -14,10 +14,8 @@ import { resolveDurableWorkerProviderAutoEnabledReasons } from "../plugins/worke
 import { mergeActivationSectionsIntoRuntimeConfig } from "./plugin-activation-runtime-config.js";
 import { loadGatewayPlugins } from "./server-plugins.js";
 
-// Reload replaces the cache's metadata object and permits the next generation's notices.
 const loggedInfoByMetadata = new WeakMap<object, Set<string>>();
 
-/** The caller joins accepted cleanup even when synchronous publication throws. */
 export type GatewayPluginRuntimePreparation = (
   loaded: Awaited<ReturnType<typeof prepareGatewayPluginLoad>>,
   trackActivationCleanup: (completion: Promise<void>) => void,
@@ -97,8 +95,6 @@ export async function prepareGatewayPluginLoad(
           const degradedPlugin = diag.pluginId
             ? findActiveDegradedPlugin(diag.pluginId)
             : undefined;
-          // Startup preflight already emitted this typed owner diagnostic. Keep it
-          // in the registry for health/status, but do not print it a second time.
           if (
             diag.code === "plugin-verification" &&
             degradedPlugin &&

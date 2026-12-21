@@ -6,7 +6,13 @@ read_when:
 title: "openclaw status"
 ---
 
+Local status reads shared-state metadata in place without staging a database copy.
+
 Diagnostics for channels + sessions.
+
+If the CLI uses a separate state directory and reaches the local profile's
+Gateway, status shows both folders only when it can verify that they differ.
+Gateway reachability does not test your model. See [Multiple gateways](/gateway/multiple-gateways#isolation-checklist).
 
 JSON includes `databaseEngines.families` (configured choices) and
 `databaseEngines.stores` (available physical/admitted evidence). The retained
@@ -209,7 +215,8 @@ the workspace shown in the Skills row. Missing prerequisites use the same catego
 `openclaw skills check`: intentionally disabled skills and skills blocked by the
 bundled allowlist are excluded; agent allowlist exclusions remain independent.
 Unmet OS requirements are included in this count, although Doctor does not disable
-skills for OS incompatibility.
+skills for OS incompatibility. On a node-only host without a local agent workspace,
+`status --all` omits the Skills row.
 Use `openclaw skills check --agent <id>` to inspect the missing requirements.
 
 ## Session and model resolution
@@ -284,7 +291,9 @@ when service installation is allowed, or reports the installation owner's refusa
 This local diagnostic remains available when the Gateway connection fails,
 including a protocol mismatch. JSON exposes the comparison as
 `gatewayService.installationDrift`.
-If local session state requires Doctor, status prints any installation drift to stderr alongside the original error and preserves the failure exit status.
+If a scan fails, status reports the original error and keeps the failure exit status.
+It also warns on stderr if it confirms a mismatch before the check deadline.
+If time runs out, status skips that warning even when the installations differ.
 
 - The **Sessions** overview counts stored conversation rows, including archived
   rows. Running turns and recent activity are separate from this inventory.
@@ -323,7 +332,9 @@ While the Gateway replaces plugins, status shows a **Plugin reload** overview
 row naming the plugins, phase, and waiting or failure reason. JSON includes the
 owner's `pluginReload` record: `phase` (`reloading`, `recovering`, or `failed`),
 `pluginIds`, and optional `deadlineAtMs` and `reason`. New agent runs wait during
-replacement. Ordinary drains have a shared 60-second budget;
+replacement. Agent and session lists keep reading the replaced harness's
+declared cloud placement until the new plugin is published. Ordinary drains
+have a shared 60-second budget;
 [`plugins reload --wait`](/cli/plugins/uninstall-and-update) extends it to ten
 minutes and can be cancelled with Ctrl+C. A successful rollback, including after
 a drain timeout, clears the pending reload record. Unresolved activation or

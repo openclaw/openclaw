@@ -72,9 +72,6 @@ export function createPluginDoctorStateMigrationInput(
       config: scope.config,
       repairAuthority,
       trustedForDurableStores: owner.trustedForDurableStores ?? true,
-      // Detection receives inspection-only access; mutation exists only inside the
-      // writer's live authority. Untrusted owners never receive the ingress lane.
-      // `?? true` preserves older hand-built hosts; registry entries fix this decision.
       ...((owner.trustedForDurableStores ?? true)
         ? {
             channelIngress: {
@@ -246,8 +243,6 @@ export async function collectPluginDoctorStateMigrationPlans(
       migration.phase === params.phase &&
       (migration.doctorOnly !== true || params.includeDoctorOnly === true),
   );
-  // Validate all exports before detection removes completed actions. Otherwise a
-  // reordered or missing export can hide behind the currently pending subset.
   if (params.plannedActions) {
     const refusal = validatePluginDoctorPlanOrder({
       actions: entries.map(({ pluginId, migration }) => ({ pluginId, id: migration.id })),
@@ -314,7 +309,10 @@ export async function collectPluginDoctorStateMigrationPlans(
 }
 
 export async function runPluginDoctorStateMigrationPlans(params: {
-  detected: Pick<LegacyStateDetection, "stateDir" | "oauthDir" | "doctorOnlyStateMigrations">;
+  detected: Pick<
+    LegacyStateDetection,
+    "stateDir" | "oauthDir" | "doctorOnlyStateMigrations" | "invocationPurpose"
+  >;
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   plannedActions?: readonly PlannedPluginDoctorAction[];
@@ -325,6 +323,7 @@ export async function runPluginDoctorStateMigrationPlans(params: {
     env: params.env,
     stateDir: params.detected.stateDir,
     oauthDir: params.detected.oauthDir,
+    invocationPurpose: params.detected.invocationPurpose,
   };
   const warnings: string[] = [];
   const collected = await collectPluginDoctorStateMigrationPlans(input, {
@@ -366,9 +365,6 @@ async function migratePluginDoctorStatePlans(
     return { changes, warnings };
   }
 
-  // Mutable ingress access lives and dies with this call. Handles a migration keeps
-  // past its own return re-check this gate and fail rather than writing outside the
-  // section that owns the state.
   let ingressMutationActive = false;
   const assertIngressMutationCurrent = () => {
     if (!ingressMutationActive) {
@@ -423,7 +419,6 @@ async function migratePluginDoctorStatePlans(
       ...(warnings.length > 0 && !hasRefusal ? { warningDisposition: "recoverable" as const } : {}),
     };
   };
-  // Session repair already holds the Gateway lock and cross-process database fences.
   if (repairAuthority) {
     return migrate();
   }
@@ -455,24 +450,19 @@ async function migratePluginDoctorStatePlans(
   }
 
   try {
-    // Plugin migrations may claim retired files after verified import. Keep the
-    // predecessor Gateway excluded for the full read, import, and archive window.
     return await lock.run(migrate);
   } finally {
     await lock.release();
   }
 }
 
-/** Detect after canonical inspection; destructive repair also requires offline maintenance ownership. */
 export async function runPostSessionPluginDoctorStateRepairs(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   maintenanceAuthority?: { assertCurrent(): void };
   plannedActions?: readonly PlannedPluginDoctorAction[];
   inventory?: PluginDoctorStateMigrationInventory;
-  /** Read-only admission inspects both phases for the selected pending owners. */
   inspectPluginIds?: readonly string[];
-  /** Doctor may inspect inactive pending owners, without granting repair authority. */
   inspectDisabled?: boolean;
   beforeCompletion?: (
     completedPluginIds: readonly string[],
@@ -483,13 +473,8 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   const stateDir = resolveStateDir(env);
   const input = { config, env, stateDir, oauthDir: resolveOAuthDir(env, stateDir) };
   const inspectDisabled = Boolean(params.inspectPluginIds && params.inspectDisabled);
-  const run = async (
-    repairAuthority?: PluginDoctorRepairAuthority,
-    certifyCompletion = true,
-  ): Promise<MigrationMessages> => {
-    const warnings: string[] = [];
-    repairAuthority?.assertCurrent();
-    const collected = await collectPluginDoctorStateMigrationPlans(input, {
+  const collect = (warnings: string[], repairAuthority?: PluginDoctorRepairAuthority) =>
+    collectPluginDoctorStateMigrationPlans(input, {
       includeDoctorOnly: true,
       phase: "after-session-repair",
       repairAuthority,
@@ -499,6 +484,13 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
       pluginIds: params.inspectPluginIds,
       includeDisabled: !repairAuthority && inspectDisabled,
     });
+  const run = async (
+    repairAuthority?: PluginDoctorRepairAuthority,
+    certifyCompletion = true,
+  ): Promise<MigrationMessages> => {
+    const warnings: string[] = [];
+    repairAuthority?.assertCurrent();
+    const collected = await collect(warnings, repairAuthority);
     if (!repairAuthority && !params.inspectPluginIds) {
       if (collected.plans.length > 0) {
         warnings.push(
@@ -524,8 +516,6 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
           collected.assertResourceScope,
         )
       : { changes: [], warnings: [] };
-    // The later phase cannot certify an earlier action that still reports pending work.
-    // Without a consumer for that certification, the default-phase detectors stay unrun.
     const earlier = certifyCompletion
       ? await collectPluginDoctorStateMigrationPlans(input, {
           includeDoctorOnly: true,
@@ -582,16 +572,12 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   } = await import("./deferred-plugin-migrations.js");
   maintenance.assertCurrent();
   let expectedPending = readDeferredPluginMigrations({ env: params.env });
-  // Certification resolves deferred obligations and settles retained session sources.
-  // A fresh install has neither, so it skips the second detector pass and its stores.
   const certifyCompletion = expectedPending.length > 0 || params.beforeCompletion !== undefined;
   const assertCompletionCurrent = () => {
     maintenance.assertCurrent();
     assertDeferredPluginMigrationsCurrent({ env: params.env, expectedPending });
   };
   let completed: MigrationMessages = { changes: [], warnings: [] };
-  // Gateways older than 2026.11.5 (including 2026.10 extended-stable) record no process
-  // namespace, so a lease their failed release or stop left behind ends only at expiry.
   const pluginLeaseOptions = { env: params.env, assertCurrent: () => maintenance.assertCurrent() };
   const settle = (settlement: Parameters<typeof recordDeferredPluginMigrations>[0]) =>
     withPluginLifecycleLease(pluginLeaseOptions, () =>
@@ -622,8 +608,6 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
             },
           };
           try {
-            // Lease settlement can reject after the callback's mutations committed.
-            // Retain those facts without treating a failed settlement as success.
             completed = await run(authority, certifyCompletion);
             return completed;
           } finally {
@@ -647,7 +631,6 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
           }),
         );
       }
-      // Publish new holds before completion can retire retained session sources.
       expectedPending = (await settle({ pending: deferredPluginMigrations })) ?? expectedPending;
     }
     if (completedPluginIds?.length) {

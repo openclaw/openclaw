@@ -232,6 +232,17 @@ describe("guarded fetch policy", () => {
     (_name, options, error) => rejectBeforeFetch(options, error),
   );
 
+  it("follows same-origin redirects until a same-origin request leaves its origin", async () => {
+    const fetchImpl = fetchSequence(
+      redirectResponse("/catalog"),
+      redirectResponse("https://other.example/models"),
+    );
+    await expect(guardedRequest(fetchImpl, { init: { mode: "same-origin" } })).rejects.toThrow(
+      "Cross-origin redirect refused",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("does not carry exact-origin trust across a redirect to another private port", async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(redirectResponse("http://127.0.0.1:11435/"));
     await expect(
@@ -526,7 +537,6 @@ describe("redirect boundaries", () => {
     );
     const signal = await started.promise;
 
-    // Keep the deadline/cleanup ordering independent of event-loop starvation.
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledOnce();

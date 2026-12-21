@@ -73,6 +73,10 @@ openclaw plugins update openclaw-codex-app-server --acknowledge-install-policy-w
 
 Updates apply to tracked plugin installs in the managed plugin index and tracked hook-pack installs in shared SQLite state. They reuse the source that the user already chose when installing the plugin, so they do not require a second source acknowledgement.
 
+Use `--dry-run` to preview updates without changing config, installed packages, or
+saved state. Config checks are read-only too, so a preview can run while the
+Gateway is running or against a backup copy.
+
 Eligible official OpenClaw npm plugins follow the running host's release cohort
 when their recorded selector is bare, `latest`, or an older OpenClaw release.
 This applies to named updates and `--all`, so recovering a stale plugin uses the
@@ -148,7 +152,7 @@ A plugin selected through `plugins.load.paths` is operator-managed. Named update
   <Accordion title="Beta channel updates">
     Targeted `openclaw plugins update <id-or-npm-spec>` uses the configured update channel when present. Otherwise, recognized official plugins inherit OpenClaw's registry channel. Bulk `openclaw plugins update --all` uses the same registry-channel resolver for official plugins. Moving selectors remain moving even when the downloaded artifact has an exact version; recovered OpenClaw release pins follow that same policy.
 
-    `openclaw update` resolves plugin targets from the newly installed core. npm updates on the beta channel select the newer of the package's `beta` and `latest` releases; ClawHub default-line updates try `@beta` and can fall back to the recorded default/latest selector when that release is unavailable. Integrity, compatibility, trust, install-policy, and capability-consent failures do not trigger source fallback. An unavailable plugin update leaves a notice without failing an otherwise successful core update. Explicit selectors retain their meaning, with the managed OpenClaw release-pin recovery described above.
+    `openclaw update` resolves plugin targets from the newly installed core. npm and ClawHub default-line updates on the beta channel select the newer of the package's `beta` and `latest` releases; for unversioned or `@latest` npm selectors, when that release needs a newer plugin API than the core exposes, the newest compatible older beta or stable release is used instead. A ClawHub `@beta` choice can fall back to the recorded default/latest selector when that release is unavailable. Integrity, compatibility, trust, install-policy, and capability-consent failures do not trigger source fallback. An unavailable plugin update leaves a notice without failing an otherwise successful core update. Explicit selectors retain their meaning, with the managed OpenClaw release-pin recovery described above.
 
   </Accordion>
   <Accordion title="Existing plugin source choices">
@@ -160,7 +164,7 @@ A plugin selected through `plugins.load.paths` is operator-managed. Named update
   <Accordion title="Version checks and integrity drift">
     Before a live npm update, OpenClaw checks the installed package version against the npm registry metadata. If the installed version and recorded artifact identity already match the resolved target, it avoids downloading or reinstalling. A requested selector change or managed release-pin recovery can still update the plugin index without rewriting `openclaw.json`.
 
-    ClawHub updates also retain an unchanged installation when the verified artifact digest, package, version, and archive kind match the install record. ClawHub compatibility and release-trust checks still run, and the installed package must pass the normal package validation and host-link audit. The archive is still downloaded and verified; damaged installs or changed artifacts use the normal replacement path. File-list-only releases without an attested archive digest are reinstalled.
+    ClawHub updates also retain an unchanged installation when the verified artifact digest, package, version, and archive kind match the install record. For a bundle without `package.json`, OpenClaw reads the installed version from the bundle manifest. ClawHub compatibility and release-trust checks still run, and the installed package must pass the normal package validation and host-link audit. The archive is still downloaded and verified; damaged installs or changed artifacts use the normal replacement path. File-list-only releases without an attested archive digest are reinstalled.
 
     When a stored integrity hash exists and the fetched artifact hash changes, OpenClaw treats that as npm artifact drift. The interactive `openclaw plugins update` command prints the expected and actual hashes and asks for confirmation before proceeding. Non-interactive update helpers refuse the update unless the caller supplies an explicit continuation policy.
 
@@ -190,8 +194,12 @@ plugins keep their runtime instances. JSON output includes `pluginIds`,
 and source digests when available. The receipt's `selectedEntries` names the files
 the loader selected. CLI and tool output remind you to rebuild compiled output
 after editing its source; reload does not run the build. Multiple IDs use one Gateway reload request
-and one applied runtime generation. Repeated IDs are collapsed, and the Gateway
-resolves package siblings together. The request supports up to 64 distinct IDs.
+and one applied runtime generation. If some packages are busy, the Gateway reloads
+the ready packages, lists the skipped ones in warnings, and returns only applied
+IDs in `pluginIds`. Retry skipped plugins separately. Use `--wait` to keep the
+whole request together. If all targets are busy, the normal drain deadline applies.
+Package siblings and integrity-checked install batches stay together. Repeated IDs
+are collapsed. The request supports up to 64 distinct IDs.
 
 If the Gateway is offline, the command reports that it must be started before
 reloading a plugin and exits with code 1 without changing configuration.
@@ -205,22 +213,24 @@ registrations and returns `restartRequired: true`, even if their files have not
 changed. Restart the Gateway to load updated bundled code; rebuild first for
 compiled installations. Updating code embedded in an executable requires a new
 executable. External plugins loaded from disk pick up their captured source changes
-without restarting the Gateway.
+without restarting the Gateway. SQLite worker backends inside a captured plugin
+package use that same captured source, including when the plugin supplies a
+canonical file URL. Other databases sharing the worker remain open.
 
 AOT hosts admit embedded plugins only. See
-[Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).
+[Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md#plugins-fetched-after-the-build).
 
 Busy plugins admit replacement and fence new retained work on the old instance.
 Existing agent runs keep their original callbacks while new runs wait for the
 replacement. Before stopping services or channels, replacement waits up to
-60 seconds for retained work and in-flight calls to finish. The previous generation
+20 seconds for retained work and in-flight calls to finish. The previous generation
 keeps serving during this drain, so a pending reload does not make `/readyz` fail.
 Gateway status and logs show the queued work count and deadline; the command waits
 for the final applied receipt. Successful publication emits `plugins.changed` and
-logs the applied replacement. If work exceeds the budget, the reload fails once
-and the previous generation resumes serving; unfinished runs are not forcibly
-disposed. Retry `openclaw plugins reload <id>` after that work finishes, or use
-`openclaw plugins reload <id> --wait` for a longer, ten-minute drain budget.
+logs the applied replacement. If work exceeds the budget, the reload fails and
+the previous generation keeps serving; runs are not forcibly disposed. New
+versions or config changes apply once that work finishes. Same-version source
+edits, or `gateway.reload.mode: off`, need a retry afterward or `--wait`.
 New agent runs across the Gateway wait behind either reload until it finishes
 or rolls back; with `--wait`, admitted-work draining alone can delay scheduled
 work for ten minutes. Later cleanup and recovery have their own deadlines.

@@ -3,10 +3,12 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerChatSessionEnglish } from "./en-chat-session.ts";
 import { en } from "./en.ts";
 
-// Shared labels stay synchronous; these labels follow optional session surfaces.
 const catalog = {
   chat: {
     sessionDetails: {
+      automationUpdateError: "Couldn’t load the latest automation list.",
+      automationOffline:
+        "You’re disconnected from the Gateway. Any automations shown are from an earlier connection.",
       contextAgentWorkspace: "Agent workspace",
       contextProject: "Project",
       contextPersonal: "Personal instructions",
@@ -14,6 +16,9 @@ const catalog = {
       contextSystemTools: "System tools",
       contextMcpTools: "MCP tools",
       contextClientTools: "Client tools",
+      contextLatestSteps: "Since your last message",
+      contextEarlierSteps: "Earlier in this chat",
+      contextStepMore: "{name} and {count} more",
       contextAvailableOnDemand: "Tools loaded on use",
       contextDeferredEstimate: "Schema sizes, not current usage.",
       contextUnavailable: "No matching context report. Send a message to capture one.",
@@ -37,9 +42,9 @@ const catalog = {
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
       removed: "Removed",
-      unavailable: "Automation unavailable",
+      unavailable: "Couldn’t load automation details",
       emptyHint: "Automations attached to this session will appear here.",
-      scheduleUnavailable: "Schedule unavailable",
+      scheduleUnavailable: "Can’t show schedule",
       atTime: "at {time}",
       daily: "Daily",
       weekdays: "Weekdays",
@@ -76,7 +81,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        resumeUnconfirmed: "Goal resume unconfirmed",
         pursuing: "Pursuing goal",
         active: "Goal active",
         paused: "Goal paused",
@@ -88,9 +92,9 @@ const catalog = {
       },
       progress: {
         updating: "Updating saved progress",
-        updateUnavailable: "Couldn’t update progress. Try again; your last plan is saved.",
-        timedOut: "Reply timed out; plan saved",
-        failed: "Reply failed; plan saved",
+        updateUnavailable: "Couldn’t update progress. Your last plan is saved. Try again.",
+        timedOut: "Reply timed out. Plan saved.",
+        failed: "Reply failed. Plan saved.",
         stopped: "Reply stopped; plan saved",
         count: "{completed}/{total}",
         description: "Task progress, {step}, {completed} of {total} completed, {status}",
@@ -101,7 +105,7 @@ const catalog = {
         checksFailed: "Checks failed",
         checksRunning: "Checks running",
         rateLimitedSuffix: ", update rate-limited; last received data preserved",
-        unavailableSuffix: ", update unavailable; last received data preserved",
+        unavailableSuffix: ", showing the last known details because the update failed",
         description: "{owner}/{repo} #{number}, {title}, {state}{checks}{query}",
         checksSuffix: ", {checks}",
         states: {
@@ -119,7 +123,7 @@ const catalog = {
         publishedBadge: "Published",
         failed: "Couldn’t publish",
         unavailable: "Publication unavailable",
-        discoveryUnavailable: "Account discovery unavailable",
+        discoveryUnavailable: "Couldn’t load publishing options",
         confirm: "Confirm publication",
         unconfirmed: "Publication not confirmed",
         verifyBeforeRetry: "Verify the result before publishing again",
@@ -144,7 +148,7 @@ const catalog = {
     providerPolicy: {
       bufferingTitle: "Cyber safety review",
       bufferingBody: "OpenAI is reviewing this response for cyber safety.",
-      blockedTitle: "Cyber policy block",
+      blockedTitle: "Response blocked",
       blockedBody: "OpenAI blocked this response under its cyber policy.",
       fallbackTitle: "Provider changed the model",
       fallbackBody: "OpenAI routed this response to {model}.",
@@ -152,15 +156,16 @@ const catalog = {
       escalatedTitle: "Retried on Daybreak",
       escalatedBody: "OpenAI declined this request; retried on {model}.",
       unavailableTitle: "Daybreak unavailable",
-      unavailableBody: "OpenAI declined this request; {model} is not authorized.",
+      unavailableBody: "OpenAI declined this request, and Daybreak wasn’t available with {model}.",
+      unavailableUnknownBody: "OpenAI declined this request, and Daybreak wasn’t available.",
     },
     diskSpace: {
       warningTitle: "Cloud session disk space is low",
       criticalTitle: "Cloud session disk space is critically low",
       warningBody:
-        "{percent}% used · {free} free. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
       criticalBody:
-        "{percent}% used · {free} free. New writes may fail and stop the agent. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. The agent may stop if it can’t write files. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
     },
     workerRuntimeInstall: {
       transferringTitle: "Preparing this device · {transferred} of {total} ({percent}%)",
@@ -193,37 +198,6 @@ const catalog = {
       strict: "Inline playback is disabled in strict embed mode. Open this video on YouTube.",
       narrow: "Open this video on YouTube to play it in a larger window.",
     },
-    rail: {
-      title: "Side chat",
-      collapse: registerChatSessionEnglish.catalog.chat.rail.collapse,
-      show: registerChatSessionEnglish.catalog.chat.rail.show,
-      clear: registerChatSessionEnglish.catalog.chat.rail.clear,
-      pullRequests: "Pull requests",
-      checksPassing: "{count} passed",
-      checksFailing: "{count} failed",
-      checksPending: "{count} running",
-      empty: "Answers come from this session’s conversation and its project files.",
-      askLabel: "Ask in side chat",
-      askPlaceholder: "Ask a question",
-      askImageQuestion: "What does this image show?",
-      askSelectionQuestion: "Respond to the selected text and comments.",
-      selectionTooLong: registerChatSessionEnglish.catalog.chat.rail.selectionTooLong,
-      askSubmit: "Ask",
-      askBusy: "Side chat is already answering a question.",
-      askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
-      askMissing: "This session is no longer available.",
-      askModelUnavailable: "No utility model is configured for this session.",
-      askImageUnsupported:
-        "This side chat model can’t read images. Choose a model that supports images, then try again.",
-      askRateLimited: "Side chat reached its question limit. Try again shortly.",
-      askTimeout: "Side chat timed out.",
-      askStop: "Stop side chat answer",
-      askStopped: "Answer stopped.",
-      askStopFailed: "Couldn’t stop the side chat answer. Try again.",
-      askStillWaiting: "Still waiting for an answer",
-      askUnavailable: "Side chat cannot answer right now.",
-      askRetry: "Retry",
-    },
     sessionDiff: {
       expandFile: "Expand file",
       collapseFile: "Collapse file",
@@ -254,9 +228,9 @@ const catalog = {
       loading: "Loading changes…",
       empty: "No changes yet in this session’s checkout.",
       emptyTitle: "No changes yet.",
-      notGit: "This session’s workspace isn’t a Git checkout.",
+      notGit: "OpenClaw couldn’t find or read a Git repository for this workspace.",
       unknownSession: "No workspace is associated with this session.",
-      unknownCommit: "This commit is no longer available in the session checkout.",
+      unknownCommit: "OpenClaw can’t show this commit here. Choose All changes.",
       workspaceStopped:
         "Saved changed files are shown. Start the cloud session to load full diffs and line counts.",
       workspaceStoppedFile: "Start the cloud session to load this diff.",
@@ -303,9 +277,9 @@ const catalog = {
       expandAllLines: "Show all {count} unmodified lines",
       binaryFile: "Binary file",
       untracked: "untracked",
-      previewUnavailable: "Diff preview is unavailable.",
+      previewUnavailable: "There’s no change preview for this file.",
       truncatedFile: "Diff truncated.",
-      truncatedResult: "Some changes could not be displayed.",
+      truncatedResult: "This view doesn’t show all changes.",
       statusAdded: "Added",
       statusDeleted: "Deleted",
       statusRenamed: "Renamed",
@@ -328,6 +302,11 @@ const catalog = {
       desktopWaiting: "Waiting for subagents",
       desktopFor: "for",
       desktopShowMore: "Show more",
+      loadedCount: "{count} loaded",
+      rosterOutdated:
+        "The gateway returned an older subagent list. Retry to check the current status.",
+      showMoreWorking: "Show more working agents",
+      showMoreFinished: "Show more finished agents",
       mobileFinished: "Finished",
       running: "Running ({count})",
       finished: "Finished ({count})",
@@ -346,12 +325,25 @@ const catalog = {
           "Copy this command to continue the current session. It is safe to paste in common terminals and shells.",
         authNote:
           "The command contains no secrets. The terminal signs in separately, and session access controls still apply.",
+        disconnected: "Reconnect to continue in a terminal.",
+        queryRouted:
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
+        unavailable:
+          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
+      versionsHelp:
+        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
+      versionsEmptyTitle: "No earlier versions yet.",
+      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
+      untitledBranch: "Untitled version",
+      oneMessage: "{count} message",
+      messages: "{count} messages",
+      activeBranch: "Current version",
     },
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
       titleMany: "{count} cloud workspace conflicts",
-      summary: "Local versions kept. Review them or use the cloud version.",
+      summary: "Expand to see affected paths.",
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",
@@ -361,7 +353,7 @@ const catalog = {
       commandHelp:
         "Run these in Bash or zsh (Git Bash on Windows). If inspect says the path does not exist, the cloud deleted it; verify and remove the local path manually. If checkout reports a file/directory conflict, move or remove the blocking local path, then retry. If the staged ref is missing, the notice is stale; do not change the local path.",
       commandsUnavailable:
-        "This filename contains terminal control characters, so OpenClaw will not build a copyable shell command for it. Inspect the staged ref directly and enter the path manually with care.",
+        "OpenClaw can’t offer copyable commands because the filenames contain characters that can affect your terminal. Copy the staged result reference to review the cloud versions in the checkout that holds it.",
       dismiss: "Dismiss workspace conflict notice",
     },
     workspaceFiles: {
@@ -370,6 +362,8 @@ const catalog = {
       attachmentsUnknown: "Chat attachment coverage is not yet known.",
       attachmentsPartial:
         "Showing attachments available in the loaded chat. Earlier or omitted content may contain more.",
+      occurrence: "{index} of {count}",
+      occurrenceName: "{name} ({position})",
       mobile: {
         searchFolder: "Search in {folder}",
         empty: "No files match this filter.",
@@ -434,7 +428,6 @@ export const registerChatSessionOptionalEnglish = Object.assign(
     Object.assign(en.chat.workerRuntimeInstall, catalog.chat.workerRuntimeInstall);
     Object.assign(en.chat.skillLearned, catalog.chat.skillLearned);
     Object.assign(en.chat.youtube, catalog.chat.youtube);
-    Object.assign(en.chat.rail, catalog.chat.rail);
     Object.assign(en.chat.sessionDiff, catalog.chat.sessionDiff);
     mergeCatalog(en.chat.subagentsPanel, catalog.chat.subagentsPanel);
     mergeCatalog(en.chat.sessionHeader, catalog.chat.sessionHeader);

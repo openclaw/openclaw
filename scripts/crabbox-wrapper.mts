@@ -52,7 +52,12 @@ import {
 import { remoteSourceBootstrap } from "./crabbox-source-receiver.mts";
 import { preserveCrabboxArtifacts } from "./crabbox-staging-artifacts.mts";
 import { captureClaimNamespace } from "./crabbox-staging-claims.mts";
-import { createStaging, type StagingHandle } from "./crabbox-staging.mts";
+import {
+  prepareStagingWriter,
+  sshTransportOwnerEnv,
+  startSshTransportOwner,
+} from "./crabbox-staging-writer.mts";
+import { createStaging, trimMirrorStaging, type StagingHandle } from "./crabbox-staging.mts";
 import {
   canonicalProviderName,
   isProviderAdvertised,
@@ -62,6 +67,7 @@ import {
   finalizeManagedChild,
   hasUnjoinedWork,
   loadManagedChildSpawner,
+  signalExitCode,
 } from "./lib/managed-child-process.mts";
 import {
   claimManagedCleanup,
@@ -85,7 +91,7 @@ type ProviderReadiness = ReturnType<typeof crabboxProviderReadiness>;
 type ProviderSelection = ReturnType<typeof selectedProvider>;
 type RunFacts = ReturnType<typeof analyzeRemoteCommand>;
 type AwsMacosScriptRequirements = ReturnType<typeof awsMacosScriptBootstrapRequirements>;
-type FullCheckout = ReturnType<typeof prepareFullCheckoutForSync>;
+type FullCheckout = Awaited<ReturnType<typeof prepareFullCheckoutForSync>>;
 type KeepaliveOptions = { intervalMs?: number; onMissing?: () => void };
 type DoctorCheck = {
   status: string;
@@ -101,8 +107,18 @@ if (args[0] === "--") {
   args.shift();
 }
 if (args[0] === "staging") {
+  const stop = new AbortController();
+  let receivedSignal: Signal | undefined;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      receivedSignal ??= signal;
+      stop.abort(new Error("Staging recovery interrupted by " + receivedSignal));
+    });
+  }
+  await claimManagedCleanup();
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+    signal: stop.signal,
     cwd: repoRoot,
     binary:
       findCrabboxBinary({
@@ -111,15 +127,13 @@ if (args[0] === "staging") {
         pathEnv: process.env[resolvePathEnvKey(process.env)],
       }) ?? "crabbox",
   });
-  // The explicit exit must not discard JSON still queued for a pipe reader.
   await new Promise<void>((done, reject) => {
     process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
-  process.exit(status);
+  process.exit(receivedSignal ? signalExitCode(receivedSignal) : status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
-// Cold help rendering can exceed the normal metadata deadline.
 const CRABBOX_METADATA_PROBE_RETRY_TIMEOUT_MS = 20_000;
 const ignoreRepoBinary = process.env.OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY === "1";
 const candidateBinary =
@@ -631,7 +645,6 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
   const routedCommand = isWorkloadRoutedCommand(commandArgs);
   const optionStart = routedCommand ? commandUserArgStart(commandArgs) : 0;
   let start = -1;
-  // A leaf value may itself be --; only unconsumed tokens end its option prefix.
   let optionEnd = routedCommand ? commandArgs.length : commandArgs.indexOf("--");
   optionEnd = optionEnd < 0 ? commandArgs.length : optionEnd;
   if (routedCommand) {
@@ -683,8 +696,6 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
 
   const fileScript = optionEntries.findLast(({ name }) => name === "script");
   const stdinScript = optionEntries.findLast(({ name }) => name === "script-stdin");
-  // Go stops at any invalid boolean; loadRunScript rejects two active sources.
-  // Preserve those errors without reading or normalizing either input locally.
   const invalidStdin = optionEntries.some(
     ({ name, index, value }) =>
       name === "script-stdin" &&
@@ -718,7 +729,11 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
 }
 
 function commandProvider(commandArgsInput: string[]) {
-  return optionValue(commandArgsInput, "--provider");
+  return (
+    parseCommandInvocation(help.text, commandArgsInput).optionEntries.findLast(
+      ({ name }) => name === "provider",
+    )?.value ?? ""
+  );
 }
 
 function selectedProvider(commandArgs: string[], advertisedProviders: string[] = []) {
@@ -865,7 +880,6 @@ function crabboxProviderReadiness(provider: string, context: TargetContext) {
     doctorArgs.push("--windows-mode", context.windowsMode);
   }
   doctorArgs.push("--json");
-  // Crabbox owns the provider deadlines; wait for it to serialize the final stdout document.
   const doctor = checkedOutput(binary, doctorArgs, null);
   const result = parseDoctorResult(doctor.stdout, canonicalProvider, doctor.status);
   const managed = ["aws", "azure", "daytona"].includes(canonicalProvider);
@@ -876,7 +890,6 @@ function crabboxProviderReadiness(provider: string, context: TargetContext) {
       (check) => check.status === "failed" && check.details?.class === "broker_auth",
     ) === true;
   const ready = result?.ok === true && brokerReady;
-  // The JSON report is on stdout; stderr can contain bracket-prefixed CLI errors.
   const cliError = doctor.stderr || (/^[[{]/u.test(doctor.stdout) ? "" : doctor.stdout);
   const diagnostic = result
     ? doctorFailureDiagnostic(result, brokerReady)
@@ -939,7 +952,6 @@ function compactDiagnosticText(value: string, maxLength = 500) {
     .split(/\r\n?|\n/u)
     .map(sanitizeForLog)
     .join("\n");
-  // Redact the complete value before compaction or truncation can split a credential.
   const redacted = redactSupportString(
     plain,
     { env: process.env, stateDir: "" },
@@ -953,8 +965,6 @@ function doctorFailureDiagnostic(result: DoctorResult, brokerReady: boolean) {
   const failed = result.checks.filter((check) =>
     ["failed", "missing"].includes(check.status.trim().toLowerCase()),
   );
-  // Project only failure fields; successful checks and arbitrary provider details
-  // can contain configuration, identities, and response payloads.
   const summaries = failed.slice(0, 4).map((check) => {
     const reason = [
       ...["class", "hint"].flatMap((key) => {
@@ -993,11 +1003,8 @@ function providerRecoveryAdvice(readiness: ReadonlyMap<string, ProviderReadiness
 function shouldRequireBrokeredCloud(commandArgs: string[], provider: string, explicit = false) {
   const canonicalProvider = canonicalProviderName(provider);
   if (!["aws", "azure", "daytona"].includes(canonicalProvider)) {
-    // Blacksmith Testbox is provider-owned and does not use the managed
-    // coordinator auth required by brokered cloud capacity.
     return false;
   }
-  // Route policy wins before explicit-provider and direct-debug exemptions.
   if (requestedWorkload(commandArgs)) {
     return true;
   }
@@ -1145,13 +1152,11 @@ function ensureBoatDefaultClass(commandArgs: string[], providerName: string) {
     return commandArgs;
   }
 
-  // Keep the repository's generic class unchanged for other providers.
   const normalizedArgs = [...commandArgs];
   normalizedArgs.splice(commandOptionEnd(normalizedArgs), 0, "--class", "fast");
   return normalizedArgs;
 }
 
-// AWS Linux class fallback can reach 2 GiB types; keep fresh repository builds off them.
 function ensureAwsBuildMemoryFloor(commandArgs: string[], selection: ProviderSelection) {
   if (
     !["run", "warmup"].includes(commandArgs[0] ?? "") ||
@@ -1163,9 +1168,6 @@ function ensureAwsBuildMemoryFloor(commandArgs: string[], selection: ProviderSel
   const { options, optionEntries } = parseCommandInvocation(help.text, commandArgs);
   const flag = (name: string) => optionEntries.findLast((entry) => entry.name === name)?.value;
   const capacity = isRecord(config?.capacity) ? config.capacity : {};
-  // Builds are explicit CI/release workloads or the repository check profile.
-  // Crabbox rejects minimums for reuse and pools; exact types, small classes and
-  // explicit minimums are deliberate probes.
   if (
     config?.serverTypeExplicit !== false ||
     !(
@@ -1254,8 +1256,9 @@ function absolutizeLocalRunPaths(commandArgs: string[]) {
   const invocation = parseCommandInvocation(help.text, normalizedArgs);
   for (const { index, name: optionName } of invocation.optionEntries) {
     const arg = normalizedArgs[index] ?? "";
-    const absolutize = optionName === "download" ? repoRelativeDownload : repoRelativePath;
-    if (localPathRunOptions.has(optionName) || optionName === "download") {
+    const download = optionName === "download" || optionName === "download-on-failure";
+    const absolutize = download ? repoRelativeDownload : repoRelativePath;
+    if (localPathRunOptions.has(optionName) || download) {
       const equals = arg.indexOf("=");
       if (equals >= 0) {
         normalizedArgs[index] = `${arg.slice(0, equals + 1)}${absolutize(arg.slice(equals + 1))}`;
@@ -1310,7 +1313,6 @@ function blacksmithTestboxPrivateKeyPath(id: string) {
   return joinPath(root, "testboxes", id, "id_ed25519");
 }
 
-// Crabbox claims bind retained leases to the physical checkout running the CLI.
 function crabboxLeaseClaimPath(id: string) {
   return resolve(crabboxLeaseClaimsDir(), `${id}.json`);
 }
@@ -1405,7 +1407,6 @@ function restoreTemporaryLeaseClaim(commandArgs: string[], capturedLeaseId: stri
     commandArgs[0] === "run"
       ? optionValue(commandArgs, "--id") || optionValue(commandArgs, "--lease-id")
       : "";
-  // AWS and Boat also accept lease slugs; those are not claim filenames.
   const explicitLeaseId =
     (canonicalProvider === "aws" || canonicalProvider === "ascii-box") &&
     !/^cbx_[a-f0-9]{12}$/u.test(requestedLeaseId)
@@ -1479,9 +1480,7 @@ function observeLeaseTimingJSONLine(line: string) {
     ) {
       capturedLeaseId = report.leaseId;
     }
-  } catch {
-    // Human stderr may contain brace-delimited non-JSON lines.
-  }
+  } catch {}
 }
 
 function shellQuote(value: string) {
@@ -2566,8 +2565,6 @@ function changedGateBaseForCommand(commandArgs: string[]) {
       `remote changed-gate sync requires an exact origin/<branch> or full commit SHA base; received: ${explicitBase}`,
     );
   }
-  // The receiver recreates named remote refs and fetches the exact capsule base.
-  // A literal commit must itself be the fork base, not merely resolve to one.
   const requestedBase = explicitBase;
   const base = gitOutput(["merge-base", requestedBase, "HEAD"]);
   if (base.status === 0 && base.stdout) {
@@ -2659,13 +2656,82 @@ function envAssignmentInsertIndex(words: string[]) {
 }
 
 function isWindowsRemoteTarget(commandArgs: string[]) {
-  // Mirror Crabbox's arg/env/config resolution so indirect Windows targets never receive POSIX shell.
   return effectiveTargetContext(commandArgs).target === "windows";
 }
 
 function isNativeWindowsRemoteTarget(commandArgs: string[]) {
   const targetContext = effectiveTargetContext(commandArgs);
   return targetContext.target === "windows" && targetContext.windowsMode !== "wsl2";
+}
+
+function leaseRetentionOptions(commandArgs: string[]) {
+  const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
+  const last = (name: string) => optionEntries.findLast((entry) => entry.name === name);
+  return {
+    last,
+    retentionFlag: ["keep", "keep-on-failure"].find((name) => {
+      const option = last(name);
+      return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+    }),
+    stopAfter: last("stop-after")?.value.trim().toLowerCase(),
+  };
+}
+
+function leaseMayOutliveRun(commandArgs: string[]) {
+  const { last, retentionFlag, stopAfter } = leaseRetentionOptions(commandArgs);
+  if (stopAfter) {
+    return stopAfter !== "always";
+  }
+  return (
+    Boolean(retentionFlag) || ["id", "lease-id", "pool"].some((name) => last(name)?.value.trim())
+  );
+}
+
+function sshTransportOwnerOptions() {
+  const { status, text } = checkedOutput(binary, ["__ssh-transport-owner", "--help"]);
+  if (status === 124) {
+    return null;
+  }
+  if (!/^usage: crabbox __ssh-transport-owner\b/imu.test(text)) {
+    return undefined;
+  }
+  return new Set(
+    text.split(/\r?\n/u).flatMap((line) => {
+      const name = line.match(/^\s+-{1,2}([a-z0-9][a-z0-9-]*)\b/u)?.[1];
+      return name && name !== "help" ? [name] : [];
+    }),
+  );
+}
+
+function sshTransportOwnerArgs(commandArgs: string[], accepted: ReadonlySet<string>) {
+  const { optionEntries } = parseCommandInvocation(help.text, commandArgs);
+  return optionEntries.flatMap(({ name, index, value }) => {
+    if (!accepted.has(name)) {
+      return [];
+    }
+    const arg = commandArgs[index] ?? "";
+    return arg.includes("=") || !commandValueOptionsFromHelp.has(name) ? [arg] : [arg, value];
+  });
+}
+
+function usesSshTransport(commandArgs: string[]) {
+  if (isWindowsRemoteTarget(commandArgs)) {
+    return false;
+  }
+  const listed = checkedOutput(binary, ["providers", "--json"]);
+  if (listed.status !== 0) {
+    return true;
+  }
+  let entries: unknown;
+  try {
+    entries = JSON.parse(listed.stdout);
+  } catch {
+    return true;
+  }
+  const entry = Array.isArray(entries)
+    ? entries.find((item) => isRecord(item) && item.provider === canonicalProvider)
+    : undefined;
+  return !(isRecord(entry) && Array.isArray(entry.features) && !entry.features.includes("ssh"));
 }
 
 function isAwsMacosRemoteTarget(commandArgs: string[], providerName: string) {
@@ -2767,7 +2833,7 @@ function remoteAwsMacosJsBootstrap({
   bun = false,
   sourceBootstrap = "",
 } = {}) {
-  const nodeVersion = process.env.OPENCLAW_CRABBOX_MACOS_NODE_VERSION?.trim() || "24.22.1";
+  const nodeVersion = process.env.OPENCLAW_CRABBOX_MACOS_NODE_VERSION?.trim() || "24.24.0";
   const bootstrap = [
     "openclaw_crabbox_bootstrap_macos_js() {",
     'tool_root="${OPENCLAW_CRABBOX_MACOS_TOOLCHAIN_DIR:-$HOME/.openclaw-crabbox-toolchain}";',
@@ -2823,7 +2889,6 @@ function remoteAwsMacosJsBootstrap({
   if (packageManager) {
     bootstrap.push("pnpm --version >&2;");
   }
-  // Raw AWS macOS boxes skip setup-node-env, so Bun needs its own user-local pin.
   if (bun) {
     bootstrap.push(
       `bun_version=${shellQuote(awsMacosBunVersion)};`,
@@ -2865,7 +2930,7 @@ function remoteAwsMacosJsBootstrap({
 }
 
 function remoteWsl2JsBootstrap({ packageManager = false, sourceBootstrap = "" } = {}) {
-  const nodeVersion = process.env.OPENCLAW_CRABBOX_WSL2_NODE_VERSION?.trim() || "24.22.1";
+  const nodeVersion = process.env.OPENCLAW_CRABBOX_WSL2_NODE_VERSION?.trim() || "24.24.0";
   const bootstrap = [
     "openclaw_crabbox_bootstrap_wsl2_js() {",
     'tool_root="${OPENCLAW_CRABBOX_WSL2_TOOLCHAIN_DIR:-$HOME/.openclaw-crabbox-toolchain}";',
@@ -3332,8 +3397,6 @@ function injectRemoteAwsMacosSwiftBootstrap(
 
 function replaceRunScript(invocation: CommandInvocation, scriptPath: string) {
   const normalizedArgs = invocation.args.slice(0, invocation.optionEnd);
-  // One generated file replaces all valid source flags: a later empty file or
-  // an earlier true stdin flag must not override/conflict with the verifier.
   for (const { name, index } of invocation.optionEntries.toReversed()) {
     if (name === "script" || name === "script-stdin") {
       normalizedArgs.splice(
@@ -3465,8 +3528,6 @@ function needsSourceCapsule(commandArgs: string[], providerName: string) {
     !hasOption(commandArgs, "--fresh-pr") &&
     !isNativeWindowsRemoteTarget(commandArgs) &&
     (provider === "blacksmith-testbox" ||
-      // Ordinary Linux sync can omit Git. Explicit raw bootstrap commands must keep
-      // native ownership because the source receiver itself requires Node.
       ((provider === "aws" || provider === "ascii-box") &&
         ["", "linux", "ubuntu"].includes(effectiveTargetContext(commandArgs).target) &&
         !hydrationDisabled &&
@@ -3479,8 +3540,6 @@ function shouldUseFullCheckoutForRemoteSync(commandArgs: string[], providerName:
   if (commandArgs[0] !== "run") {
     return false;
   }
-  // Native fresh-PR checkout owns the source and reads any local patch from this cwd.
-  // A local capsule or detached sparse staging checkout must not replace either input.
   if (hasOption(commandArgs, "--no-sync") || hasOption(commandArgs, "--fresh-pr")) {
     return false;
   }
@@ -3542,12 +3601,17 @@ function formatByteCount(bytes: number) {
   return `${value.toFixed(value >= 10 ? 1 : 2)} ${units[unitIndex]}`;
 }
 
-function assertFullCheckoutSyncDisk(root: string) {
+async function assertFullCheckoutSyncDisk(root: string, reserveMirror = false) {
   const requiredBytes = parseNonNegativeIntegerEnv(
     "OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES",
     1024 * 1024 * 1024,
     "byte count",
   );
+  await trimMirrorStaging(root, repoRoot, {
+    minimumFreeBytes: requiredBytes === 0 ? 0 : Math.max(requiredBytes, 2 * 1024 ** 3),
+    signal: preparationAbort.signal,
+    reserveSlot: reserveMirror,
+  });
   if (requiredBytes === 0) {
     return;
   }
@@ -3567,15 +3631,14 @@ function assertFullCheckoutSyncDisk(root: string) {
   );
 }
 
-function prepareFullCheckoutForSync() {
+async function prepareFullCheckoutForSync() {
   const syncRoot = fullCheckoutSyncRoot();
-  assertFullCheckoutSyncDisk(syncRoot);
+  await assertFullCheckoutSyncDisk(syncRoot);
   const staging = createStaging(syncRoot, repoRoot, "worktree");
   const dir = resolve(staging.payload, "source");
   let active = false;
 
   function create() {
-    // Even an interrupted add can have registered this exact owned worktree.
     active = true;
     try {
       const add = gitOutput(["worktree", "add", "--detach", dir, "HEAD"]);
@@ -3613,9 +3676,7 @@ function prepareFullCheckoutForSync() {
         if (statSync(dir).isDirectory()) {
           return false;
         }
-      } catch {
-        // Recreate below.
-      }
+      } catch {}
 
       console.error(`[crabbox] temporary full checkout disappeared; recreating ${dir}`);
       if (active) {
@@ -3715,9 +3776,7 @@ function assertFullCheckoutAvailableBeforeExit(dir: string) {
     if (statSync(dir).isDirectory()) {
       return true;
     }
-  } catch {
-    // Report below.
-  }
+  } catch {}
 
   console.error(
     `[crabbox] temporary full checkout vanished before Crabbox finished syncing: ${dir}`,
@@ -3766,9 +3825,14 @@ async function applyRunTransforms(
     provider: string;
   },
 ) {
-  const testboxWorkspace = canonicalProviderName(options.provider) === "blacksmith-testbox";
-  const boatSource =
-    canonicalProviderName(options.provider) === "ascii-box" ? options.capsule : null;
+  const provider = canonicalProviderName(options.provider);
+  const testboxWorkspace = provider === "blacksmith-testbox";
+  const inPlaceSource =
+    provider === "ascii-box" ||
+    (provider === "aws" &&
+      ["", "linux", "ubuntu"].includes(effectiveTargetContext(initialInvocation.args).target))
+      ? options.capsule
+      : null;
   const sourceBootstrap = options.capsule
     ? remoteSourceBootstrap(options.capsule, options.changedGateAlias, testboxWorkspace)
     : "";
@@ -3777,7 +3841,6 @@ async function applyRunTransforms(
     options.childCwd === repoRoot ? markedArgs : absolutizeLocalRunPaths(markedArgs);
   let invocation = parseCommandInvocation(help.text, localArgs);
   const facts = analyzeRemoteCommand(invocation);
-  // Materializing a capsule runs its installer before the caller's command.
   facts.packageManager ||= Boolean(options.capsule);
 
   const wsl2ScriptBootstrap = prepareRemoteWsl2JsBootstrapScript(
@@ -3802,8 +3865,8 @@ async function applyRunTransforms(
         sourceScriptCleanup = () => rmSync(scriptRoot, { recursive: true, force: true });
         writeFileSync(
           scriptPath,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 script,
                 delimiter: uniqueHereDocDelimiter(script),
               })
@@ -3818,8 +3881,8 @@ async function applyRunTransforms(
       ) {
         transformedArgs = replaceRunCommandWithShell(
           invocation,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 command: renderRunShellCommand(invocation),
               })
             : `${sourceBootstrap} || exit $?; ${renderRunShellCommand(invocation)}`,
@@ -3877,9 +3940,6 @@ if (help.status !== 0 || commandValueOptionsFromHelp.size === 0) {
   process.exit(2);
 }
 
-// Classify help before removing the wrapper separator or preparing execution.
-// Only the leaf's option prefix counts; payloads and flag values stay gated.
-// Upstream's `help <command> ...` alias appends --help, so extra payload is not safe.
 const helpFlags = new Set(["--help", "-h"]);
 const invocationOptions = workloadCommand ? parseCommandInvocation(help.text, args).options : null;
 if (
@@ -3934,6 +3994,20 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
 );
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
 
+if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
+  const { last, retentionFlag, stopAfter } = leaseRetentionOptions(normalizedArgs);
+  const leavesNewLease =
+    normalizedArgs[0] === "run" &&
+    !last("id")?.value.trim() &&
+    (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
+  if (retentionFlag || leavesNewLease) {
+    console.error(
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use a one-shot run with automatic cleanup. Where the workload permits reuse, use a bounded warmup --ttl and then run --id.`,
+    );
+    process.exit(2);
+  }
+}
+
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,
 );
@@ -3967,10 +4041,8 @@ if (canonicalProvider === "blacksmith-testbox") {
       );
       process.exit(2);
     }
-    // Override config/environment refs before binding the allocation receipt.
     normalizedArgs.splice(commandOptionEnd(normalizedArgs), 0, "--blacksmith-ref=main");
   }
-  // The delegated provider rejects uploaded scripts before acquiring a lease.
   if (
     normalizedArgs[0] === "run" &&
     parseCommandInvocation(help.text, normalizedArgs).scriptRequested
@@ -3980,7 +4052,6 @@ if (canonicalProvider === "blacksmith-testbox") {
     );
     process.exit(2);
   }
-  // Testbox owns sync; reject before lease or checkout side effects.
   if (normalizedArgs[0] === "run" && hasOption(normalizedArgs, "--no-sync")) {
     console.error(
       "[crabbox] provider=blacksmith-testbox does not support --no-sync. Omit the flag only when source synchronization is intended.",
@@ -4027,8 +4098,6 @@ let testboxLeaseFreshness: ReturnType<typeof prepareTestboxLeaseFreshness>;
 try {
   testboxLeaseFreshness = prepareTestboxLeaseFreshness({
     operation: normalizedArgs[0] ?? "",
-    // Preserve the native-help parser's payload boundary and Go's last value.
-    // The invocation's lookup map is first-wins; fold its ordered entries here.
     options: new Map(
       parseCommandInvocation(help.text, normalizedArgs).optionEntries.map(
         ({ name, value, index }) => [
@@ -4045,10 +4114,6 @@ try {
     repoRoot,
   });
   if (testboxLeaseFreshness) {
-    // Native timing carries the allocated id for warmup as well as run. Capture
-    // it so reuse can require an allocation receipt instead of adopting a lease.
-    // Go flags use the last value. An earlier explicit false must not disable
-    // the allocation receipt after a retained lease has already been created.
     normalizedArgs.splice(commandOptionEnd(normalizedArgs), 0, "--timing-json");
     console.error(
       JSON.stringify({
@@ -4070,12 +4135,14 @@ let stopFullCheckoutKeepalive = () => {};
 let cleanupSucceeded: boolean | undefined;
 let sourceCapsule: CrabboxSourceCapsule | null = null;
 let sourceStaging: StagingHandle | undefined;
+let ownedStagingWriter: Awaited<ReturnType<typeof prepareStagingWriter>>;
+let sshTransportOwner: Awaited<ReturnType<typeof startSshTransportOwner>>;
 let remoteChangedGateAlias = "";
 let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 const preparationAbort = new AbortController();
-const childKillGraceMs = resolveChildKillGraceMs(process.env);
+const childKillGraceMs = resolveChildCleanupTimeoutMs(process.env, 5_000);
 let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
@@ -4109,8 +4176,6 @@ async function readScriptStdin() {
 }
 
 async function preparationCheckpoint(preparationError?: unknown) {
-  // The first immediate can run in the current check phase. Complete another
-  // poll cycle so signals queued during synchronous preparation are delivered.
   await yieldToSignals();
   await yieldToSignals();
   if (cancellationSignal) {
@@ -4123,6 +4188,7 @@ async function preparationCheckpoint(preparationError?: unknown) {
             : "unknown preparation error";
       console.error(`[crabbox] preparation interrupted: ${message}`);
     }
+    await sshTransportOwner?.close();
     cleanupOnce();
     process.exit(signalExitCodes.get(cancellationSignal) ?? 1);
   }
@@ -4138,12 +4204,13 @@ try {
     const needsCapsule = needsSourceCapsule(normalizedArgs, provider);
     if (needsCapsule) {
       const syncRoot = fullCheckoutSyncRoot();
-      assertFullCheckoutSyncDisk(syncRoot);
+      const reuseMirror = canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws";
+      await assertFullCheckoutSyncDisk(syncRoot, reuseMirror);
       sourceCapsule = prepareCrabboxSourceCapsule({
         repoRoot,
         syncRoot,
-        reuseMirror: canonicalProvider === "blacksmith-testbox",
-        seedFromBase: canonicalProvider === "ascii-box",
+        reuseMirror,
+        seedFromBase: canonicalProvider === "ascii-box" || canonicalProvider === "aws",
         syncMainFromSource:
           canonicalProvider === "blacksmith-testbox" &&
           !checkGate.hasCheckGate &&
@@ -4173,14 +4240,12 @@ try {
             return false;
           },
         }
-      : prepareFullCheckoutForSync();
+      : await prepareFullCheckoutForSync();
     fullCheckout = checkout;
     sourceStaging = checkout.staging;
     cleanupChildCwd = () => checkout.cleanup();
     childCwd = checkout.dir;
     normalizedArgs = injectFullCheckoutLeaseReclaim(normalizedArgs);
-    // Crabbox claims Git's physical top-level. Match it so macOS /var aliases
-    // restore to the invoking repository instead of the disposable checkout.
     childCwd = realpathSync(checkout.dir);
     remoteChangedGateAlias = checkGate.remoteAlias;
     console.error(
@@ -4206,10 +4271,10 @@ function cleanupOnce() {
   if (!childTreeSettled) {
     failManagedCleanup();
     try {
-      sourceStaging?.hold("writers");
-    } catch {
-      // The earlier admission receipt remains fail-closed if this update fails.
-    }
+      if (!ownedStagingWriter) {
+        sourceStaging?.hold("writers");
+      }
+    } catch {}
     console.error(
       childCwd === repoRoot
         ? "[crabbox] child cleanup is unverified; local inputs remain in place"
@@ -4235,7 +4300,6 @@ function cleanupOnce() {
     }
   }
   if (["blacksmith-testbox", "aws", "ascii-box"].includes(canonicalProvider)) {
-    // Crabbox stamps claims with its cwd; retained leases belong to the caller.
     claimsRestored = restoreTemporaryLeaseClaim(normalizedArgs, capturedLeaseId);
     succeeded = claimsRestored && succeeded;
   }
@@ -4247,9 +4311,7 @@ function cleanupOnce() {
   } catch (error) {
     try {
       sourceStaging?.hold("artifacts");
-    } catch {
-      // No successful preservation receipt was recorded.
-    }
+    } catch {}
     console.error(
       `[crabbox] artifact preservation failed: ${error instanceof Error ? error.message : String(error)}; temporary checkout retained at ${childCwd}. Recover .crabbox/runs and .crabbox/captures from this checkout before removing it.`,
     );
@@ -4259,9 +4321,7 @@ function cleanupOnce() {
   if (!claimsRestored) {
     try {
       sourceStaging?.hold("claims");
-    } catch {
-      // Settled staging still requires a fresh native claim inventory.
-    }
+    } catch {}
     console.error(
       `[crabbox] lease ownership restoration failed; temporary checkout retained at ${childCwd}. Restore the retained lease to ${repoRoot} or stop it before removing this checkout.`,
     );
@@ -4318,6 +4378,7 @@ if (normalizedArgs[0] === "run" && isBrokeredWsl2RemoteTarget(normalizedArgs, pr
 }
 
 const childEnv = { ...process.env };
+delete childEnv[sshTransportOwnerEnv];
 if (sourceCapsule?.configPath) {
   childEnv.CRABBOX_CONFIG = sourceCapsule.configPath;
 }
@@ -4374,33 +4435,16 @@ const childInvocation = spawnInvocation(binary, childArgs, childEnv, process.pla
 const captureLeaseTimingJSON =
   ["blacksmith-testbox", "aws", "ascii-box"].includes(canonicalProvider) &&
   hasOption(normalizedArgs, "--timing-json");
-// Fast-fail hint context: run --id reuse dies in under a second when the
-// lease hit its idle timeout, with only a bare nonzero exit from the binary.
 const reusedRunLeaseId = normalizedArgs[0] === "run" ? optionValue(normalizedArgs, "--id") : "";
 const childStartedAtMs = Date.now();
 const FAST_FAIL_HINT_WINDOW_MS = 15_000;
 const spawnManagedChild = await loadManagedChildSpawner();
 await preparationCheckpoint();
 try {
-  // Verify the allocation still belongs to this caller before native Testbox I/O.
   testboxLeaseFreshness?.assertCurrent();
 } catch (error) {
   cleanupOnce();
   throw error;
-}
-// Persist admission before the child can observe or mutate the staged source.
-if (sourceStaging?.recorded) {
-  let namespace;
-  try {
-    namespace = captureClaimNamespace(childCwd, childEnv);
-  } catch (error) {
-    console.error(
-      "[crabbox] staging claim namespace unavailable; orphan recovery will remain protected: " +
-        (error instanceof Error ? error.message : String(error)),
-    );
-  }
-  const leaseId = optionValue(normalizedArgs, "--id");
-  sourceStaging.admitted(namespace, leaseId ? [leaseId] : undefined);
 }
 try {
   await claimManagedCleanup();
@@ -4413,16 +4457,100 @@ try {
   cleanupOnce();
   throw error;
 }
-const child = spawnManagedChild(childInvocation.command, childInvocation.args, {
-  cwd: childCwd,
-  stdio: ["inherit", "inherit", captureLeaseTimingJSON ? "pipe" : "inherit"],
-  detached: process.platform !== "win32",
-  env: childEnv,
-  windowsVerbatimArguments: childInvocation.windowsVerbatimArguments,
-});
+if (sourceStaging?.recorded) {
+  let namespace;
+  try {
+    namespace = captureClaimNamespace(childCwd, childEnv);
+  } catch (error) {
+    console.error(
+      "[crabbox] staging claim namespace unavailable; orphan recovery will remain protected: " +
+        (error instanceof Error ? error.message : String(error)),
+    );
+  }
+  if (process.platform === "linux") {
+    const sshTransport = usesSshTransport(normalizedArgs);
+    const ownerOptions = sshTransport ? sshTransportOwnerOptions() : undefined;
+    if (ownerOptions) {
+      sshTransportOwner = await startSshTransportOwner(
+        spawnInvocation(
+          binary,
+          ["__ssh-transport-owner", ...sshTransportOwnerArgs(childArgs, ownerOptions)],
+          childEnv,
+          process.platform,
+        ),
+        childCwd,
+        childEnv,
+        resolveMetadataProbeTimeoutMs(process.env),
+        childKillGraceMs,
+      );
+    }
+    let ownerFailure = "";
+    if (ownerOptions === null) {
+      ownerFailure = "checking for the Crabbox SSH transport owner timed out";
+    } else if (ownerOptions && !sshTransportOwner) {
+      ownerFailure = "the Crabbox SSH transport owner did not start";
+    } else if (!ownerOptions && sshTransport && leaseMayOutliveRun(normalizedArgs)) {
+      ownerFailure = `${displayBinary} ${version} cannot keep lease SSH connections outside the staging writer; install a Crabbox release with __ssh-transport-owner support and rerun`;
+    }
+    if (ownerFailure) {
+      console.error(`[crabbox] ${ownerFailure}. The run was not started.`);
+      await preparationCheckpoint();
+      cleanupOnce();
+      process.exit(2);
+    }
+    try {
+      ownedStagingWriter = await prepareStagingWriter(
+        sourceStaging.root,
+        {
+          command: childInvocation.command,
+          args: childInvocation.args,
+          cwd: childCwd,
+          env: sshTransportOwner
+            ? { ...childEnv, [sshTransportOwnerEnv]: sshTransportOwner.path }
+            : childEnv,
+        },
+        captureLeaseTimingJSON,
+        childKillGraceMs,
+        resolveChildCleanupTimeoutMs(process.env, 120_000),
+      );
+    } catch (error) {
+      console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
+    }
+    if (!ownedStagingWriter) {
+      await sshTransportOwner?.close();
+      console.error(
+        "[crabbox] independent staging writer ownership unavailable; abrupt-loss recovery remains protected.",
+      );
+    }
+    await preparationCheckpoint();
+  }
+  const leaseId = optionValue(normalizedArgs, "--id");
+  try {
+    sourceStaging.admitted(
+      namespace,
+      leaseId ? [leaseId] : undefined,
+      ownedStagingWriter?.generation,
+    );
+  } catch (error) {
+    if (ownedStagingWriter?.child.connected) {
+      ownedStagingWriter.child.disconnect();
+    }
+    await sshTransportOwner?.close();
+    throw error;
+  }
+}
+const child =
+  ownedStagingWriter?.child ??
+  spawnManagedChild(childInvocation.command, childInvocation.args, {
+    cwd: childCwd,
+    stdio: ["inherit", "inherit", captureLeaseTimingJSON ? "pipe" : "inherit"],
+    detached: process.platform !== "win32",
+    env: childEnv,
+    windowsVerbatimArguments: childInvocation.windowsVerbatimArguments,
+  });
 runningChild = child;
 childTreeSettled = false;
-const childStderr = child.stderr;
+const childStderr = ownedStagingWriter ? ownedStagingWriter.stderr : child.stderr;
 if (childStderr) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
@@ -4464,18 +4592,27 @@ if (childStderr) {
       observeLeaseTimingJSONLine(pending);
     }
   });
+  childStderr.resume();
 }
 
-child.on("exit", (code, signal) => {
+function onNativeExit(code: number | null, signal: Signal | null) {
   if (childTreeShutdownStarted) {
     return;
   }
   childTreeShutdownStarted = true;
   void finishChildExit(code, signal);
-});
+}
+if (ownedStagingWriter) {
+  void ownedStagingWriter.exited.then(({ code, signal }) => onNativeExit(code, signal));
+} else {
+  child.on("exit", onNativeExit);
+}
 
 async function finishChildExit(code: number | null, signal: Signal | null) {
-  const settled = await settleChildTree(child, signal ?? undefined);
+  const settled = await settleChildTree(
+    child,
+    ownedStagingWriter ? undefined : (signal ?? undefined),
+  );
   let exitCode = code;
   const fullCheckoutAvailable =
     !fullCheckout || assertFullCheckoutAvailableBeforeExit(fullCheckout.dir);
@@ -4490,7 +4627,10 @@ async function finishChildExit(code: number | null, signal: Signal | null) {
     }
   }
   const cleaned = cleanupOnce();
-  const finalExitCode = (exitCode ?? 1) || (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
+  const finalExitCode =
+    (exitCode ?? 1) ||
+    Number(process.exitCode) ||
+    (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
   if (testboxLeaseFreshness) {
     console.error(
       JSON.stringify({
@@ -4540,6 +4680,8 @@ child.on("error", (error) => {
   })();
 });
 
+ownedStagingWriter?.start();
+
 if (fullCheckout) {
   try {
     stopFullCheckoutKeepalive = startFullCheckoutKeepalive(fullCheckout, {
@@ -4556,31 +4698,35 @@ if (fullCheckout) {
 }
 
 function settleChildTree(childProcess: ChildProcess, signal?: Signal): Promise<boolean> {
-  return (childSettlement ??= finalizeManagedChild(childProcess, signal, {
-    platform: process.platform,
-    runTaskkill: spawnSync,
-    forceKillDelayMs: childKillGraceMs,
-    drainTimeoutMs: childKillGraceMs,
-    onTerminated: () => {
-      // Only the existing finalizer can certify writer/group/output closure.
-      // A failed receipt write keeps future recovery conservative; the live
-      // owner still completes its already-authorized normal cleanup.
-      try {
-        sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
-      } catch (error) {
-        console.error(
-          "[crabbox] staging settlement receipt failed: " +
-            (error instanceof Error ? error.message : String(error)),
-        );
-      }
-    },
-  }).then(
-    () => {
+  const recordSettlement = () => {
+    try {
+      sourceStaging?.settled(capturedLeaseId ? [capturedLeaseId] : undefined);
+    } catch (error) {
+      console.error(
+        "[crabbox] staging settlement receipt failed: " +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  };
+  return (childSettlement ??= (
+    ownedStagingWriter
+      ? ownedStagingWriter.finalize(signal, recordSettlement)
+      : finalizeManagedChild(childProcess, signal, {
+          platform: process.platform,
+          runTaskkill: spawnSync,
+          forceKillDelayMs: childKillGraceMs,
+          drainTimeoutMs: childKillGraceMs,
+          onTerminated: recordSettlement,
+        })
+  ).then(
+    async () => {
+      await sshTransportOwner?.close();
       childTreeSettled = true;
       runningChild = undefined;
       return true;
     },
-    (error: unknown) => {
+    async (error: unknown) => {
+      await sshTransportOwner?.close();
       childTreeSettled = !hasUnjoinedWork(error);
       if (childTreeSettled) {
         runningChild = undefined;
@@ -4599,9 +4745,9 @@ async function exitAfterChildTreeTermination(
   signal: Signal,
   exitCode: number,
 ) {
+  process.exitCode ||= exitCode;
   if (childTreeShutdownStarted) {
-    // Package-manager/terminal teardown can follow one interrupt with SIGHUP.
-    // Keep the existing finalizer's grace instead of force-killing its writers.
+    ownedStagingWriter?.cancel(signal);
     return;
   }
   childTreeShutdownStarted = true;
@@ -4610,12 +4756,12 @@ async function exitAfterChildTreeTermination(
   process.exit(exitCode);
 }
 
-function resolveChildKillGraceMs(env: ProcessEnv) {
+function resolveChildCleanupTimeoutMs(env: ProcessEnv, fallbackMs: number) {
   if (!env.VITEST || !env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS) {
-    return 5_000;
+    return fallbackMs;
   }
   const value = Number.parseInt(env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS, 10);
-  return Number.isFinite(value) && value >= 0 ? value : 5_000;
+  return Number.isFinite(value) && value >= 0 ? value : fallbackMs;
 }
 
 function resolveMetadataProbeTimeoutMs(env: ProcessEnv) {

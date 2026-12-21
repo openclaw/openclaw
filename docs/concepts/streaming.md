@@ -119,6 +119,11 @@ If a successfully settled tool batch intentionally ends the turn, any unphased
 narration remains the reply. OpenClaw does not replace that narration with a
 missing-answer error or require another model response.
 
+Pausing to wait for a child is different: earlier tool narration stays in the
+transcript. Channels that do not show commentary, including Signal, do not
+send those lines as final replies. An explicit waiting acknowledgment and the
+eventual answer can still be delivered.
+
 Explicit provider phases still apply: OpenAI Responses `phase` and Harmony
 commentary/final channels distinguish narration from final answers. Reasoning
 visibility settings and private-tag filtering also continue to apply; preserving
@@ -327,7 +332,7 @@ Slack-only:
   available yet, clears the draft at completion, and sends the final answer
   through normal delivery. When the parent yields to accepted subagents, the
   same draft keeps updating until they settle; see
-  [Subagent yield handoff](/concepts/subagent-yield-handoff#progress-after-yield).
+  [Subagent yield handoff](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/subagent-yield-handoff.md#progress-after-yield).
 - Plan previews use native checkboxes when `channels.telegram.richMessages`
   is `true`; otherwise they use readable HTML checklists. Completed steps are
   checked, and the active step is marked "in progress".

@@ -4,7 +4,6 @@ import type { Options, Result } from "execa";
 type NativeInput = Extract<Options["stdin"], string | number>;
 type NativeOutput = Extract<Options["stdout"], string | number> | { file: string };
 
-/** Command callers use byte/text pipes, native descriptors, or file destinations. */
 export type CommandSpawnOptions = Pick<
   Options,
   | "buffer"
@@ -39,7 +38,6 @@ export type CommandSpawnOptions = Pick<
     | readonly [NativeInput, NativeOutput, NativeOutput, "pipe"];
 };
 
-/** The result fields consumed by OpenClaw's command callers, independent of execa helpers. */
 type CommandResult<OptionsType extends Options = Options> = Pick<
   Result<OptionsType>,
   "stdout" | "stderr"

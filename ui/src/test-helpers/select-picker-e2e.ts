@@ -58,7 +58,6 @@ export async function revealChatModelOption(
       await more.click({ timeout: options.timeout });
       await more.waitFor({ state: "hidden", timeout: options.timeout });
     }
-    // Virtualized rows may not exist until a user narrows the catalog.
     if (!(await option.isVisible())) {
       await menu.locator("[data-chat-model-search]").fill(model);
     }

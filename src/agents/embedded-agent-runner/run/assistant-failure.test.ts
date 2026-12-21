@@ -1,8 +1,13 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../../test/helpers/gateway-integration-fixtures.js";
 import {
   buildExternalRunFailureReply,
   resolveReplyFailureSummary,
@@ -21,11 +26,16 @@ import { withEnvAsync } from "../../../test-utils/env.js";
 import { createCapturedPluginRegistration } from "../../../test-utils/plugin-registration.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
-import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
+import { completeWithPreparedSimpleCompletionModel } from "../../simple-completion-execution.js";
 import {
   buildEmbeddedRunnerAssistant,
   createMockUsage,
@@ -39,6 +49,8 @@ import {
   makeAssistantFailureInput,
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
+import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
+import { createRetryController } from "./failover-retry-controller.test-support.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -332,6 +344,158 @@ describe("handleEmbeddedAssistantFailure", () => {
     ).toBe("Ollama isn’t responding. Check that it’s running.");
   });
 
+  it.each([
+    ["tagged tier", "unsupported_service_tier", true, true],
+    ["tier without fallback", "unsupported_service_tier", false, false],
+    ["untagged tier", undefined, true, false],
+    ["schema", "invalid_schema", true, false],
+  ] as const)(
+    "handles a rejected %s without same-model retries or credential cooldown",
+    async (kind, errorCode, fallbackConfigured, shouldFallback) => {
+      const errorMessage =
+        kind === "schema"
+          ? "Tool schema is invalid."
+          : "gpt-test does not support Ultrafast. Choose a supported speed.";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "openai",
+          model: "gpt-test",
+          content: [],
+          errorMessage,
+          errorCode,
+          errorType: "invalid_request_error",
+        },
+        { fallbackConfigured, profileId: "openai:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const run = vi.fn(async (_provider: string, model: string) => {
+        if (model === "gpt-backup") {
+          return "Fallback answered";
+        }
+        await handleEmbeddedAssistantFailure(input);
+        throw new Error("Expected the rejected request to leave the current model immediately");
+      });
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "openai",
+        model: "gpt-test",
+        fallbacksOverride: fallbackConfigured ? ["openai/gpt-backup"] : [],
+        skipAuthProfileRuntime: true,
+        run,
+      }).catch((error: unknown) => error);
+      expect(run.mock.calls.map(([provider, model]) => provider + "/" + model)).toEqual(
+        shouldFallback ? ["openai/gpt-test", "openai/gpt-backup"] : ["openai/gpt-test"],
+      );
+      expect(input.emptyErrorRetries).toBe(0);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      if (shouldFallback) {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "openai",
+          model: "gpt-backup",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      expect(result).toMatchObject({ reason: "format" });
+      const message = formatErrorMessage(result);
+      const failoverFacts = resolveReplyFailoverFacts(result, message);
+      expect(
+        buildExternalRunFailureReply(
+          { message, error: result },
+          {
+            failoverFacts,
+            failureSummary: resolveReplyFailureSummary({
+              error: result,
+              message,
+              facts: failoverFacts,
+            }),
+          },
+        ).text,
+      ).toBe(
+        kind === "schema"
+          ? String.raw`LLM request rejected: Tool schema is invalid\.`
+          : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+      );
+    },
+  );
+
+  it.each(["none", "succeeds", "fails"] as const)(
+    "surfaces model memory failure or falls back without rotating or cooling credentials (fallback=%s)",
+    async (fallback) => {
+      const fallbackConfigured = fallback !== "none";
+      const input = makeAssistantFailureInput(
+        {
+          provider: "ollama",
+          model: "local-test",
+          content: [],
+          errorMessage: "500 Internal Server Error",
+          errorBody: JSON.stringify({
+            error: "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
+            private: "PRIVATE_MEMORY_CANARY",
+          }),
+        },
+        { fallbackConfigured, profileId: "ollama:primary" },
+      );
+      input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
+        resolveAuthProfileFailureReason({ failoverReason, ...options });
+      input.failover.advanceAuthProfile = vi.fn(async () => true);
+      const candidates: string[] = [];
+      const result = await runWithModelFallback({
+        cfg: {},
+        provider: "ollama",
+        model: "local-test",
+        fallbacksOverride: fallbackConfigured ? ["fallback/small"] : [],
+        skipAuthProfileRuntime: true,
+        run: async (provider, model) => {
+          candidates.push(`${provider}/${model}`);
+          if (provider === "fallback") {
+            if (fallback === "fails") {
+              throw new FailoverError("503 FALLBACK_RAW_CANARY", {
+                provider,
+                model,
+                reason: "server_error",
+                status: 503,
+                userMessage: "FALLBACK_COPY_CANARY",
+                providerAuthoredUserMessage: true,
+              });
+            }
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected memory failure to leave the current model immediately");
+        },
+      }).catch((error: unknown) => error);
+      expect(input.failover.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(input.failover.maybeMarkAuthProfileFailure).not.toHaveBeenCalled();
+      expect(candidates).toEqual(
+        fallbackConfigured ? ["ollama/local-test", "fallback/small"] : ["ollama/local-test"],
+      );
+      if (fallback === "succeeds") {
+        expect(result).toMatchObject({
+          outcome: "completed",
+          provider: "fallback",
+          model: "small",
+          result: "Fallback answered",
+        });
+        return;
+      }
+      expect(result).toBeInstanceOf(FailoverError);
+      if (!(result instanceof FailoverError)) {
+        throw new Error("Expected a classified failure");
+      }
+      expect(result.reason).toBe(fallback === "fails" ? "server_error" : "route_unavailable");
+      const reply = buildExternalRunFailureReply({ message: result.message, error: result });
+      expect(reply.text).toContain("ran out of memory");
+      expect(reply.text).toContain("smaller model");
+      expect(reply.text).not.toMatch(/10\.2|5\.1|CANARY|Internal Server Error/);
+    },
+  );
+
   it("surfaces storage failure without replaying the run or rotating credentials", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
     fixture.input.normalizedAttempt.attemptAssistant = buildEmbeddedRunnerAssistant({
@@ -378,6 +542,34 @@ describe("handleEmbeddedAssistantFailure", () => {
       });
     },
   );
+
+  it("does not renew a provider-declared permanent auth refusal", async () => {
+    const fixture = makeExhaustedCredentialFailureInput();
+    const assistant = buildEmbeddedRunnerAssistant({
+      provider: "fixture",
+      model: "fixture-model",
+      stopReason: "error",
+      errorMessage: "HTTP 403: OAuth client is not authorized",
+      errorCode: "fixture_client_disabled",
+    });
+    setAttempt(fixture.input, assistant);
+    setRuntimeModel(fixture.input, "fixture", "fixture-model");
+    fixture.input.runInput.fallbackConfigured = false;
+    fixture.input.runtime.lastProfileId = undefined;
+    fixture.input.providerOwner = {
+      id: "fixture",
+      classifyFailoverReason: ({ code }) =>
+        code === "fixture_client_disabled" ? "auth_permanent" : undefined,
+    };
+    fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError = vi.fn(async () => true);
+
+    const outcome = await handleEmbeddedAssistantFailure(fixture.input);
+
+    expect(outcome).toMatchObject({ authRetryPending: false });
+    expect(
+      fixture.input.preparedRuntime.maybeRefreshRuntimeAuthForAuthError,
+    ).not.toHaveBeenCalled();
+  });
 
   it("uses prepared OpenRouter ownership for custom-provider billing failures", async () => {
     const fixture = makeExhaustedCredentialFailureInput();
@@ -463,6 +655,105 @@ describe("handleEmbeddedAssistantFailure", () => {
     },
   );
 
+  it("reserves fallback time after malformed Google Interactions streams", async () => {
+    const provider = "google";
+    const modelId = "gemini-3-flash-preview";
+    const fallback = "google/gemini-3.5-flash-lite";
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({
+      pluginId: provider,
+      artifactBasename: "index.js",
+    });
+    const { api, providers } = createCapturedPluginRegistration({ id: provider });
+    plugin.register?.(api);
+    const owner = providers.find((candidate) => candidate.id === provider);
+    const server = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"event_type":"error","error":{"code":"malformed_response","message":"The model returned a malformed response."}}\n\n',
+      );
+    });
+    try {
+      const model = makeProviderModelFixture({
+        provider,
+        id: modelId,
+        api: "google-interactions",
+        baseUrl: await listenLoopback(server),
+      });
+      const stream = owner?.createStreamFn?.({ provider, modelId, model });
+      assert(stream);
+      const context = {
+        messages: [{ role: "user", content: "hello", timestamp: 0 }],
+      } satisfies Context;
+      const assistant = await (await stream(model, context, { apiKey: "synthetic-key" })).result();
+      expect(assistant).toMatchObject({
+        stopReason: "error",
+        errorCode: "malformed_response",
+        errorType: "google_interactions_stream_error",
+      });
+      vi.useFakeTimers();
+      const startedAt = Date.now();
+      let failure: unknown;
+      let retries: boolean[] = [];
+      let transientRetryCount = -1;
+      let fallbackElapsedMs = -1;
+      const result = await runWithModelFallback({
+        cfg: createModelFallbackConfig(`${provider}/${modelId}`, [fallback]),
+        provider,
+        model: modelId,
+        skipAuthProfileRuntime: true,
+        run: async (current, id) => {
+          if (id === modelId) {
+            const controller = createRetryController({
+              fallbackConfigured: true,
+              runParams: { timeoutMs: 300_000, authProfileStateMode: "read-only" },
+              runtime: {
+                provider,
+                modelId,
+                snapshot: () => ({
+                  lastProfileId: undefined,
+                  pluginHarnessOwnsTransport: false,
+                  agentHarness: { id: "embedded" },
+                }),
+              },
+            });
+            const classification = classifyFailoverSignal(buildAssistantFailoverSignal(assistant), {
+              providerPlugin: owner,
+            });
+            assert(classification?.kind === "reason" && classification.reason === "timeout");
+            vi.advanceTimersByTime(75_000);
+            const firstRetry = controller.maybeRetryTransient(classification);
+            await vi.advanceTimersByTimeAsync(75_000);
+            retries = [await firstRetry, await controller.maybeRetryTransient(classification)];
+            transientRetryCount = controller.transientRetryCount;
+            const input = makeAssistantFailureInput(assistant);
+            input.runInput.runParams.timeoutMs = 300_000;
+            input.providerOwner = owner;
+            input.failover = controller;
+            await handleEmbeddedAssistantFailure(input).catch((error: unknown) => {
+              failure = error;
+              throw error;
+            });
+          }
+          fallbackElapsedMs = Date.now() - startedAt;
+          return `${current}/${id}`;
+        },
+      });
+      expect(retries).toEqual([true, false]);
+      expect(transientRetryCount).toBe(1);
+      expect(failure).toBeInstanceOf(FailoverError);
+      expect(failure).toMatchObject({ reason: "timeout", code: "malformed_response", status: 408 });
+      expect(fallbackElapsedMs).toBe(150_000);
+      expect(fallbackElapsedMs).toBeLessThan(300_000);
+      expect(result.result).toBe(fallback);
+    } finally {
+      vi.useRealTimers();
+      await closeHttpServer(server);
+    }
+  });
+
   it("recovers a real loopback Mistral partial EOF through embedded model fallback", async () => {
     const { assistant, partialText } = await streamIncompleteMistralResponseOverLoopback();
     const classification = classifyAssistantFailoverReason(assistant);
@@ -540,6 +831,7 @@ describe("handleEmbeddedAssistantFailure", () => {
       const fixture = makeIdleTimeoutFailureInput({ replaySafe: true });
       fixture.input.normalizedAttempt.attempt.terminal = { kind: "timeout", phase, source: "idle" };
       fixture.input.normalizedAttempt.attempt.promptTimeoutOutcome = { providerStarted };
+      fixture.input.failover = { ...fixture.input.failover, transientRetryCount: 6 };
       fixture.input.normalizedAttempt.terminalState = resolveEmbeddedRunAttemptTerminalState({
         attempt: fixture.input.normalizedAttempt.attempt,
         assistant: fixture.input.normalizedAttempt.currentAttemptAssistant,
@@ -559,6 +851,7 @@ describe("handleEmbeddedAssistantFailure", () => {
 
       expect(failure).toBeInstanceOf(FailoverError);
       expect(fixture.input.failover.advanceAuthProfile).toHaveBeenCalledOnce();
+      expect(failure).toMatchObject({ timeout: { ...expectedTimeout, retryCount: 6 } });
       const lifecycleFields = resolveAgentRunErrorLifecycleFields(failure, undefined);
       expect(lifecycleFields).toEqual({ stopReason: "timeout", ...expectedTimeout });
       expect(
@@ -744,6 +1037,133 @@ describe("assistant failure fallback guards", () => {
   beforeEach(() => {
     providerRuntimeMocks.classifyProviderFailoverSignalWithPlugin.mockReset();
   });
+
+  const degradedMessage =
+    "Function id '00000000-0000-4000-8000-000000000001': DEGRADED function cannot be invoked";
+  it.each([
+    ["nvidia", { detail: degradedMessage }, true, false],
+    ["nvidia", { detail: degradedMessage }, true, true],
+    [
+      "nvidia",
+      { detail: "Invalid schema for function 'lookup': parameters must be an object" },
+      false,
+      false,
+    ],
+    ["nvidia", { detail: `Invalid value "${degradedMessage}" for parameter 'mode'` }, false, false],
+    ["nvidia", { error: { code: "unknown_parameter", detail: degradedMessage } }, false, false],
+    ["nvidia", { error: { type: "invalid_request_error", detail: degradedMessage } }, false, false],
+    ["nvidia", { error: { detail: degradedMessage, param: "mode" } }, false, false],
+    [
+      "nvidia",
+      { error: { message: JSON.stringify({ detail: degradedMessage }), param: "mode" } },
+      false,
+      false,
+    ],
+    [
+      "nvidia",
+      {
+        error: {
+          message: "Unknown parameter",
+          param: `400 ${JSON.stringify({ detail: degradedMessage })}`,
+        },
+      },
+      false,
+      false,
+    ],
+    ["openai", { detail: degradedMessage }, false, false],
+  ] as const)(
+    "handles %s HTTP 400: %j (fallback=%s, simple=%s)",
+    async (provider, body, shouldFallback, simple) => {
+      const { default: plugin } = await loadBundledPluginFacade<{
+        default: OpenClawPluginDefinition;
+      }>({ pluginId: "nvidia", artifactBasename: "index.js" });
+      const { api, providers } = createCapturedPluginRegistration({ id: "nvidia" });
+      plugin.register?.(api);
+      const server = http.createServer((request, response) => {
+        request.resume();
+        response.writeHead(400, {
+          "content-type": "application/problem+json",
+          ...(simple ? { "retry-after": "1" } : {}),
+        });
+        response.end(JSON.stringify({ title: "Bad Request", status: 400, ...body }));
+      });
+      try {
+        const model = makeProviderModelFixture<"openai-completions">({
+          provider,
+          id: simple
+            ? "nvidia/nemotron-3.5-lightning-30b-a3b"
+            : "nvidia/nemotron-3-ultra-550b-a55b",
+          api: "openai-completions",
+          baseUrl: await listenLoopback(server),
+        });
+        const owner = providers.find((candidate) => candidate.id === provider);
+        const context: Context = {
+          messages: [{ role: "user", content: "Hello", timestamp: 0 }],
+        };
+        let assistant: AssistantMessage | undefined;
+        if (simple) {
+          assistant = await completeWithPreparedSimpleCompletionModel({
+            model,
+            auth: { apiKey: "synthetic-key", mode: "api-key", source: "test" },
+            cfg: { plugins: { allow: ["nvidia"] } },
+            context,
+          });
+          expect(assistant.retryAfterMs).toBe(1_000);
+        } else {
+          const base = createOpenClawTransportStreamFnForModel(model);
+          assert(base);
+          const stream =
+            owner?.wrapStreamFn?.({
+              provider,
+              modelId: model.id,
+              model,
+              sourceApi: model.api,
+              streamFn: base,
+            }) ?? base;
+          const response = await stream(model, context, { apiKey: "synthetic-key" });
+          for await (const event of response) {
+            if (event.type === "error") {
+              assistant = event.error;
+            }
+          }
+        }
+        assert(assistant);
+        const input = makeAssistantFailureInput(assistant);
+        input.providerOwner = owner;
+        const run = vi.fn(async (current: string) => {
+          if (current === "google") {
+            return "Fallback answered";
+          }
+          await handleEmbeddedAssistantFailure(input);
+          throw new Error("Expected the failed request to leave the current model");
+        });
+        const result = await runWithModelFallback({
+          cfg: createModelFallbackConfig(`${provider}/${model.id}`, ["google/fallback-model"]),
+          provider,
+          model: model.id,
+          skipAuthProfileRuntime: true,
+          run,
+        }).catch((error: unknown) => error);
+        if (shouldFallback) {
+          expect(result).toMatchObject({
+            outcome: "completed",
+            result: "Fallback answered",
+            attempts: [{ provider, reason: "server_error", status: 400 }],
+          });
+        } else {
+          expect(result).toBeInstanceOf(FailoverError);
+          expect(result).toMatchObject({
+            reason: "format",
+            status: 400,
+            code: "error" in body && "code" in body.error ? body.error.code : "400",
+          });
+          expect(run).toHaveBeenCalledOnce();
+        }
+      } finally {
+        await closeHttpServer(server);
+      }
+    },
+  );
 
   it.each(["Model is not cached at", "Model file is damaged or incomplete at"])(
     "surfaces llama.cpp cache repair once without empty-error retries: %s",

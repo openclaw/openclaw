@@ -63,7 +63,7 @@ export function PaletteSessionSettingsView(properties: {
     }
     machine.select();
     const place = properties.options.draft.place;
-    if (!machine.hosted) {
+    if (!machine.singleChoice) {
       if (projectId) {
         place.selectProjectId(projectId);
       } else if (machine.remote) {
@@ -88,7 +88,6 @@ export function PaletteSessionSettingsView(properties: {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
       return;
     }
-    // Nested menus own Escape and roving focus, including their triggers.
     if (
       event
         .composedPath()
@@ -118,7 +117,6 @@ export function PaletteSessionSettingsView(properties: {
     }
     const panel = event.currentTarget;
     const controls = [...focusControls, ...(readAgentControls?.() ?? [])]
-      // Arrows walk the field and the choices; Tab still reaches the field's clear button.
       .filter(
         (control) =>
           panel.contains(control) &&
@@ -227,7 +225,7 @@ export function PaletteSessionSettingsView(properties: {
   }) {
     const selected = () =>
       props.machine.selected &&
-      (props.machine.hosted ||
+      (props.machine.singleChoice !== undefined ||
         (props.choice.id
           ? properties.options.draft.browser.projectId === props.choice.id
           : !properties.options.draft.browser.projectId &&

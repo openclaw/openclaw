@@ -26,7 +26,6 @@ function installRegistryShard<Entry extends { id: string }, Plugin>(
   check: (plugin: Plugin, entry: Entry) => void | Promise<void>,
 ) {
   if (entries.length === 0) {
-    // Keeps intentionally empty id-based shards visible to Vitest.
     it(`${label} registry shard has no matching bundled channels`, () => {});
     return;
   }

@@ -20,9 +20,11 @@ import {
   resolveModelFallbackError,
   type FallbackAttemptRecord,
 } from "./failover-error.js";
+import type { MODEL_MEMORY_FAILURE_NOTICE } from "./failover/assistant-request-failure-copy.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "./failover/error.js";
 import {
+  AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
   isAgentHarnessPreflightError,
   resolveAgentHarnessPreflightOwner,
@@ -44,7 +46,6 @@ import {
   type ModelFallbackAttemptProvenance,
   type ModelFallbackResultClassification,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 import { isCliRuntimeAlias } from "./model-runtime-aliases.js";
 import { isCliProvider } from "./model-selection-cli.js";
 import {
@@ -78,8 +79,13 @@ export function isFallbackSummaryError(err: unknown): err is FallbackSummaryErro
   );
 }
 
-export type ModelFallbackRunOptions = {
+export type ModelFallbackProbeOptions = {
   allowTransientCooldownProbe?: boolean;
+  releaseUnstartedProbe?: () => void;
+};
+
+export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
+  previousAttempts?: readonly FallbackAttempt[];
   isFinalFallbackAttempt?: boolean;
   configuredFallbackProfileId?: string;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
@@ -89,7 +95,6 @@ export function resolveFallbackAuthScope(params: {
   userLockedAuthProfileId?: string;
   profileIds?: readonly string[];
 }): string | undefined {
-  // resolveAuthProfileOrder places the profile selected for this model first.
   return params.userLockedAuthProfileId || params.profileIds?.find((id) => id.trim())?.trim();
 }
 
@@ -121,7 +126,6 @@ export type ModelFallbackErrorHandler = (
 
 export type ModelFallbackStepHandler = (step: ModelFallbackStepFields) => void | Promise<void>;
 
-/** Internal fallback execution also accepts producer-owned terminal causes. */
 type ModelFallbackAttemptClassification =
   | ModelFallbackResultClassification
   | { stopReason: ModelFallbackChainStopReason };
@@ -187,7 +191,6 @@ function isTerminalAbortFromError(err: unknown): boolean {
   return isOpenClawAbortableWrapper(err) && causeCandidates.some(isTerminalAbortCandidate);
 }
 
-/** Preserve stop precedence while naming the first matching condition. */
 function resolveChainStopReason(params: {
   err: unknown;
   harnessPreflight: boolean;
@@ -247,10 +250,11 @@ export async function runFallbackAttempt<T>(
       exhaustionResult?: ModelFallbackExhaustionResult<T>;
     }
 > {
-  // Only the initial attempt may own a result after caller cancellation.
   if (params.attempt > 1) {
-    params.abortSignal?.throwIfAborted();
-    // Give the next candidate its own budget without replacing parent cancellation.
+    if (params.abortSignal?.aborted) {
+      params.options?.releaseUnstartedProbe?.();
+      params.abortSignal.throwIfAborted();
+    }
     renewAgentRunDeadline(params.attribution?.runId);
   }
   const candidate = { provider: params.provider, model: params.model };
@@ -277,10 +281,10 @@ export async function runFallbackAttempt<T>(
         reason: chainStopReason,
         ...context,
         error: err,
+        abortSignal: params.abortSignal,
       });
       throw err;
     }
-    // A harness-local failure can select another candidate only while the turn is live.
     let candidateError = err;
     if (!harnessPreflight) {
       const fallbackError = resolveModelFallbackError(err, context);
@@ -309,7 +313,6 @@ export async function runFallbackAttempt<T>(
   if (attemptError && params.abortSignal?.aborted) {
     throw toErrorObject(attemptError, "Non-Error thrown");
   }
-  // Preserve the terminal wrapper and never replay its effects.
   if (hasModelFallbackStop(attemptError)) {
     throw attemptError;
   }
@@ -370,6 +373,7 @@ function resolveResultClassificationError(
           code: classification.code,
           rawError: classification.rawError,
           rateLimitRetriesExhausted: classification.rateLimitRetriesExhausted,
+          rateLimitResetAt: classification.rateLimitResetAt,
         }),
         classification.agentTerminal,
       )
@@ -377,7 +381,7 @@ function resolveResultClassificationError(
 }
 
 export function resolveNextFallbackCandidateIndex(params: {
-  candidates: ModelCandidate[];
+  candidates: readonly ModelCandidate[];
   currentIndex: number;
   excludedProviders: ReadonlySet<string>;
 }): number {
@@ -390,7 +394,6 @@ export function resolveNextFallbackCandidateIndex(params: {
   return params.candidates.length;
 }
 
-/** Index of the next candidate that will not repeat a harness-local preflight failure, or undefined when the error is chain-global or none remains. */
 export function resolveHarnessPreflightFallbackIndex(params: {
   error: unknown;
   candidates: readonly ModelCandidate[];
@@ -401,10 +404,12 @@ export function resolveHarnessPreflightFallbackIndex(params: {
     "cfg" | "agentId" | "sessionKey" | "resolveAgentHarnessRuntimeOverride"
   >;
 }): number | undefined {
+  if (params.error instanceof AgentHarnessToolPolicyError) {
+    const next = resolveNextFallbackCandidateIndex(params);
+    return next < params.candidates.length ? next : undefined;
+  }
   const failedHarnessId = resolveAgentHarnessPreflightOwner(params.error);
   if (!failedHarnessId) {
-    // Pre-scope callers established that their preflight is global to the
-    // fallback chain. Keep that public contract until they declare an owner.
     return undefined;
   }
   for (let index = params.currentIndex + 1; index < params.candidates.length; index += 1) {
@@ -416,8 +421,6 @@ export function resolveHarnessPreflightFallbackIndex(params: {
       ...params.runtime,
       ...next,
     }).runtime;
-    // An unresolved runtime remains eligible: only suppress candidates
-    // proven to repeat the exact harness-local failure.
     if (nextRuntime !== failedHarnessId) {
       return index;
     }
@@ -425,16 +428,17 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   return undefined;
 }
 
-export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+type CandidateAuthContext = ModelFallbackRuntimeContext &
+  ModelCandidate & { skipAuthProfileRuntime?: boolean };
+
+export function planFallbackCandidateHarnessAuth(params: CandidateAuthContext) {
   const { agentHarnessRuntimeOverride, explicitAgentRuntime, runtime, runtimeSource } =
     resolveModelFallbackCandidateAgentRuntime(params);
-  const result = (skipsProviderAuthCooldown: boolean) => ({
+  const result = (skipsProviderAuthCooldown: boolean, requiredRuntime?: string) => ({
+    requiredRuntime,
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
-  // Delegated attempts validate their own retained runtime registry after admission.
   if (!params.cfg || params.skipAuthProfileRuntime) {
     return result(false);
   }
@@ -451,19 +455,28 @@ export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
   ) {
     return result(false);
   }
+  return result(true, runtime);
+}
+
+export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
+  params: CandidateAuthContext,
+): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
+  const { requiredRuntime: runtime, ...result } = planFallbackCandidateHarnessAuth(params);
+  if (!runtime) {
+    return result;
+  }
+  const { agentHarnessRuntimeOverride } = result;
   await params.prepareAgentHarnessRuntime?.({
     provider: params.provider,
     model: params.model,
     agentHarnessRuntimeOverride,
   });
   if (getRegisteredAgentHarness(runtime)) {
-    // A prepared harness owns auth even when a CLI backend reuses its id.
-    return result(true);
+    return result;
   }
   const cliRuntime = normalizeOptionalString(runtime);
   if (cliRuntime && (isCliRuntimeAlias(cliRuntime) || isCliProvider(cliRuntime, params.cfg))) {
-    // CLI-owned auth must not inherit provider-profile cooldowns.
-    return result(true);
+    return result;
   }
   throw new MissingAgentHarnessError(runtime);
 }
@@ -510,19 +523,24 @@ function resolveModelFallbackCandidateAgentRuntime(
 function buildFailedCandidateAttempt(
   candidate: ModelCandidate,
   described: ReturnType<typeof describeFailoverError>,
+  authProfileReason?: FallbackAttempt["authProfileReason"],
 ): FallbackAttempt {
+  const rawError =
+    !described.provider ||
+    (described.provider === candidate.provider &&
+      (!described.model || described.model === candidate.model))
+      ? described.rawError
+      : undefined;
   return {
     provider: candidate.provider,
     model: candidate.model,
-    error:
-      described.rawError &&
-      (!described.provider ||
-        (described.provider === candidate.provider &&
-          (!described.model || described.model === candidate.model)))
-        ? described.rawError
-        : described.message,
+    error: rawError || described.message,
+    ...(rawError ? { errorIsProviderDiagnostic: true } : {}),
     reason: described.reason ?? "unknown",
+    timeout: described.timeout,
+    cliTimeout: described.cliTimeout,
     rateLimitRetriesExhausted: described.rateLimitRetriesExhausted,
+    ...(authProfileReason ? { authProfileReason } : {}),
     rateLimitResetAt: described.rateLimitResetAt,
     rateLimitAccounts: described.rateLimitAccounts,
     authMode: described.authMode,
@@ -535,6 +553,7 @@ export function recordFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
   runId?: string;
   sessionId?: string;
   lane?: string;
@@ -549,7 +568,11 @@ export function recordFailedCandidateAttempt(params: {
 }): ModelFallbackStepFields | undefined {
   const { attempts, error, ...observation } = params;
   const described = describeFailoverError(error);
-  const attempt = buildFailedCandidateAttempt(params.candidate, described);
+  const attempt = buildFailedCandidateAttempt(
+    params.candidate,
+    described,
+    params.authProfileReason,
+  );
   attempts.push(attempt);
   return logModelFallbackDecision({
     ...observation,
@@ -567,9 +590,12 @@ export function appendFailedCandidateAttempt(params: {
   attempts: FallbackAttempt[];
   candidate: ModelCandidate;
   error: unknown;
+  authProfileReason?: FallbackAttempt["authProfileReason"];
 }): void {
   const described = describeFailoverError(params.error);
-  params.attempts.push(buildFailedCandidateAttempt(params.candidate, described));
+  params.attempts.push(
+    buildFailedCandidateAttempt(params.candidate, described, params.authProfileReason),
+  );
 }
 
 export function resolveLiveSessionModelSwitchRedirectIndex(params: {
@@ -577,9 +603,9 @@ export function resolveLiveSessionModelSwitchRedirectIndex(params: {
   candidates: ModelCandidate[];
   currentIndex: number;
 }): number | null {
-  const targetKey = modelKey(params.error.provider, params.error.model);
+  const { provider, model } = params.error;
   const targetIndex = params.candidates.findIndex(
-    (candidate) => modelKey(candidate.provider, candidate.model) === targetKey,
+    (candidate) => candidate.provider === provider && candidate.model === model,
   );
   if (targetIndex === -1) {
     throw params.error;
@@ -601,10 +627,23 @@ export function hasDifferentLiveSessionRuntimeSelection(params: {
   );
 }
 
+export function hasDifferentLiveSessionAuthProfileSelection(params: {
+  error: LiveSessionModelSwitchError;
+  currentUserLockedAuthProfileId?: string;
+}): boolean {
+  const currentLocked = normalizeOptionalString(params.currentUserLockedAuthProfileId);
+  const nextLocked =
+    params.error.authProfileIdSource === "user"
+      ? normalizeOptionalString(params.error.authProfileId)
+      : undefined;
+  return currentLocked !== nextLocked;
+}
+
 export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
   lastError: unknown;
+  requestedModelMemoryNotice?: typeof MODEL_MEMORY_FAILURE_NOTICE;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
   soonestCooldownExpiry?: number | null;
@@ -641,7 +680,6 @@ export function throwFallbackFailureSummary(params: {
   }));
   const lastAttempt = attempts.at(-1);
   const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
-  // Reply copy describes the requested route, so a fallback leg's public copy stays off it.
   const lastPublicError =
     params.lastError instanceof FailoverError &&
     lastAttempt &&
@@ -656,13 +694,12 @@ export function throwFallbackFailureSummary(params: {
       reason: lastAttempt?.reason ?? "unknown",
       provider: lastAttempt?.provider,
       model: lastAttempt?.model,
-      // Recovery must not infer OAuth from the provider after candidate errors collapse here.
       authMode: lastAttempt?.authMode,
       status: lastAttempt?.status,
       rateLimitRetriesExhausted: lastAttempt?.rateLimitRetriesExhausted,
       rateLimitResetAt: lastAttempt?.rateLimitResetAt,
       code: lastAttempt?.code,
-      userMessage: lastPublicError?.userMessage,
+      userMessage: lastPublicError?.userMessage ?? params.requestedModelMemoryNotice,
       providerAuthoredUserMessage: lastPublicError?.providerAuthoredUserMessage,
       cause: params.lastError instanceof Error ? params.lastError : undefined,
       sessionId: params.attribution?.sessionId,
@@ -689,7 +726,6 @@ export async function resolveFallbackCooldownSummary(params: {
   if (!params.authRuntime || params.profileIdsByCandidate.size === 0) {
     return { soonestCooldownExpiry: null };
   }
-  // Reload attempt-written cooldowns without losing the admitted profile scope.
   const refreshedStore = await params.authRuntime.loadAuthProfileStoreForRuntimeAsync(
     params.agentDir,
     {
@@ -739,8 +775,6 @@ export function shouldDiscardDeferredSessionSuspension(params: {
     return true;
   }
   const resolution = resolveModelFallbackError(params.error);
-  // Terminal stops retain pending suspension; cleanup must not consult
-  // provider policy again, including context-overflow heuristics.
   return (
     resolution.kind === "coordination" ||
     (resolution.kind !== "terminal" &&

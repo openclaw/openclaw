@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.GatewayAgentSummary
+import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
@@ -38,11 +39,14 @@ import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
+import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
 import ai.openclaw.app.currentAppLanguage
@@ -65,6 +69,7 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
+import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
@@ -85,6 +90,7 @@ import ai.openclaw.app.ui.localizedUppercase
 import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberWindowDisplayFeatureState
 import ai.openclaw.app.ui.sessionPresentationTitle
+import ai.openclaw.app.ui.sidebarAttentionSessionKey
 import ai.openclaw.app.ui.sidebarCatalogHosts
 import android.icu.text.BreakIterator
 import android.os.SystemClock
@@ -153,6 +159,7 @@ import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.GppMaybe
@@ -361,6 +368,7 @@ internal fun ChatScreen(
   features: List<DisplayFeature> = emptyList(),
 ) {
   val messages by viewModel.chatMessages.collectAsState()
+  val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
   val canReact by viewModel.chatCanReact.collectAsState()
   val reactionViewerId by viewModel.chatReactionViewerId.collectAsState()
@@ -386,6 +394,12 @@ internal fun ChatScreen(
   val historyPaging by viewModel.chatHistoryPaging.collectAsState()
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
   val errorText by viewModel.chatError.collectAsState()
+  val errorOffersRefresh by viewModel.chatErrorOffersRefresh.collectAsState()
+  val modelDiscoveryRetrying by viewModel.chatModelDiscoveryRetrying.collectAsState()
+  val refreshChat: () -> Unit = {
+    viewModel.refreshChat()
+    viewModel.refreshChatSessions(limit = 100)
+  }
   val talkStatusText by viewModel.talkModeStatusText.collectAsState()
   val talkMicrophoneMuted by viewModel.talkMicrophoneMuted.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
@@ -411,6 +425,7 @@ internal fun ChatScreen(
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
+  val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val progressCard by viewModel.chatProgressCard.collectAsState()
   val sessions by viewModel.chatSessions.collectAsState()
   val swarmGroups by viewModel.chatSwarmGroups.collectAsState()
@@ -494,6 +509,20 @@ internal fun ChatScreen(
       ownerAgentId = composerOwner.agentId,
       messages = messages,
     )
+  val renameWarnings =
+    buildMap {
+      for (item in currentSessionOutboxItems) {
+        if (item.status != ChatOutboxStatus.Failed) continue
+        val title = queuedRenameTitle(item.text) ?: continue
+        val warning =
+          when (item.lastError) {
+            OUTBOX_RENAME_CHANGED_ERROR -> nativeText("This chat’s name changed while you were offline. Rename to “\$title”?", title)
+            OUTBOX_RENAME_UNVERIFIED_ERROR -> nativeText("Couldn’t check the previous chat name. Rename to “\$title”?", title)
+            else -> continue
+          }
+        put(item.id, warning)
+      }
+    }
   var providerSignIn by remember { mutableStateOf<ProviderAuthController?>(null) }
 
   fun openProviderSignIn() {
@@ -510,6 +539,12 @@ internal fun ChatScreen(
       providerSignIn = null
     }
   }
+  val pendingApproval =
+    approvalInbox.approvals.firstOrNull { approval ->
+      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
+      approval.kind == GatewayApprovalKind.Exec &&
+        sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
+    }
   val activeAgentId = sessionAgentId
   val activeAgent = gatewayAgents.firstOrNull { it.id == activeAgentId }
   val headerCatalogState by viewModel.sessionCatalogState.collectAsState()
@@ -898,6 +933,7 @@ internal fun ChatScreen(
         },
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
+      waitingForApproval = pendingApproval != null,
       sessionCreating = sessionCreating,
       newChatEnabled = newChatEnabled,
       workspaceGit = workspaceGit,
@@ -908,10 +944,8 @@ internal fun ChatScreen(
         dismissDetails()
         startNewChat(true)
       },
-      onRefresh = {
-        viewModel.refreshChat()
-        viewModel.refreshChatSessions(limit = 100)
-      },
+      modelDiscoveryRetrying = modelDiscoveryRetrying,
+      onRefresh = refreshChat,
       onOpenDashboard = {
         dismissDetails()
         onOpenDashboard(sessionKey)
@@ -945,10 +979,27 @@ internal fun ChatScreen(
     )
   }
   val conversationStatus: @Composable () -> Unit = {
+    if (pendingApproval != null) {
+      key(composerOwner, pendingApproval.id) {
+        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
+      }
+    }
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
       ChatNotice(
         title = nativeString("Chat needs attention"),
-        body = userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        body = if (errorOffersRefresh) error else userFacingChatError(error = error, gatewayConnected = gatewayConnectionDisplay.isConnected),
+        trailingContent =
+          if (errorOffersRefresh && gatewayConnectionDisplay.isConnected) {
+            {
+              ClawSecondaryButton(
+                text = if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh"),
+                onClick = refreshChat,
+                enabled = !modelDiscoveryRetrying,
+              )
+            }
+          } else {
+            null
+          },
       )
     }
     if (talkActive) {
@@ -985,6 +1036,7 @@ internal fun ChatScreen(
     prepareFullMessageRead = { message -> viewModel.prepareFullMessageRead(composerOwner, selectionGeneration, gatewayCatalogRevision, message) },
     session = activeSession,
     messages = messages,
+    sideAnswers = sideAnswers,
     messageReactions = messageReactions,
     reactionViewerId = reactionViewerId,
     onReact =
@@ -1005,6 +1057,7 @@ internal fun ChatScreen(
     },
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
+    waitingForApproval = pendingApproval != null,
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
@@ -1013,7 +1066,7 @@ internal fun ChatScreen(
     streamingAssistant = streamingAssistant,
     healthOk = healthOk,
     gatewayOffline = gatewayOffline,
-    outboxItems = currentSessionOutboxItems,
+    outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings },
     recoveryOutboxItems =
       outboxItemsForRecovery(
         items = outboxItems,
@@ -1029,17 +1082,9 @@ internal fun ChatScreen(
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
         outboxPresentationRestored &&
-        currentSessionOutboxItems.none { it.status != ChatOutboxStatus.Failed },
+        currentSessionOutboxItems.none { it.status.isPending },
     onRewindMessage = { entryId -> viewModel.rewindChatAtEntry(entryId, composerOwner) },
-    onForkMessage = { entryId ->
-      scope.launch {
-        val result = viewModel.forkChatAtEntry(entryId) ?: return@launch
-        val newOwner = composerOwner.copy(sessionKey = result.sessionKey)
-        val expectedInput = inputDrafts.captureForRestore(newOwner)
-        viewModel.switchChatSession(result.sessionKey, composerOwner.agentId)
-        composerState.restoreSessionEditor(expectedInput, result.editorText, result.editorAttachments)
-      }
-    },
+    onForkMessage = { entryId -> viewModel.forkChatAtEntry(entryId, composerOwner, selectionGeneration) },
     speechState = messageSpeechState,
     onToggleListen = viewModel::toggleChatMessageSpeech,
     inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
@@ -1082,8 +1127,14 @@ internal fun ChatScreen(
       detailsExpanded = detailsExpanded,
       onDetailsExpandedChange = { detailsExpanded = it },
       conversationHeader = { dismissDetails -> headerContent(onJumpToLatest, dismissDetails) },
-      conversationStatus = {
+      composerNotices = {
         if (!tabletop) conversationStatus()
+        renameWarnings.forEach { (id, warning) ->
+          ComposerWarning(warning) {
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.retryChatOutboxCommand(id) }) { Text(nativeString("Retry")) }
+            TextButton(onClick = { if (viewModel.isCurrentChatSelection(composerOwner, selectionGeneration)) viewModel.deleteChatOutboxCommand(id) }) { Text(nativeString("Delete")) }
+          }
+        }
       },
       progressCard = progressCard,
       value = input,
@@ -1105,7 +1156,7 @@ internal fun ChatScreen(
       healthOk = healthOk,
       gatewayOffline = gatewayOffline,
       offlineStatus = offlineStatus,
-      pendingRunCount = pendingRunCount,
+      activeRunCount = selectedActiveRun.count,
       shareStaging = shareStaging,
       sendInFlight = sendInFlight,
       shareImportNotice = shareImportNotice,
@@ -1519,6 +1570,7 @@ private fun ChatHeader(
   onJumpToLatest: (() -> Unit)?,
   healthOk: Boolean,
   pendingRunCount: Int,
+  waitingForApproval: Boolean,
   sessionCreating: Boolean,
   newChatEnabled: Boolean,
   workspaceGit: Boolean,
@@ -1526,6 +1578,7 @@ private fun ChatHeader(
   branches: List<SessionBranch>,
   branchSwitchEnabled: Boolean,
   onNewChatInWorktree: () -> Unit,
+  modelDiscoveryRetrying: Boolean,
   onRefresh: () -> Unit,
   onOpenDashboard: () -> Unit,
   onOpenBrowser: (() -> Unit)?,
@@ -1537,13 +1590,14 @@ private fun ChatHeader(
   val statusLabel =
     when {
       sessionCreating -> nativeString("Loading")
+      waitingForApproval -> nativeString("Waiting for approval")
       pendingRunCount > 0 -> nativeString("Working")
       healthOk -> nativeString("Ready")
       else -> nativeString("Not ready")
     }
   val statusColor =
     when {
-      pendingRunCount > 0 -> ClawTheme.colors.warning
+      waitingForApproval || pendingRunCount > 0 -> ClawTheme.colors.warning
       healthOk -> ClawTheme.colors.success
       else -> ClawTheme.colors.danger
     }
@@ -1659,7 +1713,15 @@ private fun ChatHeader(
           onDismissRequest = { actionsMenuExpanded = false },
           items =
             buildList {
-              add(FoldAwareMenuItem("refresh", nativeString("Refresh chat"), onRefresh, Icons.Default.Refresh))
+              add(
+                FoldAwareMenuItem(
+                  "refresh",
+                  if (modelDiscoveryRetrying) nativeString("Refreshing") else nativeString("Refresh chat"),
+                  onRefresh,
+                  Icons.Default.Refresh,
+                  enabled = !modelDiscoveryRetrying,
+                ),
+              )
               add(
                 FoldAwareMenuItem(
                   "context",
@@ -1695,7 +1757,7 @@ private fun ChatHeader(
               add(FoldAwareMenuItem("dashboard", nativeString("Dashboard"), onOpenDashboard, Icons.Default.Dashboard))
               onOpenBrowser?.let { add(FoldAwareMenuItem("browser", nativeString("Agent browser"), it, Icons.Default.Language)) }
               if (workspaceGit) {
-                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, enabled = newChatEnabled))
+                add(FoldAwareMenuItem("worktree", newChatInWorktreeLabel, onNewChatInWorktree, Icons.Default.CreateNewFolder, enabled = newChatEnabled))
               }
             },
         )
@@ -1733,6 +1795,7 @@ private fun ChatMessageList(
   prepareFullMessageRead: (ChatMessage) -> ChatController.FullMessageRead?,
   session: ChatSessionEntry?,
   messages: List<ChatMessage>,
+  sideAnswers: Map<String, String>,
   messageReactions: Map<String, List<ChatReactionSummary>>,
   reactionViewerId: String?,
   onReact: ((String, String, Boolean) -> Unit)?,
@@ -1742,6 +1805,7 @@ private fun ChatMessageList(
   onLoadHistoryPage: (Boolean) -> Unit,
   localSendAdmission: String?,
   activeRunCount: Int,
+  waitingForApproval: Boolean,
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
@@ -1886,7 +1950,7 @@ private fun ChatMessageList(
                 ChatReaderItem(chatTimelineItemKey(item)) {
                   when (item) {
                     is ChatTimelineItem.Message -> {
-                      key(fullMessageOwner, selectionGeneration) {
+                      val messageBubble: @Composable () -> Unit = {
                         ChatBubble(
                           codeReaders = codeReaderFor(item),
                           messageId = item.message.id,
@@ -1928,6 +1992,25 @@ private fun ChatMessageList(
                           disclosure = { disclosure(item.message) },
                         )
                       }
+                      key(fullMessageOwner, selectionGeneration) {
+                        val answer = sideAnswers[item.message.id]
+                        if (answer == null) {
+                          messageBubble()
+                        } else {
+                          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            messageBubble()
+                            val label = nativeString("Side answer")
+                            ChatBubbleContainer(
+                              user = false,
+                              speaker = label,
+                              messageActions = { modifier, body -> ChatMessageActionHost(answer, onReplyMessage, modifier, content = body) },
+                            ) {
+                              Text(label, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+                              ChatMarkdown(text = answer, textColor = ClawTheme.colors.text)
+                            }
+                          }
+                        }
+                      }
                     }
 
                     is ChatTimelineItem.OutboxCommand -> {
@@ -1961,7 +2044,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey) }
+                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
@@ -2011,7 +2094,7 @@ private fun ChatMessageList(
 
                     ChatTimelineItem.Thinking -> {
                       val run = workingRun
-                      if (run != null) {
+                      if (run != null && !waitingForApproval) {
                         ChatTypingIndicatorBubble(
                           runKey = run.clockKey,
                           observedAtElapsedMs = run.observedAtElapsedMs,
@@ -2630,8 +2713,9 @@ private fun ChatUserMessageText(
 private fun ToolActivityDisclosure(
   item: ChatTimelineItem.ToolActivity,
   sessionKey: String,
+  waitingForApproval: Boolean,
 ) {
-  val tools = item.tools
+  val tools = item.tools.map { it.activity }
   val stableKey = "$sessionKey:${item.disclosureKey}"
   if (tools.isEmpty()) return
   var expanded by rememberSaveable(stableKey) { mutableStateOf(false) }
@@ -2639,7 +2723,9 @@ private fun ToolActivityDisclosure(
   val summary = completedToolGroupSummary(tools)
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
-  val running = item.liveTools.values.any { !it.isComplete }
+
+  fun ChatPendingToolCall.isRunning() = !isComplete && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space
   // while the reverse-layout transcript readjusts its bottom anchor.
@@ -2720,13 +2806,16 @@ private fun ToolActivityDisclosure(
             }.padding(start = 12.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
       ) {
-        (if (showAll) tools else tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEachIndexed { index, tool ->
-          val toolKey = item.toolKeys[index]
-          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 } ?: item.liveTools[toolKey]?.presentationId ?: toolKey
+        (if (showAll) item.tools else item.tools.take(COMPLETED_TOOL_DETAIL_LIMIT)).forEach { entry ->
+          val tool = entry.activity
+          val toolKey = entry.identity
+          val rowKey = tool.toolCallId?.takeIf { id -> tools.count { it.toolCallId == id } == 1 }?.let { it to it } ?: item.liveTools[toolKey]?.presentationId?.let { it to tool.toolCallId } ?: toolKey
           key(rowKey) {
+            val live = item.liveTools[toolKey]
             ToolActivityItem(
               tool = tool,
-              live = item.liveTools[toolKey],
+              running = live?.isRunning() == true,
+              liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
             )
@@ -2766,8 +2855,9 @@ private fun ToolActivityDisclosure(
 @Composable
 private fun ToolActivityItem(
   tool: ChatToolActivity,
-  live: ChatPendingToolCall?,
-  saveableKey: String,
+  running: Boolean,
+  liveDiff: ChatDiffStat?,
+  saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)
@@ -2780,7 +2870,7 @@ private fun ToolActivityItem(
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
   val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
-  val outcome = resultPresentation.outcome ?: if (live?.isComplete == false) nativeString("OpenClaw is working") else null
+  val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val preview =
     tool.detail
       ?.lineSequence()
@@ -2852,7 +2942,7 @@ private fun ToolActivityItem(
             overflow = TextOverflow.Ellipsis,
           )
         }
-        live?.liveDiff?.let { DiffStatChips(it) }
+        liveDiff?.let { DiffStatChips(it) }
         if (expandable) {
           Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -3258,7 +3348,7 @@ private fun ChatComposer(
   detailsExpanded: Boolean,
   onDetailsExpandedChange: (Boolean) -> Unit,
   conversationHeader: @Composable (() -> Unit) -> Unit,
-  conversationStatus: @Composable () -> Unit,
+  composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   value: String,
   onValueChange: (String) -> Unit,
@@ -3274,7 +3364,7 @@ private fun ChatComposer(
   healthOk: Boolean,
   gatewayOffline: Boolean,
   offlineStatus: String,
-  pendingRunCount: Int,
+  activeRunCount: Int,
   shareStaging: Boolean,
   sendInFlight: Boolean,
   shareImportNotice: NativeText?,
@@ -3325,7 +3415,7 @@ private fun ChatComposer(
 
   val attachedProgress = progressCard != null && voiceNoteState !is VoiceNoteRecorderState.Recording && voiceNoteState !is VoiceNoteRecorderState.Preparing
   val auxiliaryContent: @Composable (Dp) -> Unit = { availableHeight ->
-    conversationStatus()
+    composerNotices()
     if (shareImportNotice != null) {
       ComposerWarning(shareImportNotice) {
         IconButton(onClick = onDismissShareImportNotice, modifier = Modifier.size(32.dp)) {
@@ -3368,7 +3458,7 @@ private fun ChatComposer(
       )
     }
     progressCard?.let { card ->
-      ProgressCardPill(card, pendingRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
+      ProgressCardPill(card, activeRunCount > 0, Modifier.fillMaxWidth().heightIn(max = availableHeight), attachedProgress && !detailsExpanded)
     }
   }
 
@@ -3486,7 +3576,7 @@ private fun ChatComposer(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
           val toolbarInset = if (maxWidth >= 360.dp) 4.dp else 0.dp
           val showEffort = thinkingSupported || fastModeEnabled || fastMode
-          val primaryAction = resolveChatComposerPrimaryAction(talkActive, pendingRunCount > 0, hasContent)
+          val primaryAction = resolveChatComposerPrimaryAction(talkActive, activeRunCount > 0, hasContent)
           Row(Modifier.fillMaxWidth().padding(horizontal = toolbarInset), verticalAlignment = Alignment.CenterVertically) {
             if (onOpenDetails != null) {
               IconButton(onClick = onOpenDetails, modifier = Modifier.size(ClawTheme.spacing.touchTarget)) {

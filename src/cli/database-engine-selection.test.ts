@@ -45,6 +45,7 @@ const recoveryOwnerCommands = commands(
   "|onboard --reset|onboard --reset --reset-scope config --agent-name main",
   "onboard --reset --non-interactive --accept-risk|setup --wizard --reset",
   "setup --wizard --reset --reset-scope config|agent --agent main --message hello",
+  "tui|tui --url ws://127.0.0.1:18789 --token tok",
   "gateway restart|daemon restart|node restart|gateway stop --force|daemon stop --force",
   "gateway uninstall|daemon uninstall|node stop|node uninstall|node status",
   "cron status|automations list|devices list|nodes status|nodes camera snap|secrets reload",
@@ -56,37 +57,40 @@ const recoveryOwnerCommands = commands(
 );
 
 describe("one-shot CLI engine selection", () => {
-  it.each([["models", "list"], ["onboard"], ["setup", "--wizard"], ["crestodian"]])(
-    "selects the config-directed target for %j without opening a database",
-    async (...args) => {
-      await withState(
-        async (state) => {
-          const target = state.path("selected.json");
-          await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
-          await state.writeConfig({
-            env: { vars: { OPENCLAW_CONFIG_PATH: target } },
-            plugins: { enabled: false },
-          });
-          delete process.env.OPENCLAW_CONFIG_PATH;
-          await prepare(...args);
-          expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
-          expect(getDatabaseEngineSelection()).toMatchObject({
-            effectiveEngines: { state: "postgres", agent: "postgres" },
-            postgres: {
-              connection: "postgresql://127.0.0.1:1/test",
-              schemaPrefix: "cli_selection",
-            },
-          });
-          await expect(
-            fs.access(state.statePath("state", "openclaw.sqlite")),
-          ).rejects.toMatchObject({
-            code: "ENOENT",
-          });
-        },
-        { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
-      );
-    },
-  );
+  it.each([
+    ["models", "list"],
+    ["onboard"],
+    ["setup", "--wizard"],
+    ["crestodian"],
+    ["tui", "--local"],
+    ["chat"],
+    ["terminal"],
+  ])("selects the config-directed target for %j without opening a database", async (...args) => {
+    await withState(
+      async (state) => {
+        const target = state.path("selected.json");
+        await fs.writeFile(target, JSON.stringify({ database, plugins: { enabled: false } }));
+        await state.writeConfig({
+          env: { vars: { OPENCLAW_CONFIG_PATH: target } },
+          plugins: { enabled: false },
+        });
+        delete process.env.OPENCLAW_CONFIG_PATH;
+        await prepare(...args);
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(target);
+        expect(getDatabaseEngineSelection()).toMatchObject({
+          effectiveEngines: { state: "postgres", agent: "postgres" },
+          postgres: {
+            connection: "postgresql://127.0.0.1:1/test",
+            schemaPrefix: "cli_selection",
+          },
+        });
+        await expect(fs.access(state.statePath("state", "openclaw.sqlite"))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      },
+      { OPENCLAW_TEST_CLI_DSN: "postgresql://127.0.0.1:1/test" },
+    );
+  });
 
   it.each<[string, string[]?, string?, string?]>([
     ["root"],
@@ -227,7 +231,6 @@ describe("one-shot CLI engine selection", () => {
       } finally {
         process.exitCode = undefined;
       }
-      // Notes wrap inside box borders; compare the words a person reads.
       const output = writes
         .join("")
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
@@ -273,7 +276,6 @@ describe("one-shot CLI engine selection", () => {
       const sqliteOpen = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const postgresOpen = vi.spyOn(databaseEngineAdapters.postgres, "openConnection");
       expect(
-        // Handoff lock journals are temp-scoped; do not borrow another test's ledger.
         await withEnvAsync({ TMPDIR: state.root, TMP: state.root, TEMP: state.root }, () =>
           prepare("doctor", "--fix", "--non-interactive"),
         ),

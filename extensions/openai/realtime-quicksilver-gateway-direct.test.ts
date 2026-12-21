@@ -139,7 +139,6 @@ describe("GPT-Live Gateway direct transport", () => {
           expect(boundAttempts).toEqual([2]);
           expect(Atomics.load(new Int32Array(state), 0)).toBe(0);
         }
-        // The other row replays readiness buffered in the open handoff.
         emitSideband(adopted, { type: "session.started", session: {} });
         await connecting;
         expect(onReady).toHaveBeenCalledOnce();
@@ -196,39 +195,50 @@ describe("GPT-Live Gateway direct transport", () => {
   });
 
   it.each([
-    ["expired", ["completed", "expired"]],
-    ["remote_hangup", ["completed"]],
-    ["connection_lost", ["error"]],
-  ] as const)("preserves %s on reentrant close", async (reason, expected) => {
-    const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
-      onTranscript: (_role, _text, final) => {
-        if (final) {
-          void bridge.close();
-        }
-      },
-    });
-    try {
-      const { socket, connection } = await start();
-      expect(webSocketFactory).toHaveBeenCalledWith(
-        "wss://api.openai.com/v1/live/sessions",
-        expect.any(Object),
-      );
-      expect(parseSent(socket!)[0]).toMatchObject({
-        type: "session.start",
-        session: { model: "gpt-live-1", delegation: { type: "client" } },
+    ["gpt-live-1", "connection_lost", ["error"]],
+    ["gpt-live-1.2", "connection_lost", ["error"]],
+    ["gpt-live-1", "expired", ["completed", "expired"]],
+    ["gpt-live-1", "remote_hangup", ["completed"]],
+  ] as const)(
+    "preserves the %s close reason %s through reentrant transcript cleanup",
+    async (model, reason, expected) => {
+      const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
+        model,
+        voice: "alloy",
+        onTranscript: (_role, _text, final) => {
+          if (final) {
+            void bridge.close();
+          }
+        },
       });
-      emitSideband(socket!, { type: "session.started", session: {} });
-      await connection;
-      transcript(socket, "Received before disconnection.", 0, 1_000);
-      closeReceipt(socket, reason);
-      expect(onClose).toHaveBeenCalledExactlyOnceWith(...expected);
-      expect(socket?.closed).toBe(true);
-      expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
-      expect(logger.warn).not.toHaveBeenCalled();
-    } finally {
-      await bridge.close();
-    }
-  });
+      try {
+        const { socket, connection } = await start();
+        expect(webSocketFactory).toHaveBeenCalledWith(
+          "wss://api.openai.com/v1/live/sessions",
+          expect.any(Object),
+        );
+        expect(parseSent(socket!)[0]).toMatchObject({
+          type: "session.start",
+          session: {
+            model,
+            audio: { output: { voice: "alloy" } },
+            delegation: { type: "client" },
+            instructions: expect.not.stringContaining("fresh video"),
+          },
+        });
+        emitSideband(socket!, { type: "session.started", session: {} });
+        await connection;
+        transcript(socket, "Received before disconnection.", 0, 1_000);
+        closeReceipt(socket, reason);
+        expect(onClose).toHaveBeenCalledExactlyOnceWith(...expected);
+        expect(socket?.closed).toBe(true);
+        expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
+        expect(logger.warn).not.toHaveBeenCalled();
+      } finally {
+        await bridge.close();
+      }
+    },
+  );
 
   it("keeps public capacity and transcript ownership until connection-lost finalization", async () => {
     const runAgentConsult = vi.fn(async () => ({ text: "must not start" }));
@@ -310,7 +320,6 @@ describe("GPT-Live Gateway direct transport", () => {
 
       bridge.sendAudio(Buffer.from([0x01, 0x02]));
       vi.useFakeTimers();
-      // Keep the second-granularity expiry a full second away during delegation.
       vi.setSystemTime(new Date("2026-09-12T00:00:00Z"));
       emitSideband(connectedSocket, {
         type: "session.started",

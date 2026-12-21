@@ -79,6 +79,27 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     expect(call.scheduledToolPolicy).toBeUndefined();
   });
 
+  it.each(["knowledge:scribe:conversations", "unrelated-daily-report"])(
+    "scopes a detached run by its stored declaration (%s), never its name, message or tool cap",
+    options,
+    async (declarationKey) => {
+      const scribe = declarationKey === "knowledge:scribe:conversations";
+      await runTurn(
+        ["read"],
+        { message: scribe ? "Edited run instructions" : "Use knowledge_plan_conversations" },
+        {
+          declarationKey,
+          name: scribe ? "Renamed automation" : "Knowledge scribe · Learn from conversations",
+        },
+      );
+      const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+      expect(call?.toolsAllow).toEqual(["read"]);
+      expect(call?.toolBindings).toEqual(
+        scribe ? { knowledge_scribe: "conversations" } : undefined,
+      );
+    },
+  );
+
   it("preserves local provenance for scheduled message tools", options, async () => {
     await runTurn(
       ["message"],
@@ -119,7 +140,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expected: ["message", "read"],
     },
   ])("an automatic creator snapshot $label", options, async ({ job, expected }) => {
-    // Older builds saved this snapshot without the creator's native shell.
     await runTurn(["message", "read"], { toolsAllowIsDefault: true }, job);
     expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(expected);
   });
@@ -214,7 +234,6 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       expect(dispose).toHaveBeenCalledOnce();
     } finally {
       diagnostics.resolve(false);
-      // The baseline reaches this reader only after diagnostics finish.
       delivery.reject(failure);
       await running;
     }

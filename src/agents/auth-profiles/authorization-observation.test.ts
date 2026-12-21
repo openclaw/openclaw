@@ -70,7 +70,6 @@ it("refuses stale worker enrollment without changing a newer credential", async 
 it.each(["commit", "rollback", "unknown", "autocommit"] as const)(
   "settles raw credential writes through their native owner (%s)",
   async (outcome) => {
-    // Keep Gateway custody through unknown settlement and database cleanup.
     const ownerLease = acquireGatewayStateOwner({
       databasePath: root.sharedPath,
       payload: { ...defaultPayload(root.sharedPath), role: "gateway" },
@@ -92,7 +91,6 @@ it.each(["commit", "rollback", "unknown", "autocommit"] as const)(
         runSqliteImmediateTransactionSync(
           database.db,
           () => {
-            // The supplied handle borrows the outer transaction, even across a savepoint.
             runSqliteImmediateTransactionSync(database.db, write);
             expect(authority.assertCurrent).not.toThrow();
             if (outcome === "rollback") {
@@ -127,7 +125,6 @@ it.each(["commit", "rollback", "unknown", "autocommit"] as const)(
       expect(readStore(root.agentDir)).toMatchObject(payload);
       if (outcome === "unknown") {
         expect(database.db.isOpen).toBe(false);
-        // Committed rows cannot certify a lost settlement acknowledgment.
         await expect(authority.revalidate()).rejects.toMatchObject({ code });
       }
     } finally {

@@ -11,6 +11,8 @@ import {
   cleanScratch,
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
+  ScratchCleanupPressureError,
+  type ScratchCleanupResult,
   type ScratchCleanupTarget,
 } from "./scratch-cleanup.js";
 
@@ -54,7 +56,6 @@ it("expires only entries whose newest file is older than 24 hours, retaining bou
   const fresh = await f.file(".openclaw/tmp/mixed/fresh", 1);
   const oldSibling = await f.file(".openclaw/tmp/mixed/old");
   const outside = await f.file("source.txt");
-  // A prior partial drain may leave a newly empty directory beside old files.
   const empty = path.join(f.root, ".openclaw/tmp/expired/empty");
   await fs.mkdir(empty);
   await fs.utimes(empty, now / 1000, now / 1000);
@@ -105,6 +106,63 @@ it("skips live custody and isolates claimed cleanup from new work at the origina
   expect(await fs.readdir(path.dirname(file))).toEqual(["fresh"]);
 });
 
+it("defers a large inspection before claiming the scratch tree when IO pressure rises", async () => {
+  const f = await fixture();
+  const directory = path.join(f.root, ".openclaw/tmp/proof");
+  await fs.mkdir(directory, { recursive: true });
+  for (let start = 0; start < 4096; start += 32) {
+    await Promise.all(
+      Array.from({ length: 32 }, (_, offset) =>
+        fs.writeFile(path.join(directory, String(start + offset)), ""),
+      ),
+    );
+  }
+  const coverage = { ...f.target, kind: "coverage" as const, root: directory };
+  for (const target of [f.target, coverage]) {
+    const pressure = new ScratchCleanupPressureError("host IO pressure");
+    let pressured = false;
+    let progress: ScratchCleanupResult | undefined;
+    const pause = vi.fn(async () => {
+      pressured = true;
+    });
+    await expect(
+      cleanScratch({
+        targets: [target],
+        now: Date.now() + SCRATCH_TTL_MS + 60_000,
+        cursor: f.cursor,
+        onProgress: (result) => {
+          progress = result;
+        },
+        assertCurrent: () => {
+          if (pressured) {
+            throw pressure;
+          }
+        },
+        pause,
+      }),
+    ).rejects.toBe(pressure);
+    expect(pause).toHaveBeenCalledExactlyOnceWith(0);
+    expect(progress).toMatchObject({
+      scanned: 4096,
+      filesRemoved: 0,
+      entriesRemoved: 0,
+      errors: [],
+    });
+    expect(await fs.readdir(directory)).toHaveLength(4096);
+  }
+  const next = await fixture();
+  await next.file(".openclaw/tmp/expired");
+  const resumed = await cleanScratch({
+    targets: [coverage, next.target],
+    now,
+    assertCurrent: () => {},
+    pause: f.pause,
+    cursor: f.cursor,
+  });
+  expect(resumed).toMatchObject({ scanned: 1, entriesRemoved: 1, errors: [] });
+  expect(f.pause).not.toHaveBeenCalled();
+});
+
 it("joins worker cancellation at a deletion checkpoint before releasing the checkout", async () => {
   const f = await fixture();
   const controller = new AbortController();
@@ -124,7 +182,6 @@ it("joins worker cancellation at a deletion checkpoint before releasing the chec
   const remaining = await fs.readdir(path.join(f.root, ".openclaw/tmp"));
   expect(remaining).toHaveLength(1);
   expect(await fs.readdir(path.join(f.root, ".openclaw/tmp", remaining[0]!))).toHaveLength(2);
-  // Ordinary expiry rediscovers the partially drained entry without a claim journal.
   expect(await f.run()).toMatchObject({ entriesRemoved: 1, filesRemoved: 3, errors: [] });
   expect(await fs.readdir(path.join(f.root, ".openclaw/tmp"))).toEqual([]);
 });
@@ -174,7 +231,6 @@ it("resumes a claimed tree after a process crash without touching a replacement 
   const claims = await fs.readdir(scratch);
   expect(claims).toHaveLength(1);
   expect(claims[0]).toMatch(/^\.reclaim-/);
-  // 131 files, the Git directory and the claimed root, less the first 128 removals.
   expect(await listDirectoryTreeStrict(path.join(scratch, claims[0]!))).toHaveLength(4);
   const fresh = await f.file(".openclaw/tmp/proof/fresh", 1);
   const resumed = await run(false);
@@ -212,7 +268,6 @@ it("expires nested clone object links by directory age, not another checkout's p
   await fs.mkdir(packs, { recursive: true });
   await fs.link(shared, path.join(packs, "pack-synthetic.pack"));
   const old = (now - SCRATCH_TTL_MS - 1) / 1000;
-  // A newly linked object still protects the entry until its directory ages out.
   await fs.utimes(packs, now / 1000, now / 1000);
   expect(await f.run()).toMatchObject({ entriesRemoved: 0, errors: [] });
   await fs.utimes(packs, old, old);
@@ -262,6 +317,21 @@ it("retains an entry when its newest file cannot be established within the scan 
   expect(await fs.readFile(file, "utf8")).toBe("proof");
 });
 
+it("keeps scanning when a pending candidate vanished between maintenance passes", async () => {
+  const f = await fixture();
+  const proof = await f.file(".openclaw/tmp/a/proof");
+  // A budget-exhausted pass retains its pending candidate; the scratch owner
+  // may remove it before the next pass, which must not abandon the remaining
+  // top-level scan or silently reset the directory cursor.
+  f.cursor.root = f.root;
+  f.cursor.kind = "checkout";
+  f.cursor.pending = path.join(".openclaw/tmp", "gone");
+  const result = await f.run();
+  expect(result.errors).toEqual([]);
+  expect(result.entriesRemoved).toBe(1);
+  await expect(fs.stat(proof)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("resumes beyond 4096 names without restarting the prefix or deleting outside scratch", async () => {
   const f = await fixture();
   const directory = path.join(f.root, ".openclaw/tmp");
@@ -273,7 +343,6 @@ it("resumes beyond 4096 names without restarting the prefix or deleting outside 
       ),
     );
   }
-  // Use the actual filesystem order; only the final name is old enough to expire.
   let last = "";
   for await (const entry of await fs.opendir(directory)) {
     last = entry.name;

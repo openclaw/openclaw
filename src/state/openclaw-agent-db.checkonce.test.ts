@@ -18,7 +18,10 @@ import {
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { persistAgentSchemaMetadata as persistMetadata } from "./openclaw-agent-db-metadata-write.js";
 import { readExistingAgentSchemaMeta as readMetadata } from "./openclaw-agent-db-metadata.js";
-import { openOpenClawAgentDatabaseReadOnly as openReader } from "./openclaw-agent-db-readonly-open.js";
+import {
+  openOpenClawAgentDatabaseReadOnly as openReader,
+  withFreshOpenClawAgentDatabaseReadOnly,
+} from "./openclaw-agent-db-readonly-open.js";
 import { readRegisteredAgentDatabases } from "./openclaw-agent-db-registry-listing.js";
 import {
   listOpenClawRegisteredAgentDatabases as registeredAgents,
@@ -90,7 +93,6 @@ it.for(["transaction", "implicit snapshot"] as const)(
       {
         using observed = observeReads();
         expect(readMetadata(reader)).toEqual({ ...agentOwner, schemaVersion: 1 });
-        // Only the explicit schema cursor proves its catalog before the sibling DDL.
         expect(observed.queries).toHaveLength(snapshot === "transaction" ? 4 : 0);
       }
       expectCachedMetadata(reader, 1);
@@ -186,62 +188,64 @@ it("keeps a tracked sibling's committed catalog when reopening an admitted agent
   expect(validationStatements(observed.queries)).toEqual([]);
 });
 
-it("validates a replacement agent file even when the pathname was admitted", async ({
+it.for(["compatible", "raised"] as const)(
+  "validates a replacement agent file even when the pathname was admitted (%s)",
+  async (floor, { state: { env } }) => {
+    const options = { agentId: "main", env };
+    const first = openAgent(options);
+    await closeAgent(first.path);
+    const replacement = `${first.path}.replacement`;
+    copyFileSync(first.path, replacement);
+    const version = OPENCLAW_AGENT_SCHEMA_VERSION + 1;
+    {
+      using raw = new (requireNodeSqlite().DatabaseSync)(replacement);
+      raw.exec(`PRAGMA user_version = ${version};`);
+      raw
+        .prepare(`UPDATE schema_meta SET schema_version = ?, min_reader = ?,
+        app_version = '2026.10.8' WHERE meta_key = 'primary'`)
+        .run(version, floor === "raised" ? version : OPENCLAW_AGENT_SCHEMA_VERSION);
+    }
+    renameSync(replacement, first.path);
+    using observation = observeReads();
+    if (floor === "raised") {
+      expect(() => openReader(options)).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);
+    } else {
+      expect(
+        withFreshOpenClawAgentDatabaseReadOnly(
+          ({ db }) => readMetadata(db)?.schemaVersion,
+          options,
+        ),
+      ).toEqual({ found: true, value: version });
+    }
+    expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
+  },
+);
+
+it("revalidates an agent file after untracked maintenance registration", async ({
   state: { env },
 }) => {
   const options = { agentId: "main", env };
   const first = openAgent(options);
+  using quarantine = openNodeSqliteDatabase(resolveQuarantineStorePath(env), { readOnly: true });
+  admitQuarantine(quarantine, first.path, env);
+  first.db.exec(`INSERT INTO auth_profile_state (state_key, state_json, updated_at)
+      VALUES ('maintenance-handoff', '{"preserved":true}', 1)`);
   await closeAgent(first.path);
-  const replacement = `${first.path}.replacement`;
-  copyFileSync(first.path, replacement);
-  const raw = new (requireNodeSqlite().DatabaseSync)(replacement);
-  raw.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1};
-    UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION + 1},
-      app_version = '2026.10.8' WHERE meta_key = 'primary'`);
-  raw.close();
-  renameSync(replacement, first.path);
+  using database = new (requireNodeSqlite().DatabaseSync)(first.path);
+  ensureAgentSchema(database, { ...options, path: first.path, register: true });
+  expect(registeredAgents({ env })).toContainEqual(
+    expect.objectContaining({ agentId: "main", path: first.path }),
+  );
   using observation = observeReads();
-  expect(() => openReader(options)).toThrow(/OpenClaw 2026\.10\.8;.*doctor --fix/isu);
+  const reopened = openAgent(options);
+  expect(reopened.path).toBe(first.path);
   expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
+  expect(
+    reopened.db
+      .prepare("SELECT state_json FROM auth_profile_state WHERE state_key = 'maintenance-handoff'")
+      .get(),
+  ).toEqual({ state_json: '{"preserved":true}' });
 });
-
-it.for(["tracked", "raw"] as const)(
-  "retains admission only from tracked maintenance after registration (%s)",
-  async (opener, { state: { env } }) => {
-    const options = { agentId: "main", env };
-    const first = openAgent(options);
-    using quarantine = openNodeSqliteDatabase(resolveQuarantineStorePath(env), { readOnly: true });
-    admitQuarantine(quarantine, first.path, env);
-    first.db.exec(`INSERT INTO auth_profile_state (state_key, state_json, updated_at)
-        VALUES ('maintenance-handoff', '{"preserved":true}', 1)`);
-    await closeAgent(first.path);
-    using database =
-      opener === "tracked"
-        ? openNodeSqliteDatabase(first.path)
-        : new (requireNodeSqlite().DatabaseSync)(first.path);
-    ensureAgentSchema(database, { ...options, path: first.path, register: true });
-    expect(registeredAgents({ env })).toContainEqual(
-      expect.objectContaining({ agentId: "main", path: first.path }),
-    );
-    {
-      using observation = observeReads();
-      const reopened = openAgent(options);
-      expect(reopened.path).toBe(first.path);
-      if (opener === "tracked") {
-        expect(validationStatements(observation.queries)).toEqual([]);
-      } else {
-        expect(validationStatements(observation.queries).length).toBeGreaterThan(0);
-      }
-      expect(
-        reopened.db
-          .prepare(
-            "SELECT state_json FROM auth_profile_state WHERE state_key = 'maintenance-handoff'",
-          )
-          .get(),
-      ).toEqual({ state_json: '{"preserved":true}' });
-    }
-  },
-);
 
 it.for(["compatible", "raised"] as const)(
   "admits a newer agent writer only at its declared reader floor (%s)",
@@ -252,7 +256,6 @@ it.for(["compatible", "raised"] as const)(
     {
       using writer = openNodeSqliteDatabase(first.path);
       writer.exec("BEGIN IMMEDIATE");
-      writer.exec("ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER");
       writer.exec(`CREATE TABLE future_agent_data (value TEXT);
         ALTER TABLE auth_profile_state ADD COLUMN future_note TEXT;
         ALTER TABLE session_canonical_validation_pending ADD COLUMN future_note TEXT;
@@ -268,7 +271,6 @@ it.for(["compatible", "raised"] as const)(
         );
       writer.exec("COMMIT");
     }
-    // T+1 publishes the actual version before T performs registry-only discovery.
     registerOpenClawAgentDatabase({
       ...options,
       path: first.path,

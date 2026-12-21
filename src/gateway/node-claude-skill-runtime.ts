@@ -54,7 +54,6 @@ export type NodeClaudeSkillRuntime = {
   close: () => Promise<void>;
 };
 
-/** Captures the real session assignment, connection, and admitted owner before any file work. */
 export async function prepareNodeClaudeSkillRuntime(
   context: PreparedCliRunContext,
   signal: AbortSignal,
@@ -239,7 +238,6 @@ export async function prepareNodeClaudeSkillRuntime(
       for (const skill of resources.skills) {
         if (skill.modelVisible) {
           listed.add(skill.name);
-          // The system prompt lists this resource. Even older nodes must not list it again.
           skill.modelVisible = false;
         }
       }
@@ -279,7 +277,6 @@ export async function prepareNodeClaudeSkillRuntime(
   }
 }
 
-/** One invocation owns resource delivery, stdout, and host-only Workshop callbacks. */
 export async function invokeNodeClaudeSkillRuntime(params: {
   registry: NodeRegistry;
   invocation: Parameters<NodeRegistry["invoke"]>[0];
@@ -305,7 +302,6 @@ export async function invokeNodeClaudeSkillRuntime(params: {
     admittedRunContext: runtime.run.admittedRunContext,
     agentId: runtime.run.agentId,
     sessionKey: runtime.run.sessionKey,
-    // This same closure reaches the library's synchronous pre-commit guard.
     receiptAuthority: assertCurrent,
   });
   const handlers = createPluginToolsMcpHandlers(runtime.workshop ? [runtime.workshop] : []);
@@ -359,8 +355,6 @@ export async function invokeNodeClaudeSkillRuntime(params: {
       );
     }
     calls.add(message.id);
-    // The node's "workshop" slot forwards to whichever tool the Gateway projected
-    // into it; the node-side tool name is local to the node and never trusted here.
     const workshop = runtime.workshop;
     const result = await withGatewayToolCallerIdentity(identity, () =>
       handlers.callTool({ name: workshop.name, arguments: message.arguments }, signal),
@@ -396,8 +390,9 @@ export async function invokeNodeClaudeSkillRuntime(params: {
         runtime.assertCurrent();
         return !signal.aborted && params.invocation.isDispatchAuthorized?.() !== false;
       }, runtime.assertCurrent),
-      onDispatchReady: (id) => {
+      onDispatchReady: (id, deadlineAtMs) => {
         invokeId = id;
+        params.invocation.onDispatchReady?.(id, deadlineAtMs);
       },
       onProgress: (chunk) => {
         assertCurrent();
@@ -405,7 +400,6 @@ export async function invokeNodeClaudeSkillRuntime(params: {
       },
     });
   } finally {
-    // Revoke synchronously before awaiting any callback or artifact cleanup.
     controller.abort();
     signal.removeEventListener("abort", abort);
     endpoint.close();

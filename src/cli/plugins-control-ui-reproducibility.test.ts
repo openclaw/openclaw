@@ -33,7 +33,6 @@ async function fixture(root: string, pluginPath: string, graphPath: string) {
   );
   await fs.writeFile(path.join(rootDir, "style.css"), ".fixture { color: red; }");
   await fs.writeFile(path.join(rootDir, "shared.js"), "export const events = [];");
-  // Separate modules have intentionally identical bytes but distinct activation identity.
   for (const name of ["a", "b", "long"]) {
     await fs.writeFile(
       path.join(rootDir, name + ".js"),

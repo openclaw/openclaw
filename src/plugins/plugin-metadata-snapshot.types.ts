@@ -1,6 +1,6 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import type { ChannelAccountKeyPolicy } from "../routing/account-lookup.js";
+import type { ChannelAccountKeyPolicyInput } from "../routing/account-lookup.js";
 import type { PluginDiscoveryResult } from "./discovery.types.js";
 import type { InstalledPluginIndex } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.types.js";
@@ -25,7 +25,6 @@ export type PluginProviderAuthAliasCandidate = {
   plugin: PluginManifestRecord;
   target: string;
   baseUrls?: readonly string[];
-  /** First eligible declaration owns public map order, even if a later candidate wins. */
   order: number;
 };
 
@@ -38,7 +37,8 @@ export type PluginProviderAuthContribution = {
 
 export type PluginMetadataSnapshotOwnerMaps = {
   channels: ReadonlyMap<string, readonly string[]>;
-  channelAccountKeyPolicies?: ReadonlyMap<string, ChannelAccountKeyPolicy>;
+  channelAccountKeyPolicies?: ReadonlyMap<string, ChannelAccountKeyPolicyInput>;
+  enabledCanonicalAccountKeyChannels?: ReadonlySet<string>;
   channelConfigs: ReadonlyMap<string, readonly string[]>;
   providers: ReadonlyMap<string, readonly string[]>;
   modelCatalogProviders: ReadonlyMap<string, readonly string[]>;
@@ -46,14 +46,12 @@ export type PluginMetadataSnapshotOwnerMaps = {
   setupProviders: ReadonlyMap<string, readonly string[]>;
   commandAliases: ReadonlyMap<string, readonly string[]>;
   contracts: ReadonlyMap<string, readonly string[]>;
-  /** Empty views must not fall through to process-current model normalization policies. */
   modelIdNormalizationPolicies: ReadonlyMap<string, PluginManifestModelIdNormalizationProvider>;
   providerAuthContributions: readonly PluginProviderAuthContribution[];
   providerAuthAliases?: ReadonlyMap<string, readonly PluginProviderAuthAliasCandidate[]>;
   providerEndpoints?: readonly PluginManifestProviderEndpoint[];
   providerRequests?: ReadonlyMap<string, PluginManifestProviderRequestProvider>;
   providersManagingOwnAvailability?: ReadonlySet<string>;
-  /** Manifest display name per provider id a plugin declares; the first declaring plugin wins. */
   providerNames?: ReadonlyMap<string, string>;
 };
 
@@ -73,18 +71,15 @@ export type PluginMetadataSnapshot = {
   registrySource?: PluginRegistrySnapshotSource;
   workspaceDir?: string;
   index: InstalledPluginIndex;
-  /** The original workspace-scoped index described by registrySource, before runtime unions. */
   registryIndex: InstalledPluginIndex;
   registryDiagnostics: readonly PluginRegistrySnapshotDiagnostic[];
   manifestRegistry: PluginManifestRegistry;
-  /** Independently validated bundled owners, including packages shadowed by active plugins. */
   bundledManifestRegistry?: PluginManifestRegistry;
   plugins: readonly PluginManifestRecord[];
   diagnostics: readonly PluginDiagnostic[];
   byPluginId: ReadonlyMap<string, PluginManifestRecord>;
   normalizePluginId: (pluginId: string) => string;
   owners: PluginMetadataSnapshotOwnerMaps;
-  /** Strict first-winner literal/setup ownership, separate from public alias maps. */
   declaredProviderOwners: DeclaredProviderOwnerIndex;
   metrics: PluginMetadataSnapshotMetrics;
   discovery?: PluginDiscoveryResult;
@@ -96,7 +91,6 @@ export type PluginMetadataRegistryView = Pick<
 > &
   Partial<Pick<PluginMetadataSnapshot, "declaredProviderOwners">>;
 
-/** Acquired workspace facts before the fleet publishes one immutable snapshot. */
 export type PluginMetadataSnapshotInput = Pick<
   PluginMetadataSnapshot,
   | "policyHash"

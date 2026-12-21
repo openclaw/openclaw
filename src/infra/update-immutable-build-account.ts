@@ -8,7 +8,6 @@ import { readImmutableService } from "./update-immutable-service.js";
 
 const provisioning = "https://docs.openclaw.ai/cli/update#immutable-release-installations";
 
-/** Resolve the fallback before the update owner creates any control or staging files. */
 export async function resolveImmutableOperatorBuildAccount(descriptor: ImmutableInstallDescriptor) {
   if (process.geteuid?.() !== 0) {
     const operator = os.userInfo();

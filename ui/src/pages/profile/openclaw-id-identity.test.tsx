@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -93,9 +93,7 @@ it("keeps personal-sign-in guidance when the Gateway refuses a shared connection
     if (method === "openclawId.status") {
       return status(null);
     }
-    throw new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Personal connection required",
+    throw gatewayRequestError("INVALID_REQUEST", "Personal connection required", {
       details: { code: "not_personal_connection" },
     });
   }) as unknown as GatewayBrowserClient["request"];
@@ -141,7 +139,6 @@ it("holds the row's place while loading and retries a failed load", async () => 
     return { linked: [] };
   }) as unknown as GatewayBrowserClient["request"];
   const view = mount(request);
-  // The row is present from first paint, before the Gateway answers.
   expect(view.container.textContent).toContain("OpenClaw ID");
   expect(view.container.textContent).toContain("Loading");
   releaseStatus();
@@ -154,7 +151,6 @@ it("holds the row's place while loading and retries a failed load", async () => 
   expect(view.getByText("Link")).toBeDefined();
 });
 
-// This browser holds an OpenClaw ID sign-in, so Link uses link_held first.
 function holdSignIn() {
   const storageKey = "openclaw.openclawId.account";
   const account = JSON.stringify({
@@ -201,7 +197,7 @@ it("offers supported conflict recovery without merging profiles and clears the e
   expect(request).not.toHaveBeenCalledWith("openclawId.account", { action: "unlink" });
 });
 
-it("says an admin links an unlinked account, and confirms an existing link", async () => {
+it("explains when self-linking requires a Claw owner's approval", async () => {
   holdSignIn();
   const request = vi
     .fn<GatewayBrowserClient["request"]>()
@@ -213,12 +209,11 @@ it("says an admin links an unlinked account, and confirms an existing link", asy
   const client = createTestGatewayClient(request);
   const view = mount(client.request.bind(client));
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
-  // The row says when Link links and how a first link is made otherwise.
   expect(view.getByRole("button", { name: "Link OpenClaw ID" })).toBeDefined();
   expect(view.container.textContent).toContain("same verified email as this sign-in");
   view.getByText("Link").click();
   await waitForSolid(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
-  expect(view.container.querySelector('[role="alert"]')?.textContent).toMatch(
-    /Link works only when OpenClaw ID has verified its email.*An owner links it by inviting/,
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toBe(
+    "You can link this OpenClaw ID yourself only if its verified email matches the email you signed in with. Otherwise, ask a Claw owner to invite it to your profile and approve your request in People.",
   );
 });

@@ -5,7 +5,6 @@ import { WIKI_PAGE_GROUPS } from "./wiki-page-kinds.js";
 
 type LookupPage = { relativePath: string; id?: string | undefined };
 
-// Keep path priority identical for loaded pages and filename-only discovery.
 function createPathLookupMatchers(key: string): Array<(relativePath: string) => boolean> {
   const withExtension = key.endsWith(".md") ? key : `${key}.md`;
   return [
@@ -16,7 +15,6 @@ function createPathLookupMatchers(key: string): Array<(relativePath: string) => 
   ];
 }
 
-/** Resolves a wiki_get lookup over pages already read: four path tiers, then the page ID. */
 export function resolveQueryableWikiPageByLookup<Page extends LookupPage>(
   pages: Page[],
   lookup: string,
@@ -42,11 +40,6 @@ function isExactWikiPagePath(lookup: string): boolean {
   );
 }
 
-/**
- * Resolves a wiki_get lookup to the page a read of the whole vault would pick: the exact
- * path, then the path tiers from the listing in listing order, then every page. The caller
- * supplies the reads so the whole-vault read can run off the calling thread.
- */
 export async function resolveQueryableWikiPageForLookup(params: {
   lookup: string;
   listFiles: () => Promise<string[]>;
@@ -61,8 +54,6 @@ export async function resolveQueryableWikiPageForLookup(params: {
     }
   }
   const files = await params.listFiles();
-  // Read path tiers in listing order before falling back to IDs. The digest cannot
-  // prove which pages carry an ID after the last compile, so ID lookup reads all pages.
   const candidatePaths = new Set(
     createPathLookupMatchers(key).flatMap((matches) => files.filter(matches)),
   );

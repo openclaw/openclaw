@@ -4,7 +4,7 @@ import { parseMediaContentLength } from "@openclaw/media-core/content-length";
 import { basenameFromAnyPath, extnameFromAnyPath } from "@openclaw/media-core/file-name";
 import { detectMime, extensionForMime } from "@openclaw/media-core/mime";
 import { expectDefined } from "@openclaw/normalization-core";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
@@ -28,9 +28,11 @@ import { withMediaReadScope } from "./fetch.read-scope.js";
 import { saveMediaStream, type SavedMedia } from "./store.js";
 import { SaveMediaSourceError } from "./store.shared.js";
 
-// Large media endpoints get a generous header-only deadline. The timer is
-// cleared once headers arrive, so healthy streaming bodies keep their own limits.
 const DEFAULT_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 15 * 60_000;
+// The header and idle budgets bound waiting, not total time: a host that trickles one
+// byte per interval resets the idle timer forever. Callers that need a whole-download
+// bound without a request-wide timeoutMs pass this as bodyTimeoutMs.
+export const DEFAULT_MEDIA_TOTAL_TIMEOUT_MS = 15 * 60_000;
 
 type FetchMediaResult = {
   buffer: Buffer;
@@ -44,7 +46,6 @@ export type SavedRemoteMedia = SavedMedia & {
 
 type MediaFetchErrorCode = "max_bytes" | "http_error" | "fetch_failed";
 
-/** Retry policy applied around the complete guarded fetch and body read/save operation. */
 export type MediaFetchRetryOptions = RetryOptions;
 
 export class MediaFetchError extends Error {
@@ -65,7 +66,6 @@ export class MediaFetchError extends Error {
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-/** Alternate dispatcher/lookup pair tried inside a single guarded fetch attempt. */
 type FetchDispatcherAttempt = {
   dispatcherPolicy?: PinnedDispatcherPolicy;
   lookupFn?: LookupFn;
@@ -74,34 +74,23 @@ type FetchDispatcherAttempt = {
 type FetchMediaOptions = {
   url: string;
   fetchImpl?: FetchLike;
-  /** Final synchronous check repeated for every media attempt and redirect. */
   beforeRequest?: GuardedFetchOptions["beforeRequest"];
   requestInit?: RequestInit;
   filePathHint?: string;
   maxBytes?: number;
   maxRedirects?: number;
-  /** Require HTTPS for the initial URL and every redirect target. */
   requireHttps?: boolean;
-  /** Abort the complete guarded fetch and body operation after this deadline (ms). */
   timeoutMs?: number;
-  /** Abort if final response headers have not arrived by this deadline (ms). */
+  /** Whole-download budget used when no request-wide timeoutMs is set. */
+  bodyTimeoutMs?: number;
   responseHeaderTimeoutMs?: number;
-  /** Abort if the response body stops yielding data for this long (ms). */
   readIdleTimeoutMs?: number;
   ssrfPolicy?: SsrFPolicy;
   lookupFn?: LookupFn;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   dispatcherAttempts?: FetchDispatcherAttempt[];
   shouldRetryFetchError?: (error: unknown) => boolean;
-  /**
-   * Retries the complete guarded fetch/read-or-save operation. Dispatcher
-   * attempts still run inside each retry attempt.
-   */
   retry?: MediaFetchRetryOptions;
-  /**
-   * Allow an operator-configured explicit proxy to resolve target DNS after
-   * hostname-policy checks instead of forcing local pinned-DNS first.
-   */
   trustExplicitProxyDns?: boolean;
 };
 
@@ -116,7 +105,6 @@ type SaveResponseMediaOptions = {
 };
 
 type SaveRemoteMediaOptions = FetchMediaOptions & {
-  /** Revalidate caller-owned read authority through transport and file publication. */
   assertCurrent?: () => void;
   fallbackContentType?: string;
   subdir?: string;
@@ -191,7 +179,6 @@ function* parseContentDispositionParameters(header: string): Generator<{
     if (separator > 0) {
       yield {
         name: parameter.slice(0, separator).trim().toLowerCase(),
-        // Apostrophes are token characters, not HTTP quoted-string delimiters.
         value: parameter
           .slice(separator + 1)
           .trim()
@@ -225,7 +212,6 @@ function decodeQuotedRemoteFileName(value: string): string {
   ) {
     return value.replace(/\\(.)/gu, "$1");
   }
-  // Backslash-only legacy paths need every separator, including before Unicode or spaces.
   return value.replace(/\\"/gu, '"');
 }
 
@@ -243,7 +229,6 @@ export function parseContentDispositionFileName(header?: string | null): string 
     if (parameter.name !== "filename*") {
       continue;
     }
-    // An unusable extended name must not hide a valid plain filename.
     const fileName = basenameFromAnyPath(decodeExtendedRemoteFileName(parameter.value) ?? "");
     if (fileName) {
       return fileName;
@@ -262,6 +247,9 @@ function createMediaFetchFailure(sourceUrl: string, cause: unknown): MediaFetchE
 
 async function fetchGuardedMediaResponse(
   options: FetchMediaOptions,
+  // Shared across retries: a retry starts on the route after the last one tried, so a
+  // route that drops the body or resets the connection does not take every attempt.
+  routeCursor = { next: 0 },
 ): Promise<GuardedMediaResponse> {
   const {
     url,
@@ -281,7 +269,6 @@ async function fetchGuardedMediaResponse(
   } = options;
   const sourceUrl = redactSensitiveText(url);
 
-  // Dispatcher attempts are fallback routes inside one logical guarded fetch operation.
   const attempts =
     dispatcherAttempts && dispatcherAttempts.length > 0
       ? dispatcherAttempts
@@ -296,13 +283,17 @@ async function fetchGuardedMediaResponse(
   try {
     let result!: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     const attemptErrors: unknown[] = [];
-    for (const [i, attempt] of attempts.entries()) {
+    const first = routeCursor.next % attempts.length;
+    const ordered = [...attempts.slice(first), ...attempts.slice(0, first)];
+    for (const [i, attempt] of ordered.entries()) {
+      routeCursor.next = first + i + 1;
       try {
         result = await fetchWithSsrFGuard(
           (trustExplicitProxyDns && attempt.dispatcherPolicy?.mode === "explicit-proxy"
             ? withTrustedExplicitProxyGuardedFetchMode
             : withStrictGuardedFetchMode)({
             url,
+            outboundHttpFamily: "media",
             fetchImpl,
             ...(beforeRequest ? { beforeRequest } : {}),
             init: requestInit,
@@ -344,7 +335,6 @@ async function fetchGuardedMediaResponse(
   } catch (err) {
     throw createMediaFetchFailure(sourceUrl, err);
   } finally {
-    // Clear only the header timer; release owns the parent signal during body reads.
     responseHeaderDeadline.cleanup();
   }
 }
@@ -355,21 +345,23 @@ async function assertMediaResponseOk(params: {
   finalUrl: string;
   sourceUrl: string;
   readIdleTimeoutMs?: number;
+  bodyDeadline?: AbortSignal;
 }): Promise<void> {
-  const { res, url, finalUrl, sourceUrl, readIdleTimeoutMs } = params;
+  const { res, url, finalUrl, sourceUrl, readIdleTimeoutMs, bodyDeadline } = params;
   if (res.ok && res.body) {
     return;
   }
   const statusText = res.statusText ? ` ${res.statusText}` : "";
   const redirected = finalUrl !== url ? ` (redirected to ${redactSensitiveText(finalUrl)})` : "";
   let detail = `HTTP ${res.status}${statusText}`;
-  // Failed response bodies may have been deliberately discarded by the caller.
   if (res.ok) {
     detail += "; empty response body";
   } else if (res.body) {
     const snippet = await readResponseTextSnippet(res, {
       maxBytes: 8 * 1024,
       chunkTimeoutMs: readIdleTimeoutMs,
+      signal: bodyDeadline,
+      onTimeout: () => new Error("error response body timed out"),
     }).catch(() => undefined);
     if (snippet) {
       detail += `; body: ${snippet}`;
@@ -382,7 +374,6 @@ async function assertMediaResponseOk(params: {
   );
 }
 
-// Caller-provided responses may already be partially read; discard their remaining bytes too.
 function assertMediaContentLength(params: {
   res: Response;
   sourceUrl: string;
@@ -452,8 +443,6 @@ function resolveResponseContentType(params: {
   }
   const headerContentType = params.headerContentType?.split(";")[0]?.trim().toLowerCase();
   const fallbackContentType = params.fallbackContentType.split(";")[0]?.trim().toLowerCase();
-  // Some platforms mislabel audio/video container uploads by top-level type.
-  // Preserve the caller hint when only that top-level prefix differs.
   if (
     headerContentType?.startsWith("video/") &&
     fallbackContentType?.startsWith("audio/") &&
@@ -467,6 +456,7 @@ function resolveResponseContentType(params: {
 async function* responseBodyChunks(
   body: ReadableStream<Uint8Array>,
   readIdleTimeoutMs?: number,
+  bodyDeadline?: AbortSignal,
 ): AsyncIterable<Uint8Array> {
   const readScope = captureChannelReadScope();
   const reader = body.getReader();
@@ -474,9 +464,16 @@ async function* responseBodyChunks(
   try {
     while (true) {
       readScope?.assertCurrent();
-      const { done, value } = readIdleTimeoutMs
-        ? await readChunkWithIdleTimeout(reader, readIdleTimeoutMs)
-        : await reader.read();
+      const read = readIdleTimeoutMs
+        ? readChunkWithIdleTimeout(reader, readIdleTimeoutMs)
+        : reader.read();
+      // Race against the whole-download deadline so a trickling body cannot keep
+      // refreshing the idle timer past it; the cancel below drops the stream.
+      const { done, value } = bodyDeadline
+        ? await racePromiseWithAbortSignal(read, bodyDeadline, (signal) =>
+            signal.reason instanceof Error ? signal.reason : undefined,
+          )
+        : await read;
       readScope?.assertCurrent();
       if (done) {
         completed = true;
@@ -488,7 +485,6 @@ async function* responseBodyChunks(
     }
   } finally {
     if (!completed) {
-      // Let the file writer close its handle and the request owner abort any capture tee.
       void reader.cancel().catch(() => undefined);
     }
     try {
@@ -503,6 +499,7 @@ async function saveOkMediaResponse(
     finalUrl: string;
     sourceUrl: string;
     maxBytes: number;
+    bodyDeadline?: AbortSignal;
   },
 ): Promise<SavedRemoteMedia> {
   assertMediaContentLength({
@@ -525,15 +522,13 @@ async function saveOkMediaResponse(
   try {
     const body = expectDefined(params.res.body, "media response body");
     const saved = await saveMediaStream(
-      responseBodyChunks(body, params.readIdleTimeoutMs),
+      responseBodyChunks(body, params.readIdleTimeoutMs, params.bodyDeadline),
       contentType ?? undefined,
       params.subdir ?? "inbound",
       params.maxBytes,
       params.originalFilename,
       detectionFilePathHint,
     );
-    // Keep the response decoder hint when staging an attachment for a channel.
-    // MIME sniffing still owns the type; it must not erase the charset.
     if (contentType && saved.contentType) {
       try {
         const headerMime = new MIMEType(contentType);
@@ -543,9 +538,7 @@ async function saveOkMediaResponse(
           storedMime.params.set("charset", charset);
           saved.contentType = storedMime.toString();
         }
-      } catch {
-        // Malformed metadata does not invalidate successfully downloaded media.
-      }
+      } catch {}
     }
     return { ...saved, ...(fileName ? { fileName } : {}) };
   } catch (err) {
@@ -582,51 +575,80 @@ function shouldRetryMediaFetch(err: unknown): boolean {
   return isTransientNetworkError(err);
 }
 
-/** Validates and saves a caller-provided response without performing a new fetch. */
 export async function saveResponseMedia(
   res: Response,
   options: SaveResponseMediaOptions = {},
 ): Promise<SavedRemoteMedia> {
   const sourceUrl = redactSensitiveText((options.sourceUrl ?? res.url) || "response");
   const finalUrl = options.sourceUrl ?? res.url;
-  await assertMediaResponseOk({
-    res,
-    url: options.sourceUrl ?? finalUrl,
-    finalUrl,
-    sourceUrl,
-    readIdleTimeoutMs: options.readIdleTimeoutMs,
-  });
-  return await saveOkMediaResponse({
-    ...options,
-    res,
-    finalUrl,
-    sourceUrl,
-    maxBytes: options.maxBytes ?? MAX_DOCUMENT_BYTES,
-  });
+  const bodyDeadline = startMediaBodyDeadline({ url: finalUrl });
+  try {
+    await assertMediaResponseOk({
+      res,
+      url: options.sourceUrl ?? finalUrl,
+      finalUrl,
+      sourceUrl,
+      readIdleTimeoutMs: options.readIdleTimeoutMs,
+      bodyDeadline: bodyDeadline.signal,
+    });
+    return await saveOkMediaResponse({
+      ...options,
+      res,
+      finalUrl,
+      sourceUrl,
+      bodyDeadline: bodyDeadline.signal,
+      maxBytes: options.maxBytes ?? MAX_DOCUMENT_BYTES,
+    });
+  } finally {
+    bodyDeadline.cleanup();
+  }
 }
 
-/** Fetches media through SSRF guards and saves the body into the media store. */
 export async function saveRemoteMedia(options: SaveRemoteMediaOptions): Promise<SavedRemoteMedia> {
   return await withMediaReadScope(options, (scopedOptions) =>
-    withGuardedMediaResponse(scopedOptions, ({ response: res, finalUrl, sourceUrl }) =>
-      saveOkMediaResponse({
-        ...scopedOptions,
-        res,
-        finalUrl,
-        sourceUrl,
-        maxBytes: scopedOptions.maxBytes ?? MAX_DOCUMENT_BYTES,
-      }),
+    withGuardedMediaResponse(
+      scopedOptions,
+      ({ response: res, finalUrl, sourceUrl, bodyDeadline }) =>
+        saveOkMediaResponse({
+          ...scopedOptions,
+          res,
+          finalUrl,
+          sourceUrl,
+          bodyDeadline,
+          maxBytes: scopedOptions.maxBytes ?? MAX_DOCUMENT_BYTES,
+        }),
     ),
   );
 }
 
+type MediaBodyDeadline = { signal: AbortSignal | undefined; cleanup: () => void };
+
+function startMediaBodyDeadline(options: FetchMediaOptions): MediaBodyDeadline {
+  // The header timer is released once headers arrive, so a body read that needs a
+  // whole-download bound gets its own budget. A caller timeoutMs already bounds the
+  // guarded fetch; callers that keep idle-only semantics pass neither and stay unbounded.
+  const totalTimeoutMs = options.timeoutMs ?? options.bodyTimeoutMs;
+  if (totalTimeoutMs === undefined) {
+    return { signal: undefined, cleanup: () => {} };
+  }
+  const deadline = buildTimeoutAbortSignal({
+    timeoutMs: totalTimeoutMs,
+    signal: options.requestInit?.signal ?? undefined,
+    operation: "media download",
+    url: options.url,
+  });
+  return { signal: deadline.signal, cleanup: deadline.cleanup };
+}
+
 async function withGuardedMediaResponse<T>(
   options: FetchMediaOptions,
-  consume: (result: GuardedMediaResponse) => Promise<T>,
+  consume: (result: GuardedMediaResponse & { bodyDeadline: AbortSignal | undefined }) => Promise<T>,
 ): Promise<T> {
+  const routeCursor = { next: 0 };
   const run = async () => {
-    const result = await fetchGuardedMediaResponse(options);
+    const result = await fetchGuardedMediaResponse(options, routeCursor);
     const { release } = result;
+    const bodyDeadline = startMediaBodyDeadline(options);
     try {
       await assertMediaResponseOk({
         res: result.response,
@@ -634,9 +656,11 @@ async function withGuardedMediaResponse<T>(
         finalUrl: result.finalUrl,
         sourceUrl: result.sourceUrl,
         readIdleTimeoutMs: options.readIdleTimeoutMs,
+        bodyDeadline: bodyDeadline.signal,
       });
-      return await consume(result);
+      return await consume({ ...result, bodyDeadline: bodyDeadline.signal });
     } finally {
+      bodyDeadline.cleanup();
       await release();
     }
   };
@@ -658,60 +682,62 @@ async function withGuardedMediaResponse<T>(
   });
 }
 
-/** Fetches media through SSRF guards and returns the bounded response body as a buffer. */
 export async function readRemoteMediaBufferWithHeaders(
   options: FetchMediaOptions,
 ): Promise<FetchMediaResult & { headerContentType?: string }> {
-  return await withGuardedMediaResponse(options, async ({ response: res, finalUrl, sourceUrl }) => {
-    const effectiveMaxBytes = options.maxBytes ?? MAX_DOCUMENT_BYTES;
-    assertMediaContentLength({ res, sourceUrl, maxBytes: effectiveMaxBytes });
-    let buffer: Buffer;
-    try {
-      buffer = await readResponseWithLimit(res, effectiveMaxBytes, {
-        onOverflow: ({ maxBytes, res: resLocal }) =>
-          new MediaFetchError(
-            "max_bytes",
-            `Failed to fetch media from ${redactSensitiveText(resLocal.url || options.url)}: payload exceeds maxBytes ${maxBytes}`,
-          ),
-        chunkTimeoutMs: options.readIdleTimeoutMs,
+  return await withGuardedMediaResponse(
+    options,
+    async ({ response: res, finalUrl, sourceUrl, bodyDeadline }) => {
+      const effectiveMaxBytes = options.maxBytes ?? MAX_DOCUMENT_BYTES;
+      assertMediaContentLength({ res, sourceUrl, maxBytes: effectiveMaxBytes });
+      let buffer: Buffer;
+      try {
+        buffer = await readResponseWithLimit(res, effectiveMaxBytes, {
+          onOverflow: ({ maxBytes, res: resLocal }) =>
+            new MediaFetchError(
+              "max_bytes",
+              `Failed to fetch media from ${redactSensitiveText(resLocal.url || options.url)}: payload exceeds maxBytes ${maxBytes}`,
+            ),
+          chunkTimeoutMs: options.readIdleTimeoutMs,
+          signal: bodyDeadline,
+        });
+      } catch (err) {
+        if (err instanceof MediaFetchError) {
+          throw err;
+        }
+        throw createMediaFetchFailure(redactSensitiveText(res.url || options.url), err);
+      }
+      let fileName = resolveRemoteFileName({
+        res,
+        finalUrl,
+        filePathHint: options.filePathHint,
       });
-    } catch (err) {
-      if (err instanceof MediaFetchError) {
-        throw err;
-      }
-      throw createMediaFetchFailure(redactSensitiveText(res.url || options.url), err);
-    }
-    let fileName = resolveRemoteFileName({
-      res,
-      finalUrl,
-      filePathHint: options.filePathHint,
-    });
 
-    const fileNameExt = fileName ? extnameFromAnyPath(fileName) : undefined;
-    const filePathForMime = fileNameExt ? fileName : (options.filePathHint ?? finalUrl);
-    const headerContentType = res.headers.get("content-type") ?? undefined;
-    const contentType = await detectMime({
-      buffer,
-      headerMime: headerContentType,
-      filePath: filePathForMime,
-    });
-    if (fileName && !fileNameExt && contentType) {
-      const ext = extensionForMime(contentType);
-      if (ext) {
-        fileName = `${fileName}${ext}`;
+      const fileNameExt = fileName ? extnameFromAnyPath(fileName) : undefined;
+      const filePathForMime = fileNameExt ? fileName : (options.filePathHint ?? finalUrl);
+      const headerContentType = res.headers.get("content-type") ?? undefined;
+      const contentType = await detectMime({
+        buffer,
+        headerMime: headerContentType,
+        filePath: filePathForMime,
+      });
+      if (fileName && !fileNameExt && contentType) {
+        const ext = extensionForMime(contentType);
+        if (ext) {
+          fileName = `${fileName}${ext}`;
+        }
       }
-    }
 
-    return {
-      buffer,
-      contentType: contentType ?? undefined,
-      headerContentType,
-      fileName,
-    };
-  });
+      return {
+        buffer,
+        contentType: contentType ?? undefined,
+        headerContentType,
+        fileName,
+      };
+    },
+  );
 }
 
-/** Preserve the public buffer result while internal text consumers retain decoder metadata. */
 export async function readRemoteMediaBuffer(options: FetchMediaOptions): Promise<FetchMediaResult> {
   const { buffer, contentType, fileName } = await readRemoteMediaBufferWithHeaders(options);
   return { buffer, contentType, fileName };

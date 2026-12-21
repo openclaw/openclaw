@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { countSessionIdentityPins, main } from "../../scripts/check-session-identity-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
@@ -37,6 +41,102 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
   for (const [source, expected] of cases) {
     expect(countSessionIdentityPins(source), source).toBe(expected);
   }
+});
+
+it.each([
+  {
+    kind: "retrospective QA evidence",
+    excludedFile: "extensions/qa-lab/src/runtime-tool-search-evidence.ts",
+    adjacentFile: "extensions/qa-lab/src/runtime-tool-fixture.ts",
+    id: "runId",
+  },
+  {
+    kind: "Node inspector protocol sessions",
+    excludedFile: "src/logging/diagnostic-heap-snapshot.ts",
+    adjacentFile: "src/logging/diagnostic-profile.ts",
+    id: "sessionId",
+  },
+])("excludes $kind while checking adjacent runtime code", ({ excludedFile, adjacentFile, id }) => {
+  const root = tempDirs.make("openclaw-session-evidence-");
+  const { write } = fixtureFiles(root);
+  const comparison = `export const matches = event.${id} === target.${id};\n`;
+  write(excludedFile, "export {};\n");
+  write(adjacentFile, "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  for (const args of [["init"], ["add", "."], ["commit", "-m", "fixture"]]) {
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  }
+  write(excludedFile, comparison);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+  write(adjacentFile, comparison);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
+});
+
+it("distinguishes the file log revision error from session identity refusals", () => {
+  const path = "src/logging/logger-file-transport.ts";
+  const failure = 'throw new Error("File log changed before its replacement");';
+  expect(countSessionIdentityPins(failure, path)).toBe(0);
+  expect(countSessionIdentityPins(failure, "src/logging/other.ts")).toBe(1);
+  expect(
+    countSessionIdentityPins('throw new Error("Session changed before replacement");', path),
+  ).toBe(1);
+  expect(
+    countSessionIdentityPins(`if (entry.sessionId === target.sessionId) ${failure}`, path),
+  ).toBe(3);
+});
+
+it("distinguishes the updater rollback trial from chat session identity", () => {
+  const path = "src/update/cli.ts";
+  const rollback = 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {';
+  expect(countSessionIdentityPins(rollback, path)).toBe(0);
+  expect(countSessionIdentityPins(rollback, "src/agents/cli.ts")).toBe(2);
+  expect(countSessionIdentityPins("session.runId === runId", path)).toBe(2);
+});
+
+it("exempts only the Claude SDK task receipt comparisons in their parser", () => {
+  const root = tempDirs.make("openclaw-sdk-task-identity-");
+  const { write } = fixtureFiles(root);
+  const parser = "src/agents/cli-output-records.ts";
+  const adjacent = "src/agents/cli-output-stream.ts";
+  const external =
+    "const sameRun = !runId || !task?.runId || runId === task.runId;\n? receipt.runId === originRunId\n";
+  write(parser, "export {};\n");
+  write(adjacent, "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: root,
+      env: createNestedGitEnv(),
+      stdio: "ignore",
+    });
+  git("init");
+  git("add", ".");
+  git("commit", "-m", "fixture");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  write(parser, external);
+  expect(main(root, ["--base", "HEAD"]), JSON.stringify(errors.mock.calls)).toBe(0);
+  git("add", ".");
+  expect(main(root, ["--base", "HEAD", "--staged"])).toBe(0);
+  git("commit", "-m", "external protocol comparisons");
+  expect(main(root, ["--base", "HEAD"])).toBe(0);
+  write(parser, external + "entry.sessionId === previous.sessionId;\n");
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
+  write(parser, external + "activeRun.runId === task.runId;\n");
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${parser}: 2 > 0`));
+  write(parser, external);
+  write(adjacent, external);
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacent}: 4 > 0`));
 });
 
 it("accepts a presence guard without allowing additional identity comparisons", () => {
@@ -154,7 +254,7 @@ it("funds transfers only from pins removed at verified rename destinations", () 
   write(caller, comparison.repeat(5));
   write(unchanged, comparison.repeat(3));
   write(owner, "export {};\n");
-  write(baseline, `${caller}\t10\n${unchanged}\t6\n`);
+  write(baseline, `${caller}\t10\n${unchanged}\t6\nsrc/feature/deleted.ts\t4\n`);
   git("init");
   git("add", ".");
   git("commit", "-m", "fixture");

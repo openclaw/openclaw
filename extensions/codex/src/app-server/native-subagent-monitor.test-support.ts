@@ -114,7 +114,6 @@ export function observeCompletionAttempts() {
   onTestFinished(() => observer.mockRestore());
   return {
     async settle(runId?: string) {
-      // Join real attempts, including delivery admitted by completion callbacks.
       while (true) {
         const batch = [...attempts].filter(([, id]) => runId === undefined || id === runId);
         if (batch.length === 0) {

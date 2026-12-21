@@ -37,12 +37,8 @@ export function buildGatewayCrashLoopBreakerDecision(params: {
     typeof params.latestBreakerStartedAtMs === "number" &&
     (typeof params.latestRecoveryStartedAtMs !== "number" ||
       params.latestRecoveryStartedAtMs < params.latestBreakerStartedAtMs);
-  // Recovery waits until the unclean window drains. A clean safe-mode boot
-  // proves the control plane works, not that suppressed channel autostart is safe.
   return {
     tripped,
-    // The persisted trip marker latches safe mode. Counting the current open
-    // boot alone must not trip an otherwise healthy process after startup.
     recoveryPausedUntilMs:
       hasUnrecoveredBreakerMarker && params.latestUncleanAtMs != null
         ? params.latestUncleanAtMs + GATEWAY_BOOT_LOOP_WINDOW_MS + 1
@@ -57,10 +53,6 @@ export function buildGatewayCrashLoopBreakerDecision(params: {
 export function inspectGatewayCrashLoopBreakerInDatabase(db: EngineConnection, nowMs: number) {
   const kysely = getNodeSqliteKysely<GatewayBootLifecycleDatabase>(db);
   const windowStartMs = nowMs - GATEWAY_BOOT_LOOP_WINDOW_MS;
-  // Unclean means startup_failed by completion time, or an open boot row
-  // whose process disappeared. A completed stopped-daemon refusal happens
-  // before channels start; unfinished boots still count. forced_stop is
-  // operator shutdown pressure, not a startup crash-loop signal.
   const row = executeSqliteQueryTakeFirstSync(
     db,
     kysely
@@ -122,7 +114,7 @@ function readGatewayLastShutdownInDatabase(db: EngineConnection) {
     db,
     getNodeSqliteKysely<GatewayBootLifecycleDatabase>(db)
       .selectFrom("gateway_boot_lifecycle")
-      .select(["pid", "reason", "completed_at_ms as completedAtMs"])
+      .select(["pid", "outcome", "reason", "completed_at_ms as completedAtMs"])
       .where("outcome", "in", ["clean_stop", "planned_restart", "forced_stop"])
       .where("completed_at_ms", "is not", null)
       .orderBy("completed_at_ms", "desc")
@@ -131,7 +123,6 @@ function readGatewayLastShutdownInDatabase(db: EngineConnection) {
   return row?.completedAtMs == null ? undefined : { ...row, completedAtMs: row.completedAtMs };
 }
 
-/** Startup failures that ended only because maintenance was required; Doctor clears them. */
 export function isRepairableMaintenanceStartupFailure(
   eb: ExpressionBuilder<GatewayBootLifecycleDatabase, "gateway_boot_lifecycle">,
 ) {

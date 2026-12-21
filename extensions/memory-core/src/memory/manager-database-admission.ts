@@ -8,7 +8,6 @@ import type {
 } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { MemoryDatabaseFacts } from "./manager-retrieval-read.js";
 
-/** Facts published by the worker that admitted the physical index. */
 export type MemoryDatabaseAdmission = {
   engine?: "postgres";
   hasIndex: boolean;

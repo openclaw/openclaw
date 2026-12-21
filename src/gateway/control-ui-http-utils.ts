@@ -11,7 +11,6 @@ export function acceptsControlUiHtmlResponse(accept: string | undefined): boolea
   if (!normalized) {
     return true;
   }
-  // XHTML is an explicit browser signal; wildcards must negotiate the actual HTML type.
   return (
     acceptsMediaType(normalized, "text/html; charset=utf-8") ||
     hasExplicitAcceptableMediaRange(normalized, "application/xhtml+xml")

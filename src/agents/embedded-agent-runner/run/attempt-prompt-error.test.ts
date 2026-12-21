@@ -1,8 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
-  handleMidTurnPrecheckRequest: vi.fn(),
-  isMidTurnPrecheckSignal: vi.fn(() => false),
   isSessionsYieldAbortError: vi.fn(() => false),
   markYieldAborted: vi.fn(),
   sendCustomMessage: vi.fn(async () => undefined),
@@ -18,9 +16,6 @@ vi.mock("./attempt-sessions-yield.js", () => ({
 vi.mock("./attempt-subscription-cleanup.js", () => ({
   waitForEmbeddedAbortSettle: hoisted.waitForEmbeddedAbortSettle,
 }));
-vi.mock("./midturn-precheck.js", () => ({
-  isMidTurnPrecheckSignal: hoisted.isMidTurnPrecheckSignal,
-}));
 
 import { SessionManager } from "../../sessions/session-manager.js";
 import { handleEmbeddedAttemptPromptError as handleError } from "./attempt-prompt-submit.js";
@@ -35,7 +30,6 @@ function createInput(overrides: Partial<PromptErrorInput>): PromptErrorInput {
     },
     attempt: { runId: "run-1", sessionId: "session-1" },
     error: new Error("prompt failed"),
-    handleMidTurnPrecheckRequest: hoisted.handleMidTurnPrecheckRequest,
     markYieldAborted: hoisted.markYieldAborted,
     withOwnedTranscriptWrite: hoisted.withOwnedTranscriptWrite,
     yieldAbortSettled: null,
@@ -47,24 +41,11 @@ function createInput(overrides: Partial<PromptErrorInput>): PromptErrorInput {
 
 beforeEach(() => vi.resetAllMocks());
 
-it.each([false, true])("routes prompt failures (mid-turn precheck: %s)", async (precheck) => {
-  const request = {
-    route: "compact_only",
-    estimatedPromptTokens: 12,
-    promptBudgetBeforeReserve: 10,
-    overflowTokens: 2,
-    toolResultReducibleChars: 0,
-    effectiveReserveTokens: 1,
-  } as const;
-  const error = precheck ? { request } : new Error("provider failed");
-  hoisted.isMidTurnPrecheckSignal.mockReturnValue(precheck);
-  await expect(handleError(createInput({ error }))).resolves.toEqual(
-    precheck ? {} : { promptFailure: { error, source: "prompt" } },
-  );
-  if (precheck) {
-    expect(hoisted.withOwnedTranscriptWrite).toHaveBeenCalledOnce();
-    expect(hoisted.handleMidTurnPrecheckRequest).toHaveBeenCalledWith(request);
-  }
+it("returns a provider failure as the prompt failure", async () => {
+  const error = new Error("provider failed");
+  await expect(handleError(createInput({ error }))).resolves.toEqual({
+    promptFailure: { error, source: "prompt" },
+  });
 });
 
 it("persists yield handoff context without displaying it or triggering a turn", async () => {

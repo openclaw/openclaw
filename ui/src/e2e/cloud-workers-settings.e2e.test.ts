@@ -241,7 +241,6 @@ suite.define(() => {
       expect(addPatch).toEqual(
         profilesConfig({ "build-fleet": profilePatch("hetzner", "standard") }),
       );
-      // The saved snapshot includes provider-owned fields absent from this editor.
       const baseFleet = configuredCloudWorkerProfile("hetzner");
       const buildFleet = {
         ...baseFleet,
@@ -285,8 +284,6 @@ suite.define(() => {
       );
       expect(await machineClass.getAttribute("list")).toBeNull();
       const saveButton = exactButton(page, "Save");
-      // Wait for the applied revision so its background config.get cannot
-      // consume the notification refresh gate.
       await expect
         .poll(() =>
           evaluateControlUiContext(
@@ -747,6 +744,37 @@ suite.define(() => {
       });
     },
   );
+
+  it("shows unreadable environment ids while healthy cloud profiles remain usable", async () => {
+    await suite.withPage(editorPageOptions, async ({ page }) => {
+      const message =
+        "Worker environment worker-corrupt can't be read. Saved environment JSON is malformed. Ask your Gateway administrator to repair its saved data before retrying.";
+      await workerGateway(
+        page,
+        "ready",
+        profilesConfig({ "build-fleet": configuredCloudWorkerProfile() }),
+        {
+          methodResponses: {
+            "environments.list": {
+              environments: [
+                { id: "worker-corrupt", type: "worker", status: "error", label: message },
+              ],
+              profiles: [{ id: "build-fleet", providerId: "crabbox" }],
+            },
+          },
+        },
+      );
+      await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
+      const surface = page.locator("openclaw-cloud-workers-page");
+      const warning = surface.getByRole("alert").filter({ hasText: "worker-corrupt" });
+      await warning.waitFor();
+      expect(await warning.textContent()).toContain(message);
+      await page.locator(".settings-disclosure > summary").click();
+      const edit = page.getByRole("button", { name: "Edit: build-fleet", exact: true });
+      await edit.waitFor();
+      expect(await edit.isEnabled()).toBe(true);
+    });
+  });
 
   it("keeps profile mutations admin-scoped", async () => {
     await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {

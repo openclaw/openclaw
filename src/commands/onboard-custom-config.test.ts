@@ -1,4 +1,3 @@
-// Onboard custom config tests cover provider-specific config merging and context-window bounds.
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { describe, expect, it, vi } from "vitest";
 import { CONTEXT_WINDOW_HARD_MIN_TOKENS } from "../agents/context-window-guard.js";
@@ -15,10 +14,120 @@ import {
   buildOpenAiVerificationProbeRequest,
   parseNonInteractiveCustomApiFlags,
   resolveCustomModelAliasError,
+  resolveCustomProviderId,
 } from "./onboard-custom-config.js";
 import { createTestModelDefinition } from "./test-runtime-config-helpers.js";
 
 const EXPECTED_CUSTOM_PROVIDER_DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+describe("resolveCustomProviderId", () => {
+  it("keeps the saved adapter on an implicit Foundry rerun", () => {
+    const baseUrl = "https://fixture.services.ai.azure.com/openai/v1";
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          local: { baseUrl: "https://other.example/v1", models: [] },
+          "local-2": { baseUrl, api: "openai-responses", models: [] },
+        },
+      },
+    };
+    const flags = parseNonInteractiveCustomApiFlags(
+      { baseUrl, providerId: "local", modelId: "chat" },
+      config,
+    );
+    const result = applyCustomApiConfig({ config, ...flags });
+    expect(result.config.models?.providers?.["local-2"]?.api).toBe("openai-responses");
+  });
+  it("removes managed headers when selecting no-auth on a Foundry rerun", () => {
+    const baseUrl = "https://fixture.services.ai.azure.com/openai/v1";
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          local: { baseUrl: "https://other.example/v1", models: [] },
+          "local-2": {
+            baseUrl,
+            api: "openai-completions",
+            apiKey: "test-marker",
+            headers: {
+              "Api-Key": "test-marker",
+              "x-routing-group": "blue",
+            },
+            models: [],
+          },
+        },
+      },
+    };
+    const result = applyCustomApiConfig({
+      config,
+      baseUrl,
+      providerId: "local",
+      modelId: "chat",
+      compatibility: "openai",
+      noAuth: true,
+    });
+    const provider = result.config.models?.providers?.["local-2"];
+    expect(provider?.auth).toBe("none");
+    expect(provider?.apiKey).toBeUndefined();
+    expect(provider?.headers).toEqual({ "x-routing-group": "blue" });
+  });
+  it.each([false, true])(
+    "respects an explicit free ID after the base was removed (%s)",
+    (explicit) => {
+      const root = "custom-localhost-1234";
+      const url = "http://localhost:1234/v2";
+      const savedId = `${root}-3`;
+      const saved = { baseUrl: url, headers: { "x-note": "authored" }, models: [] };
+      const result = applyCustomApiConfig({
+        config: { models: { providers: { [savedId]: saved } } },
+        baseUrl: url,
+        modelId: "new-model",
+        compatibility: "openai",
+        providerId: explicit ? root : undefined,
+      });
+      expect(result.providerId).toBe(explicit ? root : savedId);
+      expect(result.providerIdRenamedFrom).toBeUndefined();
+      const providers = result.config.models?.providers;
+      expect(Object.keys(providers ?? {})).toEqual(explicit ? [savedId, root] : [savedId]);
+      expect(providers?.[savedId]?.headers).toEqual(saved.headers);
+      expect(providers?.[savedId]?.models.map((model) => model.id)).toEqual(
+        explicit ? [] : ["new-model"],
+      );
+    },
+  );
+
+  it.each([
+    ["/v2", "/v2", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2", "/v2/", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2/", "/v2", undefined, "custom-localhost-1234-2", "custom-localhost-1234"],
+    ["/v2", "/v3", undefined, "custom-localhost-1234-3", "custom-localhost-1234"],
+    ["/v2", "/v2", "custom-localhost-1234-2", "custom-localhost-1234-2", undefined],
+    ["/v2", "/v2", "chosen-provider", "chosen-provider", undefined],
+  ])(
+    "resolves stored %s and requested %s with explicit id %s to %s",
+    (storedPath, requestedPath, providerId, expectedId, providerIdRenamedFrom) => {
+      expect(
+        resolveCustomProviderId({
+          config: {
+            models: {
+              providers: {
+                "custom-localhost-1234": { baseUrl: "http://localhost:1234/v1", models: [] },
+                "custom-localhost-1234-2": {
+                  baseUrl: `http://localhost:1234${storedPath}`,
+                  models: [],
+                },
+              },
+            },
+          },
+          baseUrl: `http://localhost:1234${requestedPath}`,
+          providerId,
+        }),
+      ).toEqual({
+        providerId: expectedId,
+        ...(providerIdRenamedFrom ? { providerIdRenamedFrom } : {}),
+      });
+    },
+  );
+});
+
 const manifestPlugins = [
   {
     modelIdNormalization: {
@@ -498,6 +607,88 @@ describe("applyCustomApiConfig", () => {
     },
   );
 
+  const azureResource = "https://fixture.openai.azure.com";
+  it("reuses a legacy Azure deployment suffix without changing its query or fragment", () => {
+    const suffix = "?route=blue/#chat/";
+    const result = applyCustomApiConfig({
+      config: {
+        models: {
+          providers: {
+            local: { baseUrl: "https://other.example/v1", models: [] },
+            "local-2": { baseUrl: `${azureResource}/openai/deployments/chat${suffix}`, models: [] },
+          },
+        },
+      },
+      baseUrl: `${azureResource}${suffix}`,
+      modelId: "chat",
+      compatibility: "openai",
+      providerId: "local",
+    });
+    expect(result.providerId).toBe("local-2");
+    expect(result.config.models?.providers?.["local-2"]?.baseUrl).toBe(
+      `${azureResource}/openai/v1${suffix}`,
+    );
+  });
+
+  it.each([
+    "http://fixture.openai.azure.com",
+    `${azureResource}:8443`,
+    `${azureResource}/openai/deployments/chat?route=blue`,
+    `${azureResource}/openai/deployments/chat#chat`,
+    `${azureResource}/openai/deployments/chat/extra`,
+  ])("does not reuse a distinct Azure endpoint for %s", (baseUrl) => {
+    const saved = { baseUrl: `${azureResource}/openai/v1`, models: [] };
+    const result = applyCustomApiConfig({
+      config: {
+        models: {
+          providers: {
+            local: { baseUrl: "https://other.example/v1", models: [] },
+            "local-2": saved,
+          },
+        },
+      },
+      baseUrl,
+      providerId: "local",
+      modelId: "chat",
+      compatibility: "openai",
+    });
+    expect(result.providerId).toBe("local-3");
+  });
+
+  it("retains unrelated headers when refreshing a suffixed Azure provider's managed key header", () => {
+    const baseUrl = `${azureResource}/openai/v1`;
+    const apiKey = { source: "env", provider: "default", id: "UNUSED_FIXTURE_KEY" } as const;
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          local: { baseUrl: "https://other.example/v1", models: [] },
+          "local-2": {
+            baseUrl,
+            apiKey,
+            headers: {
+              "X-Routing-Group": "blue",
+              "Api-Key": "old fixture",
+              AuThOrIzAtIoN: "old fixture",
+            },
+            models: [],
+          },
+        },
+      },
+    };
+    const result = applyCustomApiConfig({
+      config,
+      baseUrl,
+      modelId: "chat",
+      compatibility: "openai",
+      providerId: "local",
+    });
+    expect(result.providerId).toBe("local-2");
+    expect(result.config.models?.providers?.["local-2"]?.headers).toEqual({
+      "X-Routing-Group": "blue",
+      "api-key": apiKey,
+    });
+  });
+
   it("re-onboard updates existing Azure provider instead of creating a duplicate", () => {
     const oldProviderId = "custom-my-resource-openai-azure-com";
     const result = applyCustomApiConfig({
@@ -628,6 +819,114 @@ describe("applyCustomApiConfig", () => {
     });
     expect(result.config.agents?.defaults?.models?.[modelRef]?.params?.thinking).toBe("high");
   });
+
+  it.each([
+    [undefined, "medium"],
+    [false, false],
+    ["off", "off"],
+    ["disabled", "disabled"],
+    ["high", "high"],
+    [null, "medium"],
+    ["", "medium"],
+    [0, "medium"],
+  ] as const)("preserves Azure thinking %j as %j when rerunning setup", (thinking, expected) => {
+    const providerId = "azure-fixture";
+    const modelRef = `${providerId}/o3-mini`;
+    const params = { temperature: 0.2, ...(thinking === undefined ? {} : { thinking }) };
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          [providerId]: {
+            baseUrl: "https://fixture.openai.azure.com/openai/v1",
+            api: "azure-openai-responses",
+            models: [createTestModelDefinition("o3-mini")],
+          },
+        },
+      },
+      agents: { defaults: { models: { [modelRef]: { params } } } },
+    };
+    const original = structuredClone(config);
+    const result = applyCustomApiConfig({
+      config,
+      baseUrl: "https://fixture.openai.azure.com",
+      modelId: "o3-mini",
+      providerId,
+      compatibility: "openai",
+      setAsPrimary: false,
+    });
+    expect(result.config.agents?.defaults?.models?.[modelRef]?.params).toEqual({
+      temperature: 0.2,
+      thinking: expected,
+    });
+    expect(config).toEqual(original);
+  });
+
+  it.each([false, true])(
+    "preserves each imported Azure deployment's thinking for explicit ownership %s",
+    (explicit) => {
+      const providerId = "azure-fixture";
+      const modelIds = ["o3-mini", "gpt-5", "o4-mini", "gpt-4.1"];
+      const models = {
+        "azure-fixture/o3-mini": { params: { thinking: false, temperature: 0.2 } },
+        "azure-fixture/gpt-5": { params: { thinking: "high" } },
+        "azure-fixture/o4-mini": { params: { topP: 0.8 } },
+        "azure-fixture/gpt-4.1": { params: { temperature: 0.1 } },
+        "azure-fixture/untouched": { params: { thinking: false, topP: 0.2 } },
+      };
+      const sharedModels = { "other/shared": { params: { thinking: "low" } } };
+      const otherAgent = { models: { "other/model": { params: { thinking: false } } } };
+      const config: OpenClawConfig = {
+        models: {
+          providers: {
+            [providerId]: {
+              baseUrl: "https://fixture.openai.azure.com/openai/v1",
+              api: "azure-openai-responses",
+              models: modelIds.map((id) => createTestModelDefinition(id)),
+            },
+          },
+        },
+        agents: explicit
+          ? {
+              ownership: "explicit",
+              defaults: { models: sharedModels },
+              entries: { main: { models }, other: otherAgent },
+            }
+          : { defaults: { models } },
+      };
+      const original = structuredClone(config);
+      const result = applyCustomApiConfig({
+        config,
+        baseUrl: "https://fixture.openai.azure.com",
+        modelId: "o3-mini",
+        modelIds,
+        providerId,
+        compatibility: "openai",
+        preserveExistingModelMetadata: true,
+        setAsPrimary: false,
+        ...(explicit
+          ? {
+              target: {
+                agentId: "main",
+                agentDir: "/agents/main",
+                workspaceDir: "/workspace/main",
+              },
+            }
+          : {}),
+      });
+      const selectedModels = explicit
+        ? result.config.agents?.entries?.main?.models
+        : result.config.agents?.defaults?.models;
+      expect(selectedModels).toEqual({
+        ...models,
+        "azure-fixture/o4-mini": { params: { topP: 0.8, thinking: "medium" } },
+      });
+      if (explicit) {
+        expect(result.config.agents?.defaults?.models).toEqual(sharedModels);
+        expect(result.config.agents?.entries?.other).toEqual(otherAgent);
+      }
+      expect(config).toEqual(original);
+    },
+  );
 });
 
 describe("parseNonInteractiveCustomApiFlags", () => {

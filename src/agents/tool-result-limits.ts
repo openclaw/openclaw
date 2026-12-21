@@ -1,4 +1,3 @@
-/** Automatic live tool-result caps derived from the effective model context. */
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
@@ -41,7 +40,6 @@ export function resolveLiveToolResultMaxChars(params: { contextWindowTokens: num
   );
 }
 
-/** Fresh producer text must fit persistence/dispatch and the raw-weight context guard. */
 export type ToolResultBudget = { maxChars: number; maxContextChars: number };
 
 export function resolveToolResultContextMaxChars(contextWindowTokens: number): number {
@@ -71,13 +69,11 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
   const chars = estimateToolResultTextChars(text);
   return (
     chars <= budget.maxChars &&
-    // Doubling every cost bounds the raw-weight floor without rescanning each code point.
     (chars * 2 <= budget.maxContextChars ||
       estimateToolResultTextChars(text, { minimumRawWeight: 2 }) <= budget.maxContextChars)
   );
 }
 
-// Code Mode value calls consume the whole value, so a model budget does not apply to them.
 type ToolResultDelivery = "direct" | "value";
 
 const toolResultDelivery = resolveGlobalSingleton(
@@ -90,6 +86,10 @@ export function runWithToolResultDelivery<T>(
   action: () => Promise<T>,
 ): Promise<T> {
   return toolResultDelivery.run(delivery, action);
+}
+
+export function isToolResultValueDelivery(): boolean {
+  return toolResultDelivery.getStore() === "value";
 }
 
 export function assertCompleteToolResult(text: string, budget?: ToolResultBudget): void {

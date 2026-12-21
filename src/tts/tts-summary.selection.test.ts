@@ -406,7 +406,6 @@ it.each([
             },
           });
 
-          // No configured base URL: a generic fallback cannot hide a missing catalog alias.
           const pending = summarizeText({
             cfg,
             config: resolveTtsConfig(cfg),

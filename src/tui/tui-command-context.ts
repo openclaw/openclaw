@@ -18,8 +18,10 @@ export type CommandHandlerContext = {
   refreshSessionInfo: () => Promise<void>;
   loadHistory: (reason?: "toggle-thinking") => Promise<unknown>;
   setSession: (key: string, agentId?: string) => Promise<void>;
+  beginNewSessionDraft?: () => (createdKey?: string) => void;
   refreshAgents: (ownsRefresh?: () => boolean) => Promise<boolean>;
   abortActive: (params?: { wholeSession?: boolean }) => Promise<void>;
+  cancelQueuedStartupSubmit?: () => boolean;
   setActivityStatus: SetTuiActivityStatus;
   applySessionInfoFromPatch: (result: SessionsPatchResult) => void;
   applySessionMutationResult: (

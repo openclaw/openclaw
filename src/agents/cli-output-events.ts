@@ -35,12 +35,6 @@ import {
 type PendingToolUse = Pick<CliToolUseStartDelta, "toolCallId" | "name" | "kind"> & {
   inputJsonParts: string[];
   inputJsonLength: number;
-  /**
-   * Complete input carried on `content_block_start`. Some CLI backends send the
-   * whole tool input there and never emit `input_json_delta` chunks, so without
-   * this the start event reports empty args and the later complete copy is
-   * dropped by the tool-start dedup in `emitToolStartOnce`.
-   */
   blockInput?: Record<string, unknown>;
 };
 
@@ -65,7 +59,6 @@ function emitToolStartOnce(
   nativeAssistantId?: string,
 ): void {
   tracker.inputProgressById.delete(toolCallId);
-  // The streamed start can precede the assistant record that owns the call's UUID.
   const started = tracker.startedTools.get(toolCallId);
   if (started) {
     if (nativeAssistantId) {
@@ -85,7 +78,6 @@ function emitToolResultOnce(
   onToolResult?: (delta: CliToolResultDelta) => void,
   resultRecord?: { name?: string; nativeResultId?: string },
 ): void {
-  // Tool results can arrive as assistant result blocks or echoed user tool_result blocks.
   if (tracker.resultDeliveredIds.has(toolCallId)) {
     return;
   }
@@ -202,7 +194,6 @@ export function projectCliBackendEvent(params: {
     params.onUsage?.(event.usage, true);
   }
   const existingErrorText = state.output?.errorText;
-  // Stop at the authoritative winner before composing fallback transcripts.
   const resultText =
     (!existingErrorText && event.text?.trim()) ||
     state.output?.text.trim() ||
@@ -347,9 +338,6 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
       const pending = tracker.pendingByIndex.get(event.index);
       tracker.pendingByIndex.delete(event.index);
       if (pending) {
-        // Delta presence, not key count, decides the winner: a no-argument call
-        // arrives as an explicit `{}` delta, so keying on key count would let the
-        // start snapshot overwrite it.
         const args =
           pending.inputJsonParts.length > 0
             ? (safeParseJsonRecord(pending.inputJsonParts.join("")) ?? {})
@@ -409,15 +397,8 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
 
 export type ThinkingTracker = {
   currentMessageId?: string;
-  // Thinking text already streamed via thinking_delta, keyed by the Anthropic
-  // content-block index. Snapshot frames repeat streamed thinking, so each block
-  // is deduped against its own index; a single global concatenation misfires
-  // once a message carries more than one thinking block (re-emits or reorders).
   streamedByIndex: Map<number, string>;
   highestStreamedIndex: number;
-  // Full thinking already emitted for the message in block order. The callback
-  // contract exposes this as the running snapshot text for downstream coalescing,
-  // so it stays a message-level concatenation, not a per-index value.
   emittedText: string;
   currentSyntheticBlockIndex?: number;
   nextSyntheticBlockIndex: number;
@@ -435,8 +416,6 @@ function resetThinkingTrackerForMessage(
     tracker.currentMessageId = messageId;
     return;
   }
-  // Anthropic content-block indexes restart at 0 for each message, so a prior
-  // tool-round message's per-index thinking must not bleed into the next one.
   tracker.streamedByIndex.clear();
   tracker.highestStreamedIndex = Number.NEGATIVE_INFINITY;
   tracker.emittedText = "";
@@ -502,8 +481,6 @@ export function dispatchClaudeCliThinking(params: {
     if (event.type !== "content_block_delta" || !isRecord(event.delta)) {
       return;
     }
-    // Thinking state is per content-block; when the CLI omits indexes, the
-    // surrounding block start/stop stream supplies the ordering slot.
     const blockIndex = resolveClaudeContentBlockIndex(tracker, event.index);
     if (blockIndex === null) {
       return;
@@ -519,8 +496,6 @@ export function dispatchClaudeCliThinking(params: {
       onThinkingProgress({ progressTokens: tracker.progressTokens, modelProgress: true });
       return;
     }
-    // signature_delta carries opaque continuation material; the Claude CLI owns
-    // its own session transcript, so it never enters the thinking text lane.
     if (event.delta.type !== "thinking_delta" || typeof event.delta.thinking !== "string") {
       return;
     }
@@ -553,13 +528,9 @@ export function dispatchClaudeCliThinking(params: {
     const content = Array.isArray(params.parsed.message.content)
       ? params.parsed.message.content
       : [];
-    // Claude Code replays each finished block as a one-block record before that
-    // block's content_block_stop, so the open stream block identifies it; its
-    // position in the record is always 0.
     const openBlockIndex = content.length === 1 ? tracker.currentSyntheticBlockIndex : undefined;
     for (const [position, block] of content.entries()) {
       const index = openBlockIndex ?? position;
-      // redacted_thinking blocks are opaque provider material with no text lane.
       if (!isRecord(block) || block.type !== "thinking" || typeof block.thinking !== "string") {
         continue;
       }
@@ -567,8 +538,6 @@ export function dispatchClaudeCliThinking(params: {
         continue;
       }
       const previous = tracker.streamedByIndex.get(index) ?? "";
-      // Treat prefix snapshots defensively as replays: keep the fuller display so
-      // replaying it afterward cannot manufacture new progress.
       if (previous.startsWith(block.thinking)) {
         continue;
       }
@@ -682,10 +651,9 @@ export function partitionLeadingTaggedReasoning(
     : { pending: false, reasoningText: "", visibleText: text };
 }
 
-/** Visible text after leading tagged reasoning; empty while that reasoning is unterminated. */
 export function claudeVisibleText(text: string): string {
   const visible = partitionLeadingTaggedReasoning(text, true);
-  return visible.pending ? "" : visible.visibleText.trim();
+  return visible.pending ? "" : visible.visibleText.trimEnd();
 }
 
 export function createLeadingTaggedReasoningRouter() {
@@ -697,7 +665,6 @@ export function createLeadingTaggedReasoningRouter() {
       return chunk ? [{ kind: "text", text: chunk }] : [];
     }
     pending += chunk;
-    // Without an unfinished tag, only '<' can change the open lexical block.
     if (!final && openWithoutPendingTag && !chunk.includes("<")) {
       return [];
     }

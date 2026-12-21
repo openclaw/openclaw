@@ -48,9 +48,7 @@ suite.define(() => {
     expect(await failure.locator(".app-toast__message").textContent()).toBe(errorMessage);
     expect(
       await failure
-        .locator(
-          ".app-toast__description, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-        )
+        .locator(".app-toast__description, details, [aria-expanded], .lazy-view-error__detail")
         .count(),
     ).toBe(0);
 
@@ -79,6 +77,7 @@ suite.define(() => {
       session: paused,
     });
     await exactButton(page, "Review findings").waitFor();
+    await failure.waitFor({ state: "hidden" });
     expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(page, "Review findings").click();
@@ -156,7 +155,6 @@ suite.define(() => {
     await exactButton(page, "Review findings").click();
     const dialog = page.locator(".chat-provider-review-dialog");
     await dialog.getByText(row.providerReview.explanation, { exact: true }).waitFor();
-    // The pause disables the composer, so /reset and /clear cannot be typed.
     expect(await composer.isDisabled()).toBe(true);
     await exactButton(dialog, "Reset chat").click();
     const reset = await gateway.waitForRequest("sessions.reset");
