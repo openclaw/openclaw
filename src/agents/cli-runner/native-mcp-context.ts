@@ -18,6 +18,7 @@ export function projectNativeMcpRunContext(run: ConversationCapabilityProfilePar
     senderIsOwner: run.senderIsOwner,
     conversationToolPolicy: run.conversationToolPolicy,
     requesterOrigin: run.requesterOrigin,
+    toolPolicyCeilingOrigin: run.toolPolicyCeilingOrigin,
     operatorProfileId: run.operatorProfileId,
     conversationId: run.conversationId,
     chatType: run.chatType,

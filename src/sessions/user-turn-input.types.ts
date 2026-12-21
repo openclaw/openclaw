@@ -12,6 +12,8 @@ import type { InputProvenance } from "./input-provenance.js";
 
 export type PersistedUserTurnMediaInput = Pick<
   MediaFactInput,
+  | "audioCaption"
+  | "nativeAudio"
   | "contentType"
   | "durationMs"
   | "fileName"

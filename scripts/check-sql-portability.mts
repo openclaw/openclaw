@@ -295,9 +295,12 @@ export function main(root = process.cwd(), staged = false): number {
     .map(([fileName, text]) => ({ fileName, text }))
     .filter(({ text }) => /sql|\b(?:fn|agg|max|min|limit|raw|prepare|exec)\b/iu.test(text));
   using parser = createNativeTypeScriptParser({ cwd: root });
-  const sources = parser.parseSourceFiles(candidates);
-  for (const source of sources) {
-    report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+  const batchSize = 32;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const sources = parser.parseSourceFiles(candidates.slice(index, index + batchSize));
+    for (const source of sources) {
+      report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+    }
   }
   console.log(
     `SQL portability: ${count} violations in ${files.length} production files (${candidates.length} parsed).`,

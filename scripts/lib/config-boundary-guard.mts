@@ -4,6 +4,11 @@ import { fileURLToPath } from "node:url";
 
 const DEFAULT_REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 type SourceFile = { filePath: string; relPath: string };
+type ScanPlan = {
+  files: SourceFile[];
+  collect: (source: string, relPath: string) => string[];
+  results: Map<string, string[]>;
+};
 
 const COMPAT_CONFIG_API_FILES = new Set([
   "src/commands/doctor-database-port.ts",
@@ -195,29 +200,25 @@ export function collectDeprecatedInternalConfigApiViolations({
     "src/config/sessions",
   ].map((entry) => resolve(repoRoot, entry));
 
-  const violations: string[] = [];
-  const sourceCache = new Map<string, string>();
-  const readSource = (filePath: string) => {
-    let source = sourceCache.get(filePath);
-    if (source === undefined) {
-      source = readFileSync(filePath, "utf8");
-      sourceCache.set(filePath, source);
-    }
-    return source;
-  };
+  const scans: ScanPlan[] = [];
   const scan = (
     files: SourceFile[],
     guards: { pattern: RegExp; replacement: string; findLines?: typeof findMatchLineNumbers }[],
     findLines = findMatchLineNumbers,
   ) => {
-    for (const { filePath, relPath } of files) {
-      const source = readSource(filePath);
-      for (const { pattern, replacement, findLines: locate = findLines } of guards) {
-        for (const line of locate(source, pattern)) {
-          violations.push(`${relPath}:${line} ${replacement}`);
+    scans.push({
+      files,
+      results: new Map(),
+      collect: (source, relPath) => {
+        const violations: string[] = [];
+        for (const { pattern, replacement, findLines: locate = findLines } of guards) {
+          for (const line of locate(source, pattern)) {
+            violations.push(`${relPath}:${line} ${replacement}`);
+          }
         }
-      }
-    }
+        return violations;
+      },
+    });
   };
 
   const productionExtensionFiles = collectTypeScriptFiles(extensionsRoot)
@@ -272,19 +273,26 @@ export function collectDeprecatedInternalConfigApiViolations({
     ],
   );
 
-  scan(nonCompatFiles, [
-    {
-      pattern:
-        /(?<=\b(?:import|export)\s+(?:type\s+)?\{[^}]*)\b(?:loadConfig|writeConfigFile)\b(?=[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["'])/,
-      replacement:
-        "use getRuntimeConfig(), runtime.config.current(), or mutation helpers with afterWrite",
-    },
-    {
-      pattern:
-        /ReturnType<typeof import\(["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["']\)\.(?:loadConfig|writeConfigFile)>/,
-      replacement: "use OpenClawConfig or the explicit mutation helper type",
-    },
-  ]);
+  scan(
+    nonCompatFiles,
+    [
+      {
+        pattern:
+          /(?<=\b(?:import|export)\s+(?:type\s+)?\{[^}]*)\b(?:loadConfig|writeConfigFile)\b(?=[^}]*\}\s+from\s+["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["'])/,
+        replacement:
+          "use getRuntimeConfig(), runtime.config.current(), or mutation helpers with afterWrite",
+      },
+      {
+        pattern:
+          /ReturnType<typeof import\(["']openclaw\/plugin-sdk\/(?:config-runtime|memory-core-host-runtime-core)["']\)\.(?:loadConfig|writeConfigFile)>/,
+        replacement: "use OpenClawConfig or the explicit mutation helper type",
+      },
+    ],
+    (source, pattern) =>
+      source.includes("loadConfig") || source.includes("writeConfigFile")
+        ? findMatchLineNumbers(source, pattern)
+        : [],
+  );
 
   scan(
     productionFiles,
@@ -347,7 +355,7 @@ export function collectDeprecatedInternalConfigApiViolations({
     })),
   );
 
-  for (const { filePath, relPath } of ambientRuntimeConfigRoots
+  const ambientFiles = ambientRuntimeConfigRoots
     .flatMap(collectTypeScriptFiles)
     .map((filePathLocal) => ({
       filePath: filePathLocal,
@@ -358,17 +366,53 @@ export function collectDeprecatedInternalConfigApiViolations({
         !isTestOrHarnessFile(relPathLocal) &&
         !COMPAT_CONFIG_API_FILES.has(relPathLocal) &&
         !AMBIENT_RUNTIME_LOAD_CONFIG_COMPAT_FILES.has(relPathLocal),
-    )) {
-    const source = readSource(filePath);
-    const loadConfigLines = findNonCommentLineNumbers(source, /(?<!\.)\bloadConfig\s*\(/);
-    if (loadConfigLines.length === 0) {
-      continue;
-    }
-    violations.push(
-      `${relPath}:${loadConfigLines.join(",")} has ${loadConfigLines.length} ambient loadConfig() calls. Pass cfg through the call path, use context.getRuntimeConfig(), or use getRuntimeConfig() at a process boundary.`,
     );
+  scans.push({
+    files: ambientFiles,
+    results: new Map(),
+    collect: (source, relPath) => {
+      const loadConfigLines = findNonCommentLineNumbers(source, /(?<!\.)\bloadConfig\s*\(/);
+      return loadConfigLines.length === 0
+        ? []
+        : [
+            `${relPath}:${loadConfigLines.join(",")} has ${loadConfigLines.length} ambient loadConfig() calls. Pass cfg through the call path, use context.getRuntimeConfig(), or use getRuntimeConfig() at a process boundary.`,
+          ];
+    },
+  });
+
+  const filesToScan = new Map<string, { file: SourceFile; scans: ScanPlan[] }>();
+  for (const plan of scans) {
+    for (const file of plan.files) {
+      let entry = filesToScan.get(file.filePath);
+      if (!entry) {
+        entry = { file, scans: [] };
+        filesToScan.set(file.filePath, entry);
+      }
+      entry.scans.push(plan);
+    }
   }
 
+  for (const { file, scans: fileScans } of filesToScan.values()) {
+    const source = readFileSync(file.filePath, "utf8");
+    for (const plan of fileScans) {
+      const results = plan.collect(source, file.relPath);
+      if (results.length > 0) {
+        plan.results.set(file.filePath, results);
+      }
+    }
+  }
+
+  const violations: string[] = [];
+  for (const plan of scans) {
+    for (const { filePath } of plan.files) {
+      const results = plan.results.get(filePath);
+      if (results) {
+        for (const violation of results) {
+          violations.push(violation);
+        }
+      }
+    }
+  }
   return [...new Set(violations)];
 }
 

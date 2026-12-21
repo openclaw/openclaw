@@ -9,13 +9,19 @@ import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import { retainGatewaySessionEntryReadOnly } from "../session-utils-read-lifetime.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
-import { chatMetadataSessionFields } from "./chat-metadata-contract.js";
+import {
+  chatMetadataSessionFields,
+  readChatMetadataSessionField,
+} from "./chat-metadata-contract.js";
 
 function sameMetadataEntry(previous: SessionEntry | undefined, current: SessionEntry | undefined) {
   return previous && current
     ? !hasSessionReadAccessChanged(previous, current) &&
         chatMetadataSessionFields.every((field) =>
-          isDeepStrictEqual(previous[field], current[field]),
+          isDeepStrictEqual(
+            readChatMetadataSessionField(previous, field),
+            readChatMetadataSessionField(current, field),
+          ),
         )
     : previous === current;
 }

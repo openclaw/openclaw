@@ -177,7 +177,12 @@ const relationships = createSessionRowRelationReads({
   rows,
   byParent,
   dirty,
-  pendingLinks: new Set<string>(),
+  storePaths: () => new Set(Array.from(rows.values(), (row) => row.storeTarget.storePath)),
+  matchStoredKey(storePath, key) {
+    const row = byKey.get(key);
+    return row?.storeTarget.storePath === storePath ? [row] : [];
+  },
+  pendingMetadata: new Set<string>(),
   referenced,
   readEntry: (row) => row.storedEntry,
   acquireEntry: (row) => row,

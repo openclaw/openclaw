@@ -4,6 +4,7 @@ import {
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 const noticeImport = vi.hoisted(() => {
@@ -26,13 +27,9 @@ describe("OpenClaw ID owner notices", () => {
     const { service } = serviceFor(claw.authority, config);
     const added = await service.submitStatement(
       "local_operator",
-      await claw.sign({
-        op: "add",
-        account_id: "acct-bob",
-        role: "operator",
-        peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-        invite_id: null,
-      }),
+      await claw.sign(
+        memberAddition("acct-bob", "operator", [formatIrohEndpointKey(randomBytes(32))], null),
+      ),
     );
     expect(added).toMatchObject({ ok: true });
 

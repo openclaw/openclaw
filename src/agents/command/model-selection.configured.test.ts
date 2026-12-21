@@ -336,6 +336,9 @@ describe("subagent completion turn with its spawning run's model", () => {
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
+    for (const model of fixture.custom.models) {
+      model.parameterCount = model.id === "child" ? 20_000_000_001 : 1_000_000_000;
+    }
     const profilePreparation = vi.spyOn(modelProfiles, "prepareProvisionalModelProfile");
     const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
     const selected = await fixture.unchanged();
@@ -349,6 +352,7 @@ describe("command selection with configured model facts", () => {
       providerId: "custom",
       canonicalModelId: "child",
       wireModelId: "child",
+      modelSizeClass: "medium",
       runtime: "embedded",
       task: "chat",
     });

@@ -1,7 +1,7 @@
 import { listen } from "../lib/reactive/listener.ts";
 import { registerControlUiReloadGuard } from "./document-reload-guard.ts";
 
-export type BootComposerDraft = {
+type BootComposerDraft = {
   text: string;
   submit: boolean;
   focused: boolean;

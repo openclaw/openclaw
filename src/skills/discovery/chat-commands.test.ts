@@ -17,8 +17,13 @@ let lastCommandBuildOptions:
   | { pluginMetadataSnapshot?: unknown; librarySelections?: unknown }
   | undefined;
 
-function makeCommand(name: string, skillName = name, description = "Demo"): SkillCommandSpec {
-  return { name, skillName, description };
+function makeCommand(
+  name: string,
+  skillName = name,
+  description = "Demo",
+  librarySlug?: string,
+): SkillCommandSpec {
+  return { name, skillName, description, ...(librarySlug ? { librarySlug } : {}) };
 }
 
 function expand(
@@ -216,14 +221,24 @@ describe("skill commands", () => {
 
   it("skips agents with missing workspaces gracefully", async () => {
     const validWorkspace = await workspace("research");
+    const cfg = agentConfig({
+      valid: { workspace: validWorkspace },
+      broken: { workspace: path.join(validWorkspace, "nonexistent") },
+    });
     const commands = listSkillCommandsForAgents({
-      cfg: agentConfig({
-        valid: { workspace: validWorkspace },
-        broken: { workspace: path.join(validWorkspace, "nonexistent") },
-      }),
+      cfg,
       agentIds: ["valid", "broken"],
     });
     expect(commands.map((entry) => entry.skillName)).toContain("demo-skill");
+    resolveNodeExecEligibilityMock.mockClear();
+    expect(
+      listSkillCommandsForAgents({
+        cfg,
+        agentIds: ["broken"],
+        sessionEntry: { skillLibrarySelections: [] },
+      }),
+    ).toEqual([]);
+    expect(resolveNodeExecEligibilityMock).not.toHaveBeenCalled();
   });
   it("inherits defaults while preserving session context and the admitted plugin generation", async () => {
     const sharedWorkspace = await workspace("shared-defaults");
@@ -257,5 +272,91 @@ describe("skill commands", () => {
         execOverrides: { security: "allowlist" },
       }),
     );
+  });
+
+  it("prefers a workspace exact name match over a library slug alias carried by an earlier spec", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    const workspaceSpec = makeCommand("demo-helper", "demo-helper", "Workspace");
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill demo-helper",
+      skillCommands: [library, workspaceSpec],
+    });
+    expect(invocation?.command).toBe(workspaceSpec);
+  });
+
+  it("prefers an exact skillName match on a later spec over a slug match on an earlier spec", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    const workspaceSpec = makeCommand("workspace_cmd", "demo-helper", "Workspace");
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill demo-helper",
+      skillCommands: [library, workspaceSpec],
+    });
+    expect(invocation?.command).toBe(workspaceSpec);
+  });
+
+  it("resolves an ambiguous slug shared by two specs to neither", () => {
+    const first = makeCommand("s_one_aaaa", "s_one_aaaa", "First", "demo-helper");
+    const second = makeCommand("s_two_bbbb", "s_two_bbbb", "Second", "demo-helper");
+    expect(
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: "/skill demo-helper",
+        skillCommands: [first, second],
+      }),
+    ).toBeNull();
+  });
+
+  it("normalizes the stored slug and the lookup input symmetrically", () => {
+    const command = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "Demo_Helper");
+    for (const input of ["demo-helper", "Demo_Helper", "demo_helper"]) {
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: `/skill ${input}`,
+          skillCommands: [command],
+        })?.command,
+      ).toBe(command);
+    }
+  });
+
+  it("does not resolve a library slug alias as a direct native command", () => {
+    const library = makeCommand("s_guide_abc123", "s_guide_abc123", "Library", "demo-helper");
+    expect(
+      resolveSkillCommandInvocation({
+        commandBodyNormalized: "/demo-helper run it",
+        skillCommands: [library],
+      }),
+    ).toBeNull();
+  });
+
+  it("resolves a shared slug when the visible list holds exactly one match", () => {
+    const visible = makeCommand("s_one_aaaa", "s_one_aaaa", "Visible", "demo-helper");
+    const hidden = makeCommand("s_two_bbbb", "s_two_bbbb", "Hidden", "demo-helper");
+    const result = expand("$demo-helper run it", [visible], [visible, hidden]);
+    expect(result.skills).toEqual([visible]);
+  });
+
+  it.each(["$demo-helper run it", "/skill demo-helper run it"])(
+    "renders the generated skillName when the only slug match is allowlist-hidden (%s)",
+    (text) => {
+      const hidden = makeCommand("s_guide_abc123", "s_guide_abc123", "Hidden", "demo-helper");
+      const result = expand(text, [], [hidden]);
+      expect(result.error).toContain('Skill "s_guide_abc123" is not available');
+      expect(result.error).not.toContain("demo-helper");
+      expect(result.skills).toEqual([]);
+    },
+  );
+
+  it("resolves a library slug in a $-reference when a bundle command owns the exact name", () => {
+    const bundle = {
+      ...makeCommand("review", "review", "Bundle"),
+      promptTemplate: "Review it.",
+    };
+    const library = makeCommand("s_review_abc123", "s_review_abc123", "Library", "review");
+    const result = expand("$review run it", [bundle, library]);
+    expect(result.skills).toEqual([library]);
+    const invocation = resolveSkillCommandInvocation({
+      commandBodyNormalized: "/skill review run it",
+      skillCommands: [bundle, library],
+    });
+    expect(invocation?.command).toBe(bundle);
   });
 });

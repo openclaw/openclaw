@@ -39,6 +39,7 @@ import type {
   SubagentAdminKillResult,
   SubagentRunKillResult,
 } from "./subagent-control.types.js";
+import { pendingLateExecRunId } from "./subagent-delivery-state.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import {
   assertCapturedSubagentExecutionCurrent,
@@ -299,7 +300,7 @@ async function killSubagentRunTree(
           tree.entry.pauseReason === "sessions_yield" ||
           (params.suppressTaskDelivery &&
             suppressCompletedWakes &&
-            tree.entry.requesterSettleWake) ||
+            (tree.entry.requesterSettleWake || pendingLateExecRunId(tree.entry))) ||
           commands?.owners.length
         ) {
           let stopped: Awaited<ReturnType<typeof killLatestSubagentRun>> | undefined;
@@ -658,6 +659,7 @@ export async function killSubagentRunAdmin(
         tree,
         scope,
         exactRunSelection,
+        suppressTaskDelivery: params.suppressTaskDelivery,
         beforeSessionKill: control?.beforeSessionKill,
         requiredSessionId: control?.requiredSessionId,
         expectedGeneration: params.expectedGeneration,
@@ -686,6 +688,9 @@ export async function killSubagentRunAdmin(
       return {
         found: true as const,
         killed: stopResult.killed || cascade.killed > 0,
+        ...(stopResult.continuationRetired || cascade.continuationRetired
+          ? { continuationRetired: true as const }
+          : {}),
         runId: stopped.entry.runId,
         sessionKey: stopped.entry.childSessionKey,
         cascadeKilled: cascade.killed,

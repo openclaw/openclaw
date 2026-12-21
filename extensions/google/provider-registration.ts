@@ -179,6 +179,24 @@ export function buildGoogleProvider(): ProviderPlugin {
         : undefined;
     },
     supportsSystemPromptCacheBoundary: true,
+    async resolveRequestOutputTokens(model, options) {
+      if (model.api === "google-interactions") {
+        return options.maxTokens;
+      }
+      if (
+        !options.maxTokens ||
+        (model.api !== "google-generative-ai" && model.api !== "google-vertex")
+      ) {
+        return undefined;
+      }
+      const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+        await import("openclaw/plugin-sdk/provider-transport-runtime");
+      return buildGoogleGenerationConfig(
+        model,
+        buildGoogleSimpleThinking(model, options),
+        options.maxTokens,
+      ).maxOutputTokens;
+    },
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||

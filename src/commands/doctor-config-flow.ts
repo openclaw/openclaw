@@ -64,11 +64,13 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   reportFindings?: notes.DoctorFindingReporter;
 }) {
   await using preparingResources = new AsyncDisposableStack();
-  const { shouldRepair, nonInteractive } = resolveDoctorRepairMode(params.options);
+  const mode = resolveDoctorRepairMode(params.options);
+  const { shouldRepair, nonInteractive } = mode;
+  const interactive = mode.canPrompt && !mode.updateInProgress;
   const preflight = await runDoctorConfigPreflight({
     retiredStateAdmitted: params.retiredStateAdmitted,
     stateSchemaPreparation: params.stateSchemaPreparation,
-    integrityCheck: params.options.fullIntegrityCheck ? "full" : "quick",
+    integrityCheck: params.options.integrityCheck,
     observe: false,
     invocationPurpose: "doctor",
     repairPrefixedConfig: shouldRepair,
@@ -492,6 +494,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
           state,
           installedPluginIdRecovery: installedPluginRecovery.recovery,
           doctorFixCommand,
+          requestText: interactive ? prompter?.requestRepairText : undefined,
           modelReplacements: params.options.modelReplacements,
           reportFindings: params.reportFindings,
           env: process.env,

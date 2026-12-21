@@ -58,7 +58,10 @@ export function readSessionTranscriptRunId(message: unknown): string | undefined
     : undefined;
 }
 
-export function readSessionTranscriptFailureRunId(entry: unknown): string | undefined {
+export function readSessionTranscriptFailureRunId(
+  entry: unknown,
+  options?: { exact?: true },
+): string | undefined {
   if (
     !isRecord(entry) ||
     (entry.type !== "custom_message" && entry.role !== "custom") ||
@@ -67,7 +70,9 @@ export function readSessionTranscriptFailureRunId(entry: unknown): string | unde
   ) {
     return undefined;
   }
-  return normalizeOptionalString(entry.details.runId);
+  const stored = entry.details.runId;
+  const normalized = normalizeOptionalString(stored);
+  return options?.exact && normalized && typeof stored === "string" ? stored : normalized;
 }
 
 export function resolveTerminalAssistantTranscriptRunId(

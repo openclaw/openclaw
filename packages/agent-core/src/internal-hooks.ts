@@ -102,6 +102,38 @@ export function commitInternalToolTurnInput(
   }
 }
 
+type SteeringPreparation = (
+  signal: AbortSignal,
+  batchStartedAt: number,
+) => Promise<((accepted: boolean) => void) | undefined>;
+export const separateRequestInputs = new WeakSet<AgentMessage>();
+const steeringPreparations = new WeakMap<AgentMessage, SteeringPreparation>();
+
+export function setInternalSteeringPreparation(
+  message: AgentMessage,
+  prepare: SteeringPreparation,
+): void {
+  steeringPreparations.set(message, prepare);
+}
+
+export function hasInternalSteeringPreparation(message: AgentMessage): boolean {
+  return steeringPreparations.has(message);
+}
+
+export function prepareInternalSteeringMessage(
+  message: AgentMessage,
+  signal: AbortSignal,
+  batchStartedAt: number,
+) {
+  const prepare = steeringPreparations.get(message);
+  return prepare?.(signal, batchStartedAt).then((finish) => (accepted: boolean) => {
+    if (accepted) {
+      steeringPreparations.delete(message);
+    }
+    finish?.(accepted);
+  });
+}
+
 type InternalSteeringGetter = NonNullable<AgentLoopConfig["getSteeringMessages"]>;
 type InternalSyncSteeringGetter = () => AgentMessage[];
 const syncSteeringGetterByCallback = new WeakMap<
@@ -133,6 +165,7 @@ export type InternalToolExecutionPreparation =
   | {
       kind: "ready";
       args: unknown;
+      hookAdjustment?: { input: unknown; output: unknown };
       execute: (onImplementationStart?: () => void) => Promise<AgentToolResult<unknown>>;
       dispose: () => void;
     };
@@ -150,10 +183,7 @@ const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPre
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
-const toolResultContentSourceByValue = new WeakMap<
-  object,
-  ObservedToolResultContentSource | "clean"
->();
+const toolResultContentSourceByValue = new WeakMap<object, ObservedToolResultContentSource>();
 
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
   const value = slots.get(source);
@@ -255,7 +285,7 @@ export function getInternalToolResultProvenance(value: object): object | undefin
 
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
-  source: ObservedToolResultContentSource | "clean",
+  source: ObservedToolResultContentSource,
 ): T {
   toolResultContentSourceByValue.set(value, source);
   return value;
@@ -264,15 +294,9 @@ export function attachInternalToolResultContentSource<T extends object>(
 export function getInternalToolResultContentSource(
   value: unknown,
 ): ObservedToolResultContentSource | undefined {
-  const source =
-    typeof value === "object" && value !== null
-      ? toolResultContentSourceByValue.get(value)
-      : undefined;
-  return source === "clean" ? undefined : source;
-}
-
-export function isKnownCleanToolResult(message: object): boolean {
-  return toolResultContentSourceByValue.get(message) === "clean";
+  return typeof value === "object" && value !== null
+    ? toolResultContentSourceByValue.get(value)
+    : undefined;
 }
 
 export function copyInternalToolResultState<T extends object>(source: object, target: T): T {

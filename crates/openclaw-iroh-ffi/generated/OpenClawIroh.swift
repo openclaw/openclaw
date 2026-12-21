@@ -695,6 +695,8 @@ public protocol ConnectionProtocol: AnyObject, Sendable {
 
     func setMaxConcurrentBiStreams(count: UInt32)
 
+    func tlsExporterBinding() throws  -> Data
+
 }
 open class Connection: ConnectionProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -830,6 +832,14 @@ open func setMaxConcurrentBiStreams(count: UInt32)  {try! rustCall() {
         FfiConverterUInt32.lower(count),$0
     )
 }
+}
+
+open func tlsExporterBinding()throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeIrohError_lift) {
+    uniffi_openclaw_iroh_ffi_fn_method_connection_tls_exporter_binding(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
 
 
@@ -2218,6 +2228,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_connection_set_max_concurrent_bi_streams() != 56518) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_openclaw_iroh_ffi_checksum_method_connection_tls_exporter_binding() != 30068) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_openclaw_iroh_ffi_checksum_method_endpoint_accept() != 57964) {

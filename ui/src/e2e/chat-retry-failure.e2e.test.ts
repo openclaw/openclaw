@@ -776,8 +776,11 @@ suite.define(() => {
       await retry.waitFor();
       await gateway.setMethodResponse("chat.history", { messages: [...messages, pluginEvent] });
       await page.reload();
-      await page.locator(".chat-thread").getByText(pluginText, { exact: true }).waitFor();
       await paragraph(page, partial).waitFor();
+      await retry.waitFor();
+      expect(
+        await page.locator(".chat-thread").getByText(pluginText, { exact: true }).count(),
+      ).toBe(0);
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         await page.screenshot({
           path: suite.artifactDir + "/projected-plugin-event.png",
@@ -1469,6 +1472,10 @@ suite.define(() => {
         await send.click();
         await assertContinuation();
         if (finish === "continue") {
+          await gateway.resolveDeferred("chat.send", {
+            runId: "retry:" + runId,
+            status: "started",
+          });
           await page.clock.fastForward(30 * 60_000 + 1_000);
           expect(await gateway.getRequests("chat.send")).toHaveLength(2);
         } else if (!knownReset) {
@@ -1955,6 +1962,8 @@ suite.define(() => {
           });
         }
         const { gateway, runId } = await openRun(page);
+        const { sessionId } = await gateway.getSessionRow(sessionKey);
+        assert(typeof sessionId === "string");
         await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
         const historyMessages = [
           message("user", prompt, now - 3, ["input", 1, runId]),
@@ -1968,21 +1977,19 @@ suite.define(() => {
         await receipt(gateway, runId, historyMessages[1], "partial", 2);
         await paragraph(page, partial).waitFor();
         expect(await page.locator(".chat-run-failure").count()).toBe(0);
-        await gateway.setSessionsListResponse({
-          sessions: [
-            {
-              key: sessionKey,
-              kind: "direct",
-              updatedAt: now,
-              endedAt: now,
-              status: "failed",
-              hasActiveRun: false,
-              activeRunIds: [],
-              lastRunId: runId,
-              lastRunError: summary,
-            },
-          ],
-        });
+        const failed = {
+          key: sessionKey,
+          sessionId,
+          kind: "direct",
+          updatedAt: now,
+          endedAt: now,
+          status: "failed",
+          hasActiveRun: false,
+          activeRunIds: [],
+          lastRunId: runId,
+          lastRunError: summary,
+        };
+        await gateway.setSessionsListResponse({ sessions: [failed] });
         // Failure receipts commit before chat.error; custom reports do not emit session.message.
         await gateway.setHistoryMessages(historyMessages);
         await chat(gateway, runId, "error", { errorMessage: summary });
@@ -2006,7 +2013,11 @@ suite.define(() => {
           .toBe(true);
         await page.setViewportSize({ width: 1160, height: 850 });
         // Persist the mock Gateway response, not just its current document state.
-        await gateway.setMethodResponse("chat.history", { messages: historyMessages });
+        await gateway.setMethodResponse("chat.history", {
+          messages: historyMessages,
+          sessionId,
+          sessionInfo: failed,
+        });
         await page.reload();
         await notice.waitFor();
         expect(await page.locator(".chat-error").count()).toBe(0);
@@ -2137,6 +2148,7 @@ suite.define(() => {
           expect(browserSendTime).toBeGreaterThan(laterFailedAt);
           const laterFailed = {
             key: sessionKey,
+            sessionId,
             kind: "direct",
             updatedAt: laterFailedAt,
             endedAt: laterFailedAt,
@@ -2156,6 +2168,7 @@ suite.define(() => {
           await gateway.setSessionsListResponse({ sessions: [laterFailed] });
           await gateway.setMethodResponse("chat.history", {
             messages: laterHistory,
+            sessionId,
             sessionInfo: laterFailed,
           });
           await chat(gateway, laterRunId, "error", { errorMessage: summary });
@@ -2178,6 +2191,7 @@ suite.define(() => {
         expect(await paragraph(page, "The next answer is complete.").count()).toBe(0);
         const settled = {
           key: sessionKey,
+          sessionId,
           kind: "direct",
           updatedAt: now + 1,
           endedAt: now + 1,
@@ -2188,6 +2202,7 @@ suite.define(() => {
         };
         await gateway.setSessionsListResponse({ sessions: [settled] });
         await gateway.setMethodResponse("chat.history", {
+          sessionId,
           messages: [
             ...historyMessages,
             message("user", nextText, now + 1, ["new-input", 4, nextRunId]),

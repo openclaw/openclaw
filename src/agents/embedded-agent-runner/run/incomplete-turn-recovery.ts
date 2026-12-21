@@ -8,11 +8,12 @@ import { REPETITIVE_OUTPUT_STOPPED_TEXT } from "../../../../packages/agent-core/
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+  OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
 } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
-import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
@@ -29,7 +30,6 @@ import {
   TOOL_FAILURE_INSTRUCTION,
   turnHoldsToolFailureInstruction,
 } from "../../tool-outcome-instructions.js";
-import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { isZeroUsageEmptyStopAssistantTurn } from "../empty-assistant-turn.js";
 import { log } from "../logger.js";
 import { assessLastAssistantMessage } from "../thinking.js";
@@ -38,6 +38,7 @@ import {
   hasAsyncActivity,
   hasAttemptTerminalState,
   isCurrentAttemptReplaySafe,
+  resolveAttemptReplyCustody,
   resolveCurrentAttemptAssistant,
 } from "./attempt-terminal-evidence.js";
 import {
@@ -72,6 +73,8 @@ const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state: call the tool you need through the tool interface instead of writing the call as text, or produce the visible answer now. Do not restart from scratch.";
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: re-issue the call you need through the tool interface with complete, valid JSON arguments, or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
+const OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION =
+  "The previous assistant turn's tool call was rejected before it ran because its arguments exceeded the 256,000-byte limit for one tool call, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: split the work into several smaller tool calls (for example, write a large file in parts), or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
   "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
 const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
@@ -92,17 +95,19 @@ type IncompleteTurnRecoveryParams = {
   attempt: IncompleteTurnAttempt;
 };
 
-export async function needsReplyAfterFailedModelStep(
-  attempt: Parameters<typeof hasAttemptTerminalState>[0] &
-    Parameters<typeof resolveSourceReplyDelivery>[0] &
+export async function resolveReplyAfterFailedModelStep(
+  attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
     Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
       answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
       keptAnswer?: CompletedAssistantAnswer;
     },
   observer: ReplyDeliveryObserver | undefined,
-): Promise<boolean> {
+): Promise<ReturnType<typeof resolveAttemptReplyCustody> | "composed"> {
+  const custody = resolveAttemptReplyCustody(attempt);
+  if (custody !== "owed") {
+    return custody;
+  }
   if (
-    hasAttemptTerminalState(attempt) ||
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
       assistantTexts: attempt.assistantTexts
@@ -120,7 +125,7 @@ export async function needsReplyAfterFailedModelStep(
       ),
     })
   ) {
-    return false;
+    return "composed";
   }
   const delivery = await observeReplyDelivery(
     observer,
@@ -130,7 +135,7 @@ export async function needsReplyAfterFailedModelStep(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
   );
-  return resolveSourceReplyDelivery(attempt, delivery) === "missing";
+  return resolveAttemptReplyCustody(attempt, delivery);
 }
 
 export function shouldRetrySilentErrorAssistantTurn(params: {
@@ -164,6 +169,7 @@ export function shouldRetrySilentErrorAssistantTurn(params: {
   if (
     !assistant ||
     assistant.stopReason !== "error" ||
+    assistant.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
     isTerminalAssistantError(assistant) ||
     isResponsesOutputLimitToolCallError(assistant)
   ) {
@@ -298,17 +304,14 @@ export function isEmptyLengthStop(
   );
 }
 
-/**
- * Settled tool results let the run owner continue the same transcript unless the
- * batch ended the turn, started async work, or sent an approval prompt.
- */
 export function settledToolsAllowContinuation(
   attempt: Pick<EmbeddedRunAttemptResult, "toolMetas" | "didSendDeterministicApprovalPrompt">,
   settledEvidence: { intentionalTermination: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     !settledEvidence.intentionalTermination &&
-    !hasAsyncActivity(attempt.toolMetas) &&
+    (allowSettledAsync || !hasAsyncActivity(attempt.toolMetas)) &&
     !attempt.didSendDeterministicApprovalPrompt
   );
 }
@@ -324,11 +327,12 @@ export function canContinueSettledTranscript(
     | "currentAttemptReplayMetadata"
   >,
   settledEvidence: { intentionalTermination: boolean; allToolsProvenSettled: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     (isCurrentAttemptReplaySafe(attempt) || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
-    settledToolsAllowContinuation(attempt, settledEvidence)
+    settledToolsAllowContinuation(attempt, settledEvidence, allowSettledAsync)
   );
 }
 
@@ -492,7 +496,7 @@ export function resolveSettledToolTerminalContinuation(
     (attempt.lastToolError?.executionStarted === false &&
       assistantState.assistant?.stopReason !== "toolUse") ||
     hasAsyncActivity(attempt.toolMetas) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasOwedSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||
@@ -527,10 +531,13 @@ export function resolveSettledToolTerminalContinuation(
 export function isRejectedBeforeDispatch(attempt: IncompleteTurnAttempt): boolean {
   const assistant = resolveCurrentAttemptAssistant(attempt);
   return (
-    attempt.itemLifecycle.completedCount > 0 &&
+    (attempt.itemLifecycle.completedCount > 0 ||
+      (!isTerminalAssistantError(assistant) &&
+        !shouldRetrySilentErrorAssistantTurn({ attempt, assistant }))) &&
     !attempt.hasToolMediaBlockReply &&
     assistant?.stopReason === "error" &&
     (assistant.errorCode === MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
+      assistant.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE ||
       isPreDispatchToolCallRejectionMessage(assistant.errorMessage)) &&
     readSettledToolCalls(assistant).length === 0
   );
@@ -605,7 +612,9 @@ function resolveEmptyResponseRetryInstruction(
 
   if (shouldApplyNonVisibleTurnRetryGuard(params) || isZeroUsageEmptyStopAssistantTurn(assistant)) {
     if (rejectedBeforeDispatch) {
-      return REJECTED_TOOL_CALL_RETRY_INSTRUCTION;
+      return assistant?.errorCode === OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE
+        ? OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION
+        : REJECTED_TOOL_CALL_RETRY_INSTRUCTION;
     }
     return toolUseWithoutCall
       ? TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION

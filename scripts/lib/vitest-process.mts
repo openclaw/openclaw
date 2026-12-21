@@ -23,7 +23,7 @@ import {
 import { writeFailedTrailer } from "./failed-trailer.mts";
 import { signalExitCode } from "./managed-child-process.mts";
 import { resolveRepoRoot } from "./repo-root.mjs";
-import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
+import { VitestUsageError, vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import {
   createVitestResourceOwner,
   findVitestResourceOwner,
@@ -165,7 +165,10 @@ export async function runVitestCli(
     });
   } catch (error) {
     console.error(error);
-    process.exitCode = vitestInfrastructureExitCode(Number(process.exitCode));
+    process.exitCode =
+      error instanceof VitestUsageError
+        ? 1
+        : vitestInfrastructureExitCode(Number(process.exitCode));
   }
   if (tool) {
     writeFailedTrailer(tool, process.exitCode);

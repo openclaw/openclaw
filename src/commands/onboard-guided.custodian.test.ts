@@ -714,6 +714,8 @@ describe("runGuidedOnboarding", () => {
   );
 
   const fixtureToken = "sk-abcdefghijklmnopqrstuv";
+  const serviceError = `Gateway service install failed. Authorization: Bearer ${fixtureToken}`;
+  const workspaceWarning = "EEXIST: sessions directory is blocked";
   it.each([
     {
       name: "workspace",
@@ -723,13 +725,22 @@ describe("runGuidedOnboarding", () => {
     {
       name: "Gateway",
       result: {
-        lines: [`Gateway service: Authorization: Bearer ${fixtureToken}`],
+        lines: [`Gateway service: ${serviceError}`],
         gateway: {
           status: "failed" as const,
-          error: `Gateway service install failed. Authorization: Bearer ${fixtureToken}`,
+          error: serviceError,
         },
       },
       detail: "Gateway service install failed.",
+    },
+    {
+      name: "combined workspace and Gateway",
+      result: {
+        workspaceReady: false,
+        lines: [workspaceWarning, `Gateway service: ${serviceError}`],
+        gateway: { status: "failed" as const, error: serviceError },
+      },
+      detail: "The agent workspace could not be prepared.",
     },
   ])("returns a $name apply failure to the terminal with --skip-ui", async ({ result, detail }) => {
     const prompter = createWizardPrompter();
@@ -764,7 +775,11 @@ describe("runGuidedOnboarding", () => {
     expect(output).toContain("openclaw onboard --skip-ui` with your other setup options");
     expect(output).toContain("Omit --reset and --reset-scope to resume setup");
     expect(output).not.toContain(fixtureToken);
-    expect(JSON.stringify(vi.mocked(prompter.note).mock.calls)).not.toContain(fixtureToken);
+    const notes = JSON.stringify(vi.mocked(prompter.note).mock.calls);
+    expect(notes).not.toContain(fixtureToken);
+    if (result.lines?.includes(workspaceWarning)) {
+      expect(notes).toContain(workspaceWarning);
+    }
     expect(deps.activate).toHaveBeenCalledOnce();
     expect(applySetup).toHaveBeenCalledOnce();
     expect(deps.runSystemAgentChat).not.toHaveBeenCalled();

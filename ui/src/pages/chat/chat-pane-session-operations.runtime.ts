@@ -19,7 +19,7 @@ type SessionOperation = {
   onSessionChange: (nextSessionKey: string) => boolean | void;
 };
 
-export type HarnessUpdateSessionTarget = {
+type HarnessUpdateSessionTarget = {
   agentId: string;
   sourceSessionKey: string;
   model: string | undefined;

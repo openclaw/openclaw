@@ -53,6 +53,7 @@ import {
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
+  hasPermanentSignInFailure,
   isActiveUnusableWindow,
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
@@ -641,6 +642,7 @@ export async function markAuthProfileBlockedUntil(params: {
         blockedModel,
         blockedScope: blockedModel ? "model" : undefined,
         ...releaseModelCooldown(previousStats, blockedModel),
+        ...(hasPermanentSignInFailure(previousStats) && { signInRejected: true }),
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

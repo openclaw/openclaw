@@ -224,7 +224,7 @@ export function collectWorkspaceStatusHealthFindings(
           category: "recommended",
           requirement: "plugin-compatibility",
           fixHint: sdk
-            ? "If you have the latest plugin release, no action is needed. The plugin maintainer needs to migrate these APIs."
+            ? "Check for a plugin update. If the plugin still fails, contact its maintainer."
             : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
         });
       }

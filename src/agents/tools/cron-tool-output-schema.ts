@@ -63,6 +63,7 @@ const CompactCronJobSchema = closedObject({
   lastMeaningfulResult: job.state.properties.lastMeaningfulResult,
   autoDisabled: job.state.properties.autoDisabled,
   admissionDeferred: job.state.properties.admissionDeferred,
+  review: job.state.properties.review,
   lastDelivered: job.lastDelivered,
   lastDeliveryStatus: job.lastDeliveryStatus,
   lastDeliveryError: job.lastDeliveryError,
@@ -149,6 +150,7 @@ const CronRunOutputSchema = Type.Union([
       Type.Literal("ownerless"),
     ]),
     processInstanceId,
+    note: Type.Optional(Type.String()),
   }),
 ]);
 

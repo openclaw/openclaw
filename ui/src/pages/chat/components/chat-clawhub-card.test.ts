@@ -469,7 +469,7 @@ describe("ClawHub chat recommendations", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ severity: "warning", message: "Link a phone to finish setup." }),
     );
-    expect(part(card, "installed svg")).toBeNull();
+    expect(part(card, "installed svg")).not.toBeNull();
     expect(part(card, "install")).toBeNull();
     expect(part(card, "dismiss")).toBeNull();
     expect(part(card, "listing")).not.toBeNull();
@@ -594,7 +594,7 @@ describe("ClawHub chat recommendations", () => {
         expect.anything(),
       );
       expect(part(card, "status")?.textContent?.trim()).toBe("Installed");
-      expect(part(card, "installed svg")).toBeNull();
+      expect(part(card, "installed svg")).not.toBeNull();
       expect(part(card, "status .btn__spinner")).toBeNull();
       part(card, "sign-in")!.click();
       await waitForSolid(() =>

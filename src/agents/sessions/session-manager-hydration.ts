@@ -129,7 +129,7 @@ export class SessionManagerHydration extends SessionManagerCore {
 
   private async hydrateSessionTarget(
     target: SessionTranscriptRuntimeTarget,
-    mode: "retarget" | "reload" | "complete" | SessionManagerTranscriptCohort,
+    mode: "retarget" | "reload" | "complete" | "compaction" | SessionManagerTranscriptCohort,
     signal?: AbortSignal,
   ): Promise<boolean> {
     const cohort = typeof mode === "object" ? mode : undefined;
@@ -144,7 +144,12 @@ export class SessionManagerHydration extends SessionManagerCore {
     const prior = recovery ? undefined : this.captureTranscriptView();
     const hydration = prepareSessionManagerHydration(capturedTarget, {
       caller: mode === "complete" ? "model-complete" : "model-reload",
-      limits: mode === "complete" ? undefined : this.boundedContextLimits,
+      limits:
+        mode === "complete"
+          ? undefined
+          : mode === "compaction"
+            ? { compaction: true }
+            : this.boundedContextLimits,
       signal,
       manager: this,
       retarget:
@@ -212,7 +217,17 @@ export class SessionManagerHydration extends SessionManagerCore {
       );
     };
     if (cohort && hydration.readCohort) {
-      await hydration.readCohort(cohort.selection, publish);
+      const reuse =
+        cohort.reuse &&
+        sameSessionTranscriptContextVersion(cohort.reuse.snapshot.version, this.transcriptVersion)
+          ? cohort.reuse
+          : undefined;
+      await hydration.readCohort(
+        cohort.selection,
+        publish,
+        cohort.readBeforeWriteSettlement,
+        reuse,
+      );
     } else {
       publish(
         await hydration.read().catch((error: unknown) => {
@@ -228,9 +243,15 @@ export class SessionManagerHydration extends SessionManagerCore {
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void,
     signal?: AbortSignal,
+    readBeforeWriteSettlement?: boolean,
+    reuse?: SessionManagerTranscriptCohort["reuse"],
   ): Promise<boolean> {
     return this.persistenceTarget && this.boundedContextLimits
-      ? this.hydrateSessionTarget(this.persistenceTarget, { selection, consume }, signal)
+      ? this.hydrateSessionTarget(
+          this.persistenceTarget,
+          { selection, consume, readBeforeWriteSettlement, reuse },
+          signal,
+        )
       : Promise.resolve(false);
   }
 
@@ -239,6 +260,12 @@ export class SessionManagerHydration extends SessionManagerCore {
       return;
     }
     await this.hydrateSessionTarget(this.persistenceTarget, "reload", signal);
+  }
+
+  async loadCompactionHistory(signal?: AbortSignal): Promise<void> {
+    if (this.persistenceTarget) {
+      await this.hydrateSessionTarget(this.persistenceTarget, "compaction", signal);
+    }
   }
 
   protected async ensureCompletePersistedHistoryAsync(): Promise<void> {

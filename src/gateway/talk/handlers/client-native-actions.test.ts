@@ -25,7 +25,9 @@ import {
   readSessionTranscriptMessageEvents,
 } from "../../../config/sessions/session-accessor.js";
 import { readTranscriptEventRows } from "../../../config/sessions/session-accessor.sqlite-read.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../../config/sessions/session-transcript-reconcile.js";
+import * as transcriptResources from "../../../config/sessions/session-transcript-worker-resources.js";
 import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics-events.js";
 import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.lifecycle.js";
 import {
@@ -43,6 +45,7 @@ import {
   registerClientVoiceConsultRun,
   resolveClientVoiceRunBinding,
 } from "../../../talk/client-voice-session.js";
+import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "../../session-transcript-preview.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
@@ -434,6 +437,18 @@ describe("native Talk action ownership through public plugin registration", () =
   ] as const)(
     "checks the controlling call at real final insertion while the backend stays live (%s)",
     async ([scenario, transition], { signal }) => {
+      const retainedDigest = createDeferredCore<() => void>();
+      let digestFailureInjected = false;
+      const warn = vi.spyOn(console, "warn");
+      if (transition === "closed") {
+        const schedule = globalThis.setTimeout;
+        vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
+          if (ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs) {
+            retainedDigest.resolve(() => callback(...args));
+          }
+          return schedule(callback, ms, ...args);
+        });
+      }
       const { session } = await createTestSession();
       const { response: providerStream, release: finish } = holdAssistantResponse("Task finished.");
       const answer = createAssistant(testModel, "Task finished.");
@@ -441,7 +456,15 @@ describe("native Talk action ownership through public plugin registration", () =
         .mockImplementationOnce(() => providerStream)
         .mockImplementation(() => createAssistantResultStream(answer));
       await withParkedNativeTask(
-        async ({ create, result, socket, activeRun, rpcSourceTesting, abortOwned }) => {
+        async ({
+          create,
+          result,
+          socket,
+          activeRun,
+          rpcSourceTesting,
+          abortOwned,
+          settleBackend,
+        }) => {
           let closing: Promise<boolean> | undefined;
           try {
             await vi.waitFor(() => expect(streamMocks.streamSimple).toHaveBeenCalledOnce());
@@ -469,6 +492,23 @@ describe("native Talk action ownership through public plugin registration", () =
               void pending.catch(() => {});
               insertionsBeforeTransition = inserted.mock.calls.length;
               if (transition === "closed") {
+                const prepare = transcriptResources.prepareSessionStoreCandidatesInWorker;
+                const storePath = resolveSessionStorePathForScope({ agentId: AGENT_ID });
+                vi.spyOn(
+                  transcriptResources,
+                  "prepareSessionStoreCandidatesInWorker",
+                ).mockImplementation((request, ...options) => {
+                  if (
+                    !digestFailureInjected &&
+                    "storePath" in request &&
+                    request.storePath === storePath &&
+                    Object.keys(request).length === 1
+                  ) {
+                    digestFailureInjected = true;
+                    return Promise.reject(new Error("injected digest reader failure"));
+                  }
+                  return prepare(request, ...options);
+                });
                 closing = closeVoice(voiceSessionId);
               } else if (replacementVoiceSessionId) {
                 await registerVoiceRun(replacementVoiceSessionId, activeRun.runId);
@@ -516,6 +556,15 @@ describe("native Talk action ownership through public plugin registration", () =
             expect.soft(inserted).toHaveBeenCalledTimes(transition === "open" ? 1 : 0);
             expect.soft(session.getSteeringMessages()).toEqual(transition === "open" ? [text] : []);
             expect(session.agent.hasQueuedMessages()).toBe(transition === "open");
+            if (transition === "closed") {
+              finish();
+              await settleBackend();
+              await withinTest(retainedDigest.promise, signal);
+              expect(digestFailureInjected).toBe(true);
+              expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining("injected digest reader failure"),
+              );
+            }
           } finally {
             finish();
             if (closing) {
@@ -527,6 +576,15 @@ describe("native Talk action ownership through public plugin registration", () =
         session,
         finish,
       );
+      if (transition === "closed") {
+        warn.mockClear().mockImplementation(() => {});
+        try {
+          (await retainedDigest.promise)();
+          expect(warn).not.toHaveBeenCalled();
+        } finally {
+          clientVoiceSessionTesting.reset();
+        }
+      }
     },
   );
 

@@ -19,6 +19,7 @@ import { removeSidebarSnapshotSession } from "./sidebar-snapshot-data.ts";
 import { parseSidebarSnapshot, type SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 
 export function createSidebarSnapshot(host: {
+  readonly hostElement: HTMLElement;
   sidebarSnapshot: SidebarSnapshotModel | null;
   readonly sidebarAgentsMode: "chip" | "roster";
   readonly sessionDataContext?: {
@@ -49,6 +50,8 @@ export function createSidebarSnapshot(host: {
   let cancelCapture: (() => void) | undefined;
   let handoffIdle: number | undefined;
   let handoffReady = false;
+  const interactions = new Set<number | string>();
+  let interactionEnd: ReturnType<typeof setTimeout> | undefined;
 
   function subscribe(listener: () => void): () => void {
     publish = listener;
@@ -64,6 +67,30 @@ export function createSidebarSnapshot(host: {
   function connect(): void {
     store.connect();
     cleanup = [
+      listen(
+        host.hostElement,
+        "pointerdown",
+        (event) => {
+          if (host.sidebarSnapshot && event.isPrimary) {
+            interactions.add(event.pointerId);
+          }
+        },
+        true,
+      ),
+      listen(
+        host.hostElement,
+        "keydown",
+        (event) => {
+          if (host.sidebarSnapshot && (event.key === "Enter" || event.key === " ")) {
+            interactions.add(event.key);
+          }
+        },
+        true,
+      ),
+      listen(document, "pointerup", (event) => finishInteraction(event.pointerId), true),
+      listen(document, "pointercancel", (event) => finishInteraction(event.pointerId), true),
+      listen(document, "keyup", (event) => finishInteraction(event.key), true),
+      listen(window, "blur", () => finishInteraction()),
       listen(window, "pagehide", flushCapture),
       listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, () => {
         queueMicrotask(() => {
@@ -73,6 +100,7 @@ export function createSidebarSnapshot(host: {
       }),
       listen(document, "visibilitychange", () => {
         if (document.visibilityState === "hidden") {
+          finishInteraction();
           flushCapture();
         }
       }),
@@ -212,7 +240,7 @@ export function createSidebarSnapshot(host: {
           }
         }
       }
-      if (!handoffReady) {
+      if (!handoffReady || interactions.size > 0 || interactionEnd !== undefined) {
         return;
       }
       cancelHandoff();
@@ -226,6 +254,22 @@ export function createSidebarSnapshot(host: {
     handoffReady = true;
     synchronize();
     notify();
+  }
+
+  function finishInteraction(key?: number | string): void {
+    if (key === undefined) {
+      interactions.clear();
+    } else if (!interactions.delete(key)) {
+      return;
+    }
+    if (interactions.size > 0 || !host.sidebarSnapshot || interactionEnd !== undefined) {
+      return;
+    }
+    interactionEnd = setTimeout(() => {
+      interactionEnd = undefined;
+      synchronize();
+      notify();
+    }, 0);
   }
 
   function cancelHandoff(): void {
@@ -349,6 +393,9 @@ export function createSidebarSnapshot(host: {
       finishBootFrame();
     }
     cancelHandoff();
+    clearTimeout(interactionEnd);
+    interactionEnd = undefined;
+    interactions.clear();
     cancelCapture?.();
     cancelCapture = undefined;
     generation += 1;

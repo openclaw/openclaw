@@ -1,5 +1,6 @@
 import { expect, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
+import { mainSessionTarget } from "../../test/helpers/main-session-target.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import * as historyWorker from "../config/sessions/session-history-worker-runtime.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
@@ -15,12 +16,7 @@ test("invalidates selected-session history when a transcript publication rejects
   signal,
 }) => {
   const { storePath } = await createSessionStoreDir();
-  const target = {
-    agentId: "main",
-    sessionId: "sess-main",
-    sessionKey: "agent:main:main",
-    storePath,
-  };
+  const target = mainSessionTarget("sess-main", "agent:main:main", storePath);
   await writeSessionStore({
     entries: { main: { sessionId: target.sessionId, updatedAt: Date.now() } },
     storePath,
@@ -63,12 +59,7 @@ test.for(["by-id", "count"] as const)(
   "delivers selected-session %s updates after worker overload",
   async (read, { signal }) => {
     const { storePath } = await createSessionStoreDir();
-    const target = {
-      agentId: "main",
-      sessionId: "sess-main",
-      sessionKey: "agent:main:main",
-      storePath,
-    };
+    const target = mainSessionTarget("sess-main", "agent:main:main", storePath);
     await writeSessionStore({
       entries: { main: { sessionId: target.sessionId, updatedAt: Date.now() } },
       storePath,
@@ -139,12 +130,7 @@ test.for(["by-id", "count"] as const)(
 
 test("delivers a count-path session update when the store topology changes", async ({ signal }) => {
   const { storePath } = await createSessionStoreDir();
-  const target = {
-    agentId: "main",
-    sessionId: "sess-main",
-    sessionKey: "agent:main:main",
-    storePath,
-  };
+  const target = mainSessionTarget("sess-main", "agent:main:main", storePath);
   await writeSessionStore({
     entries: { main: { sessionId: target.sessionId, updatedAt: Date.now() } },
     storePath,

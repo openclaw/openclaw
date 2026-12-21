@@ -12,6 +12,8 @@ const MESSAGE_ENVELOPE_OMITTED_FIELDS = new Set([
   "display",
   "provenance",
   "idempotencyKey",
+  "timestamp",
+  "usage",
 ]);
 
 export type PromptHistoryFingerprint = {
@@ -220,8 +222,6 @@ export function fingerprintMessage(
 
 const HISTORY_ENVELOPE_FIELDS = new Set([
   "role",
-  "timestamp",
-  "usage",
   "api",
   "provider",
   "model",

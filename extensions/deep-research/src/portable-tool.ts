@@ -93,7 +93,12 @@ export async function executePortableResearch(
             model: request.model,
             ...(request.requiredAuthMode
               ? { requiredAuthMode: request.requiredAuthMode }
-              : { execution: { mode: "isolated-agent-runtime" as const } }),
+              : {
+                  execution: {
+                    mode: "isolated-agent-runtime" as const,
+                    timeoutMs: request.budget?.durationMs,
+                  },
+                }),
             messages: [{ role: "user", content: prompt }] satisfies [
               { role: "user"; content: string },
             ],

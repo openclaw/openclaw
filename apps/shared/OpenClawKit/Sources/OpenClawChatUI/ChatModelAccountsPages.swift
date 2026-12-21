@@ -36,6 +36,7 @@ final class ChatModelAccountsOwner {
             return
         }
         let model = ChatModelSignInModel(context: context) { await viewModel.refreshModelSignIn() }
+        model.onSignedIn = { [weak viewModel] provider in viewModel?.resolveSignInFailure(provider: provider) }
         self.phase = .ready(model)
         await model.refresh()
     }

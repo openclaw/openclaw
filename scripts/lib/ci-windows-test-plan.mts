@@ -1,3 +1,4 @@
+import { prepareUnitFastTestFileInventory } from "../../test/vitest/vitest.unit-fast-paths.mjs";
 import { buildVitestRunPlans } from "../test-projects.test-support.mts";
 import {
   isRuntimeTestFileIncluded,
@@ -136,7 +137,7 @@ const fileSeconds: Readonly<Record<string, number>> = {
   "test/scripts/vitest-process-group.test.ts": 2.1,
   "test/scripts/vitest-worker-artifacts.test.ts": 170.3,
   "test/scripts/vitest-worker-artifacts.transforms.test.ts": 8.8,
-  "test/scripts/worker-deploy-build-plugin.test.ts": 49.5,
+  "test/scripts/worker-deploy-build-plugin.test.ts": 826.8,
   "test/scripts/write-plugin-sdk-entry-dts.test.ts": 74.3,
   "test/scripts/write-unified-entry-dts.test.ts": 66.8,
 };
@@ -157,9 +158,11 @@ export function createWindowsTestShards(
   const envelopes: { targets: string[]; seconds: number }[] = [];
   const projects = new Map<string, { targets: string[]; seconds: number }>();
   const runtime = { targets: [] as string[], seconds: runtimeBuildSeconds };
-  for (const file of readWindowsTargets(scripts)
+  const targets = readWindowsTargets(scripts)
     .filter((target) => isRuntimeTestFileIncluded(target, options))
-    .toSorted()) {
+    .toSorted();
+  prepareUnitFastTestFileInventory(targets);
+  for (const file of targets) {
     const seconds = fileSeconds[file] ?? fallbackFileSeconds;
     if (resolveVitestPretestBuildMode([{ includePatterns: [file] }]) !== undefined) {
       runtime.targets.push(file);

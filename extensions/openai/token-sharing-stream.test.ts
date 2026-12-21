@@ -45,19 +45,27 @@ async function request(
     return createAssistantMessageEventStream();
   };
   const context = { ...baseContext, streamFn, ...overrides };
-  const wrapped = completion
-    ? buildOpenAIResponsesProviderHooks().wrapSimpleCompletionStreamFn?.(context)
-    : wrapOpenAIResponsesStream(context);
+  const hooks = buildOpenAIResponsesProviderHooks();
+  const agentStream = completion ? undefined : hooks.wrapStreamFn?.(context);
+  const wrapped = completion ? hooks.wrapSimpleCompletionStreamFn?.(context) : agentStream;
   const stream = wrapped ?? streamFn;
   await stream(model, completion ? { messages: [], tools: [] } : { messages: [] }, requestOptions);
-  return { options: observed, payload: await result };
+  return {
+    options: observed,
+    payload: await result,
+    limit: await agentStream?.resolveRequestOutputTokens?.(
+      model,
+      {},
+      apiControls.max_output_tokens,
+    ),
+  };
 }
 
 it.each([false, true])(
   "enforces sharing policy after payload transforms (completion=%s)",
   async (completion) => {
     const tools = completion ? [] : [userTool()];
-    const { payload, options } = await request(
+    const { payload, options, limit } = await request(
       { input: preserved().input, tools },
       {
         completion,
@@ -75,6 +83,12 @@ it.each([false, true])(
         }),
       },
     );
+    if (!completion) {
+      expect(limit).toEqual({
+        maxTokens: undefined,
+        additionalInput: { tools: [{ type: "web_search" }] },
+      });
+    }
     expect(options).toMatchObject({ transport: "sse", replayResponsesItemIds: false });
     expect(Object.fromEntries(new Headers(omitNullRequestHeaders(options?.headers)))).toMatchObject(
       {
@@ -101,7 +115,7 @@ it.each([
   "leaves non-sharing credentials unchanged: $auth.mode / completion=$completion",
   async ({ auth, completion }) => {
     const controls = { ...apiControls, service_tier: "flex" };
-    const { options, payload } = await request(
+    const { options, payload, limit } = await request(
       { ...controls, tools: [], store: true },
       { auth, completion },
       { headers: { "x-custom": "preserved" } },
@@ -112,9 +126,38 @@ it.each([
     if (completion) {
       expect(payload).toMatchObject({ tools: [], store: true });
     }
+    if (!completion) {
+      const hosted = { tools: [{ type: "web_search" }] };
+      expect(payload).toMatchObject(hosted);
+      expect(limit).toEqual({ maxTokens: controls.max_output_tokens, additionalInput: hosted });
+    }
     expect(payload).toMatchObject(controls);
   },
 );
+
+it.each([
+  { auth: { mode: "api_key" }, shared: false },
+  { auth: sharingAuth, shared: true },
+] as const)("handles caller compaction controls for $auth.mode", async ({ auth, shared }) => {
+  const contextManagement = [{ type: "compaction", compact_threshold: 12345 }];
+  const { options, payload } = await request(
+    { input: preserved().input },
+    { auth },
+    {
+      onPayload: async (raw) => ({
+        ...(raw as Record<string, unknown>),
+        context_management: structuredClone(contextManagement),
+      }),
+    },
+  );
+  expect(options).toMatchObject({ replayResponsesItemIds: !shared });
+  expect(payload).toMatchObject({ store: !shared });
+  if (shared) {
+    expect(payload).not.toHaveProperty("context_management");
+  } else {
+    expect(payload).toHaveProperty("context_management", contextManagement);
+  }
+});
 
 it.each([undefined, false])(
   "sends the session_id affinity header on SIWC requests unless the model states %s",
@@ -144,6 +187,7 @@ it("rejects an unsupported SIWC service tier", async () => {
   await expect(request({}, { extraParams: { serviceTier: "auto" } })).rejects.toMatchObject({
     message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
     type: "invalid_request_error",
+    code: "unsupported_service_tier",
   });
 });
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";

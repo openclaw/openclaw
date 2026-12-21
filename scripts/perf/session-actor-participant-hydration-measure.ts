@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler, getHeapStatistics, serialize, writeHeapSnapshot } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
@@ -49,10 +50,7 @@ process.env = {
   TMPDIR: path.join(output, "tmp"),
 };
 writeFileSync(path.join(output, "config.json"), JSON.stringify({ plugins: { enabled: false } }));
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const owner = await import("../../src/state/openclaw-agent-db.js");
 const options = { agentId: "main", env: process.env };
 const cohortSize = 64;

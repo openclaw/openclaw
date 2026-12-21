@@ -4,6 +4,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -20,7 +21,10 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 export function isContextCompactionMessage(message: unknown): boolean {
   const record = asRecord(message);
-  return record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE;
+  return (
+    asRecord(record?.["__openclaw"])?.kind === "compaction" ||
+    (record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE)
+  );
 }
 
 export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
@@ -29,7 +33,7 @@ export function matchesCompactionOperation(message: unknown, status: CompactionS
     status.runId &&
     marker?.runId === status.runId &&
     (!status.itemId || marker.itemId === status.itemId) &&
-    (marker.kind === "compaction" || isContextCompactionMessage(message)),
+    isContextCompactionMessage(message),
   );
 }
 
@@ -66,10 +70,10 @@ export function buildGuardianNoticeItem(
   }
   if (notice.source === "system") {
     return {
-      ...item,
-      icon: "cpu",
-      label: t("common.system"),
-      text: notice.message ?? "",
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...readNoticeContent().liveNotice(notice.message ?? ""),
     };
   }
   if (notice.kind === "approved") {

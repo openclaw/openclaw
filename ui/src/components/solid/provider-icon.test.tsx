@@ -301,3 +301,21 @@ it("projects per-connection catalog presentations through refresh and retirement
   expect(initial()).toBe("W");
   expect(readCachedProviderPresentation(second, provider)).toBeUndefined();
 });
+
+it("shows the model maker's icon when its provider has none", () => {
+  const view = render(() => (
+    <>
+      <ProviderBrandIcon provider="cliproxy" family="anthropic" />
+      <ProviderBrandIcon provider="openai" family="anthropic" />
+      <ProviderBrandIcon provider="cliproxy" family="unknown-lab" />
+      <ProviderBrandIcon provider="cliproxy" />
+    </>
+  ));
+  const icons = [...view.container.querySelectorAll<HTMLElement>(".provider-brand-icon")];
+  expect(icons.map((icon) => icon.dataset.providerIcon ?? icon.textContent)).toEqual([
+    "claude",
+    "codex",
+    "C",
+    "C",
+  ]);
+});

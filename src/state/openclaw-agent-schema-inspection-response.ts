@@ -16,18 +16,35 @@ import {
 
 type InspectionError = NativeErrorResponse & { stateError?: OpenClawStateWorkerErrorPayload };
 
+export type SerializedStateSchemaInspection = Omit<StateSchemaInspection, "inspectionErrors"> & {
+  inspectionErrors: InspectionError[];
+};
+
+export function serializeStateSchemaInspection(
+  inspection: StateSchemaInspection,
+): SerializedStateSchemaInspection {
+  return {
+    ...inspection,
+    inspectionErrors: inspection.inspectionErrors.map(serializeAgentSchemaInspectionError),
+  };
+}
+
+export function restoreStateSchemaInspection(
+  inspection: SerializedStateSchemaInspection,
+): StateSchemaInspection {
+  return {
+    ...inspection,
+    inspectionErrors: inspection.inspectionErrors.map(restoreAgentSchemaInspectionError),
+  };
+}
+
 export type AgentSchemaInspectionResponse =
-  | { requestId: number; stateIntegrityCheck: true }
   | { requestId: number; ok: false; error: InspectionError }
   | {
       requestId: number;
       ok: true;
       inspection: (Omit<AgentSchemaInspection, "failure"> & { failure?: InspectionError }) | null;
-      stateInspection?:
-        | (Omit<StateSchemaInspection, "inspectionErrors"> & {
-            inspectionErrors: InspectionError[];
-          })
-        | null;
+      stateInspection?: SerializedStateSchemaInspection | null;
     };
 
 export function serializeAgentSchemaInspectionError(value: unknown): InspectionError {

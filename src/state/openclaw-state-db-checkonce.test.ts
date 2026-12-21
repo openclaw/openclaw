@@ -1,4 +1,4 @@
-import { copyFileSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, renameSync } from "node:fs";
 import path from "node:path";
 import { constants, DatabaseSync, StatementSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,7 +7,6 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseIntegrityVerification,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -75,7 +74,6 @@ it("preserves full verification across a disposable startup checkpoint write", a
     { env, atomic: true },
   );
   expect(exec.mock.calls.filter(([sql]) => /PRAGMA busy_timeout/iu.test(sql))).toEqual([]);
-  expect(readSqliteDatabaseCleanClose(state.path)).toBe(true);
   const reopened = openState({ env });
   expect(readSqliteDatabaseIntegrityVerification(nativeDatabase(reopened.db))).toEqual(verified);
   expect(
@@ -105,7 +103,7 @@ function expectTrackedReadmission(
   expect(callback).not.toHaveBeenCalled();
 }
 
-it("admits a restarted current schema before repeated version and migration probes", () => {
+it("admits a restarted current schema without an integrity scan or repeated probes", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-restart-") };
   const first = openState({ env });
   first.db.exec(`INSERT INTO config_machine_state VALUES ('restart.fixture', '"retained"', 1)`);
@@ -113,13 +111,12 @@ it("admits a restarted current schema before repeated version and migration prob
   revokeSqliteDatabaseAdmissionsForPath(first.path);
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const restarted = openState({ env });
-  for (const pattern of [
-    /^PRAGMA user_version\b/iu,
-    /select \* from "config_machine_state"/iu,
-    /^PRAGMA integrity_check\b/iu,
-  ]) {
+  for (const pattern of [/^PRAGMA user_version\b/iu, /select \* from "config_machine_state"/iu]) {
     expect(observation.queries.filter((sql) => pattern.test(sql))).toHaveLength(1);
   }
+  expect(
+    observation.queries.filter((sql) => /^PRAGMA (?:integrity|quick)_check\b/iu.test(sql)),
+  ).toEqual([]);
   expectRow(
     restarted.db,
     "SELECT value_json FROM config_machine_state WHERE state_key = ?",
@@ -130,25 +127,12 @@ it("admits a restarted current schema before repeated version and migration prob
   expect(() => assertVersion(restarted.db, restarted.path)).toThrow(/newer schema version/iu);
 });
 
-it("refuses corrupt current-version state on restart without a clean integrity receipt", () => {
-  const { env } = replacedState(`PRAGMA foreign_keys = OFF;
-      INSERT INTO acp_replay_events
-        (session_id, seq, at, session_key, run_id, update_json, estimated_bytes)
-        VALUES ('missing-session', 1, 10, 'session', NULL, '{}', 0)`);
-  const observation = observeSqliteReadSql(StatementSync.prototype);
-  expect(() => openState({ env })).toThrow(/foreign_key_check/iu);
-  expect(observation.queries.some((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toBe(true);
-  expect(observation.queries.some((sql) => /^PRAGMA foreign_key_check\b/iu.test(sql))).toBe(true);
-});
-
-it("checks fresh-state integrity without repeating its admitted catalog presence probe", () => {
+it("opens fresh state without an integrity scan or a repeated catalog presence probe", () => {
   const env = { OPENCLAW_STATE_DIR: directories.make("state-checkonce-fresh-") };
   const observation = observeSqliteReadSql(StatementSync.prototype);
   const opened = openState({ env });
   expect(readVersion(opened.db)).toBe(SCHEMA_VERSION);
-  expect(observation.queries.filter((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toHaveLength(
-    1,
-  );
+  expect(observation.queries.filter((sql) => /^PRAGMA integrity_check\b/iu.test(sql))).toEqual([]);
   expect(
     observation.queries.filter((sql) =>
       /^SELECT 1 FROM sqlite_(?:master|schema)\b.*LIMIT 1$/iu.test(sql),
@@ -166,7 +150,6 @@ it("repairs canonical indexes and shares admission until the final handle closes
   repaired.db.exec("CREATE TABLE checkonce_later (value TEXT)");
   assertRuntimeSchema(nativeDatabase(repaired.db), pathname);
   closeState();
-  unlinkSync(`${pathname}.seal`);
   observation.queries.length = 0;
   expect(openState({ env }).db.isOpen).toBe(true);
   expect(validationStatements(observation.queries)).toEqual([]);

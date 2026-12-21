@@ -38,7 +38,7 @@ function captureContext(directory = baseDir) {
   });
 }
 
-function mint(context = captureContext(), assertCurrent?: () => void) {
+function mint(context: ReturnType<typeof captureContext>, assertCurrent?: () => void) {
   return register({
     payload,
     expiresAtMs: Date.now() + 60_000,

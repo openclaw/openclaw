@@ -1,6 +1,6 @@
 import type { MemoryEntryOrigin } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
-export type MemoryOriginRecord = {
+type MemoryOriginRecord = {
   agentId: string;
   origins: readonly MemoryEntryOrigin[];
   entryKey?: string;

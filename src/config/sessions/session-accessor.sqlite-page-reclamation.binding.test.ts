@@ -44,6 +44,7 @@ function seedArchive(database: OpenClawAgentDatabase, archiveDirectory: string) 
   const generation = "binding-generation";
   const createdAt = 1;
   const archiveName = resolveRegisteredSqliteTranscriptArchiveName({
+    archiveDirectory,
     createdAt,
     encoding: "identity",
     generation,

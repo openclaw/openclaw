@@ -17,6 +17,7 @@ import type { PluginApprovalRequestPayload } from "../../infra/plugin-approvals.
 import { createDeferredCore } from "../../shared/deferred.js";
 import { prepareApprovalChannelCustody } from "../approval-channel-custody.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
+import { withParticipantSessionGrant } from "../exec-approval-participation-detail.js";
 import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
@@ -185,9 +186,7 @@ function resolveApprovalRequestRecipientConnIds<TPayload>(params: {
       excludeConnId: params.excludeConnId,
       record: params.record,
       filter: (client) =>
-        (params.approvalKind === "exec"
-          ? canResolveParticipationExecApproval(params.record, client)
-          : undefined) ??
+        canResolveParticipationExecApproval(params.record, client) ??
         isApprovalRecordVisibleToClient({
           record: params.record,
           client,
@@ -329,6 +328,7 @@ async function handleApprovalWaitDecision<TPayload>(params: {
     {
       id,
       decision,
+      ...(decision && terminalSnapshot.decisionNote ? { note: terminalSnapshot.decisionNote } : {}),
       createdAtMs: terminalSnapshot.createdAtMs,
       expiresAtMs: terminalSnapshot.expiresAtMs,
       terminalReason: terminalReason ?? terminalSnapshot.terminalReason,
@@ -385,6 +385,9 @@ export async function handlePendingApprovalRequest<
       {
         id: params.record.id,
         decision: projectedDecision,
+        ...(projectedDecision && params.record.decisionNote
+          ? { note: params.record.decisionNote }
+          : {}),
         createdAtMs: params.record.createdAtMs,
         expiresAtMs: params.record.expiresAtMs,
       },
@@ -404,17 +407,21 @@ export async function handlePendingApprovalRequest<
           excludeConnId: params.clientConnId,
         });
     if (!suppressDelivery) {
+      const reviewerEvent = {
+        ...params.requestEvent,
+        request: withParticipantSessionGrant(params.requestEvent.request, params.record),
+      };
       if (approvalClientConnIds) {
         params.context.broadcastToConnIds(
           params.requestEventName,
-          params.requestEvent,
+          reviewerEvent,
           approvalClientConnIds,
           {
             dropIfSlow: true,
           },
         );
       } else {
-        params.context.broadcast(params.requestEventName, params.requestEvent, {
+        params.context.broadcast(params.requestEventName, reviewerEvent, {
           dropIfSlow: true,
         });
       }
@@ -739,6 +746,9 @@ export async function handleApprovalResolve<
     record: resolved.snapshot,
     event: resolvedEvent,
   });
+  if (resolved.snapshot.participation?.creatorOnly) {
+    return;
+  }
   if (params.approvalKind !== "system-agent") {
     params.context.approvalEvents?.publishResolved(params.approvalKind, resolvedEvent as never);
   }

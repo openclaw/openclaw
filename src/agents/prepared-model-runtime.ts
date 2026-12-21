@@ -541,7 +541,7 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     rejectPendingPreparedModelRuntimeReplacement(replacement?.gateId, error);
   };
-  const commitReplacement = () => {
+  const commitReplacement = (configuredOwners: readonly PreparedModelRuntimeOwner[]) => {
     if (!replacement || pendingModelRuntimeReplacement !== replacement) {
       return;
     }
@@ -562,7 +562,10 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     replacement.resolve();
     notifyPreparedModelRuntimePublication({ phase: "published" });
-    refreshCommittedProviderCatalogs(owners.values());
+    const authOwners = adoptedAuthTransaction?.publishedOwners;
+    refreshCommittedProviderCatalogs(
+      authOwners?.size ? new Set([...configuredOwners, ...authOwners]) : configuredOwners,
+    );
   };
   const publication = publicationQueue
     .enqueue(async () => {
@@ -577,7 +580,9 @@ export function refreshPreparedModelRuntimeSnapshots(
         ? undefined
         : resolveSafeRefreshAgentIds(currentConfig, options, owners);
       retainedGatewayRunOwners.clear(owners);
-      await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
+      // The queue retains isPublicationCurrent. Keep the batch local to this task so a
+      // surviving owner cannot pin its retired siblings after publication.
+      const configuredOwners = await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
         currentConfig,
         { ...options, agentIds: publicationAgentIds },
         {
@@ -595,25 +600,31 @@ export function refreshPreparedModelRuntimeSnapshots(
         return;
       }
       const drain = () =>
-        drainPendingAuthMutations(commitReplacement, options.pluginMetadataSnapshot);
+        drainPendingAuthMutations(
+          () => commitReplacement(configuredOwners),
+          options.pluginMetadataSnapshot,
+        );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);
       } else {
         await drain();
       }
     }, startup?.release)
-    .then(commitReplacement, (error: unknown) => {
-      const refreshError = toStringifiedError(error);
-      if (replacement?.degraded && isPublicationCurrent()) {
-        startup?.update(true);
-        if (pendingModelRuntimeReplacement === replacement) {
-          pendingModelRuntimeReplacement = undefined;
+    .then(
+      () => commitReplacement([]),
+      (error: unknown) => {
+        const refreshError = toStringifiedError(error);
+        if (replacement?.degraded && isPublicationCurrent()) {
+          startup?.update(true);
+          if (pendingModelRuntimeReplacement === replacement) {
+            pendingModelRuntimeReplacement = undefined;
+          }
+        } else {
+          rejectReplacement(refreshError);
         }
-      } else {
-        rejectReplacement(refreshError);
-      }
-      throw refreshError;
-    });
+        throw refreshError;
+      },
+    );
   return publicationQueue.complete(publication, isPublicationCurrent, options, startup);
 }
 
@@ -623,9 +634,15 @@ async function drainPendingAuthMutations(
 ): Promise<void> {
   await authPublication.drain({
     owners,
-    publish: async (ownersToPublish, includeCredentialProviders, reuseGenerations) =>
+    publish: async (
+      ownersToPublish,
+      includeCredentialProviders,
+      reuseGenerations,
+      isBuildCurrent,
+    ) =>
       await publishPreparedModelRuntimeOwnerBatch({
         ownersToPublish,
+        isBuildCurrent,
         owners,
         agentBuildCompletions,
         buildTimeoutMs: modelRuntimeBuildTimeoutMs,
@@ -675,8 +692,9 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       }
       if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
         notifyPreparedModelRuntimePublication({ phase: "published" });
-        refreshCommittedProviderCatalogs(owners.values());
       }
+      // Independent auth components can commit even when a sibling is still unavailable.
+      refreshCommittedProviderCatalogs(transaction.publishedOwners);
     });
   };
   const publication = runInDetachedAsyncContext(() =>

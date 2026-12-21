@@ -27,10 +27,12 @@ import {
   getPluginCacheSource,
   getProcessPluginCache,
   invalidatePluginCacheMetadata,
+  preparePluginCacheFact,
   retainPluginCache,
   retirePluginCache,
   withPluginCache,
 } from "./plugin-cache.js";
+import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
@@ -546,4 +548,21 @@ it("retires a cache released by a borrower captured before package replacement",
     finish.resolve();
     await retirement.catch(() => {});
   }
+});
+
+it("reports a fact read from a retired cache as a retired plugin inventory, not an abort", async () => {
+  const cache = createPluginCache();
+  const facts = new Map();
+  await expect(preparePluginCacheFact(cache, facts, "mode", async () => "first")).resolves.toEqual(
+    expect.objectContaining({ value: "first" }),
+  );
+
+  await retirePluginCache(cache);
+
+  const failure = await preparePluginCacheFact(cache, facts, "mode", async () => "second").then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  expect(failure).toBeInstanceOf(PluginInventoryRetiredError);
+  expect((failure as Error).name).not.toBe("AbortError");
 });

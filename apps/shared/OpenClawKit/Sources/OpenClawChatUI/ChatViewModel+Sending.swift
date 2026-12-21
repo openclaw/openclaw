@@ -163,6 +163,10 @@ extension OpenClawChatViewModel {
         Task { await self.loadSlashCommands(force: true) }
     }
 
+    func retrySlashCommands() async {
+        await self.loadSlashCommands(force: true)
+    }
+
     public func slashCommandMatches(
         query: String,
         filter: OpenClawChatCommandFilter) -> [OpenClawChatCommandChoice]

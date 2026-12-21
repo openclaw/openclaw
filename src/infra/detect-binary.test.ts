@@ -47,10 +47,6 @@ describe("detectBinary", () => {
           expect(error).toMatchObject({ status: 1, signal: null });
         }
         expect(expected).toBe(name === "lane-n1-executable");
-        runCommandWithTimeoutMock.mockResolvedValue({
-          code: expected ? 0 : 1,
-          stdout: expected ? path.join(root, name) : "",
-        });
         await expect(detectBinary(name)).resolves.toBe(expected);
       }
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
@@ -65,7 +61,6 @@ describe("detectBinary", () => {
       fs.writeFileSync(file, "");
       vi.stubEnv("PATH", root);
       vi.stubEnv("PATHEXT", ".EXE;.CMD");
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 0, stdout: file });
       await withMockedWindowsPlatform(async () => {
         await expect(detectBinary(name)).resolves.toBe(true);
       });
@@ -79,13 +74,10 @@ describe("detectBinary", () => {
       const root = tempDirs.make("openclaw-binary-refresh-");
       const file = path.join(root, "lane-n1-installed");
       vi.stubEnv("PATH", root);
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 1, stdout: "" });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(false);
       fs.writeFileSync(file, "", { mode: 0o755 });
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 0, stdout: file });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(true);
       fs.unlinkSync(file);
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 1, stdout: "" });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(false);
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
     },

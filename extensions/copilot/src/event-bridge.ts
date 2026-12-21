@@ -1,4 +1,4 @@
-import type { MessageOptions, SessionEvent, SessionEventType } from "@github/copilot-sdk";
+import type { MessageOptions, SessionEvent, SessionEventType } from "@microsoft/copilot-sdk";
 import {
   emitAgentEvent,
   projectAgentToolActivity,

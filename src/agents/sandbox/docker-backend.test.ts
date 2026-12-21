@@ -4,20 +4,21 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
+import { createAbortError } from "../../infra/abort-signal.js";
+import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
+import { resolveOpenClawReferencePaths } from "../docs-path.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
+import { containerState } from "./container-inspect.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 vi.mock("../../process/linux-exec-cgroup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/linux-exec-cgroup.js")>()),
@@ -413,6 +414,66 @@ it.each<MaskFixture>([
   },
 );
 
+it.each([false, true])(
+  "advertises retained documentation only when mounted=%s",
+  async (mounted) => {
+    const root = tempDirs.make("retained-docs-");
+    const workspace = path.join(root, "workspace");
+    const docs = path.join(root, "snapshot");
+    fs.mkdirSync(workspace);
+    fs.mkdirSync(docs);
+    fs.writeFileSync(path.join(docs, "docs.json"), "{}");
+    const target = "/workspace/.openclaw/sandbox-docs";
+    const resources = [{ hostPath: docs, containerPath: target }];
+    const mounts = [
+      { type: "bind", source: workspace, destination: "/workspace", writable: true },
+      ...(mounted ? [{ type: "bind", source: docs, destination: target, writable: false }] : []),
+    ];
+    mocks.ensureSandboxContainer.mockImplementationOnce(async (_params, prepare) =>
+      prepare({ containerName: "retained-docs", containerId, currentConfig: false, mounts }),
+    );
+    mocks.execContainer.mockResolvedValueOnce(
+      engineResult(
+        "1 1 0:1 / / rw - overlay overlay rw\n2 1 8:1 /project /workspace rw - ext4 /dev/root rw\n" +
+          (mounted ? `3 2 8:1 /docs ${target} ro - ext4 /dev/root ro` : ""),
+      ),
+    );
+    const backend = await createDockerSandboxBackend(
+      backendParams({
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        readOnlyResourceMounts: resources,
+      }),
+    );
+    const sandbox = {
+      enabled: true,
+      workspaceDir: workspace,
+      agentWorkspaceDir: workspace,
+      workspaceAccess: "none" as const,
+      containerName: backend.runtimeId,
+      containerWorkdir: "/workspace",
+      readOnlyResourceMounts: resources,
+      docker: {},
+      backend,
+    };
+    const bridge = backend.createFsBridge!({ sandbox });
+    expect(bridge.resolvePath({ filePath: "/workspace/ordinary.txt" }).hostPath).toBe(
+      path.join(workspace, "ordinary.txt"),
+    );
+    expect(
+      (
+        await resolveOpenClawReferencePaths({
+          workspaceDir: workspace,
+          sandbox: { ...sandbox, fsBridge: bridge },
+        })
+      ).docsPath,
+    ).toBe(mounted ? target : null);
+    if (!mounted) {
+      assertMasked(bridge, [`${target}/docs.json`, path.join(docs, "docs.json")]);
+    }
+  },
+);
+
 it("rejects an unreadable filesystem snapshot", async () => {
   mocks.execContainer.mockRejectedValueOnce(new Error("inspect failed"));
   await expect(createDockerExecBackend()).rejects.toThrow("inspect failed");
@@ -533,10 +594,7 @@ it.skipIf(process.platform === "win32").each([
     const hostBin = tempDirs.make("sandbox-host-git-");
     const preparedBin = tempDirs.make("sandbox-prepared-git-");
     const temporaryDir = tempDirs.make("sandbox-noexec-tmp-");
-    const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(hostBin)], {
-      encoding: "utf8",
-    });
-    expect(installed.status, installed.stderr).toBe(0);
+    await installAgentGitShim(hostBin, process.env.PATH ?? "");
     expect(fs.statSync(hostBin).mode & 0o777).toBe(0o755);
     const translate = (script: string) =>
       script
@@ -826,6 +884,50 @@ it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused
     ["stop", "--time", "0", containerId],
   ]);
 });
+
+it.each(["inspect", "unpause", "stop"] as const)(
+  "reports an idle %s timeout and leaves the runtime available for a later sweep",
+  async (step) => {
+    const inspect = new AbortController();
+    const stop = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(inspect.signal)
+      .mockReturnValueOnce(stop.signal);
+    mocks.containerState.mockImplementation(containerState);
+    const paused = engineResult(
+      JSON.stringify({ Id: containerId, State: { Running: true, Paused: true }, Mounts: [] }),
+    );
+    const aborted = createAbortError("Aborted");
+    mocks.execContainer.mockImplementation(async (_engine, [command]: string[], options) => {
+      const controller = command === "inspect" ? inspect : stop;
+      expect(options.signal).toBe(controller.signal);
+      if (command === step) {
+        controller.abort();
+        throw aborted;
+      }
+      return command === "inspect" ? paused : engineResult("");
+    });
+
+    const run = () => podmanSandboxBackendManager.stopRuntime(runtimeEntry("podman"), () => {});
+    await expect(run()).rejects.toMatchObject({
+      name: "AbortError",
+      message: `Idle sandbox ${step} timed out`,
+      cause: aborted,
+    });
+    expect(timeout.mock.calls).toEqual(step === "inspect" ? [[30_000]] : [[30_000], [30_000]]);
+    const commands = () => mocks.execContainer.mock.calls.map(([, args]) => args[0]);
+    const order = ["inspect", "unpause", "stop"];
+    expect(commands()).toEqual(order.slice(0, order.indexOf(step) + 1));
+
+    mocks.execContainer
+      .mockReset()
+      .mockResolvedValueOnce(paused)
+      .mockResolvedValue(engineResult(""));
+    await run();
+    expect(commands()).toEqual(order);
+  },
+);
 
 it.each(["describeRuntime", "removeRuntime", "stopRuntime"] as const)(
   "rejects a stale Podman registry target before %s",

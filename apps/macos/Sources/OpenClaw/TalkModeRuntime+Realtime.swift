@@ -157,12 +157,16 @@ extension TalkModeRuntime {
             self.realtimeRelayStartGeneration == nil, self.realtimeSession == nil
         else { return false }
         phase = recognitionStarted ? .listening : .idle
+        let startFailure = if self.macOSRealtimeRelayOptIn {
+            String(localized: "Realtime unavailable — native speech could not start")
+        } else {
+            String(localized: "Talk could not start — check microphone and speech recognition")
+        }
         return await self.projectRealtimeRelay(relayGeneration, nil) {
             if recognitionStarted, let status {
                 self.controller()?.updatePartialTranscript(status)
             } else if !recognitionStarted {
-                self.controller()?.updatePartialTranscript(
-                    String(localized: "Realtime unavailable — native speech could not start"))
+                self.controller()?.showFailure(startFailure)
             }
             self.controller()?.updateActiveRoute(isRealtime: recognitionStarted ? false : nil)
             self.controller()?.updatePhase(recognitionStarted ? .listening : .idle)
@@ -262,6 +266,16 @@ extension TalkModeRuntime {
     }
 
     func fallbackTalkConfig() -> TalkModeGatewayConfigState {
+        if let config = self.config {
+            return TalkModeGatewayConfigState(
+                snapshot: config.snapshot.withoutRealtime(),
+                voiceId: config.voiceId,
+                modelId: config.modelId,
+                outputFormat: config.outputFormat,
+                apiKey: config.apiKey,
+                referenceAudioPath: config.referenceAudioPath,
+                referenceText: config.referenceText)
+        }
         let env = ProcessInfo.processInfo.environment
         return TalkModeGatewayConfigParser.parse(
             defaultModelIdFallback: Self.defaultModelIdFallback,

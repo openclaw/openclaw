@@ -527,9 +527,14 @@ async function runGuidedOnboardingFlow(
         ),
       );
       applyProgress.stop();
-      // The service failure is also present in the notes. Render it once, redacted, below.
-      if (applied.lines.length > 0 && !(opts.skipUi && applied.gateway.status === "failed")) {
-        await prompter.note(applied.lines.join("\n"), t("wizard.guided.localSetupTitle"));
+      // Only the duplicate service failure belongs to the redacted error path.
+      const gateway = applied.gateway;
+      const notes =
+        opts.skipUi && gateway.status === "failed"
+          ? applied.lines.filter((line) => line !== `Gateway service: ${gateway.error}`)
+          : applied.lines;
+      if (notes.length > 0) {
+        await prompter.note(notes.join("\n"), t("wizard.guided.localSetupTitle"));
       }
       if (!applied.workspaceReady) {
         failureTitle = t("wizard.guided.workspaceSetupFailed");
@@ -537,7 +542,6 @@ async function runGuidedOnboardingFlow(
           "The agent workspace could not be prepared. Retry onboarding to finish setup.",
         );
       }
-      const gateway = applied.gateway;
       if (gateway.status === "failed") {
         failureTitle = t("wizard.guided.gatewaySetupFailed");
         throw new Error(gateway.error);
