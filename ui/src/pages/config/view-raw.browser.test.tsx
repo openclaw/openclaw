@@ -63,6 +63,25 @@ describe("config raw editing and redaction", () => {
     ]);
   }
 
+  it("distinguishes log files with the same long prefix in pending changes", () => {
+    const raw = (file: string) => JSON.stringify({ logging: { file } });
+    const directory = "/var/log/openclaw/operations/";
+    const { container, rerender } = setup({
+      originalRaw: raw(directory + "weekly-summary-north.log"),
+      raw: raw(directory + "weekly-summary-south.log"),
+    });
+    openDiff(container);
+    expectDiff(
+      container,
+      "logging.file",
+      '"/var/log/open…weekly-summary-north.log"',
+      '"/var/log/open…weekly-summary-south.log"',
+    );
+
+    rerender({ originalRaw: raw("old.log"), raw: raw("new.log") });
+    expectDiff(container, "logging.file", '"old.log"', '"new.log"');
+  });
+
   it("wraps a long model path and keeps both preview values inside the change card", () => {
     const model = "openrouter/qwen/qwen3-coder-480b-a35b-instruct";
     const raw = (alias: string) =>
