@@ -1,13 +1,19 @@
+import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import { BrowserError } from "./errors.js";
 import type { ResolvedBrowserProfile } from "./profile.types.js";
 import type { BrowserRequest } from "./routes/types.js";
 import type { BrowserServerState } from "./server-context.types.js";
 
 export const BROWSER_OPERATOR_CONTROL_MESSAGE =
   "Browser input paused while the operator has control; wait until they release control in the Browser panel";
+export const BROWSER_OPERATOR_INTERRUPTED_MESSAGE =
+  "The user stepped in during this action. Earlier steps may have completed. Take a fresh snapshot before continuing.";
 const BROWSER_OPERATOR_CONTROL_IDLE_MS = 5 * 60_000;
+const TAB_INPUT_IDLE_MS = 4_000;
 
 type ProfileControl = {
   controller?: { connId: string; lastInputAt: number; release: () => void };
+  activeUntil: Map<string, number>;
 };
 
 const controls = new WeakMap<BrowserServerState, Map<string, ProfileControl>>();
@@ -27,7 +33,7 @@ function profileControl(
   }
   let control = byProfile.get(browserKey(profile));
   if (!control) {
-    control = {};
+    control = { activeUntil: new Map() };
     byProfile.set(browserKey(profile), control);
   }
   return control;
@@ -59,10 +65,47 @@ export function recordBrowserOperatorInput(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
   connId: string | undefined,
+  targetId?: string,
 ): void {
-  const controller = controls.get(state)?.get(browserKey(profile))?.controller;
-  if (connId && controller?.connId === connId) {
-    controller.lastInputAt = Date.now();
+  if (!connId) {
+    return;
+  }
+  const { controller, activeUntil } = profileControl(state, profile);
+  const now = Date.now();
+  if (controller?.connId === connId) {
+    controller.lastInputAt = now;
+  } else if (targetId) {
+    for (const [id, until] of activeUntil) {
+      if (until <= now) {
+        activeUntil.delete(id);
+      }
+    }
+    activeUntil.set(targetId, now + TAB_INPUT_IDLE_MS);
+  }
+}
+
+export async function waitForBrowserOperator(
+  state: BrowserServerState,
+  profile: ResolvedBrowserProfile,
+  targetId: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const control = controls.get(state)?.get(browserKey(profile));
+  if (!control) {
+    return false;
+  }
+  let waited = false;
+  for (;;) {
+    signal?.throwIfAborted();
+    if (control.controller) {
+      throw new BrowserError(BROWSER_OPERATOR_CONTROL_MESSAGE, 409);
+    }
+    const remaining = (control.activeUntil.get(targetId) ?? 0) - Date.now();
+    if (remaining <= 0) {
+      return waited;
+    }
+    waited = true;
+    await sleepWithAbort(remaining, signal);
   }
 }
 
@@ -87,6 +130,7 @@ export function takeBrowserOperatorControl(
   requester: NonNullable<BrowserRequest["requester"]> & { connId: string },
 ): BrowserOperatorControlStatus {
   const control = profileControl(state, profile);
+  control.activeUntil.clear();
   if (control.controller?.connId === requester.connId) {
     control.controller.lastInputAt = Date.now();
     return readBrowserOperatorControl(state, profile, requester.connId);

@@ -169,7 +169,8 @@ export function createProfileSelectionOps({
         : new Error(formatErrorMessage(lastListError));
     }
 
-    const toolTab = getBrowserRequestScope()?.toolTab;
+    const scope = getBrowserRequestScope();
+    const toolTab = scope?.toolTab;
     const usable = (tab: BrowserTab) => !toolTab?.isBlocked(tab.targetId);
     const stickyTargetId =
       runtime.lastTargetId && !toolTab?.isBlocked(runtime.lastTargetId)
@@ -188,6 +189,7 @@ export function createProfileSelectionOps({
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
     toolTab?.select(chosen.targetId);
+    await scope?.beforeTabInput?.(chosen.targetId, options?.signal);
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -200,7 +202,9 @@ export function createProfileSelectionOps({
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
     const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
-    getBrowserRequestScope()?.toolTab?.select(tab.targetId);
+    const scope = getBrowserRequestScope();
+    scope?.toolTab?.select(tab.targetId);
+    await scope?.beforeTabInput?.(tab.targetId, options?.signal);
     return tab;
   };
 

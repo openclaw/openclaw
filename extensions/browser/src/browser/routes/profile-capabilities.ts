@@ -4,7 +4,9 @@ import {
   BROWSER_OPERATOR_CONTROL_MESSAGE,
   isBrowserInputRoute,
   recordBrowserOperatorInput,
+  waitForBrowserOperator,
 } from "../operator-control.js";
+import { getBrowserRequestScope, withBrowserRequestScope } from "../request-scope.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 import { getProfileContext, jsonError, toBoolean, toStringOrEmpty } from "./utils.js";
@@ -66,12 +68,33 @@ export function withBrowserProfileCapabilities(
           return;
         }
         if (path !== "/control" && isBrowserInputRoute(method, path)) {
+          const state = ctx.state();
+          const { profile } = profileCtx;
           const connId = req.requester?.connId;
-          if (!admitBrowserInput(ctx.state(), profileCtx.profile, connId)) {
+          if (!admitBrowserInput(state, profile, connId)) {
             return jsonError(res, 409, BROWSER_OPERATOR_CONTROL_MESSAGE);
           }
           if (toBoolean(req.query.operatorInput) === true) {
-            recordBrowserOperatorInput(ctx.state(), profileCtx.profile, connId);
+            const panelInput =
+              req.requester?.operatorUi && (path === "/operator/input" || path === "/act");
+            recordBrowserOperatorInput(
+              state,
+              profile,
+              connId,
+              panelInput ? toStringOrEmpty(body.targetId) : undefined,
+            );
+          }
+          const scope = getBrowserRequestScope();
+          const readOnlyWait = path === "/act" && body.kind === "wait" && !body.fn;
+          if (!req.requester && scope?.toolTab && !readOnlyWait) {
+            return await withBrowserRequestScope(
+              {
+                ...scope,
+                beforeTabInput: (targetId, signal) =>
+                  waitForBrowserOperator(state, profile, targetId, signal),
+              },
+              () => Promise.resolve(handler(...args)),
+            );
           }
         }
       }

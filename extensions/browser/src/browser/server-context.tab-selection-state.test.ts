@@ -13,12 +13,14 @@ import * as cdp from "./cdp.js";
 import { resolveProfile } from "./config.js";
 import { BrowserError, BrowserTargetAmbiguousError } from "./errors.js";
 import { InvalidBrowserNavigationUrlError } from "./navigation-guard.js";
-import { takeBrowserOperatorControl } from "./operator-control.js";
+import { recordBrowserOperatorInput, takeBrowserOperatorControl } from "./operator-control.js";
 import { withBrowserRequestScope } from "./request-scope.js";
+import { createBrowserRouteDispatcher } from "./routes/dispatcher.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
 } from "./server-context.constants.js";
+import { createBrowserRouteContext } from "./server-context.js";
 import {
   createTestBrowserRouteContext,
   makeManagedTabsWithNew,
@@ -786,6 +788,34 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("POPUP");
   });
+});
+
+it("waits for the last panel input on the selected tab before closing it", async () => {
+  vi.useFakeTimers();
+  const { state, openclaw, closed } = await labeled();
+  const context = createBrowserRouteContext({ getState: () => state });
+  const dispatcher = createBrowserRouteDispatcher(context);
+  const input = () => recordBrowserOperatorInput(state, openclaw.profile, "panel", "ABC999");
+  const close = (label: string, signal?: AbortSignal) =>
+    withBrowserRequestScope({ toolTab: createBrowserTabObservation() }, () =>
+      dispatcher.dispatch({ method: "DELETE", path: `/tabs/${label}`, signal }),
+    );
+
+  input();
+  const controller = new AbortController();
+  const cancelled = close("app", controller.signal);
+  await expect(close("docs")).resolves.toMatchObject({ status: 200 });
+  await vi.advanceTimersByTimeAsync(250);
+  controller.abort();
+  expect((await cancelled).status).not.toBe(200);
+  const pending = close("app");
+  await vi.advanceTimersByTimeAsync(500);
+  input();
+  await vi.advanceTimersByTimeAsync(3_500);
+  expect(closed).toEqual(new Set(["ABCDEF123456"]));
+  await vi.advanceTimersByTimeAsync(500);
+  await expect(pending).resolves.toMatchObject({ status: 200 });
+  expect(closed.has("ABC999")).toBe(true);
 });
 
 it("keeps sign-in pending until the operator releases the browser profile", async () => {

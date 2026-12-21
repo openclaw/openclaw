@@ -7,6 +7,7 @@ export const completedPageReads = new WeakSet<object>();
 type BrowserRequestScope = {
   managedOnly?: true;
   toolTab?: ReturnType<typeof createBrowserTabObservation>;
+  beforeTabInput?: (targetId: string, signal?: AbortSignal) => Promise<boolean>;
   allowLocalLoopback?: boolean;
   assertLocalLoopbackCurrent?: () => void;
   assertInvocationCurrent?: () => void;

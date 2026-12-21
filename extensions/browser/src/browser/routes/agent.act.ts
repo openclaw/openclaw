@@ -20,7 +20,9 @@ import {
 import type { BrowserActRequest } from "../client-actions.types.js";
 import { BROWSER_ACT_ERROR_CODES, type BrowserActErrorCode } from "../errors.js";
 import { normalizeBrowserEvaluateFunctionSource } from "../evaluate-source.js";
+import { BROWSER_OPERATOR_INTERRUPTED_MESSAGE } from "../operator-control.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
+import { getBrowserRequestScope } from "../request-scope.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { clearSnapshotKeysForTab } from "../snapshot-delta-cache.js";
 import { registerBrowserAgentActDownloadRoutes } from "./agent.act.download.js";
@@ -419,6 +421,15 @@ export function registerBrowserAgentActRoutes(
             if (assertCurrent) {
               await assertCurrent();
             }
+            const beforeTabInput = getBrowserRequestScope()?.beforeTabInput;
+            const beforeStep = beforeTabInput
+              ? async () => {
+                  if (await beforeTabInput(tab.targetId, signal)) {
+                    throw new Error(BROWSER_OPERATOR_INTERRUPTED_MESSAGE);
+                  }
+                  await assertCurrent?.();
+                }
+              : assertCurrent;
             const result = await pw.executeActViaPlaywright({
               cdpUrl,
               cdpPolicy,
@@ -427,7 +438,7 @@ export function registerBrowserAgentActRoutes(
               evaluateEnabled,
               ...navigationPolicy,
               signal,
-              ...(assertCurrent ? { assertCurrent } : {}),
+              ...(beforeStep ? { assertCurrent: beforeStep } : {}),
             });
             const resultTargetOptions = {
               resolveCurrentTarget: true,

@@ -3,10 +3,14 @@ import { jsonResult } from "openclaw/plugin-sdk/channel-actions";
 import { resolveProfile } from "./browser/config.js";
 import {
   BROWSER_OPERATOR_CONTROL_MESSAGE,
+  BROWSER_OPERATOR_INTERRUPTED_MESSAGE,
   readBrowserOperatorControl,
 } from "./browser/operator-control.js";
 
 export function userHasControlResult(error: unknown): AgentToolResult<unknown> {
+  if (String(error).includes(BROWSER_OPERATOR_INTERRUPTED_MESSAGE)) {
+    return jsonResult({ status: "interrupted", message: BROWSER_OPERATOR_INTERRUPTED_MESSAGE });
+  }
   if (!String(error).includes(BROWSER_OPERATOR_CONTROL_MESSAGE)) {
     throw error;
   }

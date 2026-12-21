@@ -159,10 +159,15 @@ the stream: navigating to a blocked address stops it and clears the view.
 When you click a native dropdown in managed Chrome on macOS, the panel shows the
 page’s options. Click an option to select it or press Escape to close the list.
 
-The Browser panel and the agent can view the same browser at the same time. When
-a workflow hits a step you want to handle yourself, use **Take control** to
-pause agent input on that browser profile without losing the session or closing
-the tab.
+When you click, type, or scroll in a regular tab in the Browser panel, the
+agent pauses input on that tab. It can still read the page and work in other
+tabs. After four seconds without input, the agent can continue. If an action
+times out while you work, it won't run later.
+
+This pause works for browsers on the Gateway host. It doesn't apply to session
+dashboards or input outside the Browser panel.
+
+For a longer pause across the whole browser, choose **Take control**.
 
 ### When your agent asks you to sign in
 
