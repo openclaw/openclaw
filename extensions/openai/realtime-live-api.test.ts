@@ -119,7 +119,10 @@ it.each([
     expect(response.res.statusCode).toBe(200);
     const [url, request] = fetchImpl.mock.calls[0]!;
     expect(url).toBe(LIVE_URL);
-    expect(JSON.parse(String(request?.body))).toMatchObject({
+    if (typeof request?.body !== "string") {
+      throw new Error("Expected a JSON string for the Live API offer");
+    }
+    expect(JSON.parse(request.body)).toMatchObject({
       session: {
         model,
         delegation: { type: "client" },
