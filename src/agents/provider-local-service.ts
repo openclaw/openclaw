@@ -88,6 +88,7 @@ type ModelWithProviderLocalService = {
 };
 
 type ManagedLocalService = {
+  providerId: string;
   origin?: string;
   process?: ManagedLocalServiceProcess;
   processStop?: Promise<void>;
@@ -275,7 +276,11 @@ async function acquireProviderLocalService(
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0, origin: URL.parse(target.baseUrl)?.origin };
+  const managed = current ?? {
+    providerId: target.providerId,
+    active: 0,
+    origin: URL.parse(target.baseUrl)?.origin,
+  };
   services.set(key, managed);
   syncServiceLifecycle();
   clearIdleTimer(managed);
@@ -687,7 +692,8 @@ function armIdleStop(key: string, managed: ManagedLocalService, config: OpenClaw
   if (managed.idleSince === undefined) {
     return;
   }
-  const unloadAfterMs = managed.idleStopMs ?? resolveLocalModelUnloadAfterMs(config);
+  const unloadAfterMs =
+    resolveIdleStopMs(managed, config) ?? resolveLocalModelUnloadAfterMs(config);
   if (unloadAfterMs <= 0) {
     return;
   }
@@ -709,6 +715,12 @@ function armIdleStop(key: string, managed: ManagedLocalService, config: OpenClaw
   managed.idleTimer.unref();
 }
 
+// Read the provider's current idleStopMs so edits reach idle servers; unconfigured providers keep the lease value.
+function resolveIdleStopMs(managed: ManagedLocalService, config: OpenClawConfig) {
+  const configured = config.models?.providers?.[managed.providerId]?.localService;
+  return configured ? configured.idleStopMs : managed.idleStopMs;
+}
+
 function rearmIdleServices() {
   const config = readIdlePolicyConfig();
   syncPowerSourceWatch(config);
@@ -725,7 +737,8 @@ function syncPowerSourceWatch(config: OpenClawConfig) {
   const follows =
     unloadAfterDependsOnPower(config) &&
     [...services.values()].some(
-      (managed) => managed.idleSince !== undefined && managed.idleStopMs === undefined,
+      (managed) =>
+        managed.idleSince !== undefined && resolveIdleStopMs(managed, config) === undefined,
     );
   if (follows) {
     stopWatchingPowerSource ??= onHostPowerSourceChange(rearmIdleServices);
