@@ -182,7 +182,7 @@ owner's 1:1 DMs keep the exemption above.
 
 ## Thread replies
 
-After a monitor reply or summary, follow-ups in that thread can omit mentions.
+In group channels, follow-ups in a thread can omit mentions after a monitor reply or summary.
 The monitor remembers 2,000 threads until restart. CLI and other clients don't count.
 
 For group channels, pass the numeric root post ID (plain or dotted Urbit `@ud`).
@@ -204,10 +204,10 @@ openclaw message thread reply --channel tlon --target "~nec" \
 Incoming replies keep their root. Quoting the current message alone stays in chat.
 In DMs and clubs, a numeric `--reply-to` alone stays in chat, as do queued quotes without a thread ID.
 
-Require follow-up mentions with `channels.tlon.implicitMentions.threadParticipation: false`.
+Require group follow-up mentions with `channels.tlon.implicitMentions.threadParticipation: false`.
 Override under `channels.tlon.accounts.<id>.implicitMentions`. Tlon ignores `replyToBot` and `quotedBot`.
 
-For threads this bot started, set `channels.tlon.requireMentionInBotThreads` to
+For group threads this bot started, set `channels.tlon.requireMentionInBotThreads` to
 `false` to allow unmentioned replies from the first reply, or `true` to require
 a mention even after participation. Omit it for normal participation rules.
 The authenticated ship API must confirm the bot and root post ID to waive a mention.

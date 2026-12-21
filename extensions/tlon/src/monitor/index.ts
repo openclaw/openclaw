@@ -489,7 +489,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       },
       reply: {
         to: `tlon:${botShipName}`,
-        originatingTo: `tlon:${groupConversation ? conversationId : botShipName}`,
+        // Deferred replies use the admitted conversation. The inbound To is the bot itself.
+        originatingTo: `tlon:${conversationId}`,
         replyToId: parentId,
         messageThreadId: scope.threadId,
         threadParentId: scope.parentId,

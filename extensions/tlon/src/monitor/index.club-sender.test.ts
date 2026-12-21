@@ -203,7 +203,12 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
           messageId: "~bus/5.678",
           conversation: expect.objectContaining({ id: to, threadId: "~zod/1.234" }),
           extra: expect.objectContaining({ ReplyThreading: { implicitCurrentMessage: "deny" } }),
-          reply: expect.objectContaining({ messageThreadId: "~zod/1.234", threadParentId: to }),
+          reply: expect.objectContaining({
+            to: "tlon:~zod",
+            originatingTo: `tlon:${to}`,
+            messageThreadId: "~zod/1.234",
+            threadParentId: to,
+          }),
         }),
       );
       const [dispatch] = expectDefined(
@@ -518,15 +523,16 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
           expect(inboundRuntimeMock.buildContext).toHaveBeenCalledWith(
             expect.objectContaining({
               sender: expect.objectContaining({ id: "~bus" }),
-              ...(parentId
-                ? {
-                    conversation: expect.objectContaining({ id: "~bus", threadId: parentId }),
-                    reply: expect.objectContaining({
-                      messageThreadId: parentId,
-                      threadParentId: "~bus",
-                    }),
-                  }
-                : {}),
+              reply: expect.objectContaining({
+                to: "tlon:~zod",
+                originatingTo: "tlon:~bus",
+                messageThreadId: parentId,
+                threadParentId: parentId ? "~bus" : undefined,
+              }),
+              conversation: expect.objectContaining({
+                id: "~bus",
+                ...(parentId ? { threadId: parentId } : {}),
+              }),
             }),
           );
           expect(pokedTexts().join("")).not.toContain("send it again");
