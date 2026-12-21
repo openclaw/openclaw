@@ -83,11 +83,13 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
     },
   );
 
-  it.each(["enabled", "auto", "disabled", "not allowed"] as const)(
+  it.each(["enabled", "auto", "default", "AUTO", "disabled", "not allowed"] as const)(
     "keeps an agent runtime's own models only while its plugin can load (%s)",
     (scenario) => {
-      const enabled = scenario === "enabled" || scenario === "auto";
-      const pinned = scenario === "auto" ? {} : { agentRuntime: { id: "acp-antigravity" } };
+      const enabled = scenario !== "disabled" && scenario !== "not allowed";
+      const id = scenario === "default" || scenario === "AUTO" ? scenario : "acp-antigravity";
+      const ref = "acp-antigravity/gemini-pro";
+      const pinned = scenario === "auto" ? {} : { agentRuntime: { id } };
       const result = repairStaleAgentModelRefs(
         {
           plugins: {
@@ -96,13 +98,10 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
           },
           agents: {
             defaults: {
-              model: {
-                primary: "openai/gpt-5.5",
-                fallbacks: ["acp-antigravity/gemini-pro", "deleted/model"],
-              },
+              model: { primary: "openai/gpt-5.5", fallbacks: [ref, "deleted/model"] },
               models: {
                 "openai/gpt-5.5": {},
-                "acp-antigravity/gemini-pro": pinned,
+                [ref]: pinned,
                 "deleted/model": { agentRuntime: { id: "agentsapi" } },
               },
             },
@@ -113,11 +112,11 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
 
       expect(result.config.agents?.defaults?.model).toEqual({
         primary: "openai/gpt-5.5",
-        fallbacks: enabled ? ["acp-antigravity/gemini-pro"] : [],
+        fallbacks: enabled ? [ref] : [],
       });
       expect(result.config.agents?.defaults?.models).toEqual({
         "openai/gpt-5.5": {},
-        ...(enabled ? { "acp-antigravity/gemini-pro": pinned } : {}),
+        ...(enabled ? { [ref]: pinned } : {}),
       });
     },
   );

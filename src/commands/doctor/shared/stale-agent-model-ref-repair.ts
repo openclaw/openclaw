@@ -2,6 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+} from "../../../agents/agent-runtime-id.js";
+import {
   listAgentEntries,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -284,7 +288,7 @@ export function repairStaleAgentModelRefs(
   };
   const harnessAgentId = tryResolveDefaultAgentId(cfg);
   const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) =>
-    (!runtime || runtime === "auto" || provider === runtime) &&
+    (isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime)) || provider === runtime) &&
     resolveAgentHarnessOwnerPluginIds({
       runtime: provider,
       provider,
