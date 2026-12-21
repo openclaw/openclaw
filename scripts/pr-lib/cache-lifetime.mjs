@@ -15,11 +15,12 @@ import {
   rmdirSync,
   rmSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 const deferCacheCollection = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION;
@@ -195,8 +196,48 @@ function recordLifetime(context, anchor) {
     .run(anchor.path, ...identityValues(anchor), path, ...identityValues(file));
 }
 
+function localLease(anchor) {
+  return join(anchor.path, ".pr-bootstrap", "lifetime");
+}
+
+function cacheDeviceChanged(cache) {
+  const path = join(cache, ledgerName);
+  if (!existsSync(path)) {
+    return false;
+  }
+  const root = directory(cache);
+  const file = physicalFile(path);
+  let db;
+  try {
+    db = new DatabaseSync(`${pathToFileURL(path)}?immutable=1`, {
+      readOnly: true,
+      allowExtension: false,
+    });
+    const owner = db.prepare("SELECT * FROM owner WHERE id = 1").get();
+    return (
+      owner &&
+      /^[0-9]+$/.test(owner.cache_dev) &&
+      owner.cache_dev === owner.db_dev &&
+      root.dev === file.dev &&
+      owner.cache_dev !== String(root.dev) &&
+      rowMatches(owner, "cache_", { ...root, dev: owner.cache_dev }) &&
+      rowMatches(owner, "db_", { ...file, dev: owner.db_dev })
+    );
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
 function createDependencyLifetime(anchor, creatorPid) {
   const cache = dependencyCacheRoot();
+  if (cacheDeviceChanged(cache)) {
+    const path = localLease(anchor);
+    closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
+    console.error("PR dependency cache device changed; using installed dependencies only.");
+    return path;
+  }
   return withDependencyCacheLock(cache, (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
@@ -214,7 +255,13 @@ function createDependencyLifetime(anchor, creatorPid) {
 }
 
 function registerDependencyLifetime(anchor) {
-  return withDependencyCacheLock(dependencyCacheRoot(), (lock) => {
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === localLease(anchor)) {
+    if (!same(physicalFile(localLease(anchor)), fstatSync(7, { bigint: true }))) {
+      throw new Error("PR lifetime descriptor changed");
+    }
+    return;
+  }
+  withDependencyCacheLock(dependencyCacheRoot(), (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
     transaction(context, () => {
@@ -1681,19 +1728,7 @@ export function releaseFinishedAnchor(reviewed) {
   }
   if (snapshot.lifetime) {
     const row = snapshot.lifetime;
-    const checked = processLifetime("retire", {
-      candidates: [
-        {
-          id: anchor.path,
-          path: anchor.path,
-          identity: identityRecord(anchor),
-          lease: { path: row.lease_path, ...identityRecord(row) },
-          targets: [],
-        },
-      ],
-      limit: 1,
-    });
-    if (checked.results[0].state !== "retired") {
+    if (retireLeasedAnchor(anchor, row.lease_path, row).state !== "retired") {
       throw new Error("PR dependency lifetime remains held; retain anchor");
     }
   } else if (lstatSync(anchor.path, { throwIfNoEntry: false })) {
@@ -1708,8 +1743,29 @@ export function releaseFinishedAnchor(reviewed) {
   return withCacheOwner(cache, (lock) => settleRetirement(ledger(lock), anchor, snapshot), false);
 }
 
+function retireLeasedAnchor(anchor, path, file) {
+  const lease = { path, ...identityRecord(file) };
+  const { results } = processLifetime("retire", {
+    candidates: [
+      { id: anchor.path, path: anchor.path, identity: identityRecord(anchor), lease, targets: [] },
+    ],
+  });
+  return results[0];
+}
+
 export function retireAnchorDependencies(anchor, retire) {
   assertAnchor(anchor);
+  const path = localLease(anchor);
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === path) {
+    const file = physicalFile(path);
+    const preload = join(dirname(path), "scripts/pr-lib/dependency-lifetime-inherit.cjs");
+    createRequire(import.meta.url).cache[preload].exports.release(path);
+    const result = retireLeasedAnchor(anchor, path, file);
+    if (result.state !== "retired") {
+      console.error(`Retaining PR wrapper ${anchor.path}: ${result.reason}`);
+    }
+    return;
+  }
   const cache = dependencyCacheRoot();
   // Startup without a private projection has nothing to release. Missing
   // ledger state can never authorize settlement of a cache installation.
