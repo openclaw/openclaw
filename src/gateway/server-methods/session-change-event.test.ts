@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   loadRow: vi.fn(),
   rowLabel: "first",
 }));
+let unblockBurst: (() => void) | undefined;
 
 const { emitSessionsChanged, flushPendingSessionsChangedEvents } =
   await import("./session-change-event.js");
@@ -180,6 +181,9 @@ beforeEach((context) => {
 });
 
 afterEach(async () => {
+  // A timed-out burst must release its held row before the global publication drain.
+  unblockBurst?.();
+  unblockBurst = undefined;
   await flushPendingSessionsChangedEvents();
   clearRuntimeConfigSnapshot();
   vi.useRealTimers();
@@ -307,10 +311,11 @@ describe("sessions.changed coalescing", () => {
         return ready ? undefined : preparation;
       });
       const lastPublished = createDeferred();
-      onTestFinished(async () => {
+      unblockBurst = () => {
         release.resolve();
         lastPublished.resolve();
-        await flushPendingSessionsChangedEvents(context);
+      };
+      onTestFinished(() => {
         placement.dispose();
         projection.dispose();
       });

@@ -364,8 +364,8 @@ export function installSharedConfigWriteGatewayHooks({
   });
   afterEach(() => {
     const snapshot = original;
+    // Restart resets abort the live reload lifecycle; the shared server resets only on shutdown.
     return runQaGatewayFixture(
-      async () => resetGatewayRestartStateForInProcessRestart(),
       () => vi.restoreAllMocks(),
       async () => {
         if (!snapshot) {
@@ -386,7 +386,6 @@ export function installSharedConfigWriteGatewayHooks({
             fs.rm(path.join(path.dirname(snapshot.path), name), { recursive: true, force: true }),
           ),
         ),
-      () => resetGatewayRestartStateForInProcessRestart(),
       () => expect(hotReloadRecovery).not.toHaveBeenCalled(),
     );
   });
