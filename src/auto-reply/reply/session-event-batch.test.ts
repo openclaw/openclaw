@@ -91,6 +91,12 @@ const item: owedStore.Owed = {
 };
 const target = { agentId: "main", sessionKey, sessionId: "long-task", generation: "g", storePath };
 
+// A saved row stays pending until a started turn adopts a wake carrying its text.
+async function pendingUntilWoken(entry: owedStore.Owed) {
+  const woken = mocks.enqueue.mock.calls.some(([text]) => String(text).includes(entry.text));
+  return woken ? undefined : entry;
+}
+
 test.each([false, true])(
   "holds one stored retry through batch admission, stopped=%s",
   async (stop) => {
@@ -130,7 +136,7 @@ test.each([false, true])(
 
 test("keeps a saved result waiting while the handoff cannot start", async () => {
   prepareBatch(10_000);
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(item);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   const burst = Array.from({ length: 20 }, (_, index) => completion(`exit ${index}`));
   const wake = wakeOwedExec(item, { expectedTarget: target }, undefined, 1);
@@ -140,7 +146,8 @@ test("keeps a saved result waiting while the handoff cannot start", async () => 
   await Promise.all([...burst.map((receipt) => receipt.settled), wake]);
   expect(waiting).toBe(0);
   expect(withheld).not.toHaveBeenCalled();
-  expect(read).toHaveBeenCalledTimes(1);
+  // One read to retry, one to confirm the started turn consumed the row.
+  expect(read).toHaveBeenCalledTimes(2);
   expect(mocks.enqueue).toHaveBeenCalledTimes(2);
   expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(item.text);
 });
@@ -187,7 +194,7 @@ test("shares one capacity wait without letting a stop or a missing row cancel an
 test("keeps later retries waiting when the first batch releases one slot", async () => {
   prepareBatch();
   const later = { ...item, id: "exec:later", text: "later result" };
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async (entry) => entry);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
   const first = enqueueBatchedSessionEventForHost("first", {
@@ -215,7 +222,7 @@ test("keeps later retries waiting when the first batch releases one slot", async
 test("delivers an early and a late arrival together once the queue frees", async () => {
   prepareBatch(9_200);
   const later = { ...item, id: "exec:later", text: "later result" };
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(async (entry) => entry);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
   const burst = Array.from({ length: 20 }, (_, index) => completion(`exit ${index}`));
@@ -260,7 +267,7 @@ test("parks every saved result behind one capacity wait, however many there are"
 
 test("waits for a freed slot without repeating a refused admission", async () => {
   prepareBatch();
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(item);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   const waiting = Array.from({ length: 20 }, (_, index) =>
     enqueueRequiredSystemEventEntry(`waiting ${index}`, {
@@ -279,7 +286,7 @@ test("waits for a freed slot without repeating a refused admission", async () =>
   consumeSelectedSystemEventEntries(sessionKey, [waiting[0]!]);
   await vi.advanceTimersByTimeAsync(1_000);
   await wake;
-  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
   expect(withheld).not.toHaveBeenCalled();
   expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(item.text, expect.anything());
 });
