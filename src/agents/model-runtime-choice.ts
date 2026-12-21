@@ -128,6 +128,8 @@ export async function prepareModelChoice(params: {
           };
         }
         const requested = selected.ref;
+        const isRequestedModel = (ref: ModelRef) =>
+          ref.provider === requested.provider && ref.model === requested.model;
         const authOwner = (provider: string) =>
           resolveProviderIdForAuth(provider, {
             config: owner.config,
@@ -145,7 +147,7 @@ export async function prepareModelChoice(params: {
             };
           }
           const profileId =
-            ref.configuredFallbackProfileId ??
+            (isRequestedModel(ref) ? ref.configuredFallbackProfileId : undefined) ??
             (authOwner(ref.provider) === requestedAuthOwner
               ? splitTrailingAuthProfile(params.raw).profile
               : undefined);
@@ -341,7 +343,7 @@ export async function prepareModelChoice(params: {
             continue;
           }
           const fallback = fallbacks[index];
-          if (fallback?.provider === requested.provider && fallback.model === requested.model) {
+          if (fallback && isRequestedModel(fallback)) {
             return {
               ...prepared,
               ref: requested,
