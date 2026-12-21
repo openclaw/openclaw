@@ -30,24 +30,40 @@ import {
   canRequesterAbortChatRun,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
+  resolveChatAbortRequester,
+  type ChatAbortRequester,
 } from "./chat-abort-authorization.js";
+import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { emitSessionsChanged } from "./session-change-event.js";
-import type { GatewayRequestContext, GatewayRequestHandler } from "./types.js";
+import type { GatewayClient, GatewayRequestContext, GatewayRequestHandler } from "./types.js";
 
 export function listBackgroundChatRuns(
   context: Pick<GatewayRequestContext, "resolveGatewayContext">,
   target: SessionTarget,
+  client: GatewayClient | null,
+  session: ChatAbortSessionSnapshot,
 ): ChatBackgroundListResult["runs"] {
+  let requester: ChatAbortRequester | undefined;
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   return listRpcSourceEntriesForTarget(target).flatMap(([runId, source]) => {
     const run = getBackgroundSessionOperation(source.input.claim?.operation);
-    return run?.runId === runId &&
-      matchesGateway(source.input) &&
-      getRpcSourceIdentity(source).sessionId === target.incarnation &&
-      isRpcSourceActive(source)
-      ? [{ runId, label: run.label }]
-      : [];
+    if (
+      run?.runId !== runId ||
+      !matchesGateway(source.input) ||
+      getRpcSourceIdentity(source).sessionId !== target.incarnation ||
+      !isRpcSourceActive(source)
+    ) {
+      return [];
+    }
+    requester ??= bindChatAbortManagedSession(resolveChatAbortRequester(client), session);
+    const authority = getChatRunAbortAuthority(source);
+    const starter = authority.initiatingPersonalOperator?.profileId;
+    const canStop =
+      canRequesterAbortChatRun(authority, requester) ||
+      (starter !== undefined && starter === resolveAuthenticatedPersonalGatewayProfileId(client));
+    return [{ runId, label: run.label, ...(!canStop && { canStop: false }) }];
   });
 }
 
@@ -99,10 +115,8 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
       options.sessionMutationAuthorization?.assertCurrent();
       assertRequesterCurrent();
       const source = getRpcSourceForGateway(params.runId, context.resolveGatewayContext, target);
-      const runRequester = bindChatAbortManagedSession(requester, {
-        ok: true,
-        value: { ...row, cfg: read.state.cfg },
-      });
+      const session = { ok: true as const, value: { ...row, cfg: read.state.cfg } };
+      const runRequester = bindChatAbortManagedSession(requester, session);
       if (source && !canRequesterAbortChatRun(getChatRunAbortAuthority(source), runRequester)) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, "unauthorized");
         return;
@@ -136,7 +150,7 @@ export const handleChatBackground: GatewayRequestHandler = async (options) => {
           },
         );
       }
-      const runs = listBackgroundChatRuns(context, target);
+      const runs = listBackgroundChatRuns(context, target, client, session);
       respond(true, { moved: runs.some((run) => run.runId === params.runId), runs });
     },
   );

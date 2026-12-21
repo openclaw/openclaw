@@ -586,7 +586,7 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const backgroundRuns = chatBackgroundRuns(state);
-  const background = backgroundRuns?.[0];
+  const background = backgroundRuns?.find((run) => run.canStop !== false);
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
@@ -691,7 +691,9 @@ export function createChatPaneSessionActionCallbacks(params: {
     onStopBackground:
       sessionId && background && canRequest("chat.abort", background.runId)
         ? async (id) => {
-            if (chatBackgroundRuns(state)?.some((run) => run.runId === id)) {
+            if (
+              chatBackgroundRuns(state)?.some((run) => run.runId === id && run.canStop !== false)
+            ) {
               await request("chat.abort", id);
             }
           }

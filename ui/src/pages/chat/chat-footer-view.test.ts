@@ -181,7 +181,7 @@ it("keeps the draft and targets the chosen request when two replies run in the b
   renderChatInto(container, {
     ...props,
     backgroundRuns: [
-      { runId: "first", label: "North inventory" },
+      { runId: "first", label: "North inventory", canStop: false },
       { runId: "second", label: "South inventory" },
     ],
     onStopBackground: stop,
@@ -192,6 +192,8 @@ it("keeps the draft and targets the chosen request when two replies run in the b
       "Stop the second request",
     ),
   );
+  expect(container.textContent).toContain("North inventory");
+  expect(container.querySelector('button[aria-label="Stop North inventory"]')).toBeNull();
   south.click();
   expect(stop).toHaveBeenCalledExactlyOnceWith("second");
   expect(container.querySelector("textarea")).toBe(draft);

@@ -303,7 +303,9 @@ export async function handleChatHistoryRequest({
         pendingInputs: typeof pendingInputs;
       },
     ) => {
-      const backgroundRuns = liveTarget && listBackgroundChatRuns(context, liveTarget);
+      const backgroundRuns =
+        liveTarget &&
+        listBackgroundChatRuns(context, liveTarget, client, { ok: true, value: selectedSession });
       const projected = projectOperatorModelRead(
         modelReadScope,
         backgroundRuns?.length ? { ...payload, backgroundRuns } : payload,

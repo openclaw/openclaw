@@ -21,7 +21,7 @@ export default function BackgroundRequests(props: { chat: ChatProps }) {
                 {t("chat.handoffSessionStatus.running")}
               </span>
               <bdi title={label()}>{label()}</bdi>
-              <Show when={props.chat.onStopBackground}>
+              <Show when={request().canStop !== false && props.chat.onStopBackground}>
                 {(stop) => (
                   <button
                     type="button"

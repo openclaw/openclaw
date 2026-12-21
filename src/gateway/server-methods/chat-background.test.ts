@@ -89,8 +89,8 @@ it("moves only the requested live turn and stops it without stopping the next tu
         expect.objectContaining({ runId, state: "status", canMoveToBackground: true }),
         expect.anything(),
       );
-      const readHistory = () =>
-        chatRpc(context, owner, "chat.history", { sessionKey: scope.sessionKey });
+      const readHistory = (reader = owner) =>
+        chatRpc(context, reader, "chat.history", { sessionKey: scope.sessionKey });
       expect((await readHistory())[1]).toMatchObject({
         inFlightRun: { runId, canMoveToBackground: true },
       });
@@ -111,6 +111,9 @@ it("moves only the requested live turn and stops it without stopping the next tu
         sessionInfo: { hasActiveRun: false, activeRunIds: [] },
       });
       expect(history[1]).not.toHaveProperty("inFlightRun");
+      expect((await readHistory(other))[1]).toMatchObject({
+        backgroundRuns: [{ runId, label, canStop: false }],
+      });
       const next = await registerActiveRpcSourceForTest("next", { kind: "chat-send" }, target);
       expect(await chatRpc(context, owner, "chat.background", params)).toEqual(moved);
       expect(handle.moveToBackground).toHaveBeenCalledOnce();

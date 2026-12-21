@@ -13,7 +13,9 @@ export const ChatBackgroundParamsSchema = closedObject({
   runId,
 });
 export const ChatBackgroundListResultSchema = closedObject({
-  runs: Type.Array(closedObject({ runId, label: Type.String() })),
+  runs: Type.Array(
+    closedObject({ runId, label: Type.String(), canStop: Type.Optional(Type.Boolean()) }),
+  ),
 });
 export const ChatBackgroundResultSchema = closedObject({
   ...ChatBackgroundListResultSchema.properties,
