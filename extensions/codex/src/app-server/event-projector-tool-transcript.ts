@@ -93,6 +93,7 @@ export class CodexToolTranscriptProjection {
   private readonly trajectoryNamesById = new Map<string, string>();
   private readonly trajectoryItemsById = new Map<string, CodexThreadItem>();
   private readonly afterToolCallObservedItemIds = new Set<string>();
+  private readonly nativeSkillReadItemIds = new Set<string>();
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
@@ -531,6 +532,7 @@ export class CodexToolTranscriptProjection {
   }
 
   emitAfterToolCallObservation(item: CodexThreadItem): void {
+    this.recordNativeSkillReads(item);
     if (
       !isProjectedNativeToolItem(item) ||
       this.afterToolCallObservedItemIds.has(item.id) ||
@@ -564,6 +566,39 @@ export class CodexToolTranscriptProjection {
     setImmediate(() => {
       void runAgentHarnessAfterToolCallHook(hookParams);
     });
+  }
+
+  private recordNativeSkillReads(item: CodexThreadItem): void {
+    const record = this.params.hostCapabilities?.recordNativeSkillUse;
+    const toolName = itemName(item);
+    if (
+      !record ||
+      !toolName ||
+      item.type !== "commandExecution" ||
+      item.status !== "completed" ||
+      item.exitCode !== 0 ||
+      this.nativeSkillReadItemIds.has(item.id)
+    ) {
+      return;
+    }
+    this.nativeSkillReadItemIds.add(item.id);
+    const actions = Array.isArray(item.commandActions) ? item.commandActions : [];
+    const readPaths = new Set(
+      actions.flatMap((action) =>
+        isJsonObject(action) && action.type === "read" && typeof action.path === "string"
+          ? [action.path]
+          : [],
+      ),
+    );
+    for (const readPath of readPaths) {
+      record({
+        path: readPath,
+        activation: "read",
+        ...(item.cwd ? { cwd: item.cwd } : {}),
+        toolName,
+        toolCallId: item.id,
+      });
+    }
   }
 
   synthesizeMissingToolResults(params: {
