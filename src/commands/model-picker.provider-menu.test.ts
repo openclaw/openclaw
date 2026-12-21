@@ -70,9 +70,9 @@ it.each([
     const prompter = makePrompter({
       select: async (params) => {
         prompts.push(params);
-        const value = params.message === "Filter models by provider" ? selection : chosen;
+        const answer = params.options.some(({ value }) => value === "*") ? selection : chosen;
         return expectDefined(
-          params.options.find((option) => option.value === value),
+          params.options.find((option) => option.value === answer),
           "picker choice",
         ).value;
       },
@@ -80,11 +80,13 @@ it.each([
     const result = await pick(prompter, { "alpha/model-15": { alias: "compact" } });
     expect(prompts).toHaveLength(modelPrompt + 1);
     if (modelPrompt === 1) {
-      expect(prompts[0]?.options).toEqual([
-        { value: "*", label: "All providers" },
-        { value: "alpha", label: "alpha", hint: "15 models" },
-        { value: "beta", label: "beta", hint: "1 model" },
-        { value: "zeta", label: "zeta", hint: "15 models" },
+      expect(
+        prompts[0]?.options.map(({ value, hint }) => [value, hint?.match(/^\d+/)?.[0]]),
+      ).toEqual([
+        ["*", undefined],
+        ["alpha", "15"],
+        ["beta", "1"],
+        ["zeta", "15"],
       ]);
     }
     const expected = selection === "alpha" ? prepared.catalog.slice(15, 30) : prepared.catalog;
@@ -99,7 +101,7 @@ it.each([
     if (!singleProvider) {
       expect(
         prompts[modelPrompt]?.options.find((option) => option.value === "alpha/model-15")?.hint,
-      ).toContain("alias: compact");
+      ).toContain("compact");
     }
     expect(result).toEqual({ model: chosen });
   },

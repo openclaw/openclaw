@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import { OPENAI_CODEX_RESPONSES_BASE_URL } from "../base-url.js";
 import type { runCatalogWithFetchGuard as RunCatalog } from "./live-catalog.test-support.js";
 
-/** Register in the provider suite so its auth mocks and cache-reset hooks remain authoritative. */
 export function registerOpenAIServiceTierCatalogTests({
   runCatalogWithFetchGuard,
 }: {

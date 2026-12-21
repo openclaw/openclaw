@@ -1,7 +1,4 @@
-/**
- * Keep these schemas provider-friendly: flat fields, string enums, and explicit
- * descriptions that match runtime validation.
- */
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -27,7 +24,8 @@ export const execSchema = Type.Object({
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
     Type.String({
-      description: "Omit/empty string: default; whitespace-only invalid.",
+      description:
+        "Working directory for the command. Omit/empty string: default; whitespace-only invalid.",
     }),
   ),
   env: Type.Optional(
@@ -37,30 +35,26 @@ export const execSchema = Type.Object({
   ),
   yieldMs: Type.Optional(
     Type.Number({
-      description: "Milliseconds before returning an ordinary-command handle; default 10000.",
+      description:
+        "Milliseconds before returning an ordinary-command handle; default 10000, max 120000.",
     }),
   ),
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Result required to finish the task; wait for terminal collection. Not for detached servers.",
+        "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
   background: Type.Optional(
     Type.Boolean({
       description:
-        "Start an independent service now; survives request Stop. Use yieldMs for ordinary work. timeoutSeconds applies.",
-    }),
-  ),
-  durable: Type.Optional(
-    Type.Boolean({
-      description:
-        "Survive Gateway restart using Linux systemd user services; requires background or yieldMs. No interactive input or proxy-backed secrets.",
+        "Start an independent service now. It keeps running after this call, the turn, request Stop and a one-shot CLI exit. Without pty, on a Gateway host with a systemd user manager or a macOS login session, it also survives a Gateway restart but takes no process input. Session reset, new, delete or archive stops it, and a subagent's services stop when the subagent ends; stop it earlier with process kill. Use yieldMs for ordinary work. No built-in timeout; timeoutSeconds or a configured default applies.",
     }),
   ),
   timeoutSeconds: Type.Optional(
     Type.Number({
-      description: "Process lifetime in seconds; 0 disables.",
+      description:
+        "With awaitResults, on nodes, or without a process handle, limits command runtime in seconds. Node approval can add time before launch. Otherwise returns a handle after this wait and lets the command run until the configured exec timeout (default 1800). Larger values extend that limit. With background, sets service lifetime. 0 disables the command timeout.",
     }),
   ),
   pty: Type.Optional(
@@ -89,14 +83,12 @@ export const execSchema = Type.Object({
   ),
 });
 
-/** Capture host capabilities once; direct tools and catalog hints share this schema. */
 export function createExecSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   return execSchemas(defaults).standard;
 }
 
-/** Exec parameters when no process-control continuation is authorized. */
 export function createExecCompletionSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
@@ -105,7 +97,7 @@ export function createExecCompletionSchema(
 
 const execSchemas = createCachedToolSchema({
   key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}`,
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}`,
   build: buildExecSchemas,
 });
 
@@ -113,12 +105,18 @@ function buildExecSchemas(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
+  const placementSandbox = defaults?.sandbox?.placement === true;
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
   const hosts = EXEC_TOOL_HOST_VALUES.filter(
     (requestedTarget) =>
       requestedTarget === "auto" ||
       ((requestedTarget !== "sandbox" || sandboxAvailable) &&
-        isRequestedExecTargetAllowed({ configuredTarget, requestedTarget, sandboxAvailable })),
+        isRequestedExecTargetAllowed({
+          configuredTarget,
+          requestedTarget,
+          sandboxAvailable,
+          placementSandbox,
+        })),
   );
   const standard = Type.Object({
     ...execSchema.properties,
@@ -126,10 +124,9 @@ function buildExecSchemas(
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
-  return { standard, completion: Type.Omit(standard, ["yieldMs", "background", "durable"]) };
+  return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 
-/** Parameters exposed by node-only exec surfaces. */
 export const nodeExecSchema = Type.Object({
   title: execSchema.properties.title,
   command: execSchema.properties.command,
@@ -141,6 +138,15 @@ export const nodeExecSchema = Type.Object({
   }),
   node: execSchema.properties.node,
 });
+
+export const PROCESS_OBSERVATION_REPEATABLE = { actions: ["list", "poll", "log"] } as const;
+
+export function isProcessObservationAction(args: unknown): boolean {
+  const action = asNonArrayRecord(args).action;
+  return (
+    typeof action === "string" && PROCESS_OBSERVATION_REPEATABLE.actions.some((a) => a === action)
+  );
+}
 
 export const processSchema = Type.Object({
   action: Type.String({

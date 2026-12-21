@@ -21,6 +21,8 @@ const tags = new Set([
   "h2",
   "h3",
   "h4",
+  "h5",
+  "h6",
   "hr",
   "li",
   "ol",
@@ -47,13 +49,13 @@ const attrs = new Set([
   "data-file-path",
   "data-template-package",
   "aria-haspopup",
+  "aria-label",
   "data-session-key",
   "data-session-href",
   "data-github-kind",
 ]);
 let highlightSanitizer: ReturnType<typeof DOMPurify> | undefined;
 
-/** Only allowlisted HTML nodes are created here. Authored HTML uses the full sanitizer. */
 export function renderMarkdownTokens(
   tokens: Token[],
   env: MarkdownRenderEnv,
@@ -91,7 +93,6 @@ export function renderMarkdownTokens(
       code.className = className;
     }
     if (highlighted !== null) {
-      // Syntax highlighting is generated HTML: preserve its existing sanitizer boundary.
       const fragment = (highlightSanitizer ??= DOMPurify(window)).sanitize(highlighted, {
         ALLOWED_TAGS: ["span"],
         ALLOWED_ATTR: ["class"],
@@ -102,7 +103,6 @@ export function renderMarkdownTokens(
       code.textContent = token.content;
     }
     const pre = element("pre", {}, [code]);
-    // Aligned block art never wraps, so it keeps the passive block.
     const wrapOnly = env.codeBlockInteraction === "wrap" && !isMarkdownBlockArtText(token.content);
     if (env.codeBlockChrome === "none" && !interactive && !wrapOnly) {
       return pre;
@@ -202,13 +202,11 @@ export function renderMarkdownTokens(
   if (env.progressBars || env.humanMentions.length) {
     return null;
   }
-  // Unsupported plugin tokens and raw HTML keep the existing whole-render boundary.
   const supported = (list: Token[]): boolean =>
     list.every((token) => {
       if (token.children && !supported(token.children)) {
         return false;
       }
-      // HTML parsing normalizes these bytes after plugins decode file paths.
       if (token.attrs?.some(([, value]) => /[\0\r]/u.test(String(value)))) {
         return false;
       }
@@ -375,7 +373,6 @@ export function renderMarkdownTokens(
         !(token.type === "table_open" && env.tableInteractions === "enabled") &&
         !(token.nesting === 1 && list[index + 1]?.type === "inline")
       ) {
-        // markdown-it suppresses line breaks inside tight lists.
         const next = list[index + 1];
         if (!(next?.hidden || (next?.nesting === -1 && next.tag === token.tag))) {
           stack.at(-1)!.append("\n");

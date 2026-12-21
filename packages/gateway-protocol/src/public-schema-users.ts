@@ -30,6 +30,8 @@ export {
   UsersLinkAuthProfileResultSchema,
   UsersLinkEmailParamsSchema,
   UsersLinkEmailResultSchema,
+  UsersCreateParamsSchema,
+  UsersCreateResultSchema,
   UsersMergeParamsSchema,
   UsersMergeResultSchema,
   UserChannelIdentitySchema,

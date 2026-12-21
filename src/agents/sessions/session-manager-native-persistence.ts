@@ -6,7 +6,6 @@ import {
   appendTranscriptEventSnapshotSync,
   appendTranscriptMessageSnapshotSync,
 } from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
-import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   assertSessionTranscriptInitialWriter,
@@ -21,7 +20,7 @@ import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcri
 import type { AgentMessage } from "../runtime/index.js";
 import { getSessionCompactionPersistence } from "./session-compaction-persistence.js";
 import { isIndexedSessionEntry, parseOpaqueLeafEntry } from "./session-manager-codec.js";
-import { SessionManagerCore } from "./session-manager-core.js";
+import { SessionManagerHydration } from "./session-manager-hydration.js";
 import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
 import {
   adoptPersistedMessage,
@@ -31,8 +30,7 @@ import {
 } from "./session-manager-persistence-entry.js";
 import type { SessionEntry } from "./session-manager-types.js";
 
-/** Released synchronous SDK methods keep their native transaction and publication contract. */
-export class SessionManagerNativePersistence extends SessionManagerCore {
+export class SessionManagerNativePersistence extends SessionManagerHydration {
   #initialWriter: InitialSessionTranscriptWriter | undefined;
   #navigationEpoch = 0;
 
@@ -47,7 +45,6 @@ export class SessionManagerNativePersistence extends SessionManagerCore {
     );
   }
 
-  /** Local branch selections revoke pending writes; committed view adoption does not. */
   protected captureTranscriptNavigationAssertion(): () => void {
     const epoch = this.#navigationEpoch;
     return () => {
@@ -91,7 +88,6 @@ export class SessionManagerNativePersistence extends SessionManagerCore {
 
   protected hasNewerPublishedTranscriptView(version: SessionTranscriptContextVersion): boolean {
     this.assertTranscriptViewAvailable();
-    // Appends and rewrites strictly advance this owner-held watermark, including maintenance.
     return (
       this.transcriptMutationAt != null &&
       version.updatedAt !== null &&
@@ -128,7 +124,7 @@ export class SessionManagerNativePersistence extends SessionManagerCore {
       if (!isCurrentView()) {
         return;
       }
-      const previous = cloneTranscriptView(this.captureTranscriptView());
+      const previous = this.cloneTranscriptView();
       stageSqliteTransactionState(database, {
         stage: () => {},
         commit: () => {},
@@ -162,7 +158,6 @@ export class SessionManagerNativePersistence extends SessionManagerCore {
       return committed;
     };
     if (persistCompaction && isIndexedSessionEntry(entry) && entry.type === "compaction") {
-      // Atomic accounting accepts exactly one boundary, never lazy transcript initialization.
       if (this.persistenceHeaderPending) {
         throw new Error("Compaction boundary validation failed");
       }

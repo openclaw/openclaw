@@ -371,7 +371,7 @@ actor MacNodeRuntime {
             [
                 "threadId is invalid",
                 "catalog cursor is invalid",
-                "transcript cursor is invalid",
+                "chat history cursor is invalid",
                 "Claude session is unavailable",
             ].contains(message)
         {
@@ -382,7 +382,7 @@ actor MacNodeRuntime {
         if let parameterError {
             return Self.errorResponse(req, code: .invalidRequest, message: "INVALID_REQUEST: \(parameterError)")
         }
-        if message == "Claude transcript page exceeded the safe scan limit" {
+        if message == "Claude chat history page exceeded the safe scan limit" {
             return Self.errorResponse(
                 req, code: .unavailable, message: "UNAVAILABLE: Claude session item exceeded the size limit")
         }
@@ -812,18 +812,17 @@ extension MacNodeRuntime {
         }
 
         let delivery = params.delivery ?? .system
-        let manager = NotificationManager()
 
         if delivery != .overlay {
             let services = await self.mainActorServices()
             let missing = await services.missingPermissions([.notifications], disabled: [])
             if let missing, delivery == .system { throw missing }
-            if missing == nil, await manager.send(
+            if missing == nil, await NotificationManager().send(
                 title: title,
                 body: body,
                 sound: params.sound,
                 priority: params.priority,
-                requestPermission: false)
+                requestPermission: false) == .sent
             {
                 return BridgeInvokeResponse(id: req.id, ok: true)
             }

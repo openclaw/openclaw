@@ -9,10 +9,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasErrnoCode } from "../../../infra/errno.js";
 import { decodeUtf8Input } from "../../../infra/utf8-input.js";
-import {
-  captureAgentToolSourceExecutionGuard,
-  runWithAgentToolSourceExecutionScope,
-} from "../../agent-tool-source-execution-guard.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { ToolInputError } from "../../tool-input-error.js";
 import { textResult } from "../../tools/tool-results.js";
@@ -35,21 +31,12 @@ import { editSchema, EditToolOutputSchema } from "./tool-schemas.js";
 const EDIT_MISMATCH_MESSAGE = "Could not find the exact text in";
 const EDIT_MISMATCH_HINT_LIMIT = 800;
 
-/**
- * Pluggable operations for the edit tool.
- * Override these to delegate file editing to remote systems (for example SSH).
- */
 interface EditOperations {
-  /** Resolve the physical identity used to order this backend's file operations. */
   resolveQueueKey?: (absolutePath: string, signal?: AbortSignal) => string | Promise<string>;
-  /** Read file contents as a Buffer */
-  readFile: (absolutePath: string) => Promise<Buffer>;
-  /** Write content to a file */
-  writeFile: (absolutePath: string, content: string) => Promise<void>;
-  /** Stat the target before reporting success */
-  statFile: (absolutePath: string) => Promise<PersistedFileStat | null>;
-  /** Check if file is readable and writable (throw if not) */
-  access: (absolutePath: string) => Promise<void>;
+  readFile: (absolutePath: string, signal?: AbortSignal) => Promise<Buffer>;
+  writeFile: (absolutePath: string, content: string, signal?: AbortSignal) => Promise<void>;
+  statFile: (absolutePath: string, signal?: AbortSignal) => Promise<PersistedFileStat | null>;
+  access: (absolutePath: string, signal?: AbortSignal) => Promise<void>;
 }
 
 const defaultEditOperations: EditOperations = {
@@ -60,7 +47,6 @@ const defaultEditOperations: EditOperations = {
 };
 
 export interface EditToolOptions {
-  /** Custom operations for file editing. Default: local filesystem */
   operations?: EditOperations;
 }
 
@@ -71,8 +57,6 @@ function prepareEditArguments(input: unknown): EditToolInput {
 
   const args = { ...(input as Record<string, unknown>) };
 
-  // Serialized replacements contain literal file text, so valid JSON escapes must
-  // survive rather than being reinterpreted by the repair owner's path heuristic.
   if (typeof args.edits === "string") {
     try {
       const parsed = JSON.parse(repairJson(args.edits, { preserveValidControlEscapes: true }));
@@ -110,7 +94,6 @@ function prepareEditArguments(input: unknown): EditToolInput {
     edits = batch;
   }
 
-  // Keep the strict provider schema while tolerating model-added metadata.
   return { path: args.path, edits } as EditToolInput;
 }
 
@@ -140,7 +123,6 @@ export function createEditTool(
     outputSchema: EditToolOutputSchema,
     prepareArguments: prepareEditArguments,
     async execute(_toolCallId, input, signal, _onUpdate, _ctx) {
-      const assertCurrent = captureAgentToolSourceExecutionGuard();
       if (!Array.isArray(input.edits) || input.edits.length === 0) {
         throw new ToolInputError(
           "Edit tool input is invalid. edits must contain at least one replacement.",
@@ -150,89 +132,73 @@ export function createEditTool(
       const absolutePath = resolvePath(path, cwd);
       const queueKey = resolveFileMutationQueueKey(absolutePath, ops.resolveQueueKey, signal);
 
-      return withFileMutationQueueKeyResolution(queueKey, async () => {
-        assertFileToolNotAborted(signal);
-
-        let editCount = 0;
-        let expectedContent: string | undefined;
-
-        try {
-          await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-            assertCurrent();
-            await ops.access(absolutePath);
-          });
-        } catch (error: unknown) {
-          const errorMessage =
-            error instanceof Error && "code" in error
-              ? `Error code: ${String(error.code)}`
-              : String(error);
-          throw new Error(`Could not edit file: ${path}. ${errorMessage}.`, {
-            cause: error,
-          });
-        }
-
-        const buffer = await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-          assertCurrent();
-          return ops.readFile(absolutePath);
-        });
-        const rawContent = decodeUtf8Input(buffer, `File ${absolutePath}`);
-        try {
+      return withFileMutationQueueKeyResolution(
+        queueKey,
+        async () => {
           assertFileToolNotAborted(signal);
 
-          const plan = await planFileEdit(
-            { path, content: rawContent, edits: originalEdits },
-            signal,
-          );
-          assertFileToolNotAborted(signal);
-          if (!plan.changed) {
-            return textResult(plan.message, { changed: false } satisfies EditToolDetails);
+          let editCount = 0;
+          let expectedContent: string | undefined;
+
+          try {
+            await ops.access(absolutePath, signal);
+          } catch (error: unknown) {
+            const errorMessage =
+              error instanceof Error && "code" in error
+                ? `Error code: ${String(error.code)}`
+                : String(error);
+            throw new Error(`Could not edit file: ${path}. ${errorMessage}.`, {
+              cause: error,
+            });
           }
-          editCount = plan.editCount;
-          expectedContent = plan.content;
-          await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-            assertCurrent();
-            await ops.writeFile(absolutePath, plan.content);
-          });
-          assertFileToolNotAborted(signal);
-          if (
-            !(await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-              assertCurrent();
-              return verifyPersistedUtf8File(absolutePath, plan.content, ops);
-            }))
-          ) {
-            throw new Error(
-              `Edit verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
+
+          const buffer = await ops.readFile(absolutePath, signal);
+          const rawContent = decodeUtf8Input(buffer, `File ${absolutePath}`);
+          try {
+            assertFileToolNotAborted(signal);
+
+            const plan = await planFileEdit(
+              { path, content: rawContent, edits: originalEdits },
+              signal,
             );
-          }
+            assertFileToolNotAborted(signal);
+            if (!plan.changed) {
+              return textResult(plan.message, { changed: false } satisfies EditToolDetails);
+            }
+            editCount = plan.editCount;
+            expectedContent = plan.content;
+            await ops.writeFile(absolutePath, plan.content, signal);
+            assertFileToolNotAborted(signal);
+            if (!(await verifyPersistedUtf8File(absolutePath, plan.content, ops, signal))) {
+              throw new Error(
+                `Edit verification failed for ${path}: the persisted regular file does not match the requested content. Inspect the target and retry.`,
+              );
+            }
 
-          return textResult<EditToolDetails>(
-            `Successfully replaced ${editCount} block(s) in ${path}.`,
-            { changed: true, ...plan.receipt },
-          );
-        } catch (error: unknown) {
-          await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-            assertCurrent();
-          });
-          const normalizedError = error instanceof Error ? error : new Error(String(error));
-          const recoveryContent = expectedContent;
-          if (
-            recoveryContent !== undefined &&
-            (await runWithAgentToolSourceExecutionScope(assertCurrent, async () => {
-              assertCurrent();
-              return verifyPersistedUtf8File(absolutePath, recoveryContent, ops);
-            }))
-          ) {
             return textResult<EditToolDetails>(
               `Successfully replaced ${editCount} block(s) in ${path}.`,
-              { changed: true, diff: "", patch: "" },
+              { changed: true, ...plan.receipt },
             );
+          } catch (error: unknown) {
+            const normalizedError = error instanceof Error ? error : new Error(String(error));
+            const recoveryContent = expectedContent;
+            if (
+              recoveryContent !== undefined &&
+              (await verifyPersistedUtf8File(absolutePath, recoveryContent, ops, signal))
+            ) {
+              return textResult<EditToolDetails>(
+                `Successfully replaced ${editCount} block(s) in ${path}.`,
+                { changed: true, diff: "" },
+              );
+            }
+            if (normalizedError.message.includes(EDIT_MISMATCH_MESSAGE)) {
+              throw appendMismatchHint(normalizedError, rawContent);
+            }
+            throw normalizedError;
           }
-          if (normalizedError.message.includes(EDIT_MISMATCH_MESSAGE)) {
-            throw appendMismatchHint(normalizedError, rawContent);
-          }
-          throw normalizedError;
-        }
-      });
+        },
+        signal,
+      );
     },
   });
 }

@@ -19,10 +19,17 @@ import {
 import { updateRunHarness } from "./update-run.test-support.ts";
 
 function makeProgress(overrides: Partial<UpdateProgress> = {}): UpdateProgress {
-  return { run: null, busy: false, connected: true, failure: null, ...overrides };
+  return {
+    run: null,
+    busy: false,
+    connected: true,
+    restartScheduled: false,
+    live: true,
+    failure: null,
+    ...overrides,
+  };
 }
 
-/** Drives the dialog the way the shell does: one live lifecycle stream. */
 function createProgressStream(initial: Partial<UpdateProgress> = {}) {
   let emit: ((progress: UpdateProgress) => void) | null = null;
   let stopped = false;
@@ -343,6 +350,71 @@ it("keeps a repeated request from stacking a second confirmation or update", asy
   expect(first.startGatewayUpdate).toHaveBeenCalledOnce();
 });
 
+it("shows a simple starting state until the progress report arrives", async () => {
+  const drain = createDeferred();
+  const accepted = createDeferred<{ runId: string }>();
+  const progress = createDeferred<{ run: ReturnType<typeof createUpdateRunFixture> }>();
+  const run = createUpdateRunFixture({ phase: "staging" });
+  const request = vi.fn<RequestFn>(async (method) =>
+    method === "update.run"
+      ? accepted.promise
+      : method === "update.runs.get"
+        ? progress.promise
+        : {},
+  );
+  const harness = updateRunHarness(request);
+  const overlays = createApplicationOverlays(harness.gateway, {
+    drainConfigWrites: () => drain.promise,
+  });
+  let operation: Promise<void> | undefined;
+  const settled = confirmAndStartUpdateRuntime({
+    isCurrentTarget: overlays.captureUpdateTarget(),
+    startGatewayUpdate: () => {
+      operation = overlays.runUpdate();
+    },
+    watchUpdateProgress: createUpdateProgressWatcher({ gateway: harness.gateway, overlays }),
+    updateAvailable: UPDATE_AVAILABLE,
+    updateSchedule: null,
+    viaNativeApp: false,
+  });
+  try {
+    const { modal } = await getRenderedModalDialog(document.body);
+    findButton("Update and restart").click();
+    await flushMicrotasks();
+    flush();
+    const starting = "Starting update…";
+    expect.soft(modal.textContent).toContain(starting);
+    expect(request.mock.calls.some(([method]) => method === "update.run")).toBe(false);
+    drain.resolve();
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "update.run")).toHaveLength(1),
+    );
+    expect.soft(modal.textContent).toContain(starting);
+    accepted.resolve({ runId: run.runId });
+    await waitForSolid(() =>
+      expect(request.mock.calls.some(([method]) => method === "update.runs.get")).toBe(true),
+    );
+    expect.soft(modal.textContent).toContain(starting);
+    progress.resolve({ run });
+    await operation;
+    await waitForSolid(() =>
+      expect(modal.querySelector("openclaw-update-run-view")).not.toBeNull(),
+    );
+    expect(modal.textContent).not.toContain(starting);
+    expect(modal.querySelector(".update-run-view")?.getAttribute("data-run-id")).toBe(run.runId);
+    findButton("Close").click();
+    await settled;
+  } finally {
+    drain.resolve();
+    accepted.resolve({ runId: run.runId });
+    progress.resolve({ run });
+    await operation;
+    document.body.querySelector("openclaw-modal-dialog")?.dispatchEvent(new Event("modal-cancel"));
+    await settled;
+    overlays.dispose();
+  }
+});
+
 it.each([
   {
     action: "Close",
@@ -363,15 +435,11 @@ it.each([
   expect(startGatewayUpdate).toHaveBeenCalledOnce();
   const updating = findButton("Updating…");
   expect(updating.disabled).toBe(true);
-  expect(modal.textContent).toContain("Installing the update on the Gateway");
+  expect(modal.textContent).toContain("Starting update…");
 
-  // The Gateway goes away mid-install; the dialog is mounted outside the shell
-  // precisely so it can keep reporting through the disconnect.
   await stream.push({ busy: true, connected: false });
-  expect(modal.textContent).toContain("The Gateway disconnected during the update");
-  expect(modal.textContent).toContain("openclaw triage");
-  expect(modal.textContent).toContain("on the computer running OpenClaw");
-  expect(modal.textContent).toContain("local coding agent");
+  expect(modal.textContent).toContain("Reconnecting…");
+  expect(modal.textContent).not.toContain("openclaw triage");
   expect(document.body.querySelector("openclaw-modal-dialog")).not.toBeNull();
 
   await stream.push({ failure });
@@ -418,6 +486,189 @@ it("keeps the server success report visible across restart until the operator cl
   expect(stream.stopped).toBe(true);
 });
 
+it.each([
+  { connection: "unbroken", restartStep: "in_progress" },
+  { connection: "dropped", restartStep: "in_progress" },
+  { connection: "dropped", restartStep: "completed" },
+] as const)(
+  "reopens a $connection run with the matching restart copy (restart step $restartStep)",
+  async ({ connection, restartStep }) => {
+    let current = createUpdateRunFixture({
+      runId: "run-1",
+      phase: "activating",
+      steps: [{ step: "activating", status: "in_progress" }],
+    });
+    const request = vi.fn<RequestFn>(async (method) =>
+      method === "update.runs.get"
+        ? { run: current }
+        : method === "update.status"
+          ? { activeRun: current }
+          : {},
+    );
+    const harness = updateRunHarness(request);
+    const selfUser = { id: "gateway-owner" };
+    harness.update({ selfUser });
+    const overlays = createApplicationOverlays(harness.gateway);
+    const open = () =>
+      confirmAndStartUpdateRuntime({
+        isCurrentTarget: overlays.captureUpdateTarget(),
+        existingRun: overlays.snapshot.updateRun!,
+        startGatewayUpdate: vi.fn(),
+        watchUpdateProgress: createUpdateProgressWatcher({ gateway: harness.gateway, overlays }),
+        updateAvailable: UPDATE_AVAILABLE,
+        updateSchedule: null,
+        viaNativeApp: false,
+      });
+    const dismiss = () =>
+      document.body
+        .querySelector("openclaw-modal-dialog")
+        ?.dispatchEvent(new Event("modal-cancel"));
+    const headline = () => document.body.querySelector("openclaw-update-run-view h3")?.textContent;
+    const publish = async (patch: Partial<typeof current>) => {
+      current = createUpdateRunFixture({
+        ...current,
+        ...patch,
+        updatedAtMs: current.updatedAtMs + 1,
+      });
+      harness.emitEvent("update.run.changed", current);
+      await flushMicrotasks();
+      flush();
+    };
+    const scheduled = "Restart scheduled · the Gateway is still running";
+    let settled: Promise<void> | undefined;
+    try {
+      await overlays.refreshUpdateStatus();
+      settled = open();
+      await getRenderedModalDialog(document.body);
+      if (connection === "dropped") {
+        harness.update({ phase: "reconnecting", selfUser: undefined });
+        harness.update({ phase: "connected", selfUser: undefined });
+        await flushMicrotasks();
+        harness.update({ selfUser });
+        await flushMicrotasks();
+      }
+      dismiss();
+      await settled;
+      settled = open();
+      await getRenderedModalDialog(document.body);
+      await publish({
+        phase: "restarting",
+        steps: [
+          { step: "activating", status: "completed" },
+          { step: "restarting", status: restartStep },
+        ],
+      });
+      await waitForSolid(() =>
+        expect(headline()).toContain(
+          connection === "dropped" ? "OpenClaw update in progress: restarting" : scheduled,
+        ),
+      );
+      await publish({
+        runId: "run-2",
+        phase: "activating",
+        steps: [{ step: "activating", status: "in_progress" }],
+      });
+      await waitForSolid(() => expect(overlays.snapshot.updateRun?.runId).toBe("run-2"));
+      await publish({
+        phase: "restarting",
+        steps: [{ step: "restarting", status: "in_progress" }],
+      });
+      await waitForSolid(() => expect(headline()).toBe(scheduled));
+    } finally {
+      dismiss();
+      await settled;
+      overlays.dispose();
+    }
+  },
+);
+
+it("keeps retained progress static after a reconnect until the run is read again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const buildStartedAtMs = Date.now() - 90_000;
+  let current = createUpdateRunFixture({
+    phase: "staging",
+    target: { kind: "git", sha: "b".repeat(40) },
+    steps: [
+      { step: "staging", status: "in_progress", startedAtMs: buildStartedAtMs - 5_000 },
+      { step: "prepare:build", status: "in_progress", startedAtMs: buildStartedAtMs },
+    ],
+  });
+  let reads: Promise<void> = Promise.resolve();
+  const request = vi.fn<RequestFn>(async (method) => {
+    if (method === "update.runs.get" || method === "update.status") {
+      await reads;
+    }
+    return method === "update.runs.get"
+      ? { run: current }
+      : method === "update.status"
+        ? { activeRun: current }
+        : {};
+  });
+  const harness = updateRunHarness(request);
+  const selfUser = { id: "gateway-owner" };
+  harness.update({ selfUser });
+  const overlays = createApplicationOverlays(harness.gateway);
+  const details = () => document.body.querySelector(".update-run-view__details")?.textContent;
+  const buildRow = () =>
+    document.body.querySelector('.update-run-view [data-step="prepare:build"]')?.textContent;
+  let settled: Promise<void> | undefined;
+  try {
+    await overlays.refreshUpdateStatus();
+    settled = confirmAndStartUpdateRuntime({
+      isCurrentTarget: overlays.captureUpdateTarget(),
+      existingRun: overlays.snapshot.updateRun!,
+      startGatewayUpdate: vi.fn(),
+      onCheckStatus: () => overlays.refreshUpdateStatus(),
+      watchUpdateProgress: createUpdateProgressWatcher({ gateway: harness.gateway, overlays }),
+      updateAvailable: UPDATE_AVAILABLE,
+      updateSchedule: null,
+      viaNativeApp: false,
+    });
+    const { modal } = await getRenderedModalDialog(document.body);
+    await waitForSolid(() => expect(details()).toContain("Running for 1m 30s"));
+    expect(buildRow()).toContain("In progress · 1m 30s");
+
+    const held = createDeferred();
+    reads = held.promise;
+    harness.update({ phase: "reconnecting", selfUser: undefined });
+    harness.update({ phase: "connected", selfUser: undefined });
+    await flushMicrotasks();
+    harness.update({ selfUser });
+    harness.emitEvent("update.run.changed", { ...current, updatedAtMs: current.updatedAtMs + 1 });
+    await flushMicrotasks();
+    flush();
+    expect(modal.querySelector(".update-run-view")?.getAttribute("data-run-id")).toBe(
+      current.runId,
+    );
+    expect(details()).toBe("No step details recorded yet.");
+    expect(buildRow()).not.toContain("·");
+
+    held.reject(new Error("Run status read failed"));
+    reads = Promise.resolve();
+    await flushMicrotasks();
+    flush();
+    await waitForSolid(() =>
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      ),
+    );
+    expect(modal.textContent).not.toContain("Couldn’t update OpenClaw.");
+    expect(details()).toBe("No step details recorded yet.");
+    expect(buildRow()).not.toContain("·");
+    expect(findButton("Check status").disabled).toBe(false);
+
+    current = createUpdateRunFixture({ ...current, updatedAtMs: current.updatedAtMs + 2 });
+    harness.emitEvent("update.run.changed", current);
+    await waitForSolid(() => expect(details()).toContain("Running for 1m 30s"));
+    expect(buildRow()).toContain("In progress · 1m 30s");
+  } finally {
+    document.body.querySelector("openclaw-modal-dialog")?.dispatchEvent(new Event("modal-cancel"));
+    await settled;
+    overlays.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it.each(["close", "retire"] as const)(
   "keeps streaming progress and recovery controls live while checking status until %s",
   async (exit) => {
@@ -451,7 +702,7 @@ it.each(["close", "retire"] as const)(
       expect(modal.querySelector(".update-run-view")).toBe(report);
       expect(report?.textContent).toContain("Gateway restarting…");
       expect(findButton("Checking status…")).toBe(check);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
 
       if (exit === "close") {
         findButton("Close").click();
@@ -481,12 +732,7 @@ it.each(["existing", "started", "initial"] as const)(
     const run = createUpdateRunFixture(
       entry !== "started" ? { phase: "finished", status: "succeeded", finishedAtMs: 10 } : {},
     );
-    const progress: UpdateProgress = {
-      run,
-      busy: run.status === "running",
-      connected: true,
-      failure: null,
-    };
+    const progress = makeProgress({ run, busy: run.status === "running" });
     const stream = createProgressStream(entry === "existing" ? progress : undefined);
     const onAcknowledge = vi.fn();
     const settled = confirmAndStartUpdateRuntime({
@@ -524,7 +770,6 @@ it.each([
     failure: "The update failed at install: ENOSPC: no space left on device, write.",
   },
 ])("reports an unaccepted update after $name as unanswered", async ({ failure }) => {
-  // Auto-advance lets the modal animate while the admission deadline is fast-forwarded.
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {
     const stream = createProgressStream({ failure });
@@ -650,7 +895,6 @@ it.each([
       }
       const retainedView = modal.querySelector(".update-run-view");
       expect(retainedView).not.toBeNull();
-      // Reconnect the same target before exercising recovery from its retained report.
       harness.update({ phase: "reconnecting", selfUser: undefined });
       harness.update({ phase: "connected", selfUser: undefined });
       await flushMicrotasks();
@@ -660,14 +904,16 @@ it.each([
       await flushMicrotasks();
       flush();
       const view = modal.querySelector(".update-run-view")!;
-      expect(modal.textContent).toContain("Run status read failed");
+      expect(modal.textContent).toContain(
+        "Couldn’t check the update status. Run status read failed",
+      );
       expect(view).toBe(retainedView);
       expect(view.getAttribute("data-run-id")).toBe(run.runId);
       expect(view.getAttribute("data-run-status")).toBe(status);
       expect(view.querySelector("h3")?.textContent).toContain(
         status === "running"
           ? "OpenClaw update in progress: verifying"
-          : `OpenClaw update ${status}`,
+          : "OpenClaw couldn't finish updating",
       );
       const reportText = view.textContent;
       const check = findButton("Check status");
@@ -735,7 +981,7 @@ it.each([
       harness.update({ phase: "connecting", client: null });
       await flushMicrotasks();
       expect(findButton("Check status").disabled).toBe(true);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
       if (status === "failed") {
         expect(findButton("Retry update").disabled).toBe(true);
       }

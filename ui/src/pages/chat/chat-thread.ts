@@ -1,3 +1,4 @@
+import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import { messageClientSourcesKey } from "../../../../src/chat/message-client-source.js";
 import {
   accumulatedStreamText,
@@ -7,22 +8,31 @@ import {
 } from "../../lib/chat/chat-types.ts";
 import { stripHeartbeatTokenForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { readChatThreadMessageIdentity } from "../../lib/chat/history-message-identity.ts";
-import { isStandaloneToolMessageForDisplay } from "../../lib/chat/message-normalizer.ts";
+import {
+  isStandaloneToolMessageForDisplay,
+  normalizeMessage,
+} from "../../lib/chat/message-normalizer.ts";
+import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { senderIdentityKey } from "../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { InlineCommandDisclosurePolicy } from "./chat-inline-command-presentation.ts";
 import {
   messageRecoveryKey,
   type AssistantMessageExpansionState,
 } from "./chat-message-recovery.ts";
 import { resetWorkingProgress } from "./chat-progress.ts";
 import { activeChatReasoning } from "./chat-reasoning.ts";
+import type { SystemEventRenderItem } from "./chat-system-event-grouping.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import { collectOwnedCanvasPreviews, stripOwnedCanvasShortcodes } from "./chat-thread-canvas.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
+import { sameChatItemsStructuralInput, sameEntries } from "./chat-thread-input-match.ts";
 import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { sanitizeStreamText } from "./chat-thread-items.ts";
 import type { PrependFacts } from "./chat-thread-prepend.ts";
+import { carryMovedDisclosures } from "./chat-tool-activity-coalesce.ts";
+import { activityDisclosureCalls } from "./components/chat-activity-projection.ts";
 import { getOrCreateSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
 type CachedChatItems = {
@@ -31,13 +41,11 @@ type CachedChatItems = {
   items: ReturnType<typeof buildChatItems>;
   liveStream: {
     index: number;
-    /** Before first text, the builder's seed occupies the indicator's insertion slot. */
     onset?: Extract<ChatItem, { kind: "stream" }>;
     identity: string;
     prefix: string | null;
     ownedCanvas: ReturnType<typeof collectOwnedCanvasPreviews>;
   } | null;
-  /** Facts of the history behind items. */
   facts?: PrependFacts;
 };
 
@@ -52,7 +60,6 @@ async function importPrependRuntime() {
   return { prependOlderChatItems };
 }
 
-/** Older-page reuse stays out of chat boot; prepends take the full build until it loads. */
 function loadedPrependRuntime() {
   prependLoading ??= importPrependRuntime().then(
     (loaded) => (prependRuntime = loaded),
@@ -63,16 +70,16 @@ function loadedPrependRuntime() {
 
 type ToolCardExpansionState = {
   expanded: Map<string, boolean>;
-  // Group disclosures share the map but must stay outside tool-only auto-expand and pruning.
   initialized: Set<string>;
   explicit: Set<string>;
-  /** The tool call behind each disclosure of the last complete projection. */
   calls?: Map<string, string>;
   lastSync?: {
-    // The scan memo must not retain messages after their owning pane releases them.
     items: WeakRef<readonly RenderChatItem[]>;
+    transcriptItems?: WeakRef<readonly SystemEventRenderItem[]>;
+    bubbleMode: boolean;
     isFilteredProjection: boolean;
     autoExpandToolCalls: boolean;
+    inlineCommands: InlineCommandDisclosurePolicy | undefined;
   };
 };
 
@@ -81,10 +88,11 @@ type CachedChatProjections = Partial<Record<ChatItemsProjection, CachedChatItems
   inputOrder: ChatInputOrderState;
   initialTurnId: BuildChatItemsProps["initialTurnId"];
 };
-// Search and gallery inputs must not evict each other. Both projections share
-// the pane/session's input order, bounded lifetime, and canonical builder.
 const chatItemsByPane = new Map<string, Map<string, CachedChatProjections>>();
-const chatItemsGenerations = new WeakMap<readonly RenderChatItem[], number>();
+const chatItemsMetadata = new WeakMap<
+  readonly RenderChatItem[],
+  { generation: number; liveStreamIndex: number; targets?: ChatInputOrderState["targets"] }
+>();
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
 const expansionMapVersions = new WeakMap<ReadonlyMap<string, unknown>, number>();
@@ -109,8 +117,6 @@ function sameReplySource(previous: ReplySource, next: ReplySource): boolean {
 }
 
 function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
-  // Source message identity owns the row timestamp too: normalization supplies
-  // Date.now() for missing timestamps, which must not churn stable rows.
   return (
     previous.role === next.role &&
     previous.senderLabel === next.senderLabel &&
@@ -126,7 +132,9 @@ function sameMessageGroup(previous: MessageGroup, next: MessageGroup): boolean {
     sameReplySource(previous.replyCurrentSource, next.replyCurrentSource) &&
     previous.isStreaming === next.isStreaming &&
     previous.visibleContent === next.visibleContent &&
+    previous.startsActivityGroup === next.startsActivityGroup &&
     previous.runId === next.runId &&
+    sameFields(previous.compaction, next.compaction, CHAT_ITEM_FIELDS.compaction) &&
     previous.messages.length === next.messages.length &&
     previous.messages.every((entry, index) => {
       const candidate = next.messages[index];
@@ -146,22 +154,30 @@ const CHAT_ITEM_FIELDS = {
   notice: [
     "text",
     "label",
+    "handoffDetail",
+    "handoffMetric",
+    "description",
+    "failure",
+    "files",
     "handoffBoundary",
+    "activityBoundary",
     "startsTurn",
     "boundaryId",
     "timestamp",
     "systemEvent",
     "repeatCount",
   ],
-  divider: [
-    "compaction",
+  compaction: [
+    "phase",
     "compactionId",
     "label",
-    "metric",
-    "description",
+    "tokensBefore",
+    "tokensAfter",
+    "durationMs",
     "timestamp",
-    "systemEvent",
+    "runId",
   ],
+  divider: ["label", "metric", "description", "timestamp", "systemEvent"],
   question: ["questionId", "startedAt"],
   senderSession: ["sessionKey", "agentId", "label"],
 } as const;
@@ -191,6 +207,10 @@ function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
       );
     case "divider":
       return previous.kind === "divider" && sameFields(previous, next, CHAT_ITEM_FIELDS.divider);
+    case "compaction":
+      return (
+        previous.kind === "compaction" && sameFields(previous, next, CHAT_ITEM_FIELDS.compaction)
+      );
     case "stream":
       return (
         previous.kind === "stream" &&
@@ -227,34 +247,30 @@ function stabilizeChatItems(
   if (previous.length === 0 || next.length === 0) {
     return next;
   }
-  // Same-role groups can grow at either edge. Preserve the existing row key
-  // when loaded-history arrays retain message objects across prepend or append.
   const previousGroupByMessage = new WeakMap<object, MessageGroup>();
-  const previousGroupByMessageKey = new Map<string, MessageGroup>();
+  const previousGroupByKey = new Map<string, MessageGroup>();
   for (const item of previous) {
     if (item.kind !== "group") {
       continue;
+    }
+    if (item.compaction?.compactionId) {
+      previousGroupByKey.set(item.compaction.compactionId, item);
     }
     for (const message of item.messages) {
       if (message.message && typeof message.message === "object") {
         previousGroupByMessage.set(message.message, item);
       }
-      previousGroupByMessageKey.set(message.key, item);
+      previousGroupByKey.set(message.key, item);
     }
   }
   const nextNaturalGroupKeys = new Set(
     next.filter((item) => item.kind === "group").map((item) => item.key),
   );
   const claimedGroupKeys = new Set<string>();
-  const previousCompactions = new Map(
-    previous.flatMap((item) =>
-      item.kind === "divider" && item.compactionId ? [[item.compactionId, item.key] as const] : [],
-    ),
-  );
   const reconciled = next.map((item) => {
-    if (item.kind === "divider" && item.compactionId) {
-      const key = previousCompactions.get(item.compactionId);
-      return key ? { ...item, key } : item;
+    if (item.kind === "group" && item.compaction?.compactionId) {
+      const key = previousGroupByKey.get(item.compaction.compactionId)?.key;
+      return key && !nextNaturalGroupKeys.has(key) ? { ...item, key } : item;
     }
     if (item.kind !== "group") {
       return item;
@@ -263,9 +279,8 @@ function stabilizeChatItems(
     for (const [index, message] of item.messages.entries()) {
       const prior =
         message.message && typeof message.message === "object"
-          ? (previousGroupByMessage.get(message.message) ??
-            previousGroupByMessageKey.get(message.key))
-          : previousGroupByMessageKey.get(message.key);
+          ? (previousGroupByMessage.get(message.message) ?? previousGroupByKey.get(message.key))
+          : previousGroupByKey.get(message.key);
       if (
         !prior ||
         claimedGroupKeys.has(prior.key) ||
@@ -312,78 +327,6 @@ function stabilizeChatItems(
   return sameEntries(stabilized, previous) ? previous : stabilized;
 }
 
-function sameEntries<T>(previous?: readonly T[], next?: readonly T[]): boolean {
-  return (
-    previous === next ||
-    (previous !== undefined &&
-      next !== undefined &&
-      previous.length === next.length &&
-      previous.every((entry, index) => entry === next[index]))
-  );
-}
-
-function sameChatItemsStructuralInput(
-  previous: BuildChatItemsProps,
-  next: BuildChatItemsProps,
-  ignoreWorkingPhase = false,
-): boolean {
-  const previousReasoning = previous.reasoning?.items;
-  const nextReasoning = next.reasoning?.items;
-  const previousActive = activeChatReasoning(previous.reasoning);
-  const nextActive = activeChatReasoning(next.reasoning);
-  return (
-    previous.sessionKey === next.sessionKey &&
-    previous.archiveNotice?.key === next.archiveNotice?.key &&
-    previous.archiveNotice?.label === next.archiveNotice?.label &&
-    previous.runId === next.runId &&
-    previous.compactionStatus === next.compactionStatus &&
-    previous.locale === next.locale &&
-    previous.messages === next.messages &&
-    previous.toolMessages === next.toolMessages &&
-    previous.guardianNotices === next.guardianNotices &&
-    previous.streamSegments === next.streamSegments &&
-    previous.streamStartedAt === next.streamStartedAt &&
-    previous.reasoning?.runId === next.reasoning?.runId &&
-    previous.showReasoning === next.showReasoning &&
-    previousReasoning?.length === nextReasoning?.length &&
-    (previousReasoning?.every(
-      (item, index) =>
-        item === nextReasoning?.[index] ||
-        (item === previousActive &&
-          nextReasoning?.[index] === nextActive &&
-          sameFields(previousActive, nextActive, ["itemId", "startedAt"])),
-    ) ??
-      true) &&
-    previous.queue === next.queue &&
-    previous.initialTurnId === next.initialTurnId &&
-    // renderChat derives this list of immutable Gateway records on every render,
-    // including scroll-driven ones; identity would rebuild all loaded history.
-    sameEntries(previous.pendingInputs, next.pendingInputs) &&
-    previous.workspaceSyncPendingRunIds === next.workspaceSyncPendingRunIds &&
-    previous.workerSetupPending === next.workerSetupPending &&
-    previous.showToolCalls === next.showToolCalls &&
-    previous.persistCommentary === next.persistCommentary &&
-    (ignoreWorkingPhase ||
-      (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
-    previous.runActive === next.runActive &&
-    previous.subagentWait?.startedAt === next.subagentWait?.startedAt &&
-    previous.subagentWait?.runId === next.subagentWait?.runId &&
-    (previous.subagentWait === undefined) === (next.subagentWait === undefined) &&
-    previous.questionPrompts === next.questionPrompts &&
-    // Loading only suppresses progress indicators on an initially empty thread.
-    (previous.loading === next.loading || (!next.runWorking && !next.subagentWait)) &&
-    sameEntries(previous.replyPeople, next.replyPeople) &&
-    previous.replyLocalPerson === next.replyLocalPerson &&
-    previous.searchOpen === next.searchOpen &&
-    previous.searchQuery === next.searchQuery &&
-    previous.messageRecovery?.messages === next.messageRecovery?.messages &&
-    previous.messageRecovery?.revision === next.messageRecovery?.revision &&
-    previous.messageRecovery?.displayFacts === next.messageRecovery?.displayFacts &&
-    previous.messageRecovery?.canFetchFullMessage === next.messageRecovery?.canFetchFullMessage &&
-    previous.messageRecovery?.agentId === next.messageRecovery?.agentId
-  );
-}
-
 function liveStreamIdentity(input: BuildChatItemsProps): string {
   return JSON.stringify([input.sessionKey, input.runId ?? null, input.streamStartedAt]);
 }
@@ -411,22 +354,41 @@ function updateCachedLiveStream(cached: CachedChatItems, input: BuildChatItemsPr
   }
   const next = { ...item, text, thinking: reasoning?.text };
   if (live.onset) {
-    // Keep the prior projection intact while the new stream changes row membership.
     cached.items = cached.items.toSpliced(live.index, input.runFinalizing ? 1 : 0, next);
     live.onset = undefined;
-    chatItemsGenerations.set(cached.items, ++cached.generation);
+    recordChatItemsGeneration(cached);
   } else {
     cached.items[live.index] = next;
   }
   return true;
 }
 
-export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
+function recordChatItemsGeneration(
+  cached: CachedChatItems,
+  targets?: ChatInputOrderState["targets"],
+) {
+  const live = cached.liveStream;
+  chatItemsMetadata.set(cached.items, {
+    generation: ++cached.generation,
+    targets,
+    liveStreamIndex: live && !live.onset ? live.index : -1,
+  });
+}
+
+function scanLiveStreamIndex(items: readonly RenderChatItem[]): number {
   return items.findIndex((item) => item.kind === "stream" && item.isStreaming);
 }
 
+export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
+  return chatItemsMetadata.get(items)?.liveStreamIndex ?? scanLiveStreamIndex(items);
+}
+
+export function chatInputTargetRunId(items: readonly RenderChatItem[], key: string) {
+  return chatItemsMetadata.get(items)?.targets?.get(key);
+}
+
 export function getChatItemsGeneration(items: readonly RenderChatItem[]): number {
-  return chatItemsGenerations.get(items) ?? 0;
+  return chatItemsMetadata.get(items)?.generation ?? 0;
 }
 
 export function buildCachedChatItems(
@@ -448,8 +410,7 @@ export function buildCachedChatItems(
   );
   if (projections.initialTurnId !== input.initialTurnId) {
     projections.initialTurnId = input.initialTurnId;
-    projections.inputOrder.keys = [];
-    // Retiring the initial input resets both views of that ordering ledger.
+    projections.inputOrder = { keys: [] };
     for (const cached of [projections.visible, projections.unfiltered]) {
       if (cached) {
         cached.input = null;
@@ -462,10 +423,7 @@ export function buildCachedChatItems(
     items: [],
     liveStream: null,
   });
-  // Keep stream-only updates off the loaded-history path; structural changes
-  // still use the full builder.
   const previousInput = cached.input;
-  // The first answer also retires its working indicator; all other facts must match.
   const finalizingOnset =
     cached.liveStream?.onset &&
     previousInput !== null &&
@@ -473,7 +431,15 @@ export function buildCachedChatItems(
     input.runFinalizing === true &&
     input.runActive === true &&
     previousInput.stream !== input.stream;
-  if (previousInput && sameChatItemsStructuralInput(previousInput, input, finalizingOnset)) {
+  if (
+    previousInput &&
+    sameChatItemsStructuralInput(
+      previousInput,
+      input,
+      finalizingOnset,
+      cached.facts?.hasContentBeforeProgress,
+    )
+  ) {
     if (
       previousInput.stream === input.stream &&
       activeChatReasoning(previousInput.reasoning)?.text ===
@@ -488,7 +454,6 @@ export function buildCachedChatItems(
   }
   const previous = cached.input;
   const added = previous ? input.messages.length - previous.messages.length : 0;
-  // Only a page in front of retained history loads the reuse runtime.
   const prepended =
     previous &&
     cached.facts &&
@@ -503,7 +468,11 @@ export function buildCachedChatItems(
           sameChatItem,
         )
       : null;
-  const facts: ChatItemsFacts = { firsts: new Map(), indexedDividers: [] };
+  const facts: ChatItemsFacts = {
+    firsts: new Map(),
+    indexedDividers: [],
+    history: previous?.messages === input.messages ? cached.facts?.history : undefined,
+  };
   const items = prepended
     ? [
         ...stabilizeChatItems(cached.items.slice(0, prepended.retainedFrom), prepended.head),
@@ -514,15 +483,12 @@ export function buildCachedChatItems(
         buildChatItems(input, projections.inputOrder, "transcript", facts),
       );
   cached.facts = prepended?.facts ?? facts;
-  // A rebuild can retain every row and the array. Consumers still need to
-  // observe the structural pass; text-only slot replacements do not advance it.
-  chatItemsGenerations.set(items, ++cached.generation);
   cached.input = input;
   cached.items = items;
   const onset = cached.facts.streamOnset;
   const liveStreamIndex = onset
     ? items.findIndex((item) => item.kind === "reading-indicator" && item.key === onset.key)
-    : findLiveStreamIndex(items);
+    : scanLiveStreamIndex(items);
   cached.liveStream =
     liveStreamIndex < 0
       ? null
@@ -533,6 +499,7 @@ export function buildCachedChatItems(
           prefix: accumulatedStreamText(input.streamSegments, sanitizeStreamText),
           ownedCanvas: collectOwnedCanvasPreviews(items),
         };
+  recordChatItemsGeneration(cached, projections.inputOrder.targets);
   return items;
 }
 
@@ -552,9 +519,19 @@ export function subscribeExpansionState(
   };
 }
 
-function writeExpansionState<T>(values: Map<string, T>, key: string, value: T): boolean {
-  if (values.has(key) && values.get(key) === value) {
+function writeExpansionState<T>(
+  values: Map<string, T>,
+  key: string,
+  value: T,
+  explicit = false,
+): boolean {
+  const choices = explicitToolExpansions.get(values);
+  const newChoice = explicit && choices !== undefined && !choices.has(key);
+  if (!newChoice && values.has(key) && values.get(key) === value) {
     return false;
+  }
+  if (newChoice) {
+    choices.add(key);
   }
   values.set(key, value);
   expansionMapVersions.set(values, getExpansionStateVersion(values) + 1);
@@ -562,12 +539,23 @@ function writeExpansionState<T>(values: Map<string, T>, key: string, value: T): 
 }
 
 export function setExpansionState<T>(values: Map<string, T>, key: string, value: T): void {
-  explicitToolExpansions.get(values)?.add(key);
-  if (writeExpansionState(values, key, value)) {
+  if (writeExpansionState(values, key, value, true)) {
     for (const notify of expansionListeners.get(values) ?? []) {
       notify();
     }
   }
+}
+
+export function toggleExpansionState(
+  values: Map<string, boolean>,
+  key: string,
+  expanded = values.get(key) ?? false,
+): void {
+  setExpansionState(values, key, !expanded);
+}
+
+export function getExplicitToolExpansion(values: ReadonlyMap<string, boolean>, key: string) {
+  return explicitToolExpansions.get(values)?.has(key) ? values.get(key) : undefined;
 }
 
 function deleteExpansionState<T>(values: Map<string, T>, key: string): void {
@@ -584,8 +572,6 @@ export function pruneAssistantMessageExpansions(
   agentId: string | undefined,
   sourceMessages: readonly unknown[],
 ): void {
-  // Search and virtualization only hide rows. Prune against source history so
-  // a removed message retires its body/load without refetching hidden rows.
   const retainedKeys = new Set(
     sourceMessages
       .map((message) => readChatThreadMessageIdentity(message)?.id)
@@ -600,7 +586,6 @@ export function pruneAssistantMessageExpansions(
 }
 
 function getToolCardExpansionState(sessionKey: string): ToolCardExpansionState {
-  // Expansion choices, initialization, and memoization share one eviction boundary.
   return getOrCreateSessionCacheValue(toolCardStateBySession, sessionKey, () => {
     const expanded = new Map<string, boolean>();
     const explicit = new Set<string>();
@@ -626,54 +611,24 @@ export function getExpandedUserMessages(sessionKey: string): Map<string, boolean
   return getOrCreateSessionCacheValue(expandedUserMessagesBySession, sessionKey, () => new Map());
 }
 
-/**
- * A run that ends or hands off swaps its live tool rows for their stored
- * copies, which arrive under other message keys. Disclosure ids stay scoped to
- * their message, so what the reader had opened is carried across by tool call,
- * and only where one disclosure names that call on each side.
- */
-function carryMovedDisclosures(
-  state: ToolCardExpansionState,
-  previous: ReadonlyMap<string, string> | undefined,
-  current: ReadonlyMap<string, string>,
-): void {
-  if (!previous) {
-    return;
-  }
-  const { expanded, explicit } = state;
-  const single = (calls: ReadonlyMap<string, string>) => {
-    const ids = new Map<string, string | null>();
-    for (const [id, call] of calls) {
-      ids.set(call, ids.has(call) ? null : id);
-    }
-    return ids;
-  };
-  const targets = single(current);
-  for (const [call, source] of single(previous)) {
-    const target = targets.get(call);
-    const open = source ? expanded.get(source) : undefined;
-    if (!source || !target || current.has(source) || explicit.has(target) || open === undefined) {
-      continue;
-    }
-    writeExpansionState(expanded, target, open);
-    if (explicit.has(source)) {
-      explicit.add(target);
-    }
-  }
-}
-
 export function syncToolCardExpansionState(
   sessionKey: string,
   items: readonly (ChatItem | MessageGroup)[],
   autoExpandToolCalls: boolean,
   isFilteredProjection = false,
+  inlineCommands?: InlineCommandDisclosurePolicy,
+  transcriptItems?: readonly SystemEventRenderItem[],
+  bubbleMode = false,
 ): void {
   const state = getToolCardExpansionState(sessionKey);
   const { expanded, initialized, explicit, lastSync } = state;
   if (
     lastSync?.items.deref() === items &&
     lastSync.isFilteredProjection === isFilteredProjection &&
-    lastSync.autoExpandToolCalls === autoExpandToolCalls
+    lastSync.autoExpandToolCalls === autoExpandToolCalls &&
+    lastSync.inlineCommands === inlineCommands &&
+    lastSync.transcriptItems?.deref() === transcriptItems &&
+    lastSync.bubbleMode === bubbleMode
   ) {
     return;
   }
@@ -689,7 +644,6 @@ export function syncToolCardExpansionState(
         if (autoExpandToolCalls) {
           writeExpansionState(expanded, id, true);
         } else {
-          // Closed is already the rendering default; discovering it changes only inventory.
           expanded.set(id, false);
         }
       }
@@ -703,31 +657,78 @@ export function syncToolCardExpansionState(
     let groupCallId: string | undefined;
     for (const entry of item.messages) {
       const cards = extractToolCardsCached(entry.message);
+      const standalone = isStandaloneToolMessageForDisplay(entry.message);
+      const imageCard =
+        cards.length === 1 && unwrapToolCallForDisplay(cards[0]!).name === "view_image"
+          ? cards[0]
+          : undefined;
+      const imageMessage = Boolean(
+        imageCard &&
+        standalone &&
+        resolveMessageVisibleContent(entry.message, normalizeMessage(entry.message)) !== "none",
+      );
+      const imageIdentity = imageCard?.callId
+        ? JSON.stringify([imageCard.runId, imageCard.callId])
+        : undefined;
       for (let cardIndex = 0; cardIndex < cards.length; cardIndex++) {
-        groupCallId ??= cards[cardIndex]?.callId;
-        retainDisclosure(`${entry.key}:toolcard:${cardIndex}`, cards[cardIndex]?.callId, "card");
+        const card = cards[cardIndex]!;
+        groupCallId ??= card.callId;
+        retainDisclosure(
+          `${entry.key}:toolcard:${cardIndex}`,
+          imageCard ? (imageMessage ? undefined : imageIdentity) : card.callId,
+          imageCard ? "image" : "card",
+        );
       }
-      if (!isStandaloneToolMessageForDisplay(entry.message)) {
+      if (!standalone) {
         continue;
       }
-      retainDisclosure(`toolmsg:${entry.key}`, cards[0]?.callId, "message");
+      retainDisclosure(
+        `toolmsg:${entry.key}`,
+        imageCard ? (imageMessage ? imageIdentity : undefined) : cards[0]?.callId,
+        imageCard ? "image" : "message",
+      );
     }
-    if (groupCallId) {
+    if (groupCallId && !transcriptItems) {
       calls.set(`activity:${item.key}`, `activity:${groupCallId}`);
     }
   }
-  if (!isFilteredProjection) {
-    carryMovedDisclosures(state, state.calls, calls);
-    state.calls = calls;
-  }
-  if (autoExpandToolCalls && !lastSync?.autoExpandToolCalls) {
-    for (const toolCardId of initialized) {
-      writeExpansionState(expanded, toolCardId, true);
+  if (transcriptItems) {
+    for (const [id, call] of activityDisclosureCalls(
+      transcriptItems,
+      bubbleMode,
+      Boolean(inlineCommands),
+      state.calls && new Set(state.calls.values()),
+    )) {
+      if (id.startsWith("lifecycle:")) {
+        retainDisclosure(id, undefined, "lifecycle");
+      }
+      calls.set(id, call);
     }
   }
-  // A render reconciles its own history without notifying sibling panes. Their
-  // history windows can differ; explicit choices survive until session eviction.
-  // Search also hides defaults temporarily, so it cannot prune them.
+  if (!isFilteredProjection) {
+    carryMovedDisclosures(state, state.calls, calls, writeExpansionState);
+    if (calls.size > 0) {
+      const represented = new Set(calls.values());
+      for (const [id, call] of state.calls ?? []) {
+        if (
+          (id.startsWith("activity:") || id.startsWith("lifecycle:")) &&
+          explicit.has(id) &&
+          !calls.has(id) &&
+          !represented.has(call)
+        ) {
+          calls.set(id, call);
+        }
+      }
+      state.calls = calls;
+    }
+  }
+  if (autoExpandToolCalls && !lastSync?.autoExpandToolCalls) {
+    for (const id of initialized) {
+      if (!explicit.has(id)) {
+        writeExpansionState(expanded, id, true);
+      }
+    }
+  }
   if (!isFilteredProjection) {
     for (const disclosureId of initialized) {
       if (!currentToolCardIds.has(disclosureId) && !explicit.has(disclosureId)) {
@@ -738,7 +739,10 @@ export function syncToolCardExpansionState(
   }
   state.lastSync = {
     items: new WeakRef(items),
+    transcriptItems: transcriptItems ? new WeakRef(transcriptItems) : undefined,
+    bubbleMode,
     isFilteredProjection,
     autoExpandToolCalls,
+    inlineCommands,
   };
 }

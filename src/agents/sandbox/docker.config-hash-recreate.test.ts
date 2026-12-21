@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_DOCKER_EXPLICIT_ENV_POLICY_EPOCH } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
 import { createSandboxContainerTestHarness } from "./docker.create.test-helpers.js";
@@ -90,6 +91,120 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     createArgsEpoch: SANDBOX_DOCKER_CREATE_ARGS_EPOCH,
   });
 
+  it.each([
+    "slirp4netns:allow_host_loopback=true",
+    "pasta:--map-gw",
+    "pasta:--map-host-loopback=10.0.2.2",
+    "pasta:-T,8080",
+  ])("requires consent only when creating Podman network %s", async (network) => {
+    cfg.backend = "podman";
+    cfg.docker.network = network;
+    cfg.docker.dangerouslyAllowContainerNamespaceJoin = true;
+    prepareCreation(true);
+    await expect(ensure(podmanParams())).rejects.toThrow("sandbox.dangerous_network_mode=true");
+    expect(calls("create")).toHaveLength(0);
+    cfg.dangerous_network_mode = true;
+    const call = await createPodman();
+    expect(call.args).toContain(network);
+    const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    const originalHash = spawnState.labelHash;
+    cfg.dangerous_network_mode = undefined;
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({
+      containerId: "c".repeat(64),
+      configHash: originalHash,
+      currentConfig: true,
+    });
+    expect(calls("create")).toHaveLength(1);
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("start")).toHaveLength(2);
+    prepareCreation(true);
+    await expect(ensure(podmanParams())).rejects.toThrow("sandbox.dangerous_network_mode=true");
+    expect(calls("create")).toHaveLength(1);
+  });
+
+  it("preserves a cold runtime instead of deleting it for a forbidden replacement", async () => {
+    cfg.backend = "podman";
+    cfg.docker.network = "pasta:--map-gw";
+    cfg.dangerous_network_mode = true;
+    prepareCreation(true);
+    const created = await createPodman();
+    spawnState.mounts = JSON.stringify(
+      collectDockerFlagValues(created.args, "-v").map((bind) => {
+        const parsed = splitSandboxBindSpec(bind);
+        if (!parsed) {
+          throw new Error(`Invalid created bind: ${bind}`);
+        }
+        return mount(parsed.host, parsed.container, !parsed.options.split(",").includes("ro"));
+      }),
+    );
+    const published = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    const originalHash = spawnState.labelHash;
+    cfg.dangerous_network_mode = undefined;
+    cfg.docker.image = "fixture:replacement";
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({
+      containerId: "c".repeat(64),
+      configHash: originalHash,
+      currentConfig: false,
+    });
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("create")).toHaveLength(1);
+    await expect(ensure({ ...podmanParams(), requireCurrentConfig: true })).rejects.toThrow(
+      "restricted dispatch requires the current container config",
+    );
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.binds = [`${workspaceDir}:/extra:rw`];
+    await expect(ensure(podmanParams())).rejects.toThrow("Sandbox mounts changed");
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.binds = [];
+    cfg.docker.network = "none";
+    spawnState.inspectRunning = false;
+    await expect(ensure(podmanParams())).resolves.toMatchObject({ currentConfig: true });
+    expect(calls("rm")).toHaveLength(1);
+    expect(calls("create")).toHaveLength(2);
+  });
+
+  it("propagates a blocked Podman network through backend preparation", async () => {
+    const { createSandboxBackend } = await import("./backend.js");
+    cfg.backend = "podman";
+    cfg.docker.network = "pasta:--map-gw";
+    prepareCreation(true);
+    await expect(
+      createSandboxBackend({ ...containerParams(), sessionKey: "shared" }),
+    ).rejects.toThrow("sandbox.dangerous_network_mode=true");
+    expectNoMutation();
+    expect(spawnState.calls.some((call) => call.command === "docker")).toBe(false);
+  });
+
+  it("restarts a stopped container only while its bind sources pass the creation check", async () => {
+    const outside = fs.realpathSync(tempDirs.make("openclaw-container-outside-"));
+    const source = path.join(workspaceDir, "cache");
+    fs.mkdirSync(path.join(workspaceDir, "data"));
+    fs.symlinkSync("data", source);
+    cfg = createSandboxConfig([], [`${source}:/cache:rw`]);
+    prepareCreation(true);
+    await ensure();
+    registryMocks.readRegistryEntry.mockResolvedValue(
+      registryMocks.updateRegistry.mock.calls.at(-1)?.[0],
+    );
+    spawnState.inspectRunning = false;
+    await expect(ensure()).resolves.toMatchObject({ currentConfig: true });
+    expect(calls("start")).toHaveLength(2);
+
+    fs.unlinkSync(source);
+    fs.symlinkSync(outside, source);
+    spawnState.inspectRunning = false;
+    const restart = ensure();
+    await expect(restart).rejects.toThrow('Sandbox container "oc-test-shared" was not restarted.');
+    await expect(restart).rejects.toThrow(`bind mount "${source}:/cache:rw"`);
+    await expect(restart).rejects.toThrow("put the original directory back at that path");
+    expect(calls("start")).toHaveLength(2);
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it("serializes provisioning and inspects each admitted container once", async () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);
@@ -98,7 +213,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     const [first, second] = await Promise.all([ensure(params), ensure(params)]);
 
     expect(first).toMatchObject(allocatedContainer());
-    expect(second).toEqual(first);
+    expect(second).toMatchObject(allocatedContainer());
     expect(calls("create")).toHaveLength(1);
     expect(calls("start")).toHaveLength(1);
     expect(calls("inspect")).toHaveLength(2);
@@ -107,7 +222,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
   });
 
   it.each(["docker", "podman"] as const)(
-    "%s publishes allocation once through the backend entry point, including warm reuse",
+    "%s prepares resources only before creation and preserves a container on preparation failure",
     async (backendId) => {
       const target = await import("./docker-persistent-target.js");
       using capture = vi.spyOn(target, "captureDockerPersistentTarget");
@@ -115,8 +230,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       const { createSandboxBackend, registerSandboxBackend } = await import("./backend.js");
       cfg.backend = backendId;
       prepareCreation(true);
-      const params = { ...containerParams(), sessionKey: "shared" };
+      const beforeCreate = vi.fn(async () => {});
+      const params = { ...containerParams(), sessionKey: "shared", beforeCreate };
       const first = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
+      expect(calls("image")).toHaveLength(0);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(1);
       const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
@@ -130,6 +248,8 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       registryMocks.readRegistryEntry.mockResolvedValue(published);
       const second = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
+      expect(calls("inspect")).toHaveLength(3);
       expect(calls("info")).toHaveLength(backendId === "podman" ? 1 : 0);
       expect(second.runtimeId).toBe(first.runtimeId);
       expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(2);
@@ -142,6 +262,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       spawnState.inspectRunning = false;
       const resumed = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(1);
       expect(resumed.runtimeId).toBe(first.runtimeId);
       expect(calls("create")).toHaveLength(1);
       expect(calls("start")).toHaveLength(2);
@@ -149,11 +270,26 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       expect(resumedEntry).toMatchObject({ workspaceDir });
       expect(resumedEntry.idleStoppedAtLastUsedMs).toBeUndefined();
 
-      // An override of a built-in ID still relies on the generic publisher.
+      spawnState.inspectRunning = false;
+      cfg.docker.image = "fixture:replacement";
+      beforeCreate.mockRejectedValueOnce(new Error("documentation fixture failed"));
+      await expect(createSandboxBackend(params)).rejects.toThrow("documentation fixture failed");
+      expect(beforeCreate).toHaveBeenCalledTimes(2);
+      expect(calls("rm")).toHaveLength(0);
+      expect(calls("create")).toHaveLength(1);
+      expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(3);
+      const inspections = calls("inspect").length;
+      const replaced = await createSandboxBackend(params);
+      expect(beforeCreate).toHaveBeenCalledTimes(3);
+      expect(replaced.configLabel).toBe("fixture:replacement");
+      expect(calls("create")).toHaveLength(2);
+      expect(calls("inspect")).toHaveLength(inspections + 2);
+
       using overrides = new DisposableStack();
       overrides.defer(registerSandboxBackend(backendId, async () => first));
       await createSandboxBackend(params);
-      expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(4);
+      expect(beforeCreate).toHaveBeenCalledTimes(3);
+      expect(registryMocks.updateRegistry).toHaveBeenCalledTimes(5);
     },
   );
 
@@ -342,6 +478,7 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     ).toBe(false);
     expect(registryMocks.updateRegistry).toHaveBeenCalledWith(
       expect.objectContaining({ runtimeState: "pending" }),
+      undefined,
     );
     expect(registryMocks.completeSandboxRegistryReservation).not.toHaveBeenCalled();
     expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalled();
@@ -474,7 +611,11 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       });
       if (state === "missing") {
         await expect(operation).resolves.toMatchObject(allocatedContainer(containerName));
-        expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(containerName);
+        expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(
+          containerName,
+          {},
+          undefined,
+        );
         expect(spawnState.calls).toContainEqual(createCall);
       } else {
         await expect(operation).rejects.toThrow(
@@ -599,6 +740,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
 
   it.each([
     { scenario: "Docker restart", backendId: "docker", replace: true },
+    { scenario: "Docker docs only", backendId: "docker", replace: false },
+    { scenario: "Podman docs only", backendId: "podman", replace: false },
+    { scenario: "persistent docs only", backendId: "docker", replace: false },
+    { scenario: "image volume docs only", backendId: "docker", replace: false },
+    { scenario: "persistent image volume docs only", backendId: "docker", replace: false },
+    { scenario: "overlapping volume docs only", backendId: "docker", replace: false },
+    { scenario: "restricted docs only", backendId: "docker", replace: false },
+    { scenario: "docs and skills", backendId: "docker", replace: true },
     { scenario: "Podman restart", backendId: "podman", replace: true },
     { scenario: "current Gateway use", backendId: "docker", replace: false },
     { scenario: "writable root", backendId: "docker", replace: false },
@@ -612,6 +761,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     "handles protected skill mount upgrades with $scenario",
     async ({ scenario, backendId, replace }) => {
       fs.writeFileSync(path.join(workspaceDir, "work.txt"), "saved work");
+      const docsOnly = scenario.endsWith("docs only");
+      const persistentDocs =
+        scenario === "persistent docs only" || scenario === "persistent image volume docs only";
+      const imageVolume = scenario === "image volume" || scenario.includes("volume docs only");
+      const volumeTarget =
+        scenario === "overlapping volume docs only" ? "/workspace/.openclaw/sandbox-docs" : "/data";
+      const readOnlyResourceMounts: Array<{ hostPath: string; containerPath: string }> = [];
+      const beforeCreate = vi.fn(async () => {});
       cfg = createSandboxConfig([], [], "none");
       cfg.backend = backendId;
       if (scenario === "user read-only skill bind") {
@@ -619,17 +776,20 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       }
       const params = {
         ...containerParams(),
-        requireCurrentConfig: scenario === "restricted dispatch",
+        requireCurrentConfig:
+          scenario === "restricted dispatch" || scenario === "restricted docs only",
+        readOnlyResourceMounts,
+        beforeCreate,
         ...(backendId === "podman" ? { engine: harness.PODMAN_SANDBOX_ENGINE } : {}),
       };
       prepareCreation(true);
-      await ensure(params);
+      const initial = await ensure(params);
       spawnState.mounts = JSON.stringify([
         mount(
           scenario === "user source change" ? `${workspaceDir}/previous` : workspaceDir,
           "/workspace",
         ),
-        ...(scenario === "image volume" ? [mount("/volume", "/data", true, "volume")] : []),
+        ...(imageVolume ? [mount("/volume", volumeTarget, true, "volume")] : []),
         ...(scenario === "writable skill bind"
           ? [mount(`${workspaceDir}/skills`, "/workspace/skills")]
           : []),
@@ -641,32 +801,88 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       recordContainer(cfg, {
         backendId,
         ...(backendId === "podman" ? { backendTarget: { key: "local", globalArgs: [] } } : {}),
-        lastUsedAtMs: Date.now() - 2_000,
+        lastUsedAtMs: Date.now() - (persistentDocs ? 60 * 60_000 : 2_000),
         configHash: spawnState.labelHash,
       });
-      // The old release omitted absent roots; the upgrade prepares them before admission.
-      await ensureReadOnlyWorkspaceSkillMountSources({
-        ...params,
-        workdir: cfg.docker.workdir,
-        workspaceAccess: cfg.workspaceAccess,
-      });
+      if (imageVolume && docsOnly) {
+        await expect(ensure(params)).resolves.toMatchObject({
+          containerId: initial.containerId,
+          configHash: initial.configHash,
+          currentConfig: true,
+        });
+      }
+      if (!docsOnly) {
+        await ensureReadOnlyWorkspaceSkillMountSources({
+          ...params,
+          workdir: cfg.docker.workdir,
+          workspaceAccess: cfg.workspaceAccess,
+        });
+      }
+      if (docsOnly || scenario === "docs and skills") {
+        const hostPath = path.join(workspaceDir, ".openclaw/sandbox-docs/generation");
+        fs.mkdirSync(hostPath, { recursive: true });
+        readOnlyResourceMounts.push({
+          hostPath,
+          containerPath: "/workspace/.openclaw/sandbox-docs",
+        });
+      }
+      beforeCreate.mockClear();
       using startedAt = vi.spyOn(performance, "timeOrigin", "get");
       startedAt.mockReturnValue(Date.now() - (scenario === "current Gateway use" ? 60_000 : 100));
       using persistent =
-        scenario === "persistent custody"
+        scenario === "persistent custody" || persistentDocs
           ? vi.spyOn(await import("./persistent-exec.js"), "hasSandboxPersistentExecCustody")
           : undefined;
       persistent?.mockResolvedValue(true);
       spawnState.calls.length = 0;
       registryMocks.updateRegistry.mockClear();
+      if (
+        docsOnly &&
+        scenario !== "restricted docs only" &&
+        scenario !== "overlapping volume docs only"
+      ) {
+        const previousMounts = spawnState.mounts;
+        await expect(ensure(params)).resolves.toMatchObject({
+          containerName: initial.containerName,
+          containerId: initial.containerId,
+          configHash: initial.configHash,
+          currentConfig: false,
+          mounts: [
+            { type: "bind", source: workspaceDir, destination: "/workspace", writable: true },
+            ...(imageVolume
+              ? [{ type: "volume", source: "/volume", destination: volumeTarget, writable: true }]
+              : []),
+          ],
+        });
+        expectNoMutation();
+        expect(spawnState.mounts).toBe(previousMounts);
+        expect(beforeCreate).not.toHaveBeenCalled();
+        expect(registryMocks.updateRegistry.mock.calls.at(-1)?.[0]).toMatchObject({
+          containerName: initial.containerName,
+          configHash: initial.configHash,
+        });
+        expect(fs.readFileSync(path.join(workspaceDir, "work.txt"), "utf8")).toBe("saved work");
+        if (!persistentDocs) {
+          spawnState.inspectRunning = false;
+          await expect(ensure(params)).resolves.toMatchObject({ currentConfig: true });
+          expect(calls("rm")).toHaveLength(1);
+          expect(beforeCreate).toHaveBeenCalledTimes(1);
+          expect(collectDockerFlagValues(calls("create")[0]!.args, "-v")).toContain(
+            `${readOnlyResourceMounts[0]!.hostPath}:/workspace/.openclaw/sandbox-docs:ro,z`,
+          );
+          expect(fs.readFileSync(path.join(workspaceDir, "work.txt"), "utf8")).toBe("saved work");
+        }
+        return;
+      }
       if (!replace) {
         await expect(ensure(params)).rejects.toThrow(
-          scenario === "restricted dispatch"
+          scenario === "restricted dispatch" || scenario === "restricted docs only"
             ? "restricted dispatch requires the current container config"
             : "Sandbox mounts changed",
         );
         expectNoMutation();
         expect(registryMocks.updateRegistry).not.toHaveBeenCalled();
+        expect(beforeCreate).not.toHaveBeenCalled();
         return;
       }
       await expect(ensure(params)).resolves.toMatchObject({

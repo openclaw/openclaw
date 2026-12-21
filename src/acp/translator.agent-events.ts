@@ -2,8 +2,9 @@ import type { AgentContext, SessionUpdate } from "@agentclientprotocol/sdk";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
-import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
+import { isApprovalStaleError } from "../infra/approval-errors.js";
+import type { ExecApprovalRequest } from "../infra/exec-approvals-core.js";
 import {
   extractToolCallContent,
   extractToolCallLocations,
@@ -19,7 +20,11 @@ import {
   type GatewayExecApprovalDetails,
   type GatewayExecApprovalEvent,
 } from "./permission-relay.js";
-import type { AcpPendingApprovalRelay, AcpPendingPrompt } from "./translator.prompt-state.js";
+import {
+  cumulativeSentText,
+  type AcpPendingApprovalRelay,
+  type AcpPendingPrompt,
+} from "./translator.prompt-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
 export class AcpTranslatorAgentEvents {
@@ -36,9 +41,8 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(evt: EventFrame): Promise<void> {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  async handleAgentEvent(payload: unknown, source: "live" | "history"): Promise<void> {
+    if (!isRecord(payload)) {
       return;
     }
     const stream = payload.stream as string | undefined;
@@ -89,7 +93,6 @@ export class AcpTranslatorAgentEvents {
       }
       let preceding = "";
       if (isNewPreamble && previous) {
-        // One retired preview can contain several subsequently identified items.
         sent = previous.sent.slice(previous.text.length).replace(/^\n+/, "");
         preambles.set(previous.itemId, previous.text);
         pending.preamblePreview = undefined;
@@ -106,6 +109,13 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        if (
+          pending.liveTextInterval &&
+          !retained.startsWith(pending.liveTextInterval.retainedPrefix)
+        ) {
+          pending.liveTextInterval = undefined;
+        }
+        pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
           replace: true,
@@ -147,6 +157,27 @@ export class AcpTranslatorAgentEvents {
       if (!toolCallId) {
         return;
       }
+      if (
+        (phase === "result" || phase === "update") &&
+        pending.recoverToolResults &&
+        !pending.toolCalls?.has(toolCallId)
+      ) {
+        await pending.recoverToolResults;
+        if (this.findPendingBySessionKey(sessionKey, runId) !== pending) {
+          return;
+        }
+      }
+      if ((phase === "start" || phase === "result") && typeof payload.seq === "number") {
+        const seen = (pending.toolEventSeq ??= new Map());
+        if (payload.seq <= (seen.get(toolCallId) ?? 0)) {
+          return;
+        }
+        seen.set(toolCallId, payload.seq);
+      }
+
+      if (phase === "start" || phase === "result") {
+        (pending.seenToolCallIds ??= new Set()).add(toolCallId);
+      }
 
       if (phase === "start") {
         pending.preamblePreview = undefined;
@@ -154,6 +185,17 @@ export class AcpTranslatorAgentEvents {
         pending.toolCalls ??= new Map();
         if (pending.toolCalls.has(toolCallId)) {
           return;
+        }
+        if (source === "live" && pending.retainedTextAfterReset !== undefined) {
+          pending.liveTextInterval = {
+            cumulativeBeforeTool: cumulativeSentText(pending),
+            retainedPrefix: pending.retainedTextAfterReset,
+          };
+          pending.sentText = pending.retainedTextAfterReset;
+          pending.retainedTextAfterReset = undefined;
+        }
+        if (typeof data.textLengthBeforeTool === "number") {
+          pending.textLengthBeforeTool = data.textLengthBeforeTool;
         }
         const args = data.args as Record<string, unknown> | undefined;
         const title = formatToolTitle(name, args);
@@ -179,18 +221,31 @@ export class AcpTranslatorAgentEvents {
         if (phase === "result") {
           pending.toolCalls?.delete(toolCallId);
         }
+        const content = extractToolCallContent(result);
+        const outputTruncated = data.outputTruncated === true;
         update = {
           sessionUpdate: "tool_call_update",
           toolCallId,
           status: phase === "update" ? "in_progress" : data.isError ? "failed" : "completed",
-          rawOutput: result,
-          content: extractToolCallContent(result),
+          rawOutput: outputTruncated ? undefined : result,
+          content: outputTruncated
+            ? [
+                ...(content ?? []),
+                {
+                  type: "content",
+                  content: { type: "text", text: "The full output is unavailable." },
+                },
+              ]
+            : content,
           locations: extractToolCallLocations(toolState?.locations, result),
         };
       } else {
         return;
       }
       pending.preambleNeedsSeparator = false;
+    }
+    if (runId) {
+      void pending.confirmAcceptance?.();
     }
     await this.sessionUpdates.emit({
       sessionId: pending.sessionId,
@@ -202,9 +257,8 @@ export class AcpTranslatorAgentEvents {
     });
   }
 
-  handleExecApprovalRequestEvent(evt: EventFrame): void {
-    const payload = evt.payload as Record<string, unknown> | undefined;
-    if (!payload) {
+  handleExecApprovalRequest(payload: unknown): void {
+    if (!isRecord(payload)) {
       return;
     }
     const approvalEvent = parseGatewayExecApprovalRequestEventPayload(payload);
@@ -273,12 +327,14 @@ export class AcpTranslatorAgentEvents {
     if (params.runId) {
       return this.findPendingBySessionKey(params.sessionKey, params.runId);
     }
-    const toolCallId = params.approvalEvent.toolCallId;
+    const { runId, toolCallId } = params.approvalEvent;
     let match: AcpPendingPrompt | undefined;
     for (const pending of this.pendingPrompts.values()) {
       if (
         pending.sessionKey !== params.sessionKey ||
-        (toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
+        (runId
+          ? pending.idempotencyKey !== runId
+          : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
       }
@@ -297,7 +353,18 @@ export class AcpTranslatorAgentEvents {
     let resolved = false;
     let decision: GatewayExecApprovalDecision | undefined;
     try {
-      const details = await this.getGatewayApprovalDetails(relay.approvalId);
+      let details: GatewayExecApprovalDetails | undefined;
+      try {
+        details = await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
+          id: relay.approvalId,
+        });
+      } catch (err) {
+        if (isApprovalStaleError(err)) {
+          resolved = true;
+          return;
+        }
+        this.log(`approval relay hydrate failed for ${relay.approvalId}: ${String(err)}`);
+      }
       if (!this.isApprovalRelayActive(relay)) {
         resolved = await this.resolveGatewayApproval(relay.approvalId, "deny");
         return;
@@ -321,11 +388,8 @@ export class AcpTranslatorAgentEvents {
       const current = this.approvalRelays.get(relay.approvalId);
       if (current === relay && current.state === "active") {
         if (resolved) {
-          // Keep completed relays until prompt cleanup as replay/dedup sentinels.
           current.state = "completed";
         } else if (decision) {
-          // Approval broadcasts have no catch-up replay. Retain the user's
-          // decision until reconnect or a duplicate event can deliver it.
           current.pendingDecision = decision;
         } else {
           this.approvalRelays.delete(relay.approvalId);
@@ -336,8 +400,6 @@ export class AcpTranslatorAgentEvents {
 
   private async retryApprovalRelayDecision(relay: AcpPendingApprovalRelay): Promise<void> {
     const decision = relay.pendingDecision;
-    // Prompt cleanup revokes relay ownership. A detached stored decision must
-    // never race its cleanup denial at the Gateway authorization boundary.
     if (!decision || !this.isApprovalRelayActive(relay)) {
       return;
     }
@@ -349,22 +411,25 @@ export class AcpTranslatorAgentEvents {
     relay.state = "completed";
   }
 
-  async replayApprovalDecisionsOnReconnect(): Promise<void> {
+  async recoverApprovalsOnReconnect(): Promise<void> {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
-  }
-
-  private async getGatewayApprovalDetails(
-    approvalId: string,
-  ): Promise<GatewayExecApprovalDetails | null> {
+    if (!this.pendingPrompts.size) {
+      return;
+    }
     try {
-      return await this.gateway.request<GatewayExecApprovalDetails>("exec.approval.get", {
-        id: approvalId,
-      });
+      const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      for (const approval of pending) {
+        if (
+          normalizeOptionalString(approval.request.runId) &&
+          !this.approvalRelays.has(approval.id)
+        ) {
+          this.handleExecApprovalRequest(approval);
+        }
+      }
     } catch (err) {
-      this.log(`approval relay hydrate failed for ${approvalId}: ${String(err)}`);
-      return null;
+      this.log(`approval recovery failed: ${String(err)}`);
     }
   }
 

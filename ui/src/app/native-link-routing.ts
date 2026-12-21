@@ -12,6 +12,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { hasNativeBrowserBridge } from "./native-browser-host.ts";
 import { webKitHostWindow, type WebKitHostMessages } from "./native-webkit-bridge.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
+import { retryControlUiImport } from "./stale-chunk-reload.ts";
 
 type NativeLinkPoster = (message: WebKitHostMessages["openclawLink"]) => void;
 
@@ -48,7 +49,6 @@ export function prepareNativeUpdateFallback(
 }
 
 function getNativeLinkPoster(): NativeLinkPoster | undefined {
-  // Native hosts install this handler before navigation; its absence preserves browser behavior.
   const handler = webKitHostWindow()?.webkit?.messageHandlers?.openclawLink;
   return handler?.postMessage.bind(handler);
 }
@@ -66,8 +66,6 @@ export function postNativeUpdate(): boolean {
   if (!handler) {
     return false;
   }
-  // Bound single-argument WebKit handler call, not window.postMessage;
-  // binding also keeps oxlint's targetOrigin rule out of the wrong context.
   const poster = handler.postMessage.bind(handler);
   poster({ type: "start-update" });
   nativeUpdatePosted?.();
@@ -166,7 +164,9 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
     closeMenu();
     const request = menuRequest;
     const path = event.composedPath();
-    const { mountNativeLinkMenu } = await import("../components/native-link-menu.runtime.ts");
+    const { mountNativeLinkMenu } = await retryControlUiImport(
+      () => import("../components/native-link-menu.runtime.ts"),
+    );
     if (disposed || options.signal?.aborted || request !== menuRequest || !anchor.isConnected) {
       return;
     }
@@ -184,7 +184,6 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
 
   const handleClick = (event: MouseEvent) => {
     const webLink = externalHttpLinkFromEvent(event);
-    // Explicit external intent bypasses native panels and the Gateway browser preference.
     if (
       webLink &&
       (webLink.anchor.hasAttribute("data-link-reader-external") || options.shouldOpenExternally?.())
@@ -242,13 +241,24 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
     });
   };
 
-  // Run after target/document handlers so cancelled application actions remain authoritative.
   const stops = [
     listen(window, "click", handleClick),
     listen(window, "auxclick", handleClick),
     listen(window, NATIVE_UPDATE_DECLINED_EVENT, handleNativeUpdateDeclined),
   ];
-  // Capture keeps message-level context menus from replacing native link actions.
+  if (hasNativeBrowserBridge()) {
+    stops.push(
+      listen(window, "openclaw:native-new-browser-tab", () => {
+        if (options.canPresentBrowserPanel?.() !== false) {
+          window.dispatchEvent(
+            new CustomEvent<BrowserPanelToggleDetail>(BROWSER_PANEL_TOGGLE_EVENT, {
+              detail: { open: true, newTab: true },
+            }),
+          );
+        }
+      }),
+    );
+  }
   if (postMessage) {
     stops.push(listen(document, "contextmenu", handleContextMenu, true));
   }

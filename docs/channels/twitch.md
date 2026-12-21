@@ -123,7 +123,7 @@ With both set, the plugin uses a refreshing auth provider that renews tokens bef
 
 ## Multi-account support
 
-Use `channels.twitch.accounts` with per-account credentials. See [Configuration](/gateway/configuration) for the shared pattern.
+Use `channels.twitch.accounts` with per-account credentials. See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 Example (one bot account in two channels):
 

@@ -19,19 +19,23 @@ An `openclaw-node://` link from the Gateway owner's browser uses the same flow a
 [`openclaw node join`](/cli/node#join-with-openclaw-id):
 
 ```bash
-openclaw connect "openclaw-node://join#<invitation>" \
-  --discovery-url https://discovery.example --display-name "Build Node"
+openclaw connect "openclaw-node://join#<invitation>" --display-name "Build Node"
 ```
 
 The node needs no account sign-in or Gateway token. It generates a private node
-key locally and waits for explicit owner approval. Compare **all six digits**
+key locally and waits for explicit owner approval. Compare the **entire code** (two groups of four characters for v2, six digits for v1)
 in the terminal and browser dialog, review the displayed commands and
 capabilities, then explicitly click **Approve**. If the codes differ, deny the
 request. Merely opening the approval dialog does not approve the node.
 
-Discovery is separate from the link. `--discovery-url` overrides the saved
-Discovery origin; when none is saved, this flag is required because there is no
-default origin. Never substitute the claw hostname or relay URL. The origin must
+For v2, use the full invitation, including the hostname and fragment. The node uses
+`--discovery-url`, its configured Discovery URL, or the claw's loader configuration.
+A v2 node needs a fresh invitation after key loss or a full remote-access reset.
+
+A v1 link carries the Gateway's Discovery origin when the Gateway has one
+configured. `--discovery-url` overrides the link's origin, which overrides the
+saved Discovery origin; when none of these exists, this flag is required because
+there is no default origin. Never substitute the claw hostname or relay URL. The origin must
 use HTTPS (HTTP only for localhost testbeds), without credentials, path, query,
 or fragment. The selected origin is saved with the verified target.
 
@@ -280,8 +284,8 @@ A join code and a paired device have separate lifecycles:
 
 ## Troubleshooting
 
-Startup failures show the redacted top-level reason. Use `--debug` when you need
-stack traces and nested error details.
+Startup failures show the redacted top-level reason. Use `--debug` or set
+`OPENCLAW_DEBUG=1` when you need stack traces and nested error details.
 
 If the join URL reports that it is missing or expired, mint a new one with
 `openclaw devices join-code`. A used code intentionally returns the same result

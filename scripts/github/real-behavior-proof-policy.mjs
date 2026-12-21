@@ -15,7 +15,6 @@ import { createTimeoutError } from "../lib/timeout-error.mjs";
  * @property {string[]} missingSections
  */
 
-/** ClawSweeper-owned labels that OpenClaw preserves but does not mutate. */
 export const PROOF_OVERRIDE_LABEL = "proof: override";
 export const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
 export const NEEDS_PR_CONTEXT_LABEL = "triage: needs-pr-context";
@@ -25,8 +24,6 @@ const GITHUB_API_RESPONSE_BODY_MAX_BYTES = 1024 * 1024;
 
 const privilegedAuthorAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
-// Existing open PRs still use the previous structured section. Remove these
-// fallbacks once those PRs no longer need body revalidation.
 const legacyProofFields = {
   evidence: {
     names: [
@@ -260,8 +257,6 @@ function markdownHeadingLevel(line) {
 }
 
 function extractMarkdownSections(headingRegex, body = "") {
-  // Normalize CRLF → LF so regexes and section slicing see GitHub web-editor PR
-  // bodies the same way as locally-authored Markdown.
   const normalizedBody = body.replace(/\r\n?/g, "\n");
   const headingBody = maskHtmlComments(normalizedBody);
   const sections = [];

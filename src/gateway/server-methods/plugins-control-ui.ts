@@ -1,7 +1,4 @@
-import {
-  GATEWAY_CLIENT_IDS,
-  isNativeAppUiClient,
-} from "../../../packages/gateway-protocol/src/client-info.js";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -18,8 +15,13 @@ import {
 } from "../control-ui-plugin-assets.js";
 import { listControlUiPluginDescriptors } from "../control-ui-plugin-tabs.js";
 import { respondError } from "./response.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
+
+function pluginAssetBasePath(client: GatewayClient | null) {
+  const authority = client?.internal?.openclawIdPrincipal?.authority;
+  return authority && "v" in authority ? "" : undefined;
+}
 
 export const pluginsControlUiHandlers: GatewayRequestHandlers = {
   "plugins.controlUi.report": defineValidatedGatewayHandler(
@@ -29,11 +31,7 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
       const live =
         client?.connId &&
         context.getClientConnIds?.((candidate) => candidate === client).has(client.connId);
-      if (
-        !live ||
-        (client.connect.client.id !== GATEWAY_CLIENT_IDS.CONTROL_UI &&
-          !isNativeAppUiClient(client.connect.client))
-      ) {
+      if (!live || !isControlUiClient(client.connect.client)) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -65,11 +63,7 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
         activations: ReturnType<typeof listControlUiPluginActivations>;
       }> = [];
       context.getClientConnIds?.((client) => {
-        if (
-          client.connId &&
-          (client.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI ||
-            isNativeAppUiClient(client.connect.client))
-        ) {
+        if (client.connId && isControlUiClient(client.connect.client)) {
           clients.push({
             connId: client.connId,
             activations: listControlUiPluginActivations(client, params.pluginId),
@@ -86,12 +80,11 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
       });
     },
   ),
-  // In-flight catalogs may finish with their selected record; asset reads recheck authority.
   "plugins.controlUi.list": defineValidatedGatewayHandler(
     "plugins.controlUi.list",
     validatePluginsControlUiListParams,
     async ({ respond, client }) => {
-      const catalog = await listControlUiPluginCatalog();
+      const catalog = await listControlUiPluginCatalog(pluginAssetBasePath(client));
       const inlineViews = listControlUiPluginDescriptors(client?.connect.scopes ?? []).flatMap(
         (descriptor) => {
           if (descriptor.surface !== "inline") {
@@ -114,8 +107,11 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
   "plugins.controlUi.reload": defineValidatedGatewayHandler(
     "plugins.controlUi.reload",
     validatePluginsControlUiReloadParams,
-    async ({ params, respond, context }) => {
-      const catalog = await reloadControlUiPluginCatalog(params.pluginId);
+    async ({ params, respond, context, client }) => {
+      const catalog = await reloadControlUiPluginCatalog(
+        params.pluginId,
+        pluginAssetBasePath(client),
+      );
       context.broadcast("plugins.controlUi.changed", { revision: catalog.revision });
       respond(true, catalog);
     },

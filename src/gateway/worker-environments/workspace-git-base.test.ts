@@ -147,4 +147,27 @@ it("packs only the pinned commit and tree without local credentials, overlays, o
   expect(await fs.readFile(path.join(repository, "input.txt"), "utf8")).toBe(
     "dirty session input\n",
   );
+
+  const fastTemporaryRoot = path.join(root, "fast-pack-tmp");
+  await fs.mkdir(fastTemporaryRoot);
+  const fastPack = await prepareWorkerWorkspaceGitPack({
+    root: project!.root,
+    baseCommit: project!.baseCommit,
+    fastLocalPack: true,
+    temporaryRoot: fastTemporaryRoot,
+    signal: new AbortController().signal,
+  });
+  const unpackedFast = path.join(root, "unpacked-fast");
+  await fs.mkdir(unpackedFast);
+  await requireGit(unpackedFast, ["init", "--quiet"]);
+  await requireGit(unpackedFast, ["index-pack", "--stdin"], {
+    input: await fs.readFile(fastPack),
+  });
+  expect(await readCommittedInput(unpackedFast, project!.baseCommit)).toBe("prepared project");
+  expect(await requireGit(unpackedFast, ["ls-tree", "--name-only", project!.baseCommit])).toBe(
+    "input.txt",
+  );
+  for (const absent of [ancestor, oldBlob, later]) {
+    expect((await runGit(unpackedFast, ["cat-file", "-e", absent])).code).not.toBe(0);
+  }
 });

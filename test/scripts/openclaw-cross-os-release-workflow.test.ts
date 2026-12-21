@@ -113,10 +113,10 @@ describe("cross-OS release checks workflow", () => {
       include.length,
     );
     for (const [suite, versions] of [
-      ["packaged-fresh", ["24.22.1", "26.12.1"]],
-      ["packaged-upgrade", ["24.22.1", "26.12.1"]],
-      ["installer-fresh", ["24.22.1"]],
-      ["dev-update", ["24.22.1"]],
+      ["packaged-fresh", ["24.24.0", "26.15.1"]],
+      ["packaged-upgrade", ["24.24.0", "26.15.1"]],
+      ["installer-fresh", ["24.24.0"]],
+      ["dev-update", ["24.24.0"]],
     ] as const) {
       expect([
         ...new Set(
@@ -125,6 +125,49 @@ describe("cross-OS release checks workflow", () => {
       ]).toEqual(versions);
     }
   });
+
+  it.each([
+    ["boat", "", "", "ubuntu-24.04"],
+    ["boat", " repository-linux ", "", "repository-linux"],
+    ["boat", "repository-linux", " explicit-linux ", "explicit-linux"],
+    ["blacksmith", "", "", "blacksmith-2vcpu-ubuntu-2404"],
+  ])(
+    "routes direct dispatch for backend %j, repository runner %j and input %j to %s",
+    (backend, repositoryRunner, inputRunner, expectedRunner) => {
+      const matrixStep = step(prepare, "Resolve runner matrix");
+      const expression = String(matrixStep.env!.VAR_UBUNTU_RUNNER).replace(
+        /^\$\{\{(.*)\}\}$/u,
+        "$1",
+      );
+      const result = runWrapper(
+        [
+          "--resolve-matrix",
+          "--ref",
+          "main",
+          "--mode",
+          "fresh",
+          "--suite-filter",
+          "ubuntu/packaged-fresh",
+          "--ubuntu-runner",
+          inputRunner,
+        ],
+        process.cwd(),
+        {
+          VAR_UBUNTU_RUNNER: runInNewContext(expression, {
+            vars: {
+              OPENCLAW_CI_RUNNER_BACKEND: backend,
+              OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: repositoryRunner,
+            },
+          }),
+          OPENCLAW_RELEASE_CHECKS_UBUNTU_RUNNER: "",
+        },
+      );
+      expect(result).toMatchObject({ stderr: "", status: 0 });
+      expect(
+        JSON.parse(result.stdout).include.map((entry: { runner: string }) => entry.runner),
+      ).toEqual([expectedRunner, expectedRunner]);
+    },
+  );
 
   it.each(["windows/packaged-upgrade", "packaged-fresh"])(
     "filters the cross-OS runner matrix by %s",
@@ -135,12 +178,12 @@ describe("cross-OS release checks workflow", () => {
           expect.objectContaining({
             os_id: "windows",
             suite: "packaged-upgrade",
-            node_version: "24.22.1",
+            node_version: "24.24.0",
           }),
           expect.objectContaining({
             os_id: "windows",
             suite: "packaged-upgrade",
-            node_version: "26.12.1",
+            node_version: "26.15.1",
           }),
         ]);
       } else {
@@ -193,14 +236,13 @@ describe("cross-OS release checks workflow", () => {
       expect(step(prepare, setupName).with?.["node-version"]).toBe("${{ env.NODE_VERSION }}");
       const expression = String(step(consumer, setupName).with?.["node-version"]);
       for (const [osId, suite, nodeVersion, expected] of [
-        ["windows", "packaged-fresh", "26.12.1", "26.12.1"],
-        // The public workflow_ref input can select a pre-field tooling revision.
-        ["windows", "packaged-fresh", undefined, "24.22.1"],
+        ["windows", "packaged-fresh", "26.15.1", "26.15.1"],
+        ["windows", "packaged-fresh", undefined, "24.24.0"],
       ]) {
         expect(
           runInNewContext(expression.replace(/^\$\{\{(.*)\}\}$/u, "$1"), {
             matrix: { os_id: osId, suite, node_version: nodeVersion },
-            env: { NODE_VERSION: "24.22.1" },
+            env: { NODE_VERSION: "24.24.0" },
           }),
           `${setupName}: ${osId}/${suite}/${nodeVersion ?? "legacy"}`,
         ).toBe(expected);
@@ -214,6 +256,23 @@ describe("cross-OS release checks workflow", () => {
     expect(restore.with?.path).toMatch(/\/_cacache$/u);
     expect(save.with?.path).toBe(restore.with?.path);
     expectBefore(consumer, restore.name!, "Run cross-OS release checks", save.name!);
+  });
+
+  it("publishes reusable npm downloads only from main", () => {
+    const save = step(consumer, "Save npm downloads");
+    for (const ref of [
+      "refs/heads/main",
+      "refs/heads/release-ci/candidate",
+      "refs/heads/feature",
+    ]) {
+      expect(
+        runInNewContext(save.if!.replace("outputs.cache-hit", 'outputs["cache-hit"]'), {
+          github: { repository: "openclaw/openclaw", event_name: "workflow_dispatch", ref },
+          steps: { npm_downloads: { outputs: { "cache-hit": "false" } } },
+        }),
+        ref,
+      ).toBe(ref === "refs/heads/main");
+    }
   });
 
   it("fails the Windows lane on its first interrupted dashboard probe", () => {
@@ -335,8 +394,6 @@ describe("cross-OS release checks workflow", () => {
   });
 
   it("executes the release harness directly with Node without installed packages", () => {
-    // Lane tooling has no installed packages. Keep the fixture outside the checkout
-    // so a developer's node_modules cannot satisfy an accidental runtime import.
     const fixture = tempDirs.make("cross-os-no-packages-");
     for (const source of ["package.json", "scripts", "packages/normalization-core"]) {
       const target = join(fixture, source);
@@ -374,12 +431,12 @@ describe("cross-OS release checks workflow", () => {
         expect.objectContaining({
           os_id: "windows",
           runner: expectedRunner,
-          node_version: "24.22.1",
+          node_version: "24.24.0",
         }),
         expect.objectContaining({
           os_id: "windows",
           runner: expectedRunner,
-          node_version: "26.12.1",
+          node_version: "26.15.1",
         }),
       ]);
     }

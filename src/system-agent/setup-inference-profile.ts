@@ -3,7 +3,6 @@ import { resolveProviderIdForAuth } from "../agents/provider-auth-aliases.js";
 import { buildAgentRuntimeAuthPlan } from "../agents/runtime-plan/auth.js";
 import type { SystemAgentConfiguredRoute } from "./inference-route.js";
 
-/** A pinned profile must exist and belong to the route before any request leaves the host. */
 export async function resolveSetupInferenceProfileError(
   route: SystemAgentConfiguredRoute,
   workspaceDir: string,

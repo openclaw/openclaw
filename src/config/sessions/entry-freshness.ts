@@ -1,4 +1,3 @@
-// Session entry reset freshness resolves the same lifecycle rule used by reply setup.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
@@ -88,12 +87,10 @@ function readSessionEntryResetFreshness(
   );
 }
 
-/** Entry and transcript fallback belong to the same retained worker snapshot. */
 export async function resolveSessionEntryResetFreshnessAsync(
   params: ResolveSessionEntryResetFreshnessParams,
 ): Promise<ResolvedSessionEntryResetFreshness> {
   const scope = resolveFreshnessScope(params);
-  // Process-held incognito state retains its existing native owner until its cutover.
   if (isNativeSessionEntryRead(scope, scope.agentId)) {
     return readSessionEntryResetFreshness(scope);
   }
@@ -110,7 +107,6 @@ export async function resolveSessionEntryResetFreshnessAsync(
   );
 }
 
-/** Consume entry and lifecycle facts from one retained read without opening another snapshot. */
 export function resolvePreparedSessionEntryResetFreshness(
   params: ResolveSessionEntryResetFreshnessParams,
   entry: SessionEntry | undefined,

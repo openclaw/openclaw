@@ -189,9 +189,7 @@ async function ensureResponseConsumed(res: Response) {
   }
   try {
     await res.text();
-  } catch {
-    // Ignore drain failures; best-effort to release keep-alive sockets in tests.
-  }
+  } catch {}
 }
 
 const WEATHER_TOOL = [
@@ -216,7 +214,7 @@ const STREAM_FAILURE_CASES = [
         rawError: "Invalid top_p: expected a value less than or equal to 1.",
       }),
     tools: [],
-    expectedCode: "invalid_request_error",
+    expectedCode: "decimal_above_max_value",
     expectedMessage: "Invalid top_p",
   },
   {
@@ -454,7 +452,7 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         {},
-        { sessionKey: "agent:beta:openresponses:custom" },
+        { agentId: "beta", sessionKey: "agent:beta:openresponses:custom" },
         {
           "x-openclaw-agent-id": "beta",
           "x-openclaw-session-key": "agent:beta:openresponses:custom",
@@ -462,8 +460,36 @@ describe("OpenResponses HTTP API (e2e)", () => {
       );
       await accept(
         { model: "openclaw/beta" },
-        { sessionKey: expect.stringMatching(/^agent:beta:/) },
+        { agentId: "beta", sessionKey: expect.stringMatching(/^agent:beta:/) },
       );
+      const headers = { "x-openclaw-session-key": "conversation-42" };
+      mockAgentOnce([{ text: "first" }]);
+      const initial = await postResponses(
+        enabledPort,
+        { model: "openclaw/beta", input: "first" },
+        headers,
+      );
+      expect(initial.status).toBe(200);
+      const first = (await initial.json()) as { id: string };
+      expect(first.id).toMatch(/^resp_/);
+      const expected = { agentId: "beta", sessionKey: "agent:beta:conversation-42" };
+      expect(firstAgentOpts()).toMatchObject(expected);
+      await accept(
+        { model: "openclaw/beta", input: "second", previous_response_id: first.id },
+        expected,
+        headers,
+      );
+      testState.agentsConfig = { entries: { beta: {} } };
+      resetConfigRuntimeState();
+      const alias = { "x-openclaw-session-key": "agent:main:main" };
+      const canonical = { agentId: "beta", sessionKey: "agent:beta:main" };
+      await accept({}, canonical, alias);
+      const previous = firstAgentOpts().runId;
+      expect(previous).toMatch(/^resp_/);
+      await accept({ previous_response_id: previous }, canonical, alias);
+      await reject({ ...request, previous_response_id: previous }, /previous_response_id/, {
+        "x-openclaw-session-key": canonical.sessionKey,
+      });
       testState.agentsConfig = { entries: { main: {} } };
       resetConfigRuntimeState();
       await accept(
@@ -546,14 +572,8 @@ describe("OpenResponses HTTP API (e2e)", () => {
         { message: "read this" },
       );
       const prompt = firstAgentOpts().extraSystemPrompt;
-      for (const text of [
-        '<file name="spaces.txt">',
-        "\n  hello  \n",
-        '<<<EXTERNAL_UNTRUSTED_CONTENT id="',
-        "Source: External",
-      ]) {
-        expect(prompt).toContain(text);
-      }
+      expect(prompt).toContain('<file name="spaces.txt">\n  hello  \n</file>');
+      expect(prompt).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
       await accept(
         {
           input: buildFileInputMessage(
@@ -758,8 +778,6 @@ describe("OpenResponses HTTP API (e2e)", () => {
         throw new Error("expected an admitted streaming response run");
       }
       const activeRunId = runId;
-      // Register the producer's completion work after the HTTP consumer is
-      // awaiting the result. Its queued recovery must survive that continuation.
       void completion.promise.then(() => {
         emitAgentEvent({ runId: activeRunId, stream: "lifecycle", data: { phase: "end" } });
         queueMicrotask(() => {
@@ -1398,13 +1416,9 @@ describe("OpenResponses HTTP API (e2e)", () => {
   registerOpenResponsesHttpMediaInputTests({
     getPort: () => enabledPort,
     postResponses,
-    firstAgentOpts,
     agentCommandMock,
-    mockAgentOnce,
-    ensureResponseConsumed,
     expectInvalidRequest,
     buildUrlInputMessage,
-    buildFileInputMessage,
   });
 
   it("enforces URL allowlist and URL part cap for responses inputs", async () => {
@@ -1535,4 +1549,3 @@ describe("OpenResponses HTTP API (e2e)", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

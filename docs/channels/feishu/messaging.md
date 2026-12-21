@@ -54,6 +54,11 @@ if a name cannot be resolved or lookups are disabled, the sender ID is preserved
 Child mentions remain attached to the original message. Name lookups are limited
 to the first 50 children in chronological order, matching the rendered history.
 
+Only text and rich-text (`post`) messages a user writes, voice messages, and
+cards sent by bots are read for slash commands and directives. Cards a user
+forwards, shared chats, and merged forwards reach the agent as ordinary content
+and are never run as the forwarding user's commands.
+
 Inbound Feishu/Lark audio messages are normalized as media placeholders instead
 of raw `file_key` JSON. When `tools.media.audio` is configured, OpenClaw
 downloads the voice-note resource and runs shared audio transcription before the
@@ -79,12 +84,13 @@ reusing the same UUID to prevent duplicate messages. Uploads and streaming-card
 entity creation do not retry ambiguous failures.
 
 Native Feishu/Lark audio bubbles use the Feishu `audio` message type and require
-Ogg/Opus upload media (`file_type: "opus"`). Existing `.opus` and `.ogg` media
-is sent directly as native audio. MP3/WAV/M4A and other likely audio formats are
-transcoded to 48kHz Ogg/Opus with `ffmpeg` only when the reply requests voice
-delivery (`audioAsVoice` / message tool `asVoice`, including TTS voice-note
-replies). Ordinary MP3 attachments stay regular files. If `ffmpeg` is missing or
-conversion fails, OpenClaw falls back to a file attachment and logs the reason.
+Ogg/Opus upload media (`file_type: "opus"`). Only media identified as Ogg Opus
+from its bytes is sent directly as native audio. Ogg Vorbis, MP3/WAV/M4A, and
+other likely audio formats are transcoded to 48kHz Ogg/Opus with `ffmpeg` only
+when the reply requests voice delivery (`audioAsVoice` / message tool `asVoice`,
+including TTS voice-note replies). Ordinary Vorbis and MP3 attachments stay
+regular files. If `ffmpeg` is missing or conversion fails, OpenClaw falls back
+to a file attachment and logs the reason.
 
 Outgoing videos get a preview cover when `ffmpeg` can extract a frame and Feishu
 accepts the image upload. If cover preparation fails or times out, OpenClaw sends

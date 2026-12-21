@@ -109,6 +109,9 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         },
       });
       expect(http.texts()).toEqual([prefix + finalText, prefix + "Separate status."]);
+      for (const send of sends()) {
+        expect(send.fields).not.toHaveProperty("disable_notification");
+      }
     },
   );
 
@@ -320,7 +323,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
         for (let index = 1; index < acceptedTypingAt.length; index += 1) {
           expect(acceptedTypingAt[index]! - acceptedTypingAt[index - 1]!).toBeLessThan(5_000);
         }
-        // SQLite workers use wall time, not this test's simulated typing clock.
         vi.setSystemTime(vi.getRealSystemTime());
       },
       { mode: "off", finalReply: { text: "Long-running work complete." } },
@@ -440,6 +442,36 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
     },
   );
   it.each([false, true])(
+    "never makes disabled reply controls clickable (rich=%s)",
+    async (richMessages) => {
+      await runTurn(async () => undefined, {
+        mode: "off",
+        telegramCfg: { richMessages },
+        finalReply: {
+          text: "Choose an environment.",
+          presentation: {
+            blocks: [
+              {
+                type: "buttons",
+                buttons: [
+                  { label: "Deploy", value: "env|prod" },
+                  { label: "✓ Staging", value: "env|staging", disabled: true },
+                ],
+              },
+            ],
+          },
+        },
+      });
+      const answer = [...visibleMessages].find(([id]) => visibleMarkup.has(id));
+      const deploy = { text: "Deploy", callback_data: "env|prod" };
+      expect(answer && visibleMarkup.get(answer[0])).toEqual({
+        inline_keyboard: [richMessages ? [deploy, { text: "✓ Staging", disabled: {} }] : [deploy]],
+      });
+      expect(answer?.[1].includes("Staging")).toBe(!richMessages);
+      expect(JSON.stringify(calls)).not.toContain("env|staging");
+    },
+  );
+  it.each([false, true])(
     "retires lazy partials only on new tool starts (update=%s)",
     async (update) => {
       const answer = "The first result is ready, and the remaining work is still running.";
@@ -453,7 +485,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
             await http.waitForText(answer, "sendMessage");
             await tool(options, "exec", "first", "update");
           } else {
-            // Callback start order matters: the queued partial must retire before the tool.
             const partial = options?.onPartialReply?.({ text: answer, delta: answer });
             const started = tool(options, "exec", "first");
             await Promise.all([partial, started]);
@@ -601,7 +632,6 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
           expect(await channelOptions?.onToolResult?.({ text: " \n " })).toBe(false);
           expect(calls.slice(beforeEmpty).map((call) => call.method)).not.toContain("sendMessage");
           if (mode === "progress") {
-            // A preamble replaces reasoning rows, so verify token updates before it arrives.
             await options?.onReasoningProgress?.({ progressTokens: 50 });
             await options?.onReasoningProgress?.({ progressTokens: 200 });
             await http.waitForContaining("200 tokens");

@@ -13,6 +13,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import {
   NODE_DESKTOP_ATTACH_PATH,
   NODE_PORTAL_ATTACH_PATH,
+  NODE_STREAM_MAX_FRAME_BYTES,
 } from "../../shared/node-desktop-stream.js";
 import { createOneTimeTicketStore } from "../../shared/one-time-ticket-store.js";
 import { rejectWebSocketUpgrade } from "../../shared/websocket-upgrade-reject.js";
@@ -24,12 +25,10 @@ import { startWebSocketKeepalive } from "../websocket-keepalive.js";
 type WebSocket = import("ws").WebSocket;
 
 const DEFAULT_TICKET_TTL_MS = 60_000;
-const MAX_ATTACH_FRAME_BYTES = 64 * 1024;
 const streamLog = createSubsystemLogger("gateway/node-stream");
 
 type NodeDesktopStreamMetadata = {
   auth: "vnc-password" | "ard-account";
-  /** Managed RFB password for VncAuth or ARD; never returned to a browser. */
   vncPassword?: string;
 };
 
@@ -67,7 +66,7 @@ function parseStreamMetadata(
   kind: NodeStreamKind,
 ): NodeDesktopStreamMetadata | undefined {
   const length = rawDataByteLength(data);
-  if (!isBinary || length === 0 || length > MAX_ATTACH_FRAME_BYTES) {
+  if (!isBinary || length === 0 || length > NODE_STREAM_MAX_FRAME_BYTES) {
     throw new Error(`invalid node ${kind} attach metadata`);
   }
   let value: unknown;
@@ -114,11 +113,7 @@ function readAttachedStream(
       cleanup();
       try {
         const metadata = parseStreamMetadata(data, isBinary, kind);
-        // Install the stream listener before the pairing recheck yields so early
-        // desktop banner or portal response bytes cannot disappear.
         const stream = createWebSocketStream(ws, { allowHalfOpen: false });
-        // Retain a safety listener through the asynchronous registry handoff;
-        // the consumer adds its own lifecycle handler after claiming the stream.
         stream.on("error", onStreamError);
         resolve({
           metadata,
@@ -139,23 +134,18 @@ function readAttachedStream(
     };
     ws.once("message", onMessage);
     ws.once("close", onClose);
-    // Keep this listener for the WebSocket lifetime. Invalid metadata never
-    // creates a Duplex, so it remains the terminal protocol-error guard.
     ws.on("error", onError);
   });
 }
 
-/** Owns one-time node stream tickets and pairs authenticated desktop or portal duplexes. */
 export function createNodeDesktopStreamBroker() {
-  // Redemption keeps the attachment pending through authorization and metadata;
-  // its ticket timer must still reject or cancel that in-flight handoff.
   const pending = new Map<string, TicketEntry>();
   const tickets = createOneTimeTicketStore<TicketEntry>({
     ttlMs: DEFAULT_TICKET_TTL_MS,
     onExpire: (entry, ticket) =>
       rejectTicket(ticket, new Error(`node ${entry.kind} stream ticket expired`)),
   });
-  const wss = new NpmWebSocketServer({ noServer: true, maxPayload: MAX_ATTACH_FRAME_BYTES });
+  const wss = new NpmWebSocketServer({ noServer: true, maxPayload: NODE_STREAM_MAX_FRAME_BYTES });
 
   const remove = (ticket: string): TicketEntry | undefined => {
     const entry = pending.get(ticket);

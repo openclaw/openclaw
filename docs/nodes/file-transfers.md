@@ -13,7 +13,7 @@ sidebarTitle: "File transfers"
 
 The Control UI can drag files into an open paired-node terminal. The native node host advertises the admin-only `terminal.upload` command; approve the pairing upgrade when it first appears. Each file is limited to 16 MiB, staged in a private temporary directory on that node, and returned to the terminal as a shell-quoted path without executing it.
 
-Path insertion supports PowerShell, `cmd.exe`, and recognized POSIX shells (`sh`, Bash, Dash, Ash, Ksh, Zsh, and Fish), including Git Bash on Windows. Other shell overrides are refused because their quoting rules cannot be inferred safely; run the node host inside WSL for native WSL paths. `cmd.exe` paths containing `%` or `!` are also refused because that shell expands those characters even inside double quotes.
+Path insertion supports PowerShell, `cmd.exe`, and POSIX shells (`sh`, Bash, Dash, Ash, Ksh, Zsh, and Fish), including Git Bash on Windows. Other shells are refused; run the node host inside WSL for native WSL paths. `cmd.exe` paths containing `%` or `!` are refused.
 
 ## Agent file transfers
 
@@ -21,9 +21,8 @@ The [File Transfer plugin](/plugins/reference/file-transfer) provides independen
 selectable directory-listing, fetch, and write tools. Allowing one tool does not
 make the others available; node-command and path policies still apply.
 
-Tool paths preserve literal filename whitespace. On POSIX nodes, `"x "` and `"x"`
-are different targets; include the trailing space when selecting the former.
-The same node-command, path-policy, and approval checks apply to the exact path.
+Tool paths preserve literal filename whitespace: on POSIX nodes, `"x "` and `"x"`
+are different targets.
 
 ### Gateway workspace files
 
@@ -50,14 +49,11 @@ absolute POSIX workspace path:
 ```
 
 Placement does not grant access. Authorize the required node commands and file
-paths separately; the example grants only `AGENTS.md`. Gateway callers retain
-their own document allowlists. Use the resolved workspace root. Document reads
-and writes reject symlinks. Bootstrap reads can follow directory aliases inside
-that root when the node policy permits it; final-file symlinks remain rejected.
-There is no local-file fallback while the
-configured node is unavailable or its workspace service is stopped.
-Agents sharing a Gateway workspace must use the same node and remote root;
-identical mappings share one binding, while conflicting mappings fail startup.
+paths separately; the example grants only `AGENTS.md`. Use the resolved
+workspace root. Document reads and writes reject symlinked files. There is no
+local-file fallback while the node is unavailable. Agents sharing a Gateway
+workspace must use the same node and remote root; conflicting mappings fail
+startup.
 
 | Workspace operation                       | Node command |
 | ----------------------------------------- | ------------ |
@@ -66,19 +62,13 @@ identical mappings share one binding, while conflicting mappings fail startup.
 | List directory entries                    | `dir.list`   |
 | Read type, size, and modification time    | `file.stat`  |
 
-`file.stat` adds no model tool. It accepts regular files and directories without
-fetching contents or listing the parent, under the existing read-path policy.
-For bootstrap reads, `file.fetch.rootPath` confines parent-alias resolution to
-the resolved workspace root; it does not grant access beyond the node policy.
-Unary reads and writes retain the 16 MiB transfer limit; directory reads consume
-the existing `dir.list` pages. `file.write.expectedSha256` verifies the submitted bytes, not
-the previous file version. Owner-document conflict checks remain in the Gateway.
+`file.stat` adds no model tool and uses the read-path policy. Reads and writes
+have a 16 MiB default transfer limit. `file.write.expectedSha256` verifies the
+submitted bytes, not the previous file version.
 
-With the Gateway's node duplex transport, the mapping also registers Memory file
-access, workspace Skill management, and input attachment staging. Each operation
-still needs its command and path grants. The mapping does not launch an agent
-harness or move all Gateway state. Use the following example to configure both
-hosts.
+The mapping also covers Memory file access, workspace Skill management, and
+input attachment staging, each with its own command and path grants. It does
+not launch an agent harness or move other Gateway state.
 
 ### Split-storage setup
 
@@ -305,12 +295,29 @@ agent workspace does not match `remoteRoot`. Path-policy errors require the
 specific missing grant; adding a command alone cannot fix them. Do not remove
 the mapping to hide an outage, because that changes which files are authoritative.
 
+### Size-limited node connections
+
+If a paired Linux node connects through a route that limits WebSocket replies to
+4 MiB, add `boundedReplies: true` (default `false`) to its entry under
+`plugins.entries.file-transfer.config.nodes` on the Gateway. Install matching
+OpenClaw builds on both hosts first. Use the exact paired node ID as the key; an
+exact-ID entry takes precedence over display-name and wildcard policies, so copy
+the applicable path grants and denials into it.
+
+On that node, single-reply `file.fetch` reads are limited to 2 MiB; larger
+workspace reads use a binary stream. `dir.list` returns at most 120 entries per
+page, and `dir.fetch` archives are unavailable. Paths must fit 4,095 bytes, and
+`file.write.expectedSha256` must be a 64-character hexadecimal digest.
+
+A workspace read or complete directory listing has a 60-second budget. On
+high-latency routes, large reads can time out, and writes can still exceed the
+route's request-size limit.
+
 ### Workspace Skill installation
 
-A paired workspace uses the native Skill installers for source publication,
-source records, and ClawHub update and removal. Gateway keeps installation
-policy and change hooks; the node keeps installed files and provenance. Local
-workspaces keep their existing installation path.
+A paired workspace uses the normal Skill installers, including ClawHub update
+and removal. The Gateway keeps installation policy; the node keeps installed
+files.
 
 Allow `workspace.skills` and `file.create`, read access to the workspace, and
 write access to these paths (replace `/workspace` with the configured root):
@@ -319,67 +326,46 @@ write access to these paths (replace `/workspace` with the configured root):
 - `/workspace/.clawhub/lock.json` and `/workspace/.clawdhub/lock.json` for installation tracking and its compatibility checks.
 - `/workspace/.openclaw/skill-installs/**` for temporary source uploads.
 
-The adapter opens an admitted node operation before uploading a bounded source
-archive. The node extracts a private copy and waits for Gateway's installation
-policy decision before publishing it. It retires staging when that operation
-ends. Source transfers retain the file plugin's archive and extraction limits;
-links and special files are rejected. A disconnected node fails explicitly.
-
-ClawHub updates and removal retain native version and local-modification
-checks. An installed Skill is discovered through the existing workspace catalog;
-this does not add remote Skills to channel command menus.
+Source archives keep the file plugin's archive and extraction limits; links and
+special files are rejected. A disconnected node fails explicitly. Installed
+Skills are discovered through the workspace catalog but are not added to channel
+command menus.
 
 ### Binary transfers for services
 
 Plugin services can use the existing node channel to transfer file bytes:
 
-- `file.fetch` accepts binary transfer when both hosts support it, bounded by the caller's byte limit and node policy. Existing unary calls keep their current behavior.
-- `file.create` receives bytes over that channel and publishes a complete file without replacing an existing file. It checks the admitted size and SHA-256 digest before publishing.
+- `file.fetch` accepts binary transfer when both hosts support it, bounded by the caller's byte limit and node policy.
+- `file.create` publishes a complete new file without replacing an existing one, after checking its size and SHA-256 digest.
 
-Both commands retain node pairing, file-path authorization, and approval checks.
-These transport commands do not automatically stage task attachments; the workspace adapter supplies that integration.
+Both commands keep node pairing, file-path authorization, and approval checks.
 
 ### Transferred files
 
 Every successful file fetch saves the bytes in the Gateway's file-transfer media
-store and returns both `localPath` and `mediaId`, including for inlined text and
-images. Fetched files keep a sanitized filename stem in saved copies and forwarded
-attachments. The detected media type selects the extension: `train.py` classified
-as plain text becomes `train.txt`. Saved copies include a unique suffix to keep
-repeated fetches distinct.
+store and returns `localPath` and `mediaId`. Saved copies keep a sanitized
+filename stem plus a unique suffix, and the detected media type selects the
+extension: `train.py` classified as plain text becomes `train.txt`.
 
 When node writing is available, pass that `mediaId` as `sourceMediaId` to
 reuse the saved bytes. `sourceMediaId` does not accept a local path or an ID from
 another media store. For inline bytes, use `contentBase64` instead.
 
-Directory tools return at most 8192 UTF-8 bytes of model-visible text, including
-the external-content wrapper. `dir_list` shows complete names, directory flags,
-and sizes. To continue a text-limited listing, pass the **text's** `nextPageToken`
-as `pageToken` with the same node and path; it resumes immediately after the last
-displayed entry. The default request remains 200 entries, with a ceiling of 5000.
-Full returned metadata and the original page token remain in structured details.
+Directory tools return at most 8192 UTF-8 bytes of model-visible text.
+`dir_list` shows names, directory flags, and sizes. To continue a text-limited
+listing, pass the **text's** `nextPageToken` as `pageToken` with the same node
+and path. The default request is 200 entries, with a ceiling of 5000 (120 per
+page with `boundedReplies`). Full metadata stays in structured details.
 
-`dir_fetch` saves the whole tree and shows its local `rootDir`, total `fileCount`,
-and a bounded prefix of complete `relPath` and size records. Combine `rootDir`
-with a listed `relPath` for local follow-up operations. Omitted files remain
-saved under that root and can be inspected with available local file or directory
-capabilities; fetching has no pagination. Full manifest and attachment metadata
-remain in structured details. If a path exceeds the text budget or would be
-rewritten by security sanitization, the text reports the omission rather than
-showing a partial or altered path. A listing that cannot display its first entry
-explicitly reports that pagination cannot advance.
+`dir_fetch` saves the whole tree and shows its local `rootDir`, total
+`fileCount`, and the first `relPath` and size records that fit. Combine
+`rootDir` with a `relPath` for local follow-up; omitted files are still saved
+under that root. Paths that do not fit or would be altered by sanitization are
+reported as omitted. If a saved file's metadata cannot be read, `dir_fetch`
+fails.
 
-If a saved file's metadata cannot be read, `dir_fetch` fails instead of reporting
-a successful transfer with an incomplete manifest.
-
-Directory fetch policy checks the source-tree descendants and then the archive
-member identities admitted by the same bounded parser and policy planner used
-for extraction. It does not use human-readable `tar` listings: admitted Unicode
-and newline names retain their exact spelling, and producer-added AppleDouble
-files are checked rather than hidden. Parent paths are checked even when the
-archive omits directory headers. The 5000-descendant cap includes those implicit
-directories, counting shared parents only once. A denied path rejects the whole transfer.
-Resolved source path/device/inode binding, byte-count and SHA-256 verification,
-link/traversal/collision checks, and extraction limits still apply. Malformed
-archive headers and destination-platform filename restrictions still reject;
-filenames are not truncated or repaired to make an archive pass.
+Directory fetch checks every source path and archive member, including implicit
+parent directories, against the path policy; a denied path rejects the whole
+transfer. The 5000-descendant cap counts those directories. Links, traversal,
+collisions, malformed archive headers, and filenames invalid on the destination
+platform are rejected, never repaired.

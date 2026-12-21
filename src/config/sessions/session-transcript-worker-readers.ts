@@ -1,26 +1,30 @@
+import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
+import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import type { WorkerTaskResponse } from "../../infra/worker-task-pool.types.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { CombinedSessionStoreTopologyRequest } from "./combined-store.types.js";
-import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { decodeSessionTranscriptWorkerReadError } from "./session-history-worker-errors.js";
-import {
-  measureSessionStoreTargetInventoryInputBytes,
-  type SessionStoreReadCandidate,
-} from "./session-store-read-candidates.js";
+import type { SessionStoreReadCandidate } from "./session-store-read-candidates.js";
 import type {
+  SessionStoreTargetPreparationRequest,
   SessionStoreTargetReadRequest,
   SessionStoreTargetReadResult,
-  SessionStoreTargetInventoryRequest,
 } from "./session-store-target-inventory.js";
+import type { SessionStoreTargetInventoryRequest } from "./session-store-target-routing.js";
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
+import { createSessionTranscriptHydrationDecoder } from "./session-transcript-hydration-decoder.js";
 import type { SessionTranscriptHydrationChunk } from "./session-transcript-hydration.types.js";
+import { SESSION_SEARCH_COLD_FILTER_BATCH_SIZE } from "./session-transcript-search-policy.js";
 import {
   MAX_SESSION_ROW_FACTS_KEYS,
   type SessionHistoryWorkerInput,
   type SessionHistoryWorkerDatabase,
   type SessionHistoryWorkerPreparedInput,
+  type SessionHistoryWorkerRequestOptions,
   type SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
@@ -35,14 +39,12 @@ export type SessionHistoryWorkerRequestRunner = <
   receive: (value: SessionTranscriptWorkerValues[Request["kind"]]) => TResult,
   signal?: AbortSignal,
   onRequest?: (value: unknown, signal: AbortSignal) => void | Promise<WorkerTaskResponse>,
-  timeoutMs?: number,
+  options?: SessionHistoryWorkerRequestOptions,
 ) => Promise<TResult>;
 
 type Readers = Omit<SessionHistoryWorkerDatabase, "assertCurrent">;
 type ReaderContext = { runRequest: SessionHistoryWorkerRequestRunner };
 
-// JSON and worker transport copy primitive strings. Reuse equal identities only after
-// transport, while the received graph is still owned here; mismatched evidence stays intact.
 function shareSummaryIdentityStrings(entry: InternalSessionEntry | undefined, key?: string) {
   if (!entry) {
     return entry;
@@ -77,7 +79,20 @@ function shareSummaryRowStrings<T extends { entries: SessionEntrySummary[] }>(va
   return value;
 }
 
-/** Share stateless methods; each retained read keeps its own admission runner. */
+function isSessionStoreProjectionPage(value: unknown): value is SessionEntrySummary[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (row: unknown) =>
+        isRecord(row) &&
+        typeof row.sessionKey === "string" &&
+        isRecord(row.entry) &&
+        typeof row.entry.sessionId === "string" &&
+        typeof row.entry.updatedAt === "number",
+    )
+  );
+}
+
 export function createSessionHistoryWorkerReaders(
   runRequest: SessionHistoryWorkerRequestRunner,
 ): Readers {
@@ -92,7 +107,6 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
     return this.runRequest<Request, T>(
       () => {
         const request = prepare(input);
-        // Windows environments can be Proxies; only plain snapshots cross the worker boundary.
         if ("scope" in request && request.scope.env) {
           return { ...request, scope: { ...request.scope, env: { ...request.scope.env } } };
         }
@@ -105,26 +119,30 @@ function reader<Input extends object, Request extends SessionHistoryWorkerPrepar
   };
 }
 const readers: Readers & ThisType<ReaderContext> = {
+  discoverTranscriptFacts: reader(
+    (input) => ({ kind: "transcript-facts-discover", ...input }),
+    (value) => value.result,
+  ),
+  probeTranscriptFacts: reader(
+    (input) => ({ kind: "transcript-facts-probe", ...input }),
+    (value) => value.result,
+  ),
+  readAgentToolUsage: reader(
+    (input) => ({ kind: "agent-tool-usage", ...input }),
+    (value) => value.status,
+  ),
+  readAgentToolUsageImport: reader(
+    (input) => ({ kind: "agent-tool-usage-import", ...input }),
+    (value) => value.scan,
+  ),
+  readTrajectoryLogSource: reader(
+    (input) => ({ kind: "trajectory-log-source", ...input }),
+    (value) => value.source,
+  ),
   readTrajectoryEvents: reader(
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,
   ),
-  readTrajectoryRetention(input, options) {
-    const captured = {
-      ...input,
-      input: { ...input.input },
-      expectedIdentity: { ...input.expectedIdentity },
-      env: captureSessionTranscriptStorageEnvironment(input.env),
-    };
-    return this.runRequest(
-      () => ({ kind: "trajectory-retention", ...captured }),
-      JSON.stringify(captured).length * 2,
-      (value) => value.plan,
-      options.signal,
-      undefined,
-      options.timeoutMs,
-    );
-  },
   readCleanup: reader(
     (input) => ({ kind: "session-cleanup", ...input }),
     (value) => value,
@@ -277,17 +295,36 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "cold-metadata", ...input }),
     (value) => value,
   ),
+  readMaintenanceUsage: reader(
+    (input) => ({ kind: "session-maintenance-usage", ...input }),
+    (value) => value,
+  ),
+  isColdStoreIdle: reader(
+    (input) => ({ kind: "cold-store-idle", ...input }),
+    (value) => value.idle,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
   ),
-  searchTranscripts(params, readIndexStatus) {
+  searchTranscripts(params, readIndexStatus, filterCandidates, onDispatch) {
     return this.runRequest(
-      () => ({ kind: "transcript-search", params }),
+      () => {
+        onDispatch?.();
+        return { kind: "transcript-search", params };
+      },
       JSON.stringify(params).length * 2,
       (value) => value.result,
       undefined,
       async (request, signal) => {
+        if (
+          filterCandidates &&
+          Array.isArray(request) &&
+          request.length <= SESSION_SEARCH_COLD_FILTER_BATCH_SIZE &&
+          request.every((key): key is string => typeof key === "string")
+        ) {
+          return { input: await filterCandidates(request), timeoutMs: 60_000 };
+        }
         if (request !== "transcript-index-status") {
           throw new Error("Unexpected transcript search status request");
         }
@@ -303,9 +340,17 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-title-fields", ...input }),
     (value) => value.fields,
   ),
+  readSearchTitles: reader(
+    (input) => ({ kind: "session-search-titles", ...input }),
+    (value) => value.titles,
+  ),
   readWatermark: reader(
     (input) => ({ kind: "transcript-watermark", ...input }),
     (value) => value.watermark,
+  ),
+  readLatestReport: reader(
+    (input) => ({ kind: "transcript-report", ...input }),
+    (value) => value.result,
   ),
   readStats: reader(
     (input) => ({ kind: "transcript-stats", ...input }),
@@ -318,79 +363,36 @@ const readers: Readers & ThisType<ReaderContext> = {
   async run(prepare, inputBytes) {
     return this.runRequest(prepare, inputBytes, (value) => value);
   },
-  async readTranscript(input, signal) {
+  async readTranscript(input, signal, observeEventJson) {
     const caller = input.caller ?? getSessionTranscriptHydrationCaller();
-    const events: TranscriptEvent[] = [];
-    const eventJson: string[] | undefined = input.includeEventJson ? [] : undefined;
+    const request =
+      observeEventJson && !input.includeEventJson ? { ...input, includeEventJson: true } : input;
     const streamSelection = input.limits && "compaction" in input.limits && input.limits.compaction;
-    const eventSeqs: number[] | undefined =
-      input.includeEventJson || streamSelection ? [] : undefined;
-    const parts: Uint8Array[] = [];
-    let decoder: TextDecoder | undefined;
+    const decoder = createSessionTranscriptHydrationDecoder({
+      includeEventJson: input.includeEventJson,
+      selected: streamSelection,
+      observeEventJson,
+    });
     const receiveChunk = (raw: unknown) => {
       // SAFETY: The paired local hydration worker constructs this typed envelope.
-      const value = raw as SessionTranscriptHydrationChunk;
-      // The worker holds one storage encoding for the entire read snapshot.
-      decoder ??= new TextDecoder(value.encoding, { ignoreBOM: true });
-      for (const frame of value.frames) {
-        parts.push(frame.data);
-        if (frame.endOfEvent) {
-          const json = decoder.decode(parts.length === 1 ? parts[0] : Buffer.concat(parts));
-          events.push(JSON.parse(json));
-          eventJson?.push(json);
-          if (eventSeqs) {
-            if (typeof frame.seq !== "number" || !Number.isSafeInteger(frame.seq)) {
-              throw new Error("Transcript snapshot omitted its row sequence");
-            }
-            eventSeqs.push(frame.seq);
-          }
-          parts.length = 0;
-        }
-      }
+      decoder.accept(raw as SessionTranscriptHydrationChunk);
     };
     return await this.runRequest(
-      () => ({ kind: "transcript-hydration", ...input, caller }),
-      JSON.stringify(input).length * 2,
-      (value) => {
-        if (value.kind === "bounded") {
-          return value;
-        }
-        if (parts.length !== 0 || events.length !== value.eventCount) {
-          throw new Error("Session history worker returned an incomplete transcript");
-        }
-        if (value.kind === "streamed-bounded") {
-          const bySequence = new Map(eventSeqs!.map((seq, index) => [seq, events[index]!]));
-          if (
-            bySequence.size !== value.eventCount ||
-            new Set(value.sequences).size !== value.eventCount ||
-            value.sequences.some((seq) => !bySequence.has(seq))
-          ) {
-            throw new Error("Session history worker returned an incomplete selected transcript");
-          }
-          // SQL streams physical order; the semantic window can inject a later boundary
-          // before retained earlier entries, and a migrated header always comes first.
-          return {
-            kind: "bounded",
-            snapshot: {
-              ...value.snapshot,
-              events: value.sequences.map((seq) => bySequence.get(seq)!),
-            },
-            residentRows: value.residentRows,
-            ...(value.transcript ? { transcript: value.transcript } : {}),
-            ...(value.compaction ? { compaction: value.compaction } : {}),
-          };
-        }
-        return {
-          kind: "full",
-          snapshot: {
-            events,
-            version: value.version,
-            ...(eventJson ? { eventJson, eventSeqs } : {}),
-          },
-        };
-      },
+      () => ({ kind: "transcript-hydration", ...request, caller }),
+      JSON.stringify(request).length * 2,
+      (value) => decoder.finish(value),
       signal,
       !input.limits || streamSelection ? receiveChunk : undefined,
+    );
+  },
+  async readPreparedCompaction(input, signal, options) {
+    return await this.runRequest(
+      () => ({ kind: "compaction-preparation", ...input }),
+      serialize(input).byteLength,
+      (value) => value,
+      signal,
+      undefined,
+      options,
     );
   },
   readMaintenance: reader(
@@ -413,10 +415,20 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "voice-sessions", ...input }),
     (value) => value,
   ),
-  readMembershipFacts: reader(
-    (input) => ({ kind: "session-membership-facts", ...input }),
-    (value) => value,
-  ),
+  async readMembershipFacts(input, signal?: AbortSignal) {
+    const captured = { ...input, env: { ...input.env } };
+    let inputBytes = JSON.stringify(captured).length * 2;
+    if (captured.seed && inputBytes > DEFAULT_WORKER_PENDING_BYTES) {
+      delete captured.seed;
+      inputBytes = JSON.stringify(captured).length * 2;
+    }
+    return this.runRequest(
+      () => ({ kind: "session-membership-facts", ...captured }),
+      inputBytes,
+      (value) => value,
+      signal,
+    );
+  },
   readMembers: reader(
     (input) => ({ kind: "session-members", ...input }),
     (value) => value,
@@ -429,13 +441,15 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-reactions", ...input }),
     (value) => value.reactions,
   ),
-  async readExactEntries(input, signal) {
+  async readExactEntries({ pointRead, ...input }, signal) {
     const captured = { ...input, env: captureSessionTranscriptStorageEnvironment(input.env) };
     return this.runRequest(
       () => ({ kind: "session-exact-entries", ...captured }),
       JSON.stringify(captured).length * 2,
       shareSummaryRowStrings,
       signal,
+      undefined,
+      { pointRead },
     );
   },
   async readRowFacts(input) {
@@ -446,6 +460,7 @@ const readers: Readers & ThisType<ReaderContext> = {
       env: captureSessionTranscriptStorageEnvironment(input.env),
       sessionKeys: [...input.sessionKeys],
       continuation: input.continuation ? { ...input.continuation } : undefined,
+      ...(input.transcript ? { transcript: true as const } : {}),
     };
     return await this.runRequest(
       () => ({ kind: "session-row-facts", ...captured }),
@@ -482,10 +497,6 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "conversation-delivery", ...input }),
     (value) => value.record,
   ),
-  readGoalOperationReceipt: reader(
-    (input) => ({ kind: "goal-operation-receipt", ...input }),
-    (value) => value.result,
-  ),
   readEntryResult: reader(
     (input) => ({ kind: "session-entry-read", ...input }),
     (value) => ({
@@ -500,8 +511,7 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-entry-current", ...input }),
     (value) => value.entry,
   ),
-  // The native reader validates the selected file. Replacement after that read is best effort.
-  async readEntries(scope, continuation, expectedIdentity, ifRevision) {
+  async readEntryPage(scope, continuation, expectedIdentity, ifRevision, signal) {
     const captured = expectedIdentity && { ...expectedIdentity };
     return this.runRequest(
       () => ({
@@ -513,12 +523,30 @@ const readers: Readers & ThisType<ReaderContext> = {
       }),
       JSON.stringify({ scope, continuation, expectedIdentity: captured, ifRevision }).length * 2,
       shareSummaryRowStrings,
+      signal,
+      undefined,
+      {
+        diagnosticOperation: scope.restartRecovery ? "restart-recovery" : "session-entry-list",
+      },
     );
   },
-  readStoreProjection: reader(
-    (input) => ({ kind: "session-store-projection", ...input }),
-    shareSummaryRowStrings,
-  ),
+  async readStoreProjection(input, signal) {
+    const captured = { ...input, env: { ...input.env } };
+    const entries: SessionEntrySummary[] = [];
+    return this.runRequest(
+      () => ({ kind: "session-store-projection", ...captured }),
+      JSON.stringify(captured).length * 2,
+      (value) => shareSummaryRowStrings({ ...value, entries }),
+      signal,
+      (page) => {
+        if (!isSessionStoreProjectionPage(page)) {
+          throw new Error("Invalid session store projection page");
+        }
+        entries.push(...page);
+      },
+      { diagnosticOperation: "session-store-projection" },
+    );
+  },
   readStoreSummary: reader(
     (input) => ({ kind: "session-store-summary", ...input }),
     (value) => value.summary,
@@ -537,9 +565,30 @@ const readers: Readers & ThisType<ReaderContext> = {
   ),
 };
 
-// Discovery uses routing settings; model and plugin config stays with host consumers.
-export function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
+function sessionDiscoveryConfig({ agents, acp, session }: OpenClawConfig) {
   return { agents, acp, session };
+}
+
+export function prepareSessionStoreTargetDiscovery(request: SessionStoreTargetPreparationRequest) {
+  const prepared =
+    "config" in request ? { ...request, config: sessionDiscoveryConfig(request.config) } : request;
+  const inputBytes = estimateWorkerInputBytes(prepared);
+  if ("observePaths" in prepared && prepared.observePaths.inventory) {
+    const { inventory } = prepared.observePaths;
+    return {
+      request: {
+        observePaths: {
+          ...prepared.observePaths,
+          inventory: {
+            ...inventory,
+            env: { OPENCLAW_STATE_DIR: inventory.env.OPENCLAW_STATE_DIR },
+          },
+        },
+      },
+      inputBytes,
+    };
+  }
+  return { request: prepared, inputBytes };
 }
 
 export function createSessionStoreTargetReaders(
@@ -565,7 +614,7 @@ export function createSessionStoreTargetReaders(
     };
     const result = await runRead(
       { kind: "session-store-target", request: preparedRequest },
-      JSON.stringify(preparedRequest).length * 2,
+      estimateWorkerInputBytes(preparedRequest),
     );
     return "readError" in result
       ? err(decodeSessionTranscriptWorkerReadError(result.readError))
@@ -589,7 +638,7 @@ export function createSessionStoreTargetReaders(
       };
       return await runRead(
         { kind: "combined-store-topology", request: preparedRequest },
-        JSON.stringify(preparedRequest).length * 2,
+        estimateWorkerInputBytes(preparedRequest),
       );
     },
     readStoreTargetResult,
@@ -611,10 +660,9 @@ export function createSessionStoreTargetReaders(
       };
       const result = await runRead(
         { kind: "session-target-inventory", request: preparedRequest },
-        measureSessionStoreTargetInventoryInputBytes(preparedRequest),
+        estimateWorkerInputBytes(preparedRequest),
       );
       if (result.kind === "session-target-registry-required") {
-        // Release native readers before registry work without discarding a healthy worker.
         await settleCandidates();
       }
       return result;

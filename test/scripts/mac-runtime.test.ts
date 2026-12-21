@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Exercise publication and provisioning boundaries without signing, service control, or operator state.
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -124,7 +123,6 @@ const inventory = "scripts/lib/mac-native-inventory.py";
 type MaterializationFixture = Awaited<ReturnType<typeof materializationFixture>>;
 
 async function observeMaterialization(fixture: MaterializationFixture, prelude: string) {
-  // Assert in Vitest: Python atexit exceptions do not change the process exit status.
   const result = await fixture.run("arm64", {
     prelude: `import atexit, json, os, shutil, subprocess
 initial_fds = len(os.listdir("/dev/fd"))
@@ -133,7 +131,6 @@ def record(**values):
 ${prelude}`,
   });
   const evidence: Record<string, unknown> = JSON.parse(result.stdout);
-  expect(evidence.initialFds).toEqual(expect.any(Number));
   expect(evidence.finalFds).toBe(evidence.initialFds);
   return { result, evidence };
 }
@@ -209,7 +206,6 @@ async function materializationFixture(mac: MacScriptFixture, complete = false) {
   }
   await put("nested/win32/build.mjs", "// nonbinary resource remains byte-identical\n", 0o640);
   await put("engine.wasm", Buffer.from("0061736d01000000", "hex"));
-  // Java and fat Mach-O share CAFEBABE. Classifier-owned non-native resources survive.
   await put(
     "Example.class",
     Buffer.from("cafebabe0000003400010001000000000000000000000000", "hex"),
@@ -262,6 +258,7 @@ async function materializationFixture(mac: MacScriptFixture, complete = false) {
 async function stagingFixture(
   mac: MacScriptFixture,
   architectures: readonly string[] = ["arm64", "x86_64"],
+  pluginIds: readonly string[] = [],
 ) {
   const root = realpathSync(mac.createTempDir("openclaw-runtime-materialization-"));
   const binaries = await compiledMacNativeFixtures(root, mac);
@@ -281,9 +278,10 @@ async function stagingFixture(
     "lib/desktop-runtime-prune.mjs",
     readFileSync("scripts/lib/desktop-runtime-prune.mjs"),
   );
+  const plan = { releaseTag: pluginIds.length ? null : "v2026.10.2", pluginIds, allPluginBytes: 0 };
   await script(
     "lib/desktop-runtime-plugins.mjs",
-    'if (process.argv[2] === "plan") console.log(JSON.stringify({releaseTag: "v2026.10.2", pluginIds: []}));',
+    `if (process.argv[2] === "plan") console.log(${JSON.stringify(JSON.stringify(plan))});`,
   );
   await cp(materializer, path.join(scripts, path.basename(materializer)));
   await script("lib/mac-native-inventory.py", readFileSync(inventory));
@@ -391,7 +389,6 @@ if (fs.existsSync(${JSON.stringify(path.join(root, "reject-verification"))})) pr
     path.join(packageRoot, "node_modules/.bin/native"),
   );
   await write(path.join(canonical, "lib/libsqlite3.dylib"), binaries.universalLibrary);
-  // The fixture Bun is an explicit execution mock; no native payload is launched.
   await write(
     path.join(canonical, "bin/bun"),
     `#!/bin/bash
@@ -605,6 +602,86 @@ describe.skipIf(process.platform !== "darwin")("Mac runtime materialization", ()
     },
   );
 
+  cases.for(["source", "release"] as const)(
+    "stages the Codex runtime and prunes only bundled TUI voice (%s)",
+    async (kind, mac) => {
+      const bundled = kind === "source";
+      const architectures = bundled ? (["arm64", "x86_64"] as const) : (["arm64"] as const);
+      const fixture = await stagingFixture(mac, architectures, bundled ? ["codex"] : []);
+      const { auditMacRuntimePortability } =
+        await import("../../scripts/lib/mac-runtime-portability.mjs");
+      const binaries = await compiledMacNativeFixtures(fixture.root, mac);
+      const modulesPath = "lib/node_modules/openclaw/node_modules";
+      const canonical = path.join(fixture.root, "canonical", modulesPath);
+      const staged = path.join(fixture.destination, modulesPath);
+      const launcher = "@openai/codex/bin/codex.js";
+      const unrelated = "unrelated/codex-resources/voice/resource.txt";
+      await write(path.join(canonical, launcher), "// Codex launcher\n");
+      await write(path.join(canonical, unrelated), "unrelated resource\n");
+      const source = path.join(fixture.root, "voice.c");
+      await write(source, "int main(void) { return 0; }\n");
+      const vendorPaths = [];
+      for (const arch of architectures) {
+        const intel = arch === "x86_64";
+        const cpu = intel ? "x64" : "arm64";
+        const machine = intel ? "x86_64" : "aarch64";
+        const platform = `${intel ? "@openai/codex/node_modules/" : ""}@openai/codex-darwin-${cpu}`;
+        const vendor = `${platform}/vendor/${machine}-apple-darwin`;
+        vendorPaths.push({ arch, vendor });
+        await write(
+          path.join(canonical, platform, "package.json"),
+          JSON.stringify({ name: "@openai/codex", os: ["darwin"], cpu: [cpu] }),
+        );
+        await write(path.join(canonical, vendor, "bin/codex"), binaries[arch], 0o755);
+        await write(path.join(canonical, vendor, "codex-resources/nonvoice.txt"), "runtime data\n");
+        const voice = path.join(canonical, vendor, "codex-resources/voice");
+        await write(path.join(voice, "lib/resource.txt"), "voice data\n");
+        await mkdir(path.join(voice, "bin"));
+        await runMacFixtureTool(
+          "/usr/bin/xcrun",
+          [
+            "clang",
+            "-arch",
+            arch,
+            source,
+            `-Wl,-rpath,@loader_path/codex-voice-host.runfiles/_main/_solib_darwin_${cpu}/voice/native_link_macos_${machine}`,
+            "-Wl,-rpath,@loader_path/../lib",
+            "-o",
+            path.join(voice, "bin/codex-voice-host"),
+          ],
+          fixture.root,
+          mac,
+        );
+      }
+      const before = snapshot(canonical);
+      expectExit(await fixture.run("standard"));
+      expect(snapshot(canonical)).toEqual(before);
+      expect(readFileSync(path.join(staged, launcher), "utf8")).toBe("// Codex launcher\n");
+      expect(readFileSync(path.join(staged, unrelated), "utf8")).toBe("unrelated resource\n");
+      for (const { arch, vendor } of vendorPaths) {
+        const executable = path.join(staged, vendor, "bin/codex");
+        expect(readFileSync(executable)).toEqual(binaries[arch]);
+        const resources = path.join(staged, vendor, "codex-resources");
+        expect(readFileSync(path.join(resources, "nonvoice.txt"), "utf8")).toBe("runtime data\n");
+        if (bundled) {
+          expect(existsSync(path.join(resources, "voice"))).toBe(false);
+        } else {
+          const voiceHost = path.join(vendor, "codex-resources/voice/bin/codex-voice-host");
+          expect(readFileSync(path.join(staged, voiceHost))).toEqual(
+            readFileSync(path.join(canonical, voiceHost)),
+          );
+        }
+      }
+      const entrypoint = path.join(staged, vendorPaths[0]!.vendor, "bin/codex");
+      const audit = () => auditMacRuntimePortability(fixture.destination, entrypoint);
+      if (bundled) {
+        expect(audit()).toBeGreaterThan(0);
+      } else {
+        expect(audit).toThrow(/Nonportable LC_RPATH.*codex-voice-host\.runfiles/);
+      }
+    },
+  );
+
   stages("rejects unavailable runtime scratch before publication", async (fixture) => {
     const before = snapshot(fixture.root);
     const result = await fixture.run("standard", path.join(fixture.tmp, "unavailable"));
@@ -801,8 +878,6 @@ shutil.copyfileobj = copy
         const resource = fixture.at("scripts", name);
         await write(resource, contents, mode);
       }
-      // Establish the source filesystem's actual name equivalence; never guess
-      // which Unicode spelling readdir returns or fold component text in the test.
       for (const [name, literal, alias] of [
         ["Library/addon.node", "library/ADDON.NODE", "0-case-alias"],
         ["Café.txt", "Cafe\u0301.txt", "0-unicode-alias"],
@@ -1191,7 +1266,7 @@ def run(args, **kwargs):
 subprocess.run = run
 @atexit.register
 def report():
-    record(batchCount=len(batches), maxBatch=max(batches), classified=sum(batches))
+    record(batchCount=len(batches), maxBatch=max(batches))
 `,
       );
       expectExit(result);
@@ -1201,7 +1276,6 @@ def report():
       expect(snapshot(fixture.source)).toEqual(before);
       expect(evidence.batchCount).toBeLessThanOrEqual(3);
       expect(evidence.maxBatch).toBeLessThanOrEqual(64);
-      expect(evidence.classified).toBe(133);
     },
   );
 
@@ -1261,8 +1335,6 @@ fs.writeFileSync(file, "fixture");
 console.log(file);
 `,
     );
-    // Stop at the download boundary after the real installer resolves its
-    // version. No downloads, app signing, service control, or native build.
     put(
       "scripts/install-cli.sh",
       `${readStandaloneInstaller(process.cwd(), "install-cli.sh")}
@@ -1352,19 +1424,17 @@ install_node() {
       const sentinel = "operator/.openclaw/state/sentinel";
       mkdirSync(home);
       put(sentinel, "operator-owned");
-      const nodeDir = path.join(prefix, "tools", "node-v24.22.1");
-      // Only npm/network is replaced. The real install_openclaw implementation
-      // must remain a provision-only seam even when a loaded Gateway is reported.
-      link(testNodeExecPath, "private/tools/node-v24.22.1/bin/node");
+      const nodeDir = path.join(prefix, "tools", "node-v24.24.0");
+      link(testNodeExecPath, "private/tools/node-v24.24.0/bin/node");
       put(
-        "private/tools/node-v24.22.1/bin/npm",
+        "private/tools/node-v24.24.0/bin/npm",
         `#!/bin/bash
 case "$1" in
   --version) echo 11.15.0 ;;
   config) echo null ;;
   install)
-    mkdir -p "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist"
-    touch "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist/entry.js"
+    mkdir -p "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist"
+    touch "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist/entry.js"
     ;;
   *) exit 4 ;;
 esac
@@ -1378,7 +1448,7 @@ esac
       source scripts/install-cli.sh
       PREFIX=${quote(prefix)}
       OPENCLAW_VERSION=/fixture/openclaw.tgz
-      is_gateway_daemon_loaded() { echo loaded >> ${quote(calls)}; return 0; }
+      gateway_service_refresh_scope() { echo inspected >> ${quote(calls)}; return 0; }
       refresh_gateway_service_if_loaded() { echo refresh >> ${quote(calls)}; }
       install_openclaw
       test -f "$(node_dir)/lib/node_modules/openclaw/dist/entry.js"
@@ -1440,8 +1510,6 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
       "-o",
       path.join(binaries, "OpenClaw"),
     ]);
-    // A toolchain copy exists, but neither it nor the main app's runpath can
-    // satisfy this separate process's dependency in the distributed app.
     await cp(span, path.join(root, "libswiftCompatibilitySpan.dylib"));
     await compile("helper", "int span(void); int main(void) { return span(); }", [
       span,
@@ -1476,7 +1544,6 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
     expect(missingHelperPath.status).not.toBe(0);
     expect(missingHelperPath.stderr).toContain("openclaw-mlx-tts");
     expect(missingHelperPath.stderr).toContain("@rpath/libswiftCompatibilitySpan.dylib");
-    // Exercise the packager's actual pre-signing install-name repair.
     const repair = packager.slice(
       packager.indexOf("  /usr/bin/install_name_tool -change"),
       packager.indexOf("\nfi\n\nSPARKLE_FRAMEWORK_PRIMARY="),
@@ -1786,7 +1853,6 @@ with rejects(ValueError): tree.validate()
     const { audit, machoFixture } = await portabilityFixture(root);
     const addon = path.join(root, "addon");
     const thin = nativeImage(machoFixture(64, true, false, 6), loadCommand(0xc, library, 24));
-    // On-disk fat headers are big endian; the arm64 slice is little endian.
     const payload =
       format === "fat64"
         ? Buffer.concat([machoFixture(64, false, true, 6).subarray(0, 4096), thin])

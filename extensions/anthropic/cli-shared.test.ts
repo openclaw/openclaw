@@ -20,7 +20,7 @@ type ClaudePreparedExecutionWithSecret = {
 };
 
 const CLAUDE_CLI_DISALLOWED_TOOLS =
-  "ScheduleWakeup,CronCreate,Bash(run_in_background:true),Monitor";
+  "ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor";
 const CLAUDE_CACHE_FLAG = "--exclude-dynamic-system-prompt-sections";
 
 const argv = (...parts: string[]) => parts.flatMap((part) => part.split(" "));
@@ -48,6 +48,7 @@ const token = (value: string): Credential => ({
 function expectSecret(prepared: ClaudePreparedExecutionWithSecret, envName: string, value: string) {
   expect(prepared.env).toEqual({
     CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+    CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
     [envName]: "3",
   });
   expect(prepared.env).not.toHaveProperty("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB");
@@ -104,14 +105,8 @@ function backendArgs(adapter: Backend) {
 }
 
 describe("Claude CLI adapter equivalence", () => {
-  const commonArgs = argv(
-    "-p --output-format stream-json --include-partial-messages --verbose",
-    "--setting-sources user --allowedTools mcp__openclaw__* --disallowedTools",
-    CLAUDE_CLI_DISALLOWED_TOOLS,
-  );
-
   it("disables native Bash while retaining native denials for managed shell turns", () => {
-    for (const baseArgs of [commonArgs, [...commonArgs, "--resume", "session"]]) {
+    for (const baseArgs of [backend.config.args ?? [], backend.config.resumeArgs ?? []]) {
       const args = executionArgs({
         modelId: "claude-sonnet-4-6",
         useResume: baseArgs.includes("--resume"),
@@ -121,7 +116,7 @@ describe("Claude CLI adapter equivalence", () => {
       expect(args.filter((arg) => arg === "--disallowedTools")).toHaveLength(1);
       const denials = args[args.indexOf("--disallowedTools") + 1]?.split(",");
       expect(denials).toEqual(
-        expect.arrayContaining(["Bash", "CronCreate", "ScheduleWakeup", "Monitor"]),
+        expect.arrayContaining(["Bash", "CronCreate", "CronList", "ScheduleWakeup", "Monitor"]),
       );
       expect(args).not.toContain("--tools");
     }
@@ -135,14 +130,13 @@ describe("Claude CLI adapter equivalence", () => {
     });
 
     expect(prepared).toEqual({
-      env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" },
+      env: { CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" },
       isolatedCompletionEnforced: true,
     });
   });
 
   it("builds Claude Code's native manual compaction command", () => {
     const manualCompaction = backend.manualCompaction;
-    // Redacted fixtures preserve the control fields observed from Claude Code 2.0.76-2.1.226.
     const compactingStatus = { type: "system", subtype: "status", status: "compacting" };
     const compactResult = { compact_result: "success" };
     const compactBoundary = { type: "system", subtype: "compact_boundary" };
@@ -156,9 +150,26 @@ describe("Claude CLI adapter equivalence", () => {
       "/compact keep operator decisions",
     );
     expect(manualCompaction?.input).toBe("arg");
-    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({ ok: true });
     expect(validate([compactResult])).toEqual({ ok: true });
-    expect(validate([compactBoundary])).toEqual({ ok: true });
+    expect(validate([compactingStatus, compactResult, compactBoundary], "")).toEqual({
+      ok: true,
+      resumeCheckpointId: null,
+    });
+    expect(
+      validate([
+        compactResult,
+        { ...compactBoundary, uuid: "boundary" },
+        { type: "user", isSynthetic: true, isReplay: false, uuid: "summary" },
+        { type: "user", isReplay: true, uuid: "command-output" },
+      ]),
+    ).toEqual({ ok: true, resumeCheckpointId: "summary" });
+    expect(
+      validate([
+        { type: "system", subtype: "status", compact_result: "failed" },
+        { type: "result", subtype: "success", result: "Not enough messages to compact." },
+      ]),
+    ).toEqual({ ok: true, compacted: false, reason: "Not enough messages to compact." });
+    expect(validate([compactBoundary])).toEqual({ ok: true, resumeCheckpointId: null });
     expect(validate([compactingStatus, { type: "system", subtype: "local_command" }])).toEqual({
       ok: false,
       reason: "Claude CLI did not confirm that native compaction ran.",
@@ -169,7 +180,7 @@ describe("Claude CLI adapter equivalence", () => {
 function expectDefaultDisallowedTools(args: readonly string[] | undefined) {
   const disallowedIndex = args?.indexOf("--disallowedTools") ?? -1;
   expect(disallowedIndex).toBeGreaterThanOrEqual(0);
-  expect(args?.[disallowedIndex + 1]).toBe(CLAUDE_CLI_DISALLOWED_TOOLS);
+  expect.soft(args?.[disallowedIndex + 1]).toBe(CLAUDE_CLI_DISALLOWED_TOOLS);
 }
 
 it.each([
@@ -457,6 +468,7 @@ describe("normalizeClaudeBackendConfig", () => {
     expect(prepare(backend, { contextTokenBudget: 100_000 })).toEqual({
       env: {
         CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
+        CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1",
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "100000",
       },
     });
@@ -492,7 +504,7 @@ describe("normalizeClaudeBackendConfig", () => {
   it("runs native Claude login through the CLI transport without forwarding credentials", () => {
     const prepared = prepare(backend, { executionMode: "agent" });
 
-    expect(prepared).toEqual(expect.objectContaining({ execute: expect.any(Function) }));
+    expect(prepared).toEqual(expect.objectContaining({ executeV2: expect.any(Function) }));
     expect(prepared).not.toHaveProperty("secretInput");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
     expect(prepared).not.toHaveProperty("env.CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
@@ -500,7 +512,6 @@ describe("normalizeClaudeBackendConfig", () => {
 
   it.each([
     ["selected-api-key", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"],
-    // Legacy imports stored subscription tokens as api_key profiles (#197169).
     ["sk-ant-oat01-synthetic-subscription-token", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"],
   ])("forwards api_key profile %s through %s", async (key, envName) => {
     const prepared = (await prepare(backend, {

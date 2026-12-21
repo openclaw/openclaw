@@ -53,7 +53,6 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    /* Brand marks remain white over either photograph. */
     color: rgb(255 255 255);
     pointer-events: none;
   }
@@ -91,7 +90,6 @@
     width: 22px;
     height: 22px;
     border-radius: 50%;
-    /* Keep photo chrome compact while the transparent button remains easy to tap. */
     background: color-mix(in srgb, var(--media-control-bg) 65%, transparent);
     pointer-events: none;
     transition: background 120ms ease;
@@ -197,7 +195,7 @@
 
   .invite__links {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     margin-top: var(--space-3, 12px);
   }
@@ -224,7 +222,6 @@
   }
 }
 
-/* The existing footer bleeds into the shell's bottom padding. */
 .sidebar-shell__footer + .community-invite-card {
   margin-block-start: var(--sidebar-pad-bottom);
 }

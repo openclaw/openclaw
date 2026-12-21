@@ -21,6 +21,7 @@ const maintenanceFields = [
   "sessionStartedAt",
   "pinnedAt",
   "sidebarRoot",
+  "$sidebarParentKey",
   "spawnedBy",
   "parentSessionKey",
   "modelSelectionLocked",
@@ -33,8 +34,6 @@ const maintenanceFields = [
 function maintenanceCandidates(database: Pick<OpenClawAgentDatabase, "db">) {
   const entryJson =
     /* kysely-allow-raw: Fixed column shared by the JSON projections. */ sql.ref("entry_json");
-  // json_each preserves absent/null fields and JSON subtypes. Uncertified rows
-  // keep the full parser contract, including malformed and overdepth payloads.
   const projection = (
     isPostgresSqlConnection(database.db)
       ? /* kysely-allow-raw: Certified JSON projection uses the selected engine's operators. */ sql<string>`CASE WHEN entry_valid = 1 AND ${jsonNativeFieldsValid(database.db, entryJson)}
@@ -179,6 +178,7 @@ export function readSessionMaintenanceCapCandidates(params: {
   readPreserveKeys: () => ReadonlySet<string> | undefined;
   preserveRecentMs?: number | null;
   nowMs?: number;
+  deferArchiving?: boolean;
 }): { store: Record<string, SessionEntry>; durableNoCandidates: boolean } {
   if (params.overflow <= 0) {
     return { store: {}, durableNoCandidates: false };
@@ -187,7 +187,6 @@ export function readSessionMaintenanceCapCandidates(params: {
   const activeKeys = new Set(
     params.activeSessionKeys.map(normalizeStoreSessionKey).filter(Boolean),
   );
-  // Only push down keys unchanged by Node/SQLite text conversion; retain exact membership below.
   const excludedKeys = [...params.excludedKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
   );
@@ -217,8 +216,6 @@ export function readSessionMaintenanceCapCandidates(params: {
       .orderBy("session_key", "desc"),
   )) {
     const worst = selected.at(-1);
-    // Activity is at least updatedAt; equal lower bounds follow descending keys.
-    // Once neither can improve the worst selected row, the indexed scan is done.
     if (
       selected.length === params.overflow &&
       worst &&
@@ -238,7 +235,6 @@ export function readSessionMaintenanceCapCandidates(params: {
     if (shouldPreserveMaintenanceEntry({ key: row.session_key, entry, preserveRecentMs: null })) {
       continue;
     }
-    // Intrinsic protection needs no runtime snapshot; runtime/recent protection can end on its own.
     durableNoCandidates = false;
     if (
       activeKeys.has(row.session_key) ||
@@ -248,6 +244,7 @@ export function readSessionMaintenanceCapCandidates(params: {
         preserveKeys: params.readPreserveKeys(),
         preserveRecentMs: params.preserveRecentMs,
         nowMs: params.nowMs,
+        deferArchiving: params.deferArchiving,
       })
     ) {
       continue;
@@ -279,7 +276,6 @@ export function readSessionMaintenanceCapCandidates(params: {
       }
     }
   }
-  // The phase owner reverses this original SQLite key order to resolve activity ties.
   return {
     store: Object.fromEntries(
       selected

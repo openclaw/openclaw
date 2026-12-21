@@ -120,9 +120,12 @@ it.runIf(live)(
           native.run(nativeRequest, { ...options, ...runOptions }),
       });
       const responseFormat = {
+        $id: "https://example.test/task-result",
+        examples: [{ status: "ready" }],
         type: "object",
         properties: {
           status: {
+            $id: "status",
             anyOf: [{ type: "string", minLength: 5, maxLength: 5 }, { type: "null" }],
           },
           note: { type: "string", default: "unused" },

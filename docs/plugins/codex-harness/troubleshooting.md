@@ -8,7 +8,7 @@ title: "Codex harness troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
 
-Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+Symptoms, causes, and fixes for the Codex app-server harness. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Troubleshooting
 
@@ -177,7 +177,7 @@ allocation. An OS hard limit can terminate Codex rather than backpressure it.
 catalog endpoint. The default `plugins.entries.codex.config.discovery.timeoutMs`
 is 10 seconds so Codex can finish its native refresh or fallback. A shorter
 override can interrupt that fallback and make native models unavailable.
-See [Codex harness reference](/plugins/codex-harness-reference#model-discovery).
+See [Codex model discovery](/plugins/codex-harness/model-discovery#model-discovery).
 
 **Codex plugin state has reached its row limit:** run `openclaw doctor` to
 check for bindings left behind by deleted or expired OpenClaw sessions. Stop
@@ -203,11 +203,11 @@ prompt into a fresh session after restarting the Codex app-server or
 OpenClaw Gateway so old threads are dropped and native hook registrations
 are recreated.
 
-**Codex tool calls create too many short-lived hook processes:** set
-`plugins.entries.codex.config.appServer.loopDetectionPreToolUseRelay: false`
-and restart the gateway. This disables only the Codex `PreToolUse` subprocess
-used for OpenClaw loop detection and its no-policy marker. Required
-`before_tool_call` and trusted-tool policy relays remain enabled.
+**Codex tool calls create too many short-lived hook processes:** OpenClaw
+installs the Codex `PreToolUse` relay only for `before_tool_call` hooks,
+trusted-tool policy and native execution custody. The retired
+`appServer.loopDetectionPreToolUseRelay` setting has no effect;
+`openclaw doctor --fix` removes it.
 
 **A non-Codex model uses the built-in harness:** expected unless provider
 or model runtime policy routes it to another harness. Plain non-OpenAI
@@ -236,7 +236,7 @@ files does not shrink inline image data already in the native conversation. The
 OpenClaw `maxActiveTranscriptBytes` setting limits the size of the stored native
 transcript, which is checked when the thread is bound at startup; it is not a
 budget for a single inference request body. See
-[compaction ownership](/plugins/codex-harness-runtime/compaction#compaction-and-transcript-mirror).
+[compaction ownership](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
 
 Before more image-heavy work, keep originals as files and use smaller previews or
 focused crops when the task permits. Save text findings and job checkpoints as you

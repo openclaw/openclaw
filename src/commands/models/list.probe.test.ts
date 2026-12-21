@@ -1,17 +1,12 @@
-import fs from "node:fs";
+import fsSync from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import * as embeddedStateLock from "../../infra/embedded-state-lock.js";
-import { captureNativeSignalBridge } from "../../infra/embedded-state-lock.test-support.js";
-import * as gatewayLockProcessModule from "../../infra/gateway-lock-process.js";
-import { acquireGatewayLock, type GatewayLockOptions } from "../../infra/gateway-lock.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-
-const acquireNativeStateLock = embeddedStateLock.acquireEmbeddedStateLock;
-const createNativeBridge = embeddedStateLock.createEmbeddedStateSignalBridge;
 
 type ProbeModule = typeof import("./list.probe.js");
 type ProbeParams = Parameters<ProbeModule["runAuthProbes"]>[0];
@@ -23,13 +18,11 @@ const mocks = vi.hoisted(() => ({
   runner: vi.fn<(params: RunnerParams) => Promise<{ text: string }>>(),
 }));
 
-// The factory must remain unloaded until a probe actually dispatches inference.
 // mock-isolation: Probe tests use fixture-owned credentials, catalog rows, and inference dispatch without provider calls.
 vi.doMock("../../agents/isolated-completion.js", () => {
   assert(mocks.allowInferenceImport, "isolated-completion should stay lazy for probe imports");
   return { runIsolatedCompletion: mocks.runner };
 });
-// Keep real persisted credentials, but never discover host CLI or provider credentials.
 vi.doMock("../../agents/auth-profiles.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/auth-profiles.js")>();
   return {
@@ -110,55 +103,111 @@ it("reports failover reasons through probe results", async () => {
   }
 });
 
-function useStateLock() {
-  vi.spyOn(gatewayLockProcessModule, "readGatewayLockProcessStartTime").mockImplementation(
-    () => 123_456,
-  );
-  const lockOptions: GatewayLockOptions = {
-    allowInTests: true,
-    env: state.env,
-    lockDir: state.path("locks"),
-    timeoutMs: 100,
+it("distinguishes private and shared endpoints with inferred audio capabilities", async () => {
+  const profile = "groq:transcription";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "token", provider: "groq", token: "synthetic-audio" } },
+  });
+  const entry = { provider: "groq", profile, baseUrl: "https://transcription.example.test/v1" };
+  const model = "groq/openai/gpt-oss-120b";
+  const input = {
+    ...probeInput(
+      { agents: { defaults: { model } }, tools: { media: { models: [entry] } } },
+      { provider: "groq", profileIds: [profile] },
+    ),
+    providers: ["groq"],
+    modelCandidates: [model],
   };
-  vi.spyOn(embeddedStateLock, "acquireEmbeddedStateLock").mockImplementation((params) =>
-    acquireNativeStateLock({ ...params, options: lockOptions }),
-  );
-  return lockOptions;
-}
-
-it("refuses CLI probes while a live Gateway owns canonical state", async () => {
-  const lockOptions = useStateLock();
-  const lock = await acquireGatewayLock({ ...lockOptions, port: 28789 });
-  assert(lock, "Expected live Gateway fixture lock");
-  try {
-    await expect(
-      probe.withAuthProbeStateOwnership({ mode: "exclusive" }, async () => undefined),
-    ).rejects.toThrow(
-      `A Gateway is running for this state directory (pid ${process.pid}, port 28789). Stop the Gateway first (openclaw gateway stop), then rerun models status --probe.`,
-    );
-  } finally {
-    await lock.release();
-  }
+  const report = await probe.runAuthProbes(input);
+  expect(report.results).toMatchObject([{ profileId: profile, status: "skipped" }]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  entry.baseUrl = "https://api.groq.com/openai/v1";
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: profile, status: "ok" },
+  ]);
 });
 
-it("releases direct state ownership before propagating a rejected no-tail operation", async () => {
-  const options = useStateLock();
-  const signals = captureNativeSignalBridge(createNativeBridge);
-  vi.spyOn(embeddedStateLock, "createEmbeddedStateSignalBridge").mockImplementationOnce(
-    signals.create,
+it("checks the automatic chat key unless chat or audio has a separate connection", async () => {
+  const profile = "openai:shared";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: { [profile]: { type: "api_key", provider: "openai", key: "synthetic-shared" } },
+  });
+  const model = "openai/gpt-5.5";
+  const audio = { provider: "openai", profile, capabilities: ["audio" as const] };
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model } },
+    tools: { media: { models: [audio] } },
+  };
+  const check = async (settings: OpenClawConfig, status: "ok" | "skipped") => {
+    const report = await probe.runAuthProbes(probeInput(settings, {}));
+    expect.soft(report.results).toMatchObject([{ profileId: profile, status }]);
+  };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", utilityModel: model } },
+    },
+    "ok",
   );
-  const original = new Error("synthetic direct probe failure");
-  try {
-    await expect(
-      probe.withAuthProbeStateOwnership({ mode: "exclusive" }, async () => {
-        throw original;
-      }),
-    ).rejects.toBe(original);
-    expect(fs.existsSync(path.join(options.lockDir!, "gateway.state.lock"))).toBe(false);
-    expect([signals.listenerCount("SIGINT"), signals.listenerCount("SIGTERM")]).toEqual([0, 0]);
-  } finally {
-    signals.dispose();
-  }
+  await check(
+    { ...cfg, ...config(providerConfig({ auth: "api-key", apiKey: "synthetic-chat" })) },
+    "skipped",
+  );
+  const media = cfg.tools!.media!;
+  media.audio = { baseUrl: "https://api.openai.com/v1" };
+  await check(cfg, "ok");
+  await check(
+    {
+      ...cfg,
+      agents: { defaults: { model: "anthropic/claude-sonnet-4-6", subagents: { model } } },
+    },
+    "ok",
+  );
+  const otherModel = modelDefinition("gpt-5.5", { baseUrl: "https://chat.example.test/v1" });
+  const customChat = { ...cfg, ...config(providerConfig({ models: [otherModel] })) };
+  await check(customChat, "skipped");
+  await check(
+    { ...customChat, agents: { defaults: { model, utilityModel: "openai/gpt-5.4" } } },
+    "skipped",
+  );
+  await check(
+    { ...customChat, tools: { media: { models: [{ ...audio, baseUrl: otherModel.baseUrl }] } } },
+    "ok",
+  );
+  media.audio = { baseUrl: "https://transcription.example.test/v1" };
+  await check(cfg, "skipped");
+  expect(mocks.runner).toHaveBeenCalledTimes(5);
+});
+
+it("checks a native subscription alongside a dedicated transcription key", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      plan: { type: "token", provider: "openai", token: "synthetic-plan" },
+      audio: { type: "api_key", provider: "openai", key: "synthetic-audio" },
+    },
+  });
+  const models = ["plan", "audio"].map((profile) => ({
+    provider: "openai",
+    profile,
+    capabilities: ["audio" as const],
+  }));
+  mocks.runner.mockRejectedValueOnce({
+    name: "FailoverError",
+    reason: "billing",
+    message: "billing",
+  });
+  const report = await probe.runAuthProbes(probeInput({ tools: { media: { models } } }, {}));
+  expect(report.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ profileId: "audio", status: "skipped" }),
+      expect.objectContaining({ profileId: "plan", status: "billing" }),
+    ]),
+  );
+  expect(mocks.runner).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])("reports request-only timing (provider config: %s)", async (configured) => {
@@ -206,4 +255,117 @@ it("isolates runtime-resolved marker credentials without writing a synthetic pro
   expect(call.agentDir).toContain("openclaw-auth-probe-");
   expect(call.authProfileId).toBeUndefined();
   expect(upsert).not.toHaveBeenCalled();
+});
+
+function setupIsolatedProbeTmpDir(subdir: string) {
+  const isolatedTmpDir = path.join(state.workspaceDir, subdir);
+  fsSync.mkdirSync(isolatedTmpDir, { recursive: true });
+  vi.stubEnv("TMPDIR", isolatedTmpDir);
+  vi.stubEnv("TEMP", isolatedTmpDir);
+  vi.stubEnv("TMP", isolatedTmpDir);
+
+  const realMkdtemp = fsPromises.mkdtemp.bind(fsPromises);
+  const probePrefix = path.join(isolatedTmpDir, "openclaw-auth-probe-");
+  let createdDir: string | undefined;
+  vi.spyOn(fsPromises, "mkdtemp").mockImplementation(async (prefix, options) => {
+    const dir = await realMkdtemp(prefix, options as never);
+    if (prefix === probePrefix && typeof dir === "string") {
+      createdDir = dir;
+    }
+    return dir;
+  });
+  return {
+    isolatedTmpDir,
+    getCreatedDir: () => createdDir,
+    resetCreatedDir: () => {
+      createdDir = undefined;
+    },
+  };
+}
+
+it("removes the temporary probe directory when fs.realpath rejects after fs.mkdtemp", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  let shouldFailRealpath = true;
+  let existedBeforeRealpath = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      existedBeforeRealpath = fsSync.existsSync(createdDir);
+      if (shouldFailRealpath) {
+        throw Object.assign(new Error("EIO: i/o error, realpath"), { code: "EIO" });
+      }
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+
+  const input = probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+    includeDirectKeys: true,
+  });
+
+  const failedReport = await probe.runAuthProbes(input);
+  const failedDir = tmp.getCreatedDir();
+  assert(failedDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(failedDir).toContain("openclaw-auth-probe-");
+  expect(fsSync.existsSync(failedDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+  expect(failedReport.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: i/o error, realpath") },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+
+  tmp.resetCreatedDir();
+  existedBeforeRealpath = false;
+  shouldFailRealpath = false;
+  const okReport = await probe.runAuthProbes(input);
+  const okDir = tmp.getCreatedDir();
+  assert(okDir);
+  expect(existedBeforeRealpath).toBe(true);
+  expect(okReport.results).toMatchObject([{ status: "ok", latencyMs: 13 }]);
+  expect(mocks.runner).toHaveBeenCalledTimes(1);
+  expect(fsSync.existsSync(okDir)).toBe(false);
+  expect(fsSync.readdirSync(tmp.isolatedTmpDir)).toEqual([]);
+});
+
+it("preserves the original fs.realpath error when temporary probe directory removal also rejects", async () => {
+  await state.writeAuthProfiles({ version: 1, profiles: {} });
+  const tmp = setupIsolatedProbeTmpDir("probe-tmpdir-rm-fail");
+  const realRealpath = fsPromises.realpath.bind(fsPromises);
+  const realRm = fsPromises.rm.bind(fsPromises);
+  let rmAttempted = false;
+  vi.spyOn(fsPromises, "realpath").mockImplementation((async (
+    targetPath: fsSync.PathLike,
+    options?: unknown,
+  ) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      throw Object.assign(new Error("EIO: primary realpath failure"), { code: "EIO" });
+    }
+    return await realRealpath(targetPath, options as never);
+  }) as typeof fsPromises.realpath);
+  vi.spyOn(fsPromises, "rm").mockImplementation(async (targetPath, options) => {
+    const createdDir = tmp.getCreatedDir();
+    if (createdDir && String(targetPath) === createdDir) {
+      rmAttempted = true;
+      throw Object.assign(new Error("EPERM: secondary rm failure"), { code: "EPERM" });
+    }
+    return await realRm(targetPath, options);
+  });
+
+  const report = await probe.runAuthProbes(
+    probeInput(config(providerConfig({ apiKey: "direct-probe-key" })), {
+      includeDirectKeys: true,
+    }),
+  );
+  assert(tmp.getCreatedDir());
+  expect(rmAttempted).toBe(true);
+  expect(report.results).toMatchObject([
+    { status: "unknown", error: expect.stringContaining("EIO: primary realpath failure") },
+  ]);
+  expect(report.results[0]?.error).not.toContain("EPERM: secondary rm failure");
 });

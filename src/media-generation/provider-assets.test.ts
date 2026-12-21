@@ -2,17 +2,22 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LookupFn } from "../infra/net/ssrf.js";
 import { createHttp1ProxyAgent } from "../infra/net/undici-runtime.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { downloadGeneratedVideoAsset } from "./provider-assets.js";
 
-vi.mock("node:dns/promises", { spy: true });
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: vi.fn(actual.lookup),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 vi.mock("../infra/net/undici-runtime.js", { spy: true });
 
 describe("downloadGeneratedVideoAsset", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
   const download = (overrides: Partial<Parameters<typeof downloadGeneratedVideoAsset>[0]>) =>
     downloadGeneratedVideoAsset({
       url: "http://93.184.216.34/video.mp4",
@@ -31,7 +36,6 @@ describe("downloadGeneratedVideoAsset", () => {
   function respond(response: Response, release?: () => Promise<void>) {
     return async () => ({ response, release });
   }
-  // Wrapping the mock exercises production DNS validation instead of the mocked-fetch shortcut.
   function withDns(mock: typeof fetch): typeof fetch {
     return (...args) => mock(...args);
   }

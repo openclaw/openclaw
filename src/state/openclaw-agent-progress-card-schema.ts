@@ -10,7 +10,6 @@ export {
   SESSION_PROGRESS_CARDS_TABLE,
 } from "./openclaw-agent-schema-history.js";
 
-/** Ensure the additive progress-card table inside the caller's write transaction. */
 export function ensureOpenClawAgentProgressCardSchemaInTransaction(db: EngineConnection): void {
   if (!db.isTransaction) {
     throw new Error("progress-card schema ensure requires an active transaction");

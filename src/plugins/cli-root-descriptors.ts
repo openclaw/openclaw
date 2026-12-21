@@ -1,11 +1,11 @@
-/** Resolves root CLI help from process-stable manifests before plugin code loads. */
 import { collectUniqueCommandDescriptors } from "../cli/program/command-descriptor-utils.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { omitRetiredDreamingConfig } from "./config-normalization-shared.js";
 import { normalizePluginsConfig, resolveMemorySlotDecision } from "./config-state.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
-import { validatePluginConfig } from "./loader-shared.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
+import { validatePluginConfig } from "./schema-validator.js";
 import { hasKind } from "./slots.js";
 import type { OpenClawPluginCliRootCommandDescriptor, PluginLogger } from "./types.js";
 
@@ -52,7 +52,7 @@ export async function getPluginCliCommandDescriptors(
           origin: plugin.origin,
           schema: plugin.configSchema,
           cacheKey: plugin.schemaCacheKey,
-          value: pluginConfig,
+          value: omitRetiredDreamingConfig(plugin, pluginConfig),
           sourceValue: plugin.configContracts?.secretInputs
             ? sourceConfig.entries[normalizePluginPolicyId(plugin.id)]?.config
             : undefined,
@@ -61,6 +61,7 @@ export async function getPluginCliCommandDescriptors(
         continue;
       }
       const memoryDecision = resolveMemorySlotDecision({
+        origin: plugin.origin,
         id: plugin.id,
         kind: plugin.kind,
         slot: memorySlot,

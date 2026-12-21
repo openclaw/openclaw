@@ -15,7 +15,10 @@ import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-sessio
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
-import { resolveWorkerPlacementDestination } from "../../gateway/worker-environments/placement-destination.js";
+import {
+  isPairedDeviceDestination,
+  resolveWorkerPlacementDestination,
+} from "../../gateway/worker-environments/placement-destination.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../../infra/exec-request-context.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { getCanonicalGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -39,6 +42,7 @@ import { resolveSpawnedWorkspaceInheritance } from "../spawned-context.js";
 import { prepareSubagentSessionListReadCache } from "../subagents/registry/subagent-registry-state.js";
 import { registerSubagentRun } from "../subagents/registry/subagent-registry.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../subagents/spawn/subagent-depth.js";
+import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-billing-route.js";
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
   callNativeSubagentGateway,
@@ -82,7 +86,6 @@ export async function maybeSpawnVisibleSession(
   params: VisibleSessionSpawnParams,
 ): Promise<Record<string, unknown> | undefined> {
   const promptedAt = Date.now();
-  // sessions_create shares this owner's admission and containment, not its supervision.
   const independent = params.options?.independent === true;
   const worktree = params.raw.worktree === true;
   const requestedPlacement = params.raw.placement;
@@ -99,12 +102,14 @@ export async function maybeSpawnVisibleSession(
     requestedPlacement?.kind === "profile" || requestedPlacement?.kind === "device"
       ? requestedPlacement
       : undefined;
+  const inheritedPlacement = placement ? undefined : params.inheritedPlacement;
+  // Remote work: an explicit cloud or device target, or the placed parent's own profile.
+  const remote = placement ?? inheritedPlacement;
   if (placement && (params.raw.visible !== true || !worktree)) {
     throw new ToolInputError(
       `Cloud and device placement require visible=true and worktree=true. Corrected call: ${correctedVisibleSpawnCall(params.raw)}`,
     );
   }
-  // Hidden native checkout selectors only apply when worktree is explicitly enabled.
   const checkoutParams =
     worktree || params.raw.visible === true || params.runtime === "acp" ? params.raw : {};
   const worktreeName = readToolStringParam(checkoutParams, "worktreeName", {
@@ -122,6 +127,15 @@ export async function maybeSpawnVisibleSession(
   const group = readToolStringParam(params.raw, "group");
   const projectId = readToolStringParam(checkoutParams, "projectId");
   const projectGitUrl = readToolStringParam(params.raw, "projectGitUrl");
+  const remoteRepository =
+    remote && projectGitUrl
+      ? { url: projectGitUrl, ...(worktreeBaseRef ? { ref: worktreeBaseRef } : {}) }
+      : undefined;
+  if (remoteRepository && worktreeName !== undefined) {
+    throw new ToolInputError(
+      "worktreeName is unavailable when placement checks out projectGitUrl on a remote worker. Omit worktreeName; use worktreeBaseRef to choose the branch, tag, or commit.",
+    );
+  }
   if (params.raw.visible !== true) {
     const visibleOnlyParams = [
       ["group", group],
@@ -153,8 +167,8 @@ export async function maybeSpawnVisibleSession(
     requester,
     creatorProfileId,
   } = captureSubagentSpawnGatewayContext();
-  const cloudGateway = placement ? resolveGatewayContext?.() : undefined;
-  if (placement && (!cloudGateway || cloudGateway.localEmbedded === true)) {
+  const cloudGateway = remote ? resolveGatewayContext?.() : undefined;
+  if (remote && (!cloudGateway || cloudGateway.localEmbedded === true)) {
     return {
       status: "forbidden",
       error:
@@ -200,12 +214,12 @@ export async function maybeSpawnVisibleSession(
         });
   assertActive();
   const requesterEntry = controllerTarget.store[controllerTarget.canonicalKey];
+  // As main's worker tools: a placed parent in a device folder shares that folder.
+  const inheritedDeviceFolder = inheritedPlacement ? requesterEntry?.deviceFolder : undefined;
   const callerDepth = await getSubagentDepthFromSessionStoreInWorker(requesterKey, {
     cfg,
     agentId: params.options?.requesterAgentIdOverride,
   });
-  const maxDepth =
-    cfg.agents?.defaults?.subagents?.maxSpawnDepth ?? DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH;
   if (params.requestedAgentId && !isValidAgentId(params.requestedAgentId)) {
     return {
       status: "error",
@@ -253,10 +267,9 @@ export async function maybeSpawnVisibleSession(
     requesterSessionKey: requesterKey,
     context: params.options,
   });
-  const delegatedToolPolicy = delegation.policy;
   assertDelegationCurrent = delegation.assertCurrent;
   assertActive();
-  if (placement && delegatedToolPolicy) {
+  if (remote && delegation.policy) {
     return {
       status: "forbidden",
       error:
@@ -273,15 +286,18 @@ export async function maybeSpawnVisibleSession(
     agentId: requesterAgentId,
     preparedSessionEntry: requesterEntry ?? null,
   });
-  // Gateway creation inherits the exact parent's requirement before admitting a child run.
   const childRuntimeSandboxed =
-    requesterRuntime.sandboxRequired ||
-    resolveSandboxRuntimeStatus({
-      cfg,
-      sessionKey: `agent:${targetAgentId}:dashboard:pending`,
-      preparedSessionEntry: null,
-    }).sandboxed;
-  const requesterSandboxed = params.options?.sandboxed === true || requesterRuntime.sandboxed;
+    !isPairedDeviceDestination(cfg, placement) &&
+    (requesterRuntime.sandboxRequired ||
+      resolveSandboxRuntimeStatus({
+        cfg,
+        sessionKey: `agent:${targetAgentId}:dashboard:pending`,
+        preparedSessionEntry: null,
+      }).sandboxed);
+  // A placed parent's tool sandbox is its placement transport, and the inherited
+  // child gets the same placement. Only a configured sandbox policy refuses it.
+  const requesterSandboxed =
+    requesterRuntime.sandboxed || (!inheritedPlacement && params.options?.sandboxed === true);
   if (!childRuntimeSandboxed && (requesterSandboxed || params.sandbox === "require")) {
     return {
       status: "forbidden",
@@ -297,7 +313,6 @@ export async function maybeSpawnVisibleSession(
   const spawnedWorkspaceCwd = spawnedWorkspaceDir
     ? resolveUserPath(spawnedWorkspaceDir)
     : undefined;
-  // Sandbox mounts only the target workspace; cwd must stay within that boundary.
   if (
     childRuntimeSandboxed &&
     spawnedCwd &&
@@ -310,10 +325,12 @@ export async function maybeSpawnVisibleSession(
     };
   }
 
+  const thinkingOverrideRaw = readToolStringParam(params.raw, "thinking");
   const modelPlan = await resolveSubagentModelAndThinkingPlan({
     cfg,
     targetAgentId,
     modelOverride,
+    thinkingOverrideRaw,
     workspaceDir: spawnedWorkspaceDir,
     inheritedModel:
       targetAgentId === requesterAgentId
@@ -335,12 +352,6 @@ export async function maybeSpawnVisibleSession(
     childModel: resolvedModel,
   });
   const { authProfileOverride } = initialSessionPatch;
-  // A sandbox-classified visible child must not dispatch to a host-executed CLI
-  // backend: the CLI runs as the Gateway OS user outside the configured sandbox
-  // while the child session would still be reported sandboxed. The admission
-  // above only sees the config-derived classification; re-check once the child
-  // model is resolved, mirroring the cron seam guard. The run seam enforces the
-  // same invariant for fallback candidates and post-spawn runtime overrides.
   if (childRuntimeSandboxed) {
     const { useCliExecution, cliExecutionProvider } = resolveRunEntryCliRuntime({
       config: cfg,
@@ -359,6 +370,17 @@ export async function maybeSpawnVisibleSession(
   const resolvedModelRef = authProfileOverride
     ? `${resolvedModel}@${authProfileOverride}`
     : resolvedModel;
+  const billingRoute = placement
+    ? undefined
+    : await resolveSpawnBillingRoute({
+        cfg,
+        agentId: targetAgentId,
+        workspaceDir: spawnedWorkspaceDir,
+        provider: modelPlan.modelRef.provider,
+        model: modelPlan.modelRef.model,
+        authProfileId: authProfileOverride,
+      });
+  assertActive();
   const spawnModelAutoSelection =
     initialSessionPatch.modelOverrideSource === "auto"
       ? {
@@ -373,7 +395,6 @@ export async function maybeSpawnVisibleSession(
   if (!reservation.ok) {
     return { status: "forbidden", error: reservation.error };
   }
-  // Successful admission reserves a child before Gateway work can start.
   params.options?.onSpawnEffectsStart?.();
   try {
     const caller = getGatewayToolCallerIdentity();
@@ -406,7 +427,7 @@ export async function maybeSpawnVisibleSession(
             requesterSenderIsOwner: params.options?.senderIsOwner === true,
             gitContributorProfileId: params.options?.gitContributorProfileId,
             ...(independent
-              ? {}
+              ? { createdIndependently: true }
               : { completionOwnerSessionKey: ownership.completionRequesterSessionKey }),
             ...(params.options?.sessionPermissionPolicy
               ? { inheritedPermissionMode: params.options.sessionPermissionPolicy.mode }
@@ -414,9 +435,10 @@ export async function maybeSpawnVisibleSession(
             ...(spawnModelAutoSelection ? { spawnModelAutoSelection } : {}),
             inheritedToolPolicy: {
               version: 1,
+              telegramPostingRestrictions: params.options?.telegramPostingRestrictions,
               allow: [...(params.options?.inheritedToolAllowlist ?? [])],
-              deny: [...(params.options?.inheritedToolDenylist ?? [])],
-              ...(delegatedToolPolicy ? { delegatedToolPolicy } : {}),
+              deny: [...delegation.inheritedToolDenylist],
+              ...(delegation.policy ? { delegatedToolPolicy: delegation.policy } : {}),
             },
             ...(inheritedModel ? { resolvedModel: inheritedModel } : {}),
           },
@@ -433,45 +455,48 @@ export async function maybeSpawnVisibleSession(
       placement?: SessionsDispatchResult["placement"];
       initialTaskStatus?: "unknown" | "not-sent";
     };
-    // An independent session receives the user's brief verbatim and may start idle.
     const taskMessage = independent
       ? params.task
       : buildSubagentTaskMessage({
           task: params.task,
           spawnMode: "session",
           childDepth: callerDepth + 1,
-          maxSpawnDepth: maxDepth,
+          maxSpawnDepth:
+            cfg.agents?.defaults?.subagents?.maxSpawnDepth ?? DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,
         });
     try {
-      const titleSource = placement && buildDashboardSessionTitleSource({ message: params.task });
+      const titleSource = remote && buildDashboardSessionTitleSource({ message: params.task });
       const createParams = {
         agentId: targetAgentId,
         ...(params.label ? { label: params.label } : {}),
-        // sessions.create persists the group under the legacy wire field `category`.
         ...(group ? { category: group } : {}),
         model: resolvedModelRef,
+        ...(thinkingOverrideRaw ? { thinkingLevel: initialSessionPatch.thinkingLevel } : {}),
+        ...(params.raw.fastMode !== undefined ? { fastMode: params.raw.fastMode } : {}),
         ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
-        ...(placement ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
+        ...(remote ? { titleSource } : taskMessage ? { task: taskMessage } : {}),
         timeoutMs:
           runTimeoutSeconds === 0
             ? 0
             : resolveAgentTimeoutMs({ cfg, overrideSeconds: runTimeoutSeconds }),
         parentSessionKey: requesterKey,
-        // Declared spawn lineage: without it the child persists as a depth-0 root
-        // and could spawn past maxSpawnDepth.
         spawnDepth: callerDepth + 1,
         ...(params.raw.context === "fork" ? { fork: true } : {}),
         ...(spawnedCwd ? { cwd: spawnedCwd } : {}),
         ...(projectId ? { projectId } : {}),
-        ...(projectGitUrl ? { projectGitUrl } : {}),
-        ...(worktree ? { worktree: true } : {}),
-        ...(worktreeName ? { worktreeName } : {}),
-        ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+        ...(remoteRepository
+          ? { repository: remoteRepository }
+          : inheritedDeviceFolder
+            ? { deviceFolder: { ...inheritedDeviceFolder } }
+            : {
+                ...(projectGitUrl ? { projectGitUrl } : {}),
+                ...(worktree ? { worktree: true } : {}),
+                ...(worktreeName ? { worktreeName } : {}),
+                ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+              }),
       };
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
-        // Placement fences the whole request; independent sessions fence only the commit.
-        // Once committed, the session owns its opening run and receipt.
-        placement
+        remote
           ? createGatewayCall("sessions.create", createParams, {
               signal: params.options?.signal,
               sessionMutationCommitGuard: assertActive,
@@ -479,7 +504,6 @@ export async function maybeSpawnVisibleSession(
             })
           : independent
             ? createGatewayCall("sessions.create", createParams, {
-                revalidateOnCompletion: false,
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
@@ -528,15 +552,16 @@ export async function maybeSpawnVisibleSession(
           }),
         cleanupGateway,
       );
-    if (placement && childSessionKey && sessionId) {
+    if (remote && childSessionKey && sessionId) {
       response = {
         ...response,
         ...(await startVisibleCloudSession({
           cfg,
           key: childSessionKey,
           sessionId,
-          target:
-            placement.kind === "device"
+          target: !placement
+            ? { inherit: inheritedPlacement!, agentId: targetAgentId }
+            : placement.kind === "device"
               ? { deviceId: placement.deviceId }
               : {
                   profileId: placement.profileId,
@@ -582,16 +607,18 @@ export async function maybeSpawnVisibleSession(
       ? summarizeVisibleSessionSpawnError(response.runError)
       : "Visible session run failed";
     if (!childSessionKey) {
-      return {
-        status: "error",
-        error: runError,
-      };
+      return { status: "error", error: runError };
     }
     if (independent) {
-      // Unsupervised: no run registration or completion route, and a failed
-      // opening run leaves the created session available for inspection.
       const runStarted = response.runStarted === true;
-      return { status: "created", childSessionKey, sessionId, runStarted, runId, runError };
+      return {
+        status: "created",
+        childSessionKey,
+        sessionId,
+        runStarted,
+        runId,
+        ...(!runStarted && (response.runError || taskMessage) ? { runError } : {}),
+      };
     }
     const cleanupCreatedSession = () =>
       cleanupVisibleSpawnSession({
@@ -600,7 +627,7 @@ export async function maybeSpawnVisibleSession(
         expectedSessionId: sessionId,
         expectedLifecycleRevision: lifecycleRevision,
       });
-    if (placement && (response.runStarted !== true || !runId)) {
+    if (remote && (response.runStarted !== true || !runId)) {
       return {
         status: "error",
         childSessionKey,
@@ -628,13 +655,11 @@ export async function maybeSpawnVisibleSession(
       };
     }
     try {
-      if (placement) {
-        params.options?.assertActive?.();
-      }
       await (params.options?.registerRun ?? registerSubagentRun)(
         {
           runId,
           requesterTurnRunId: params.options?.requesterTurnRunId,
+          gatewayContextResolver: resolveGatewayContext,
           childSessionKey,
           childAgentId: targetAgentId,
           sessionEntry: { sessionId, lifecycleRevision },
@@ -668,18 +693,18 @@ export async function maybeSpawnVisibleSession(
               params.options?.assertActive?.();
             },
           },
-          !placement && params.runtime === "subagent" && params.options
+          !remote && params.runtime === "subagent" && params.options
             ? readExecRequestOwners(params.options)
             : undefined,
         ),
       );
     } catch (error) {
-      if (placement) {
+      if (remote) {
         await terminateCloudRun(childSessionKey, runId);
       }
       return {
         status: "error",
-        error: `Visible run registration failed: ${summarizeVisibleSessionSpawnError(error)}. ${placement ? "Cloud child kept; inspect its run before retrying." : await cleanupCreatedSession()}`,
+        error: `Visible run registration failed: ${summarizeVisibleSessionSpawnError(error)}. ${remote ? "Cloud child kept; inspect its run before retrying." : await cleanupCreatedSession()}`,
         childSessionKey,
         runId,
       };
@@ -706,6 +731,7 @@ export async function maybeSpawnVisibleSession(
       ...(response.placement ? { placement: response.placement } : {}),
       ...(sessionUrl ? { sessionUrl } : {}),
       publicRead: response.publicRead === true,
+      ...billingRoute,
       ...(cyberAccessProgram !== undefined ? { cyberAccessProgram } : {}),
       ...(params.label ? { label: params.label } : {}),
       owner: resolveVisibleSessionOwner(response.entry, requesterAgentId, ownerLabel, cfg),

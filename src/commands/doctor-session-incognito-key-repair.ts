@@ -17,7 +17,7 @@ import {
 } from "../infra/session-sqlite-migration-readers.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { prepareArtifactPreservingSqliteRead } from "../infra/sqlite-snapshot-source.js";
 import {
   createLegacyStateMigrationStepReceipt,
@@ -124,7 +124,6 @@ export async function repairReservedIncognitoSessionKeys(params: {
   for (const rename of journalRenames) {
     pendingKeys.add(rename.from);
   }
-  // Refuse before opening a writer: a partial shared rename or journal is not a PG repair.
   if (pendingKeys.size > 0 && hasPostgresAgent) {
     throw new ReservedIncognitoSessionKeyRepairError();
   }
@@ -169,7 +168,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
         {
           operationLabel: "doctor.rename-reserved-incognito-session-keys",
           repairAdmission: {
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             integrityTables: [
               "session_windows",
               "session_nodes",
@@ -185,7 +184,7 @@ export async function repairReservedIncognitoSessionKeys(params: {
       );
       rewriteDoctorSessionEntries({
         scope: { agentId: target.agentId, env: params.env, storePath: target.storePath },
-        integrityCheck: params.integrityCheck ?? "quick",
+        integrityCheck: params.integrityCheck,
         sessionKeys: await listSessionEntryKeysReadOnly({
           agentId: target.agentId,
           env: params.env,
@@ -237,7 +236,6 @@ function applyReservedIncognitoKeyRenameColumns(
   if (renames.length === 0) {
     return;
   }
-  // Board widget foreign keys are immediate; defer them so every key-bearing row renames atomically.
   database.db.exec("PRAGMA defer_foreign_keys = ON;"); // sqlite-allow-raw -- transaction-local FK deferral.
   for (const rename of renames) {
     const affected = executeSqliteQuerySync(
@@ -311,9 +309,7 @@ function collectOccupiedSessionKeys(database: EngineConnection): Set<string> {
       if (isRecord(entry)) {
         collectSessionEntryKeyFields(attachSessionEntrySnapshots(entry, row), keys);
       }
-    } catch {
-      // Canonical rows are valid JSON; a malformed row is reported by the existing integrity pass.
-    }
+    } catch {}
   }
   collectColumns(db.selectFrom("board_tabs").select("session_key"));
   collectColumns(db.selectFrom("board_widgets").select("session_key"));

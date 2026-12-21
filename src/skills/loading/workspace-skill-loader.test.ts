@@ -59,14 +59,7 @@ describe("prompt asynchronous binary preparation", () => {
     setActiveDegradedSecretOwners([]);
   });
 
-  async function fixture(
-    skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>,
-    selection: {
-      agentId?: string;
-      skillFilter?: string[];
-      skillOverrides?: Record<string, boolean>;
-    } = {},
-  ) {
+  async function fixture(skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>) {
     const workspaceDir = await createTempWorkspaceDir();
     const binDir = path.join(workspaceDir, "bin");
     const bundledSkillsDir = path.join(workspaceDir, ".bundled");
@@ -91,7 +84,6 @@ describe("prompt asynchronous binary preparation", () => {
     };
     const eligibility: SkillEligibilityContext = {};
     const options = {
-      ...selection,
       config,
       eligibility,
       bundledSkillsDir,
@@ -108,7 +100,7 @@ describe("prompt asynchronous binary preparation", () => {
       ).eligible;
       return entries.map((entry) => entry.skill.name);
     };
-    return { binDir, config, eligibility, resolve };
+    return { binDir, config, resolve };
   }
 
   function degrade(name: string) {
@@ -239,7 +231,6 @@ function createWorkspacePluginRegistry(workspaceDir: string): PluginManifestRegi
       configSchema: manifest.configSchema,
     });
   }
-  // The bundled plugin that declares each agent's learned skill folder.
   const workshopRoot = path.join(extensionsRoot, "skill-workshop");
   plugins.push({
     id: "skill-workshop",
@@ -429,11 +420,19 @@ describe("loadWorkspaceSkills", () => {
     };
     const scoped = (executionWorkspaceDir: string) => ({ ...options, executionWorkspaceDir });
     const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
+    const accesses = vi.spyOn(fs, "access");
     const completePassiveScan = async () => {
       tasks.mockClear();
+      accesses.mockClear();
       let settledTasks = 0;
+      let settledAccesses = 0;
       for (let elapsed = 0; elapsed < 30 * 60_000 + 50; elapsed += 60_000) {
         await vi.advanceTimersByTimeAsync(Math.min(60_000, 30 * 60_000 + 50 - elapsed));
+        while (settledAccesses < accesses.mock.results.length) {
+          const pending = accesses.mock.results.slice(settledAccesses);
+          settledAccesses += pending.length;
+          await withinTest(Promise.allSettled(pending.map((result) => result.value)), signal);
+        }
         while (settledTasks < tasks.mock.results.length) {
           const pending = tasks.mock.results.slice(settledTasks);
           settledTasks += pending.length;
@@ -483,6 +482,7 @@ describe("loadWorkspaceSkills", () => {
       }
       expect(getSkillsSnapshotVersion(workspaceDir)).toBeGreaterThan(version);
     } finally {
+      accesses.mockRestore();
       tasks.mockRestore();
     }
   });

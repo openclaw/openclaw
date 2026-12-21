@@ -1,15 +1,20 @@
 import Foundation
 import Synchronization
 
-/// Deliberately node-only. Never install this session in the operator/chat session factory.
 public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable {
+    public enum Role: String, Sendable { case node, `operator` }
+
     private let tunnel: OpenClawIDNodeTunnel
     private let origin: URL
-    public let requiredGatewayRole: String? = "node"
+    private let role: Role
+    public var requiredGatewayRole: String? {
+        self.role.rawValue
+    }
 
-    public init(tunnel: OpenClawIDNodeTunnel, logicalOrigin: URL) {
+    public init(tunnel: OpenClawIDNodeTunnel, logicalOrigin: URL, role: Role = .node) {
         self.tunnel = tunnel
         self.origin = logicalOrigin
+        self.role = role
     }
 
     public func makeWebSocketTask(url: URL) -> WebSocketTaskBox {
@@ -18,12 +23,11 @@ public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable
 
     public func makeWebSocketTask(request: URLRequest) -> WebSocketTaskBox {
         WebSocketTaskBox(task: OpenClawIDNodeWebSocketTask(
-            tunnel: self.tunnel, origin: self.origin, request: request, role: "node"))
+            tunnel: self.tunnel, origin: self.origin, request: request, role: self.role.rawValue))
     }
 
-    /// Separate worker ingress requires its own admission credential, not a Gateway
-    /// role upgrade. The fixed path and role cannot be used for chat/operator RPCs.
     public func prepareWorkerWebSocket() async throws -> WebSocketTaskBox {
+        guard self.role == .node else { throw OpenClawIDNodeTransportError.wrongRoute }
         guard var components = URLComponents(url: self.origin, resolvingAgainstBaseURL: false) else {
             throw OpenClawIDNodeTransportError.wrongRoute
         }
@@ -33,6 +37,14 @@ public final class OpenClawIDNodeWebSocketSession: WebSocketSessioning, Sendable
         guard let url = components.url else { throw OpenClawIDNodeTransportError.wrongRoute }
         let task = OpenClawIDNodeWebSocketTask(
             tunnel: self.tunnel, origin: self.origin, request: URLRequest(url: url), role: "worker")
+        try await task.prepare()
+        return WebSocketTaskBox(task: task)
+    }
+
+    public func prepareWebSocket(request: URLRequest) async throws -> WebSocketTaskBox {
+        guard self.role == .operator else { throw OpenClawIDNodeTransportError.wrongRoute }
+        let task = OpenClawIDNodeWebSocketTask(
+            tunnel: self.tunnel, origin: self.origin, request: request, role: self.role.rawValue)
         try await task.prepare()
         return WebSocketTaskBox(task: task)
     }
@@ -152,28 +164,21 @@ actor OpenClawIDNodeWebSocketIO {
             payload = .binary(bytes)
         @unknown default: throw OpenClawIDNodeTransportError.unsupportedOpcode
         }
-        // GatewayChannel sends JSON as binary; worker clients may send text. Both
-        // forms must prove the route-specific role before using W.
         if !self.connectSent {
             guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   object["type"] as? String == "req", object["method"] as? String == "connect",
                   let params = object["params"] as? [String: Any], params["role"] as? String == self.role,
                   self.role != "worker" || params["admission"] is [String: Any],
-                  params["scopes"] == nil || (params["scopes"] as? [String]) == []
+                  self.role == "operator" || params["scopes"] == nil || (params["scopes"] as? [String]) == []
             else { throw OpenClawIDNodeTransportError.nodeRoleRequired }
             self.connectSent = true
         }
-        // The server fixes the role at handshake; later payloads are ordinary protocol
-        // messages, not fresh authentication. Avoid reparsing large worker frames here.
         let frame = try OpenClawIDNodeTunnelCodec.message(payload)
         let previous = self.writer
-        // Actor reentrancy alone does not preserve write order across await.
         let task = Task {
             if let previous { _ = try? await previous.value }
             try Task.checkCancellation()
             let reader = try await self.open()
-            // This is queue admission, not an assertion that a sent request can be
-            // retracted. Retiring an already-started write must not corrupt framing.
             if let lifetime, !lifetime.performIfActive({}, onFinish: {}) { throw CancellationError() }
             try Task.checkCancellation()
             do { try await reader.stream.write(frame) } catch {
@@ -232,8 +237,6 @@ actor OpenClawIDNodeWebSocketIO {
         self.writer = nil
         if let reader = self.reader {
             let stream = reader.stream
-            // The close handshake is best effort, bounded even if the peer stops reading.
-            // Reset is the cancellation fallback; it must release a stalled write's lock.
             do {
                 try await openClawIDNodeDeadline(.seconds(1), clock: .init()) {
                     try await withTaskCancellationHandler {
@@ -242,8 +245,6 @@ actor OpenClawIDNodeWebSocketIO {
                         try await stream.write(OpenClawIDNodeTunnelCodec.message(.close(code, reason)))
                         try await stream.finish()
                     } onCancel: {
-                        // A queued writer may be waiting for an earlier, uncanceled write.
-                        // Interrupt the stream before the deadline joins that writer chain.
                         Task { await stream.reset(code: 4) }
                     }
                 }
@@ -301,7 +302,6 @@ private final class OpenClawIDNodeWebSocketTask: WebSocketRequestSending, Sendab
         Task {
             await self.io.close(
                 code: UInt16(exactly: closeCode.rawValue),
-                // Preserve lossy decoding so malformed close-reason bytes retain their diagnostic text.
                 // swiftlint:disable:next optional_data_string_conversion
                 reason: reason.map { String(decoding: $0, as: UTF8.self) } ?? "")
             self.taskState.withLock { $0 = .completed }

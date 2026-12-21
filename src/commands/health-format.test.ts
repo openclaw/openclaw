@@ -306,6 +306,21 @@ it.each<[string, HealthSummary["deliveryQueues"], string | null]>([
     },
     "Delivery queue: warning (dead-lettered entries — outbound: 2; oldest 2h ago; ingress pressure — inbound line/default: 2 pressured lanes, 3 pending, 1 claimed, 2 blocked; oldest 1h ago)",
   ],
+  [
+    "only unresolved failures contribute to the count and age",
+    {
+      failed: [
+        {
+          queueName: "outbound",
+          count: 3,
+          oldestFailedAt: 90_000,
+          retainedCount: 2,
+          oldestUnresolvedAt: 3_690_000,
+        },
+      ],
+    },
+    "Delivery queue: warning (dead-lettered entries — outbound: 1; oldest 1h ago)",
+  ],
   ["no entries", undefined, null],
 ])("formatDeliveryQueueHealthLine: %s", (_name, queues, expected) => {
   expect(

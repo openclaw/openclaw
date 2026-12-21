@@ -1,14 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import type { createHeadlessDeadlineScope } from "../agents/code-mode-headless.js";
-import type { InternalSessionEntry } from "../config/sessions/types.js";
-import { captureCronJobSourceAuthority } from "../cron/active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import type { CronCompletionDeliveryFence } from "../cron/delivery-attempt-fence.js";
+import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
 import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
@@ -16,30 +16,48 @@ import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
+import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
-import { sourceRolePolicy } from "./operator-role-source-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import type { RestartRecoveryOperatorSource } from "./operator-run-recovery-source.codec.js";
-import { restoreGatewayOperatorSource } from "./operator-run-recovery.js";
+import {
+  AutomationEditError,
+  OperatorRefusalError,
+  operatorRefusalText,
+} from "./operator-refusal.js";
+import {
+  hasAutomationAdminDelegation,
+  decodeGatewayOperatorRecoverySource,
+} from "./operator-run-recovery-source.codec.js";
+import type {
+  OperatorRunRecoverySnapshot,
+  RestartRecoveryOperatorSource,
+} from "./operator-run-recovery-source.codec.js";
+import {
+  restoreScheduledAutomationOperator,
+  type RestoredGatewayOperatorAuthority,
+} from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
-/** Re-admit a job's captured parent-conversation source, never a session owner or ambient scheduler. */
 export async function restoreCronOperatorSource(params: {
   job: CronStoredJob;
-  /** Condition/script runners supply the same current Gateway owner explicitly. */
   context?: GatewayRequestContext;
-  target?: {
-    agentId: string;
-    sessionKey: string;
-    entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision">;
-  };
+  target?: { agentId: string; sessionKey: string };
   signal?: AbortSignal;
+  executionHost?: "gateway";
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
+  sourceGuard?: () => void;
 }) {
+  if (params.job.openClawIdSuspension) {
+    throw new CronOperatorSourceError("Reauthorize this automation after the OpenClaw ID reset.");
+  }
   if (!params.job.operatorSource) {
+    if (params.job.requiresOperatorSource) {
+      throw new CronOperatorSourceError(
+        operatorRefusalText("automation-script-source-required", "run this script"),
+      );
+    }
     return undefined;
   }
-  let operator: Awaited<ReturnType<typeof restoreGatewayOperatorSource>> | undefined;
+  let operator: RestoredGatewayOperatorAuthority | undefined;
   try {
     const captured = params.job.operatorSource;
     const source = decodeGatewayOperatorRecoverySource(captured.source);
@@ -47,38 +65,36 @@ export async function restoreCronOperatorSource(params: {
       params.target ??
       (source.kind === "gateway"
         ? undefined
-        : {
-            agentId: source.agentId,
-            sessionKey: source.sessionKey,
-            entry: source,
-          });
+        : { agentId: source.agentId, sessionKey: source.sessionKey });
     const context =
       params.context ?? getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext?.();
-    const assertOccurrence = captureCronJobSourceAuthority(params.job.id);
-    if (!context || !assertOccurrence || !params.deliveryAttemptFence) {
-      throw new Error("Scheduled operator continuation requires its live Gateway occurrence");
+    const guard = params.sourceGuard ?? params.deliveryAttemptFence?.assertCurrent;
+    if (!context || !guard) {
+      throw new Error("Scheduled operator continuation requires its live Gateway operation");
     }
-    const fence = params.deliveryAttemptFence;
-    // An in-session run executes in the captured conversation and must match its
-    // incarnation. A child runs in its own session; occurrence admission owns the
-    // parent's lifecycle, so a reset parent still rechecks device and grant here.
-    const inSession =
-      source.kind !== "gateway" && params.job.sessionTarget === `session:${source.sessionKey}`;
     let admitted = false;
     const assertCurrent = () => {
       params.signal?.throwIfAborted();
-      // Admission may force-run an already paused job; later disable/remove edits
-      // revoke this exact occurrence through its existing cancellation owner.
-      assertOccurrence();
-      fence.assertCurrent();
+      guard();
       if (admitted) {
         return;
       }
       const current: CronStoredJob | undefined = context.cron.getJob(params.job.id);
+      if (
+        current?.requiresOperatorSource &&
+        (!current.enabled ||
+          current.state.autoDisabled ||
+          !isCronScriptClonerSource(current, source))
+      ) {
+        throw new Error(
+          operatorRefusalText("automation-script-source-required", "run this script"),
+        );
+      }
       const policy = current?.scheduledToolPolicy;
       if (
         context.resolveGatewayContext?.() !== context ||
         !current ||
+        current.openClawIdSuspension ||
         current.operatorSource?.executionRevision !==
           resolveCronOperatorExecutionRevision(current) ||
         tryResolveCronJobEffectiveAgentId(current, context.cron.getDefaultAgentId()) !==
@@ -93,12 +109,7 @@ export async function restoreCronOperatorSource(params: {
                 current.payload.kind === "command")
             ) ||
             current.owner?.sessionKey !== source.sessionKey ||
-            !isCronOperatorSourceParent(current, source.sessionKey) ||
-            (inSession &&
-              target &&
-              (target.sessionKey !== source.sessionKey ||
-                target.entry.sessionId !== source.sessionId ||
-                target.entry.lifecycleRevision !== source.lifecycleRevision)))) ||
+            !isCronOperatorSourceParent(current, source.sessionKey))) ||
         !isDeepStrictEqual(current.operatorSource, captured)
       ) {
         throw new Error(
@@ -107,16 +118,16 @@ export async function restoreCronOperatorSource(params: {
       }
     };
     assertCurrent();
-    operator = await restoreGatewayOperatorSource({
-      snapshot: source.snapshot,
-      // The restored authority lives as long as the session this run executes in.
-      target: target
-        ? {
-            agentId: target.agentId,
-            sessionKey: target.sessionKey,
-            sessionId: target.entry.sessionId,
-          }
-        : undefined,
+    operator = await restoreScheduledAutomationOperator({
+      executionHost: params.executionHost,
+      requiredStartScope:
+        params.job.payload.kind === "command" ||
+        params.job.schedule.kind === "on-exit" ||
+        params.job.schedule.kind === "stream"
+          ? "operator.write"
+          : undefined,
+      agentId: target?.agentId ?? source.agentId,
+      source: { kind: "gateway", snapshot: source.snapshot },
       context,
       assertCurrent,
     });
@@ -125,22 +136,40 @@ export async function restoreCronOperatorSource(params: {
     return operator;
   } catch (error) {
     operator?.release();
-    if (error instanceof GatewayDispatchUnavailableError && error.retryable) {
+    if (
+      isOperatorAuthorityUnavailable(error) ||
+      (error instanceof GatewayDispatchUnavailableError && error.retryable)
+    ) {
       throw error;
     }
-    // Restart and cancellation end this attempt; they say nothing about the stored source.
     if (params.signal?.aborted || isAbortError(error)) {
       throw error;
     }
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new CronOperatorSourceError(
-      `The operator authority that created this automation was refused (device, access grant, role or definition changed); recreate it from an authenticated turn. Cause: ${reason}`,
-      { cause: error },
-    );
+    throw new CronOperatorSourceError(error);
   }
 }
 
-/** A headless condition or payload retains its original parent and releases its abort subscription. */
+export async function cronDeviceSignInEnded(params: {
+  snapshot: OperatorRunRecoverySnapshot;
+  context: GatewayRequestContext;
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  try {
+    const restored = await restoreScheduledAutomationOperator({
+      source: { kind: "gateway", snapshot: params.snapshot },
+      context: params.context,
+      assertCurrent: params.assertCurrent,
+    });
+    restored.release();
+    return false;
+  } catch (error) {
+    if (error instanceof OperatorRefusalError && error.refusal === "sign-in-ended") {
+      return true;
+    }
+    throw error;
+  }
+}
+
 export async function restoreCronScriptOperatorSource(
   job: CronStoredJob,
   context: GatewayRequestContext | undefined,
@@ -161,7 +190,7 @@ export async function restoreCronScriptOperatorSource(
   };
   try {
     signal?.addEventListener("abort", onRevoked, { once: true });
-    operator.authority.assertCurrent();
+    signal?.throwIfAborted();
     return { ...operator, release, [Symbol.dispose]: release };
   } catch (error) {
     release();
@@ -171,60 +200,94 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  usesStandingAuthority?: true;
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
 };
 
-/** Timing controls retain the task's requester; they never promote its code to the editing admin. */
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
   patch: CronJobPatch;
+  ownerDeviceAction?: "control" | "replace";
   capture: T;
   context: GatewayRequestContext;
-}): T {
+}): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
+  if (!previous) {
+    return params.capture;
+  }
+  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
+  if (replaceRemovedDevice) {
+    const original = previous.source.snapshot.openclawIdPrincipal;
+    const replacement = fresh?.snapshot.openclawIdPrincipal;
+    if (
+      !original?.authority ||
+      !replacement?.authority ||
+      original.kind !== replacement.kind ||
+      !sameScheduleLineage(original.authority, replacement.authority) ||
+      (original.kind === "member" &&
+        replacement.kind === "member" &&
+        original.accountId !== replacement.accountId) ||
+      fresh?.snapshot.sourceIngress !== "control-ui" ||
+      fresh.snapshot.participationCeiling ||
+      fresh.snapshot.profileId !== previous.source.snapshot.profileId ||
+      !isDeepStrictEqual(fresh.snapshot.grant, previous.source.snapshot.grant)
+    ) {
+      throw new AutomationEditError("device");
+    }
+  }
+  const processDefinition =
+    params.patch.schedule !== undefined &&
+    (params.job.schedule.kind === "stream" ||
+      params.patch.schedule.kind === "stream" ||
+      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
+        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
+  const controlOnly =
+    !params.job.openClawIdSuspension &&
+    !params.job.requiresOperatorSource &&
+    !processDefinition &&
+    (params.ownerDeviceAction === "control" ||
+      Object.keys(params.patch).every((key) =>
+        ["schedule", "enabled", "description", "displayName"].includes(key),
+      ));
+  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
   if (
-    !previous ||
-    !fresh ||
-    (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal)
+    !participantControl &&
+    (!fresh ||
+      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
   ) {
     return params.capture;
   }
-  // A stream's schedule is its process definition, not timing; enabling it remains a control.
-  const processDefinition =
-    params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" || params.patch.schedule.kind === "stream");
-  const controlOnly =
-    !processDefinition &&
-    Object.keys(params.patch).every((key) =>
-      ["schedule", "enabled", "description", "displayName"].includes(key),
-    );
-  const sameRequester = previous.source.snapshot.profileId === fresh.snapshot.profileId;
-  // Devices share their account's profile, so only the exact device listing that holds the
-  // grant may refresh it; another device or a reapproval of the same one keeps the original.
+  const sameRequester =
+    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
   const sameDevice = isSameOpenClawIdTunnelPrincipal(
     previous.source.snapshot.openclawIdPrincipal,
-    fresh.snapshot.openclawIdPrincipal,
+    fresh?.snapshot.openclawIdPrincipal,
   );
-  const samePolicy = isDeepStrictEqual(
-    sourceRolePolicy(previous.source.snapshot.rolePolicy),
-    sourceRolePolicy(fresh.snapshot.rolePolicy),
-  );
-  if (sameRequester && !controlOnly) {
-    // Changing what runs authorizes the new task under the editing device, as recreating it would.
+  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
     return params.capture;
   }
-  if (sameRequester && sameDevice && samePolicy) {
-    // A fresh connection may have broader invocation scopes; a timing edit does not grant them.
+  if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     return {
       ...params.capture,
+      usesStandingAuthority: true,
       operatorSource: freezeJsonSnapshot({
         ...fresh,
         snapshot: {
           ...fresh.snapshot,
           scopes,
+          modelPolicy: previous.source.snapshot.modelPolicy,
+          localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
+          ...(fresh.snapshot.sourceIngress !== "principal"
+            ? {
+                automationAdmin:
+                  hasAutomationAdminDelegation(previous.source.snapshot) &&
+                  hasAutomationAdminDelegation(fresh.snapshot) &&
+                  operatorScopeSatisfied("operator.admin", scopes),
+              }
+            : {}),
           controlUiAdmin:
             previous.source.snapshot.controlUiAdmin &&
             fresh.snapshot.controlUiAdmin &&
@@ -232,7 +295,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
         },
       }),
       assertOperatorSourceCurrent: () => {
-        params.capture.assertOperatorSourceCurrent?.();
         if (
           !isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)
         ) {
@@ -246,12 +308,11 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
     );
   }
-  // Another requester's or device's timing edit keeps the stored grant; each run revalidates it.
   return {
     ...params.capture,
+    usesStandingAuthority: true,
     operatorSource: previous.source,
     assertOperatorSourceCurrent: () => {
-      params.capture.assertOperatorSourceCurrent?.();
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
         throw new Error("The automation's original source changed during the control edit.");
       }

@@ -1,5 +1,3 @@
-// Run with: node --import ./scripts/tsx.mjs scripts/dev/tui-questions-proof.ts --output <directory>
-// Exercises real source TUI backends with isolated state and a scripted loopback model.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -18,6 +16,7 @@ import {
   waitFor,
   type PtyRun,
 } from "../../src/tui/tui-pty-test-support.js";
+import { listenOnLoopback } from "../lib/loopback-listen.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const self = fileURLToPath(import.meta.url);
@@ -124,10 +123,7 @@ async function stopChild(child: ChildProcessWithoutNullStreams) {
 
 async function freePort() {
   const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   const address = server.address();
   assert(address && typeof address !== "string");
   await new Promise<void>((resolve, reject) => {
@@ -160,7 +156,6 @@ function frame(run: PtyRun) {
 
 function hasAnswer(value: unknown, answer: string): boolean {
   if (typeof value === "string") {
-    // ask_user's textResult contains its human-readable summary before the JSON payload.
     const payloadStart = value.indexOf("\n\n{");
     const candidate = payloadStart >= 0 ? value.slice(payloadStart + 2) : value;
     try {
@@ -485,7 +480,6 @@ async function runProof(outputDir: string) {
       failures.push(`Could not preserve terminal evidence: ${describeFailure(captureError)}`);
     }
   } finally {
-    // Keep only answer witnesses and call counts; mock requests contain full system prompts.
     try {
       const requestText = await readFile(requestLog, "utf8").catch((error: unknown) => {
         if (error instanceof Error && "code" in error && error.code === "ENOENT") {

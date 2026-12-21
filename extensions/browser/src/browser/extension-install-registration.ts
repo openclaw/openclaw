@@ -71,8 +71,6 @@ function versionedLauncherPath(basePath: string, content: string): string {
 }
 
 function expectedExtensionIds(extensionIds: string[]): string[] {
-  // The Store ID also authorizes trusted unpacked builds that preserve it;
-  // it never proves that an arbitrary extension path is OpenClaw-owned.
   return [...new Set([...extensionIds, FOUNDATION_CHROME_WEB_STORE_EXTENSION_ID])].toSorted();
 }
 
@@ -130,7 +128,6 @@ function parseOwnedLauncher(params: {
   if (stateDir === undefined || nodePath === undefined || nativeHostPath === undefined) {
     return undefined;
   }
-  // Decode only shellQuote's words after the entire ownership grammar matches.
   const decode = (value: string) => value.slice(1, -1).replaceAll(`'"'"'`, "'");
   const browserProfile = savedProfile === undefined ? undefined : decode(savedProfile);
   if (browserProfile !== undefined && !isValidProfileName(browserProfile)) {
@@ -147,7 +144,6 @@ function parseOwnedLauncher(params: {
 }
 
 async function assertNativeHostTarget(target: string, accessMode: number): Promise<void> {
-  // Registered targets must not depend on Chrome's working directory.
   if (!path.isAbsolute(target)) {
     throw new Error("native host target must be an absolute path");
   }
@@ -272,8 +268,6 @@ export async function inspectRegistration(
       ` '--launcher' ${shellQuote(expectedLauncher)}`,
       () => ` '--launcher' ${shellQuote(baseLauncher)}`,
     );
-    // Existing fixed launchers migrate on install. Versioned launchers are immutable;
-    // the manifest rename is the single publication point for a matching pair.
     if (
       expectedLauncher !== baseLauncher &&
       versionedLauncherPath(baseLauncher, canonicalContent) !== expectedLauncher
@@ -289,8 +283,6 @@ export async function inspectRegistration(
     if (!parsedLauncher) {
       throw new Error("native host launcher and manifest origins do not match");
     }
-    // Recover selection only from the verified manifest/launcher pair. A supported
-    // bundle relocation changes readiness, not ownership or saved selection.
     let issue: string | undefined;
     if (
       expectedPathExtensionIds !== undefined &&
@@ -375,7 +367,6 @@ export async function installRegistration(params: {
     manifestPath,
     pluginRoot: params.pluginRoot,
     extensionIds,
-    // Relocation replaces package targets, never the registered profile/config selection.
     launchContext:
       params.requireCurrentLaunchContext || params.expectedNativeHostPath !== undefined
         ? existing.launchContext
@@ -441,8 +432,6 @@ export async function installRegistration(params: {
           : undefined,
     });
   } catch (error) {
-    // Remove only this attempt's unreferenced candidate. An ambiguous publication
-    // leaves it intact; the selected manifest remains the dependency authority.
     const observedManifest = await fs
       .readFile(manifestPath, "utf8")
       .catch((readError: unknown) =>
@@ -466,7 +455,6 @@ export async function installRegistration(params: {
   return await inspectRegistration(root, extensionIds);
 }
 
-/** Inspect or refresh existing registrations without reading personal browser profiles. */
 export async function repairChromeExtensionNativeHosts(params: {
   bundledDir: string;
   pluginRoot: string;
@@ -535,8 +523,6 @@ export async function repairChromeExtensionNativeHosts(params: {
         }
       } catch (error) {
         warnings.push(`${root.label} native host repair failed: ${String(error)}`);
-        // Manifest publication owns the cutover. A failed publication keeps its
-        // prior immutable launcher and dependency available for the next repair.
         retained.add(fromNativeHostPath);
         registration = await inspectRegistration(root);
       }
@@ -567,7 +553,6 @@ export async function repairChromeExtensionNativeHosts(params: {
   };
 }
 
-/** Remove only registrations and launchers that carry OpenClaw ownership. */
 export async function uninstallChromeExtensionNativeHosts(
   params: {
     pluginRoot?: string;

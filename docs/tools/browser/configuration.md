@@ -1,11 +1,10 @@
 ---
-summary: "The browser config block, tab cleanup, screenshot vision, ports, SSRF policy, and picking a Chromium binary"
+summary: "The browser config block, tab cleanup, screenshot vision, ports, and SSRF policy"
 title: "Browser configuration"
 read_when:
   - You are writing the browser block in openclaw.json
   - You need the CDP port ranges or the SSRF policy options
   - You want a text-only model to read browser screenshots
-  - You want OpenClaw to launch Brave, Edge, or another Chromium browser
 ---
 
 ## Configuration
@@ -89,6 +88,10 @@ such as `global`, have separate tab membership and cleanup. Legacy durable recor
 without an agent-qualified identity are discarded as invalid bookkeeping when
 cleanup reads the tab store. Their tabs stay open: OpenClaw does not guess an
 owner or adopt them into another session. Close those tabs manually if needed.
+
+If cleanup cannot reach a sandbox browser, OpenClaw retries closing its tab.
+After 24 hours without tab activity, an unsuccessful connection ends tracking
+for that tab. The cleanup log records retirement separately from a confirmed close.
 
 Periodic cleanup belongs to the Browser plugin service and continues after the
 request that first started browser control ends. Stopping or reloading that
@@ -208,8 +211,9 @@ main model can read the screenshot directly.
 
 <Accordion title="SSRF policy">
 
-- Browser navigation and open-tab requests are preflight checked. During the action and bounded post-action grace, guarded Playwright interactions (click, coordinate click, hover, drag, scroll, select, press, type, form fill, and evaluate) intercept policy-denied top-level and subframe document loads before HTTP request bytes, then best-effort re-check the final `http(s)` URL.
-- Before each fresh OpenClaw-managed Chrome launch, OpenClaw best-effort disables network prediction, suppressing Chromium's observed speculative preconnect for those denied loads. This is defense in depth, not a policy boundary: a browser reused across a control-service restart and other browser backends may not share the hardening. Playwright routing is still not a network firewall and does not intercept redirect hops, a popup's first request, Service Worker traffic, page code that runs after the bounded guard window, or every background/subresource path. Complete egress isolation requires owner-side isolation or a policy-enforcing proxy.
+- Browser navigation and open-tab requests are preflight checked. During the action and bounded post-action grace, guarded Playwright interactions (click, coordinate click, hover, drag, scroll, select, press, type, form fill, and evaluate) intercept policy-denied top-level and subframe document loads before HTTP request bytes, then best-effort re-check the final `http(s)` URL. Document interception stays on a tab after the first guarded navigation or interaction, so a top-level or subframe document the page requests between actions is checked against the configured policy and stopped when denied. Invocation-scoped exceptions are not part of that standing check. Documents from the origin the tab or frame is already on stay allowed, so a page can reload itself and follow its own links. A denied navigation that a page script requested is cancelled and the tab keeps its page; one the page did not request (address bar, reload or back) shows the browser's blocked page (`ERR_BLOCKED_BY_CLIENT`). Either way the request does not leave the browser. It lasts while the Gateway's connection to that browser is up; after a reconnect, a tab is covered again from its next guarded navigation or interaction.
+- Before each fresh OpenClaw-managed Chrome launch, OpenClaw best-effort disables network prediction, suppressing Chromium's observed speculative preconnect for those denied loads. This is defense in depth, not a policy boundary: a browser reused across a control-service restart and other browser backends may not share the hardening. Playwright routing is still not a network firewall and does not intercept a popup's first request, Service Worker traffic, `fetch`/XHR and other subresource requests, or documents in tabs OpenClaw has not navigated or acted on. On browsers OpenClaw did not launch with that preference (attach-only, extension relay and existing-session profiles), a speculation-rules prefetch of a denied URL that is same-site with the current page reaches the denied server, and a later navigation to it commits the denied document from the prefetch cache without any intercepted request. Complete egress isolation requires owner-side isolation or a policy-enforcing proxy.
+- Page-wide snapshots (`snapshot` with `refs="aria"`, and the default AI snapshot) return every frame's content, so they check each frame's address as well as the tab's. A frame the policy denies fails the snapshot with a navigation-policy error instead of returning that frame's content. Under an explicit strict policy (`dangerouslyAllowPrivateNetwork: false`), frames on hostnames you have not listed in `allowedHostnames` are denied too. Selector and frame-scoped snapshots read one frame and keep their existing checks.
 - In strict SSRF mode, remote CDP endpoint discovery and `/json/version` checks (`cdpUrl`) are checked too.
 - Guarded remote CDP connections are rejected when the selected driver cannot
   keep the approved endpoint bound to the actual socket. Use the regular
@@ -229,9 +233,9 @@ main model can read the screenshot directly.
 - Gateway/provider `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` environment variables do not automatically proxy the OpenClaw-managed browser. Managed Chrome launches direct by default so provider proxy settings do not weaken browser SSRF checks.
 - OpenClaw-managed local CDP readiness checks and DevTools WebSocket connections bypass the managed network proxy for the exact launched loopback endpoint, so `openclaw browser start` still works when an operator proxy blocks loopback egress.
 - To proxy the managed browser itself, pass explicit Chrome proxy flags through `browser.extraArgs`, such as `--proxy-server=...` or `--proxy-pac-url=...`. Strict SSRF mode blocks explicit browser proxy routing unless private-network browser access is intentionally enabled.
-- When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/tools/browser/security#local-preview-access).
-- Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while keeping private destinations blocked, apart from the local preview exception above.
-- Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens in this mode; use the `openclaw` driver for strict navigation.
+- When `browser.ssrfPolicy` is absent, unrestricted same-host agents may open any loopback port in OpenClaw-owned local Chrome. Any explicit policy, including `{}`, disables this automatic exception. See [Local preview access](/gateway/security/browser-control#local-preview-access).
+- Leave `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset (the default) to allow public hostname URLs while blocking direct navigation to private destinations, apart from the local preview exception above. **Default-mode redirect limitation:** Chrome MCP and raw CDP fallback do not inspect intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result; rejection cannot undo a request already sent.
+- Setting `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: false` explicitly enables stricter checks: `http(s)` navigation requires an IP address in the URL unless the hostname is listed in `allowedHostnames`. Destination checks still apply. Strict mode also requires redirect-hop inspection, which `existing-session` (Chrome MCP) profiles cannot provide, so those profiles refuse `http(s)` navigation and tab opens before dispatch in this mode. The raw CDP fallback likewise refuses network tab creation before dispatch. Use the managed browser with driver `openclaw` for strict navigation.
 - Set `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork: true` only when private-network browser access is intentionally trusted.
 - `browser.ssrfPolicy.allowedHostnames` grants exact hosts while the rest of the private network remains blocked.
 - `browser.ssrfPolicy.allowRfc2544BenchmarkRange` and `browser.ssrfPolicy.allowIpv6UniqueLocalRange` narrowly allow trusted fake-IP proxy ranges.
@@ -295,7 +299,7 @@ main model can read the screenshot directly.
   or grant sandbox browser device access.
 - Headless Chromium cannot show Chrome's passkey dialog, so OpenClaw answers
   passkey requests in headless browsers as dismissed and the page stays usable.
-  See [Passkeys in headless browsers](/tools/browser-login#passkeys-in-headless-browsers).
+  See [Passkeys in headless browsers](/tools/browser/profiles#passkeys-in-headless-browsers).
 - `executablePath` can be set globally or per local managed profile. Per-profile values override `browser.executablePath`, so different managed profiles can launch different Chromium-based browsers. Both forms accept `~` for your OS home directory.
 - Default profile is `openclaw` (managed standalone). Use `defaultProfile: "user"` to opt into the signed-in user browser.
 - Auto-detect order: system default browser if Chromium-based; otherwise Chrome, Brave, Edge, Chromium, Chrome Canary.
@@ -307,50 +311,4 @@ main model can read the screenshot directly.
 
 </AccordionGroup>
 
-## Use Brave or another Chromium-based browser
-
-If your **system default** browser is Chromium-based (Chrome/Brave/Edge/etc),
-OpenClaw uses it automatically. Set `browser.executablePath` to override
-auto-detection. Top-level and per-profile `executablePath` values accept `~`
-for your OS home directory:
-
-```bash
-openclaw config set browser.executablePath "/usr/bin/google-chrome"
-openclaw config set browser.profiles.work '{"cdpPort":18801,"executablePath":"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"}' --strict-json --merge
-```
-
-Or set it in config, per platform:
-
-<Tabs>
-  <Tab title="macOS">
-```json5
-{
-  browser: {
-    executablePath: "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-  },
-}
-```
-  </Tab>
-  <Tab title="Windows">
-```json5
-{
-  browser: {
-    executablePath: "C:\\Program Files\\BraveSoftware\\Brave-Browser\\Application\\brave.exe",
-  },
-}
-```
-  </Tab>
-  <Tab title="Linux">
-```json5
-{
-  browser: {
-    executablePath: "/usr/bin/brave-browser",
-  },
-}
-```
-  </Tab>
-</Tabs>
-
-Per-profile `executablePath` only affects local managed profiles that OpenClaw
-launches. `existing-session` profiles attach to an already-running browser
-instead, and remote CDP profiles use the browser behind `cdpUrl`.
+To launch Brave, Edge, Ardia, or another Chromium-based browser, see [Chromium browsers](/tools/browser/chromium-browsers).

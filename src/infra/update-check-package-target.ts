@@ -1,4 +1,5 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import path from "node:path";
+import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString as toOptionalTrimmedString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -8,15 +9,36 @@ import {
 } from "../state/openclaw-schema-versions.js";
 import { buildTimeoutAbortSignal } from "../utils/fetch-timeout.js";
 import { cancelUnreadResponseBody } from "./http-body.js";
+import { tryReadJson } from "./json-files.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 
 type NpmPackageTargetStatus = {
   version: string | null;
   nodeEngine: string | null;
   schemaVersions?: OpenClawSchemaVersions;
+  unpackedSize?: number;
   error?: string;
   versionMissing?: boolean;
 };
+
+export async function readInstalledPackageTarget(root: string, options?: { maxBytes: number }) {
+  const manifest = asNullableRecord(
+    await tryReadJson<unknown>(path.join(root, "package.json"), options),
+  );
+  const version = toOptionalTrimmedString(manifest?.version);
+  if (!version) {
+    return undefined;
+  }
+  return {
+    version,
+    nodeEngine: toOptionalTrimmedString(asNullableRecord(manifest?.engines)?.node),
+    schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+  };
+}
+
+function readUnpackedSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
 
 export type NpmMetadataCommandRunner = (
   argv: string[],
@@ -42,7 +64,6 @@ function parseNpmPackageTargetMetadata(
   } catch (err) {
     throw new Error(`npm view returned invalid JSON: ${String(err)}`, { cause: err });
   }
-  // npm 12 wraps `npm view --json` results in a singleton array.
   const entry = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
     return { version: null, nodeEngine: null };
@@ -59,10 +80,14 @@ function parseNpmPackageTargetMetadata(
       ? { schemaVersions: rec["openclaw.schemaVersions"] }
       : rec.openclaw,
   });
+  const unpackedSize = readUnpackedSize(
+    rec["dist.unpackedSize"] ?? (isRecord(rec.dist) ? rec.dist.unpackedSize : undefined),
+  );
   return {
     version: toOptionalTrimmedString(rec.version),
     nodeEngine,
     ...(schemaVersions ? { schemaVersions } : {}),
+    ...(unpackedSize ? { unpackedSize } : {}),
   };
 }
 
@@ -71,7 +96,6 @@ const PUBLIC_NPM_PACKAGE_NAME = "openclaw";
 
 class NpmRegistryHttpError extends Error {}
 
-/** Reads one registry document, retaining the deadline until its body is consumed. */
 export async function fetchRegistryPackageDocument<T = unknown>(params: {
   target: string;
   registryUrl?: string;
@@ -93,6 +117,7 @@ export async function fetchRegistryPackageDocument<T = unknown>(params: {
     signal: params.signal,
     operation: params.operation ?? "npm-registry-update-check",
     url,
+    logTimeout: false,
   });
   let res: Response | undefined;
   try {
@@ -123,9 +148,7 @@ function parseNpmViewFailure(
   let json: unknown;
   try {
     json = JSON.parse(stdout);
-  } catch {
-    // Older npm output and interrupted commands may only provide text diagnostics.
-  }
+  } catch {}
   const jsonError = isRecord(json) && isRecord(json.error) ? json.error : undefined;
   const summary = toOptionalTrimmedString(jsonError?.summary);
   const lines = (stderr.trim() || stdout.trim())
@@ -139,7 +162,6 @@ function parseNpmViewFailure(
   const raw = (reason ? [code, reason].filter(Boolean) : lines.slice(-3)).join("\n");
   return {
     error: raw ? `npm view failed: ${raw}` : "npm view failed",
-    // E404 alone also covers missing packages and registry access failures.
     ...(reason && UNPUBLISHED_NPM_VERSION.test(reason) ? { versionMissing: true } : {}),
   };
 }
@@ -154,7 +176,6 @@ export async function fetchNpmPackageTargetStatus(params: {
   runCommand?: NpmMetadataCommandRunner;
   registryUrl?: string;
   packageName?: string;
-  /** Aborts registry reads; command runners own their own cancellation. */
   signal?: AbortSignal;
 }): Promise<NpmPackageTargetStatus> {
   const timeoutMs = params.timeoutMs ?? UPDATE_NETWORK_TIMEOUT_MS;
@@ -164,15 +185,18 @@ export async function fetchNpmPackageTargetStatus(params: {
         version?: unknown;
         engines?: { node?: unknown };
         openclaw?: { schemaVersions?: unknown };
+        dist?: { unpackedSize?: unknown };
       }>(params);
       const schemaVersions = parsePackageOpenClawSchemaVersions({
         ...json,
         name: params.packageName ?? PUBLIC_NPM_PACKAGE_NAME,
       });
+      const unpackedSize = readUnpackedSize(json.dist?.unpackedSize);
       return {
         version: toOptionalTrimmedString(json.version),
         nodeEngine: toOptionalTrimmedString(json.engines?.node),
         ...(schemaVersions ? { schemaVersions } : {}),
+        ...(unpackedSize ? { unpackedSize } : {}),
       };
     }
     const runCommand = params.runCommand ?? runCommandWithTimeout;
@@ -185,6 +209,7 @@ export async function fetchNpmPackageTargetStatus(params: {
         "version",
         "engines.node",
         "openclaw.schemaVersions",
+        "dist.unpackedSize",
         "--json",
         "--global",
       ],

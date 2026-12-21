@@ -17,7 +17,9 @@ Keep `register(api)` synchronous and register handlers there. The handlers
 themselves may be asynchronous except for the two synchronous persistence hooks.
 
 Handlers default to priority `0`; higher priorities run first, with registration
-order breaking ties. Execution depends on the hook kind:
+order breaking ties. Positive infinity still runs before finite priorities and
+negative infinity after them. Registration warns on `NaN` and uses priority
+`0` instead. Execution depends on the hook kind:
 
 | Kind             | Execution contract                                                                                                                                  |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -91,6 +93,7 @@ The standard runner applies these defaults **per handler**:
 | Hooks                                                                                                          | Default timeout                     | On thrown error or timeout                                       |
 | -------------------------------------------------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------- |
 | `before_agent_run`, `before_tool_call`, `before_install`                                                       | 15 seconds                          | Block the run, tool call, or install                             |
+| `before_model_request`                                                                                         | 10 seconds                          | Fail the model request; the original payload is not sent         |
 | `before_channel_ingress`                                                                                       | 15 seconds                          | Refuse durable intake without logging policy exception contents  |
 | `before_agent_finalize`, `before_prompt_build`, `message_sending`, `reply_payload_sending`, `resolve_exec_env` | 15 seconds                          | Log and skip the failed handler; retain other successful results |
 | `agent_end`, `before_compaction`, `after_compaction`, `skill_changed`                                          | 30 seconds                          | Log and continue                                                 |
@@ -131,10 +134,29 @@ contracts above; a modifying hook is not an observation hook.
 | `agent_turn_prepare`            | Modify  | Inspect drained plugin turn injections and add context before prompt hooks                                                      |
 | `before_prompt_build`           | Modify  | Add prompt context, narrow the current turn's submitted tools, or perform authorized post-policy enrichment                     |
 | `before_agent_run`              | Gate    | Inspect prompt and session messages before model submission; node turns gate Gateway input before worker-local context assembly |
+| `before_model_request`          | Modify  | Rewrite or withhold the final provider request body, or the prompt text handed to a CLI runtime                                 |
 | `before_agent_reply`            | Claim   | Short-circuit the model turn with a synthetic reply or silence                                                                  |
 | `before_agent_finalize`         | Modify  | Inspect the natural final answer and request one more model pass                                                                |
 | `agent_end`                     | Observe | Observe final messages, success state, and run duration                                                                         |
 | `heartbeat_prompt_contribution` | Modify  | Add context for receipt-owned proactive automation jobs; retains its historical public name                                     |
+
+For long-running `before_agent_reply` handlers, the runner can supply optional
+`ctx.reportProgress(detail?)` when it binds progress to the active run. Call it
+only after a completed unit of work, such as processing a batch or finishing a
+phase. An accepted report renews the active watchdog and any rolling lane
+inactivity budget. It does not extend a fixed execution deadline or the hook's
+configured timeout. Never report from a timer or an empty loop: that would keep a
+stalled handler alive.
+
+The callback belongs to one handler invocation. Calls after that handler returns,
+fails, or times out, or after the run stops, do not renew the watchdog. Use optional
+chaining, such as `ctx.reportProgress?.("indexed_batch")`, because the callback is
+not always available. It does not cancel work when a run stops; handlers still own
+their cancellation and shutdown lifecycle.
+
+`before_model_request` can also screen injected instructions or leaked credentials before
+they reach the provider; see
+[Screening the final model request](/gateway/security/prompt-injection#screening-the-final-model-request).
 
 **Conversation observation**
 

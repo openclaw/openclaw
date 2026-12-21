@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliOptions, JsonTestResults } from "vitest/node";
-import { vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
-import { parseVitestExecutionArgs } from "./vitest-cli.mts";
-import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
+import { getVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import { nativeHelpRequested, parseVitestExecutionArgs } from "./vitest-cli.mts";
+import { VitestUsageError, vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import type { VitestReportCapture } from "./vitest-report-capture.mts";
 
 export type VitestReportOutcome = {
@@ -28,14 +28,50 @@ const consoleReporters = new Set([
   "hanging-process",
 ]);
 
-/** CLI overrides establish output ownership without evaluating each config twice. */
+function canonicalReportPath(file: string): string {
+  let existing = file;
+  while (!fs.existsSync(existing) && path.dirname(existing) !== existing) {
+    existing = path.dirname(existing);
+  }
+  const resolved = path.resolve(fs.realpathSync.native(existing), path.relative(existing, file));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+export async function writeEmptyVitestListing(args: string[], cwd: string): Promise<number | null> {
+  if (getVitestSubcommand(args) !== "list") {
+    return null;
+  }
+  const { parseCLI } = await import("vitest/node");
+  let options: ReturnType<typeof parseCLI>["options"];
+  try {
+    const help = nativeHelpRequested(args, parseCLI);
+    ({ options } = parseCLI(["vitest", ...args]));
+    if (help) {
+      return 0;
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+  if (options.listTags) {
+    console.error("Tag discovery requires a selected project.");
+    return 1;
+  }
+  if (typeof options.json === "string") {
+    const destination = path.resolve(cwd, options.root ?? ".", options.json);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, "[]");
+  } else if (typeof options.json === "boolean") {
+    process.stdout.write("[]\n");
+  }
+  return 0;
+}
+
 export function canParallelizeVitestOutput(
   options: Pick<CliOptions, "coverage" | "outputFile" | "reporter" | "reporters">,
   reportOwner: boolean,
 ) {
   const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
-  // JSON needs the existing artifact owner; github-actions can append a shared
-  // config-owned job summary even when its name was explicitly selected by CLI.
   return (
     reporters.length > 0 &&
     reporters.every(
@@ -75,11 +111,100 @@ function caseInventory(reports: JsonTestResults[]) {
     .toSorted();
 }
 
-/** Own file artifacts only; callers retain admission, environment and process ownership. */
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
   if (
+    invocations.length > 1 &&
+    invocations.some(({ args }) => getVitestSubcommand(args) === "list")
+  ) {
+    const { parseCLI } = await import("vitest/node");
+    let argumentError: VitestUsageError | undefined;
+    const parsedListings = invocations.map(({ args }) => {
+      try {
+        return nativeHelpRequested(args, parseCLI) ? null : parseCLI(["vitest", ...args]);
+      } catch (error) {
+        argumentError ??= new VitestUsageError(
+          error instanceof Error ? error.message : String(error),
+        );
+        return null;
+      }
+    });
+    let jsonStdout = false;
+    const listDestinations: string[] = [];
+    const coverageDirectories: string[] = [];
+    const destinations = parsedListings.flatMap((entry, index) => {
+      if (!entry) {
+        return [];
+      }
+      const { options } = entry;
+      const listing = getVitestSubcommand(invocations[index]!.args) === "list";
+      jsonStdout ||=
+        ("json" in options && typeof options.json === "boolean") || options.listTags === "json";
+      const outputs = listing
+        ? "json" in options && typeof options.json === "string" && options.json
+          ? [options.json]
+          : []
+        : typeof options.outputFile === "string"
+          ? [options.outputFile]
+          : Object.values(options.outputFile ?? {}).filter(
+              (value): value is string => typeof value === "string",
+            );
+      const paths = outputs.map((output) =>
+        canonicalReportPath(path.resolve(cwd, options.root ?? ".", output)),
+      );
+      if (listing) {
+        listDestinations.push(...paths);
+      } else if (options.coverage?.enabled !== false && options.coverage?.reportsDirectory) {
+        coverageDirectories.push(
+          canonicalReportPath(
+            path.resolve(cwd, options.root ?? ".", options.coverage.reportsDirectory),
+          ),
+        );
+      }
+      return paths;
+    });
+    assert(
+      !jsonStdout,
+      "JSON stdout requires one project invocation. Select one config or use separate commands.",
+    );
+    assert.equal(
+      new Set(destinations).size,
+      destinations.length,
+      "Native lists across multiple projects require distinct report destinations. Run each project separately.",
+    );
+    assert(
+      !listDestinations.some((file) =>
+        coverageDirectories.some((directory) => {
+          const relative = path.relative(directory, file);
+          return (
+            relative === "" ||
+            (!relative.startsWith(`..${path.sep}`) &&
+              relative !== ".." &&
+              !path.isAbsolute(relative))
+          );
+        }),
+      ),
+      "Native list JSON requires a destination outside sibling coverage report directories.",
+    );
+    if (argumentError) {
+      throw argumentError;
+    }
+    if (
+      parsedListings.some(
+        (entry, index) =>
+          getVitestSubcommand(invocations[index]!.args) === "list" &&
+          entry?.options.project?.length,
+      )
+    ) {
+      throw new VitestUsageError(
+        "Native --project filters require one selected config. Select that config before listing.",
+      );
+    }
+    return null;
+  }
+
+  if (
     invocations.length < 2 ||
-    invocations.some(({ args }) => args[0] !== "run") ||
+    invocations.some(({ args }) => getVitestSubcommand(args) !== "run") ||
     !invocations.some(({ args }) => args.some((arg) => /^--reporters?(?:=|$)/u.test(arg))) ||
     !invocations.some(({ args }) =>
       args.some((arg) => /^--output(?:File|-file)(?:\.|=|$)/u.test(arg)),
@@ -94,7 +219,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
   }
   const runOptions = parsed.map((entry) => entry!.options);
   const requests = runOptions.map((option) => {
-    // Native CLI's singular alias is distinct from config-defined reporters.
     const reporters = (option as typeof option & { reporter?: string[] }).reporter ?? [];
     const output =
       typeof option.outputFile === "string" ? option.outputFile : option.outputFile?.json;
@@ -288,7 +412,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
             {
               root: cwd,
               test: {
-                // An omitted list lets native Vitest host a wholly empty blob replay.
                 projects: projectConfigs.length ? projectConfigs : undefined,
                 coverage: { enabled: false },
                 passWithNoTests: captures.every((capture) => capture.passWithNoTests),
@@ -310,9 +433,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
           blobs,
           "--config",
           config,
-          "--configLoader=runner",
-          // Replay loads project configs but needs no transformed test modules.
-          // A CLI override also prevents their caches invalidating the root cache.
           "--fsModuleCache=false",
           `--outputFile.json=${staged}`,
         ];
@@ -334,7 +454,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
           captures.reduce((total, capture) => total + capture.ended!.unhandledErrors, 0),
           "Native merge added or lost unhandled errors",
         );
-        // Exit 1 also represents a complete failed test run. A replay failure must not be mistaken for it.
         const expectedFailure = captures.some(
           (capture) =>
             capture.ended!.reason === "failed" ||
@@ -369,8 +488,6 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
         recordFailure(error);
         exitCode = vitestInfrastructureExitCode(index.merge?.code);
       }
-      // The final index is part of publication, including after an assertion-red merge.
-      // A failure here must return infrastructure status, never escape as Node exit 1.
       try {
         save();
       } catch (error) {

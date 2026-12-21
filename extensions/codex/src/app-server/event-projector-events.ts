@@ -1,15 +1,16 @@
 import {
   embeddedAgentLog,
   emitAgentEvent as emitGlobalAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
   formatSubagentProgressReference,
   projectAgentActivityItem,
-  type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type ToolProgressDetailMode,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   asFiniteNumber,
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { readCodexAppServerWarningMessage } from "./client-notifications.js";
 import {
   isNonSuccessItemStatus,
@@ -26,6 +27,7 @@ import {
   isCommandBearingToolItem,
   itemToolArgs,
   itemToolResult,
+  itemTranscriptResultText,
   projectCodexToolActivity,
   shouldSuppressChannelProgressForItem,
 } from "./event-projector-tool-items.js";
@@ -37,17 +39,25 @@ import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript
 import { readHookOutputEntries, readNullableString } from "./event-projector-values.js";
 import { isJsonObject, type CodexThreadItem, type JsonObject } from "./protocol.js";
 
-type AgentEvent = Parameters<NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>>[0];
+type AgentEvent = Parameters<NonNullable<CodexRunAttemptParams["onAgentEvent"]>>[0];
 
-/** Downstream event consumers must never corrupt the canonical Codex turn projection. */
-export function emitCodexAgentEvent(params: EmbeddedRunAttemptParams, event: AgentEvent): void {
+export function emitCodexAgentEvent(
+  params: CodexRunAttemptParams,
+  event: AgentEvent,
+  clearedOccurrenceId?: string,
+): void {
   try {
-    emitGlobalAgentEvent({
+    const owned = {
       runId: params.runId,
       stream: event.stream,
       data: event.data,
       ...(params.sessionKey ? { sessionKey: params.sessionKey } : {}),
-    });
+    };
+    if (clearedOccurrenceId) {
+      emitAgentEventWithAssistantSourceIfCurrent(owned, { itemId: clearedOccurrenceId });
+    } else {
+      emitGlobalAgentEvent(owned);
+    }
   } catch (error) {
     embeddedAgentLog.debug("codex app-server global agent event emit failed", { error });
   }
@@ -103,6 +113,7 @@ export function projectNormalizedToolItem(params: {
   phase: "start" | "result";
   item: CodexThreadItem | undefined;
   detailMode?: ToolProgressDetailMode;
+  outputTextByItem?: ReadonlyMap<string, string>;
 }): NormalizedToolItemProjection | undefined {
   const { item } = params;
   if (!item || !isProjectedNativeToolItem(item)) {
@@ -117,7 +128,15 @@ export function projectNormalizedToolItem(params: {
   const commandBearing = isCommandBearingToolItem(item, args);
   const meta = itemMeta(item, params.detailMode);
   const emit = shouldEmitTranscriptToolProgress(name);
-  const result = emit && params.phase === "result" ? itemToolResult(item) : undefined;
+  const metadata = emit && params.phase === "result" ? itemToolResult(item) : undefined;
+  const result =
+    emit && params.phase === "result" && item.type === "commandExecution"
+      ? {
+          text: itemTranscriptResultText(item, params.outputTextByItem),
+          exitCode: item.exitCode,
+          details: metadata,
+        }
+      : metadata;
   const event = emit
     ? {
         stream: "tool",
@@ -198,8 +217,6 @@ export class CodexEventProjection {
     const riskLevel = review ? readString(review, "riskLevel") : undefined;
     const userAuthorization = review ? readString(review, "userAuthorization") : undefined;
     const rationale = review ? readNullableString(review, "rationale") : undefined;
-    // Codex emits the routine warning immediately before its structured terminal fact.
-    // Exact byte equality consumes only that duplicate; every other warning is flushed.
     const expectedWarning =
       status === "timed_out"
         ? GUARDIAN_TIMEOUT_WARNING
@@ -379,6 +396,7 @@ export class CodexEventProjection {
       stream: "run_status",
       data: {
         phase: "retrying",
+        reason: "codex_retry",
         message: rateLimited
           ? "Rate limited. The provider is retrying."
           : "Connection interrupted. The provider is retrying.",
@@ -453,7 +471,6 @@ export class CodexEventProjection {
       return;
     }
     const activity = item.type === "subAgentActivity";
-    // Activity notifications complete immediately, even when they announce a worker starting.
     if (activity && params.phase === "start") {
       return;
     }
@@ -472,7 +489,6 @@ export class CodexEventProjection {
     const args = itemToolArgs(item);
     const commandBearing = isCommandBearingToolItem(item, args);
     const subagentStatus = readString(item, activity ? "kind" : "status");
-    // Messaging can queue without starting a turn; it does not own the worker's live row.
     const interaction = activity && subagentStatus === "interacted";
     const status =
       subagent && subagentStatus === "interrupted"
@@ -564,6 +580,7 @@ export class CodexEventProjection {
     const projection = projectNormalizedToolItem({
       ...params,
       detailMode: this.toolProgress.toolProgressDetailMode(),
+      outputTextByItem: this.toolProgress.outputTextByItem,
     });
     if (!projection || !params.item) {
       return;

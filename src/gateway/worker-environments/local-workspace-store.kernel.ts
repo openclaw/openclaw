@@ -2,7 +2,6 @@ import { assertWorktreePersistentExecutionCurrentInDatabase } from "../../agents
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { getAdmittedSqlSchemaFacts } from "../../infra/sqlite-schema-facts.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
@@ -15,6 +14,7 @@ import {
 import { localWorkspaceFingerprintPatch } from "./local-workspace-publication.js";
 import type {
   LocalWorkspaceCheckpointReceipt,
+  LocalWorkspaceManifestCheckpoint,
   LocalWorkspaceMutation,
   LocalWorkspaceProjection,
 } from "./local-workspace-store.types.js";
@@ -37,8 +37,6 @@ export function readLocalWorkspaceProjectionInDatabase(
   if (!row) {
     return undefined;
   }
-  // This owner writes the rejection envelope in this order; ordinary checkpoints
-  // retain their bytes without decoding the full inventory on every read.
   let receipt: Extract<LocalWorkspaceCheckpointReceipt, { kind: "rejected" }> | undefined;
   if (row.checkpoint_json?.startsWith('{"kind":"rejected",')) {
     // SAFETY: The projection writer owns this rejection envelope and its preserved checkpoint.
@@ -81,8 +79,6 @@ export function mutateLocalWorkspaceProjection(
   mutation: LocalWorkspaceMutation,
   preparationEpoch?: number,
 ) {
-  // A stalled preparation can be collected before its root is published. Reject
-  // before any row change; the next reconciliation prepares the live files again.
   if (
     preparationEpoch !== undefined &&
     preparationEpoch < currentLocalWorkspaceSweepEpoch(db) - 1
@@ -91,15 +87,17 @@ export function mutateLocalWorkspaceProjection(
       "Local workspace preparation expired during cleanup; retry the session. Both workspaces were preserved.",
     );
   }
-  // Mutation admission must not materialize manifests or recovery packs.
   const current = tableExists(db, table)
     ? executeSqliteQueryTakeFirstSync(
         db,
         query(db)
           .selectFrom(table)
           .select(["revision", "baseline_ref"])
-          .$if(mutation.kind === "update" && mutation.rejectedResult !== undefined, (builder) =>
-            builder.select("checkpoint_json"),
+          .$if(
+            mutation.kind === "update" &&
+              (mutation.rejectedResult !== undefined ||
+                mutation.manifest?.fingerprintsFromCheckpoint === true),
+            (builder) => builder.select("checkpoint_json"),
           )
           .$if(mutation.kind === "delete", (builder) =>
             builder.select((eb) =>
@@ -127,7 +125,6 @@ export function mutateLocalWorkspaceProjection(
       throw new Error("Local workspace binding already exists");
     }
     if (!tableExists(db, table)) {
-      // First-use additive admission preserves the existing numeric schema version.
       db.exec(getOpenClawStateFeatureSchemaSql(table)); // sqlite-allow-raw -- Canonical first-use schema admission.
     }
     return executeSqliteQueryTakeFirstSync(
@@ -157,6 +154,26 @@ export function mutateLocalWorkspaceProjection(
   }
   if (mutation.manifest) {
     const { previousRoot, treeRoot } = mutation.manifest;
+    if (mutation.manifest.fingerprintsFromCheckpoint) {
+      const receipt = current.checkpoint_json
+        ? (JSON.parse(current.checkpoint_json) as LocalWorkspaceCheckpointReceipt) // SAFETY: Owner-written checkpoint, selected under the mutation revision.
+        : undefined;
+      const checkpoint =
+        receipt?.kind === "rejected"
+          ? receipt.checkpoint
+            ? (JSON.parse(receipt.checkpoint) as LocalWorkspaceManifestCheckpoint) // SAFETY: The rejection owner preserves the original checkpoint bytes.
+            : undefined
+          : receipt;
+      if (
+        checkpoint?.kind !== "scan" ||
+        checkpoint.previousRoot !== previousRoot ||
+        checkpoint.resultingRoot !== mutation.manifest.resultingRoot ||
+        checkpoint.treeRoot !== treeRoot
+      ) {
+        throw new Error("Local workspace checkpoint changed before acceptance");
+      }
+      mutation.manifest.fingerprints = checkpoint.fingerprints;
+    }
     if (current.baseline_ref !== previousRoot) {
       throw new Error("Local workspace manifest baseline changed");
     }
@@ -217,7 +234,6 @@ export function readLocalWorkspaceProjectionByPathInDatabase(
   );
 }
 
-/** Called by execution admission inside the shared worker transaction, never a host-thread lookup. */
 export function assertLocalWorkspacePersistentExecutionCurrentInDatabase(
   db: EngineConnection,
   expected: {
@@ -244,23 +260,56 @@ export function assertLocalWorkspacePersistentExecutionCurrentInDatabase(
 }
 
 export const localWorkspaceReadOperations = {
-  "localWorkspace.readBacking": (input: { id: string }, db: EngineConnection) => ({
-    type: "localWorkspace.readBacking" as const,
-    row: tableExists(db, table)
+  "localWorkspace.readBacking": (input: { id: string }, db: EngineConnection) => {
+    const row = tableExists(db, table)
       ? executeSqliteQueryTakeFirstSync(
           db,
           query(db)
             .selectFrom(table)
-            .select(["session_key", "projection_path", "baseline_ref"])
+            .select(["session_key", "projection_path", "baseline_ref", "pending_ref"])
+            .select((eb) =>
+              eb
+                .case()
+                .when(
+                  eb.and([eb("pending_target", "=", "canonical"), eb("journal_json", "is", null)]),
+                )
+                .then(eb.ref("checkpoint_json"))
+                .else(null)
+                .end()
+                .as("pending"),
+            )
             .where("worktree_id", "=", input.id),
         )
-      : undefined,
-  }),
+      : undefined;
+    // Parse in the storage worker so previews never transfer the checkpoint's tree.
+    const checkpoint =
+      row?.pending && row.pending_ref
+        ? (JSON.parse(row.pending) as LocalWorkspaceCheckpointReceipt) // SAFETY: Owner-written checkpoint.
+        : undefined;
+    return {
+      type: "localWorkspace.readBacking" as const,
+      row: row && {
+        session_key: row.session_key,
+        projection_path: row.projection_path,
+        baseline_ref: row.baseline_ref,
+        pending:
+          row.pending_ref &&
+          checkpoint?.kind === "scan" &&
+          checkpoint.previousRoot === row.baseline_ref
+            ? {
+                ref: row.pending_ref,
+                fileResolutions: checkpoint.fileResolutions,
+                baseManifestRef: checkpoint.baseManifestRef,
+                currentManifestRef: checkpoint.currentManifestRef,
+                buildCacheInputs: checkpoint.buildCacheInputs,
+              }
+            : undefined,
+      },
+    };
+  },
   "localWorkspace.sweepCandidates": (input: { epoch: number }, db: EngineConnection) => ({
     type: "localWorkspace.sweepCandidates" as const,
-    candidates: runSqliteReadSnapshotSync(db, () =>
-      readLocalWorkspaceSweepCandidates(db, input.epoch),
-    ),
+    candidates: readLocalWorkspaceSweepCandidates(db, input.epoch),
   }),
   "localWorkspace.reviewBase": (input: { id: string }, db: EngineConnection) => ({
     type: "localWorkspace.reviewBase" as const,
@@ -282,8 +331,19 @@ export const localWorkspaceReadOperations = {
     type: "localWorkspace.exists" as const,
     exists: hasLocalWorkspaceProjectionInDatabase(db, input.id),
   }),
-  "localWorkspace.get": (input: { id: string }, db: EngineConnection) => ({
-    type: "localWorkspace.get" as const,
-    row: readLocalWorkspaceProjectionInDatabase(db, input.id),
-  }),
+  "localWorkspace.get": (input: { id: string; checkLegacy?: boolean }, db: EngineConnection) => {
+    const row = readLocalWorkspaceProjectionInDatabase(db, input.id);
+    const hasLegacyNodes =
+      input.checkLegacy && row?.tree_root_digest
+        ? executeSqliteQueryTakeFirstSync(
+            db,
+            query(db)
+              .selectFrom(nodes)
+              .select("worktree_id")
+              .where("worktree_id", "=", input.id)
+              .limit(1),
+          ) !== undefined
+        : undefined;
+    return { type: "localWorkspace.get" as const, row, hasLegacyNodes };
+  },
 };

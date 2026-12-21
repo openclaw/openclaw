@@ -16,76 +16,52 @@ selects that agent. Otherwise, Talk uses `talk.agentId`, then the configured sys
 agent or an unambiguous default agent. Without an owner in a multi-agent Gateway,
 set `talk.agentId` or send an agent-prefixed key.
 
-`talk.catalog` also requires an unambiguous Talk owner and checks it before
-discovering providers, so missing ownership returns its setup error promptly.
+`talk.catalog` also requires an unambiguous Talk owner.
 
 Omitting `sessionKey` selects the same owned main session as a bare `main` key;
 both enforce sharing, incognito, and operator-role restrictions. Main aliases
-honor `session.scope` and the configured [main session](/concepts/main-session) key. A shared fixed store retains
-its recorded owner for unqualified keys, and conflicting explicit ownership is rejected
-even when a main alias becomes `global`. If routing or access changes during
-startup, creation fails rather than switching sessions; retry the request.
+honor `session.scope` and the configured [main session](/concepts/main-session)
+key. Conflicting explicit ownership is rejected. If routing or access changes
+during startup, creation fails rather than switching sessions; retry the
+request.
 
-When a human starts realtime Talk from a connected client, the Gateway restores an archived backing session in place, preserving its session ID and history; if active lifecycle work or worker placement prevents restoration, creation fails with restore guidance before the voice provider connects.
+Starting realtime Talk from a connected client restores an archived backing
+session in place, with its history. If restoration is blocked, creation fails
+with restore guidance before the voice provider connects.
 
-Client tool calls, Gateway-owned provider consultations, and steering retain the prepared agent,
-resolved session key, and store. Agent replies stay in the same session as voice
-transcripts, including under global scope, while the original key continues to
-identify the voice call. Provider-attached controls and `talk.session.steer` select
-only work bound to that logical voice call. Reusing `voiceSessionId` to replace a
-browser transport preserves control of its accepted work. The legacy
-`talk.client.steer` RPC remains session-scoped: it selects owned work by
-`sessionKey`, not by a voice call ID.
+Agent replies stay in the same session as voice transcripts, including under
+global scope. Provider-attached controls and `talk.session.steer` select only
+work bound to that voice call. Reusing `voiceSessionId` to replace a browser
+transport keeps control of its accepted work. `talk.client.steer` selects owned
+work by `sessionKey`, not by voice call ID.
 
-Client-owned and Gateway relay Talk transcripts trigger the existing automatic
-session title after a user turn is committed, including voice-only `ios-*`
-sessions. Title generation runs in the background, uses the first usable user
-task, and preserves an existing title. Sessions outside the normal
-automatic-title keys are unchanged.
+Voice sessions, including voice-only `ios-*` sessions, get an automatic title
+after the first user turn; an existing title is kept.
 
-If a hot configuration change moves that session's storage route, a new native
-provider consultation rejects the old target before updating consultation metadata
-or starting model work. Start a new call to use the current route. Changing only
-the default Talk agent preserves an existing call's selected agent, and ending
-its audio transport does not cancel work already accepted by the Gateway.
+If a config change moves the session's storage route, start a new call to use
+it. Changing the default Talk agent does not change an existing call's agent,
+and ending the audio transport does not cancel accepted work.
 
-Talk starts closing at the Gateway shutdown fence. On process exit, the shutdown
-plan's five-second prelude grace bounds the persistence join and reports unfinished
-cleanup. When the join has no outer deadline, including embedded close and
-state-store retirement, Talk uses its own grace derived from the remaining
-shutdown budget and capped at 30 seconds. It then requests abort and allows a
-second bounded grace period for its work to settle.
-Completed writes keep their receipts, and uncertain delivery is not replayed.
-Work that ignores abort is reported as retained, never as saved.
+Each agent consultation checks the caller's authority when it starts. A role
+change or device revocation does not cancel an admitted consultation; the next
+one must pass again. Explicit Stop cancels the active run and its pending
+approval.
 
-Native steering uses the current caller's tool policy and session permissions. The
-host captures the actual backend attempt's authority after policy preparation and
-checks that exact owner again before delivering a control. Changed caller authority, tool
-allowlists, permission modes, or closed/replaced attempts can produce
-`tool_authority_mismatch`; a run ID or copied fingerprint does not authorize steering.
-Direct voice input does not acquire trace or client-tool capabilities. Chat-backed
-Talk keeps the authenticated caller's normal chat authority, including its reviewer
-and client capabilities, but disables task suggestions because Talk cannot accept
-them. Status and cancellation do not require a tool-policy projection. Controls
-capture their target before queue or transcript waits; they never move to a task
-that starts later. A control received before backend registration returns a visible
-no-active-run response rather than waiting for an unrelated future task.
+On Gateway shutdown, Talk saves finished work, waits up to 30 seconds, then
+aborts remaining work.
 
-When a source-bound native control is routed to a pending question, its answer
-or image-triggered cancellation is checked again immediately before Gateway
-dispatch, after registration, input persistence, and connection preparation.
-Closing or reassigning the source before that check rejects the stale input
-without cancelling the independent backing question or run; a later valid
-answer can still use the same question. An answer already consumed by the
-question remains accepted if the source closes while its response returns.
-Delayed confirmation uses the question's existing deadline. If confirmation is
-lost entirely, Talk reports that it could not confirm the input and does not send
-it again as steering; check the conversation before retrying.
-This applies to controls routed through pending-question input, not universal
-interception of spoken answers by every voice provider.
+Steering uses the current caller's tool policy and session permissions. Changed
+caller authority, tool allowlists, permission modes, or a closed or replaced
+run produce `tool_authority_mismatch`. Chat-backed Talk keeps the caller's
+normal chat authority but disables task suggestions. A control that arrives
+before a task starts returns a no-active-run response instead of waiting.
 
-Managed-room handoffs do not yet supply current-speaker tool authority. Room
-attachment alone cannot authorize steering; status and cancellation remain available.
+When a spoken answer goes to a pending question and Talk cannot confirm
+delivery, it says so and does not resend; check the conversation before
+retrying.
+
+Managed-room handoffs do not supply speaker tool authority, so room attachment
+cannot authorize steering; status and cancellation remain available.
 
 Keep the original `sessionKey` for client transcript, tool-call, and close requests.
 `talk.client.close` requires both that exact key and the returned `voiceSessionId`;

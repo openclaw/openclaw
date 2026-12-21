@@ -1,6 +1,7 @@
+import type { AiTransportHost } from "./host.js";
 import type {
   Api,
-  AssistantMessage,
+  AssistantHistoryMessage,
   ModelInputContent,
   ProviderMessage,
   ProviderModel,
@@ -8,8 +9,12 @@ import type {
 import { transformMessages } from "./transcript-transform.js";
 import type { Message, Model as CanonicalModel } from "./types.js";
 
-const IMAGE_OMISSION = "(image omitted: model does not support images)";
-const VIDEO_OMISSION = "(video omitted: provider does not support video input)";
+export const AUDIO_OMISSION = "(audio omitted: provider does not support audio input)";
+const omissions = {
+  image: "(image omitted: model does not support images)",
+  video: "(video omitted: provider does not support video input)",
+  audio: AUDIO_OMISSION,
+};
 
 export function transformProviderMessages<TApi extends Api>(
   messages: ProviderMessage[],
@@ -17,49 +22,74 @@ export function transformProviderMessages<TApi extends Api>(
   normalizeToolCallId?: (
     id: string,
     model: CanonicalModel<TApi>,
-    source: AssistantMessage,
+    source: AssistantHistoryMessage,
   ) => string,
+  toolResultOrder?: "adjacent" | "recorded",
+  toolArgumentReplay?: "normalized" | "raw",
+  immutable?: AiTransportHost["immutableData"],
 ): Message[] {
   const target: CanonicalModel<TApi> = {
     ...model,
-    input: model.input.filter((type): type is "text" | "image" => type !== "video"),
+    input: model.input.filter((type) => type === "text" || type === "image"),
   };
   return transformMessages(
-    messages.map((message): Message => {
-      if (message.role !== "user" || !Array.isArray(message.content)) {
-        return message as Message;
-      }
-      const content = message.content;
-      const supportsImages = model.input.includes("image");
-      const supportsVideo =
-        (model.api === "openai-completions" || model.api === "google-interactions") &&
-        model.input.includes("video");
-      const result: ModelInputContent[] = [];
-      for (const block of content) {
-        const supported =
-          block.type === "text" ||
-          (block.type === "image" && supportsImages) ||
-          (block.type === "video" && supportsVideo);
-        if (supported) {
-          result.push(block);
-          continue;
-        }
-        const text = block.type === "video" ? VIDEO_OMISSION : IMAGE_OMISSION;
-        const previous = result.at(-1);
-        if (block.data.trim() && !(previous?.type === "text" && previous.text === text)) {
-          result.push({ type: "text", text });
-        }
-      }
-      return (
-        Object.isFrozen(message) &&
-        Object.isFrozen(content) &&
-        result.length === content.length &&
-        result.every((block, index) => block === content[index])
-          ? message
-          : Object.assign({}, message, { content: result })
-      ) as Extract<Message, { role: "user" }>;
-    }),
+    projectProviderMessages(messages, model),
     target,
     normalizeToolCallId,
+    toolResultOrder,
+    toolArgumentReplay,
+    immutable,
   );
+}
+
+export function supportsResponsesAudioInput(
+  api: Api,
+  input: ProviderModel["input"] | undefined,
+): boolean {
+  return (
+    (api === "openai-responses" || api === "openclaw-openai-responses-transport") &&
+    input?.includes("audio") === true
+  );
+}
+
+export function projectProviderMessages(
+  messages: ProviderMessage[],
+  model: ProviderModel,
+): Message[] {
+  const supportsAudio = supportsResponsesAudioInput(model.api, model.input);
+  const supportsImages = model.input.includes("image");
+  const supportsVideo =
+    (model.api === "openai-completions" || model.api === "google-interactions") &&
+    model.input.includes("video");
+  return messages.map((message): Message => {
+    if (message.role !== "user" || !Array.isArray(message.content)) {
+      return message as Message;
+    }
+    const content = message.content;
+    const result: ModelInputContent[] = [];
+    for (const block of content) {
+      const supported =
+        block.type === "text" ||
+        (block.type === "image" && supportsImages) ||
+        (block.type === "audio" && supportsAudio) ||
+        (block.type === "video" && supportsVideo);
+      if (supported) {
+        result.push(block);
+        continue;
+      }
+      const text = omissions[block.type];
+      const previous = result.at(-1);
+      if (block.data.trim() && !(previous?.type === "text" && previous.text === text)) {
+        result.push({ type: "text", text });
+      }
+    }
+    return (
+      Object.isFrozen(message) &&
+      Object.isFrozen(content) &&
+      result.length === content.length &&
+      result.every((block, index) => block === content[index])
+        ? message
+        : Object.assign({}, message, { content: result })
+    ) as Extract<Message, { role: "user" }>;
+  });
 }

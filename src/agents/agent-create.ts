@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
@@ -37,12 +36,15 @@ import { resolveUserPath } from "../utils.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { writeIdentityFile } from "./agent-create-identity.js";
 import { assertRetainedPostgresAgentStores } from "./agent-create-retained-postgres.js";
-import { normalizeAgentDirRegistryPath } from "./agent-dir-registry.js";
+import {
+  migrateRetainedAgentStores,
+  selectedRecoveryPaths,
+} from "./agent-create-retained-stores.js";
 import { claimCompletedAgentDeletion } from "./agent-lifecycle-registry.js";
 import { listAgentRoles, loadAgentRole } from "./agent-roles.js";
 import { toAgentEntriesRecord } from "./agent-scope-config.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
 import {
   createAgentIdentityConfig,
@@ -101,13 +103,9 @@ type CreateAgentParams = {
   role?: string;
   purpose?: string;
   entry?: CreateAgentEntry;
-  /** Internal authorization for onboarding to materialize the sole implicit `main` agent. */
   bootstrapMain?: boolean;
-  /** Replace the load-time compatibility roster when onboarding creates the first real agent. */
   bootstrapFirstAgent?: boolean;
-  /** Config revision that must still own creation or restoration under the write lock. */
   expectedConfigHash?: string | null;
-  /** Guided staging retains the original native write receipt until creation publishes it. */
   stagedConfig?: { config: OpenClawConfig; writeSnapshot: ReadConfigFileSnapshotForWriteResult };
   workspace?: string;
   model?: string;
@@ -118,57 +116,19 @@ type CreateAgentParams = {
   skipOptionalBootstrapFiles?: OptionalBootstrapFileName[];
   bindingSpecs?: string[];
   transformConfig?: typeof transformConfigFileWithRetry;
-  /** Revalidate delegated authority before each new persistent effect. */
   beforePersistentApply?: () => void;
-  /** Doctor may restore only the backed-up stores selected by its recovery policy. */
+  assertBeforePublish?: () => void;
   restorePaths?: readonly string[];
-  /** Admit new identity input until its first successful publication. */
   assertIdentityInputAllowed?: () => void;
-  /** Prepare guided staged state at the last reversible edge before config publication. */
   prepareConfigCommit?: (config: OpenClawConfig) => Promise<ConfigCommitReceipt | void>;
-  /** Publish ordinary identity/chat; a trusted initializer owns bootstrap and proactive setup. */
   deferInitialization?: true;
-  /** Observe published config before post-commit bookkeeping that may still fail. */
   onCommitted?: (result: CreateAgentSuccess & { config: OpenClawConfig }) => void;
-  /** Provider cadence resolved from staged onboarding before config publication. */
   proactiveCadenceMs?: number;
   provenance?: { createdVia: AgentCreatedVia; creatorAgentId?: string };
 };
 
 class InvalidAgentBindingsError extends Error {}
 class UnfinishedRoleBootstrapError extends Error {}
-
-function selectedRecoveryPaths(
-  config: OpenClawConfig,
-  agentId: string,
-  held: readonly HeldAgentDatabase[],
-  samePath: ReturnType<typeof createOpenClawAgentDatabasePathMatcher>,
-  explicitAgentDir?: string,
-): string[] {
-  if (!held.some((entry) => entry.agentId === agentId)) {
-    return [];
-  }
-  const currentDir = resolveAgentDir(config, agentId);
-  const changedDir =
-    explicitAgentDir !== undefined &&
-    normalizeAgentDirRegistryPath(explicitAgentDir) !== normalizeAgentDirRegistryPath(currentDir);
-  if (changedDir && findAgentEntryIndex(listAgentEntries(config), agentId) >= 0) {
-    return [];
-  }
-  const selectedDir = explicitAgentDir ?? currentDir;
-  const targets = resolveConfiguredAgentDatabaseTargets(
-    applyAgentConfig(config, { agentId, agentDir: selectedDir }),
-    { env: process.env, registeredDatabases: held },
-  );
-  return held
-    .filter(
-      (entry) =>
-        entry.agentId === agentId &&
-        statSync(entry.path, { throwIfNoEntry: false })?.isFile() &&
-        targets.some((target) => target.agentId === agentId && samePath(target.path, entry.path)),
-    )
-    .map((entry) => entry.path);
-}
 
 function createError(
   reason: CreateError["reason"],
@@ -249,7 +209,6 @@ async function evaluateMainCreationGate(
     legacyAgentId: BOOTSTRAP_AGENT_ID,
     mode: "detect",
   });
-  // An unarmed scan can proceed only when every candidate store proved collision-free.
   const provenClean = migration.outcomes.every((outcome) => outcome.kind === "no-legacy-rows");
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
   if (blocked) {
@@ -271,7 +230,6 @@ async function evaluateMainCreationGate(
   return undefined;
 }
 
-/** Read-only early check for guided flows that stage side effects before their final create. */
 export async function checkAgentCreationGate(rawAgentId: string): Promise<CreateError | undefined> {
   const agentId = normalizeAgentId(rawAgentId);
   return await withConfigMutationExclusive(async (lockedConfig) => {
@@ -312,20 +270,21 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
   const agentId = validation.agentId;
   const isBootstrapMain = agentId === BOOTSTRAP_AGENT_ID && params.bootstrapMain === true;
   const automaticBootstrap = params.bootstrapMain === true || params.bootstrapFirstAgent === true;
-  // Database preparation and staged auth for a recreated identity share its creation claim.
   const withCreationClaim = <T>(run: () => Promise<T>) =>
     runWithAgentCreationClaim({ agentId }, run);
 
   const template = params.role ? await loadAgentRole(params.role) : undefined;
   const safeName = sanitizeAgentIdentityLine(rawName);
+  const name = isBootstrapMain && !params.entry?.name && !params.name ? undefined : safeName;
   const model = normalizeOptionalString(params.model);
-  const identity = (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
+  const identity =
+    (template ? { ...template.identity, ...params.entry?.identity } : undefined) ??
     params.entry?.identity ??
     createAgentIdentityConfig({
-      name: safeName,
+      name,
       emoji: params.emoji,
       avatar: params.avatar,
-    }) ?? { name: safeName };
+    });
   const requestedWorkspace = params.entry?.workspace ?? params.workspace;
   const explicitWorkspace = requestedWorkspace?.trim()
     ? resolveUserPath(requestedWorkspace.trim())
@@ -394,7 +353,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
         return gateError;
       }
       beforePersistentApply();
-      // Held bootstrap can still be a no-op; never claim its journal before that decision.
       const deletion =
         automaticBootstrap && (await hasBootstrapHold())
           ? undefined
@@ -407,16 +365,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           agentId,
         );
       }
+      const restoringRetained = recoveryPaths.length > 0 || deletion?.deleteFiles === false;
       let tombstoneClaimed = false;
-      if (
-        deletion?.cleanupCompleted &&
-        findAgentEntryIndex(listAgentEntries(lockedConfig), agentId) >= 0
-      ) {
-        if (!(await claimCompletedAgentDeletion(agentId, deletion.operationId))) {
-          throw new Error(`agent "${agentId}" deletion tombstone changed during creation`);
-        }
-        tombstoneClaimed = true;
-      }
       const committed = await transformConfig<CreateAgentSuccess>({
         afterWrite: { mode: "auto" },
         maxAttempts: 1,
@@ -428,6 +378,10 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           assertConfigPathForWrite: () => {
             params.stagedConfig?.writeSnapshot.writeOptions.assertConfigPathForWrite?.();
             beforePersistentApply();
+          },
+          assertBeforePublish: () => {
+            params.stagedConfig?.writeSnapshot.writeOptions.assertBeforePublish?.();
+            params.assertBeforePublish?.();
           },
         },
         transform: async (currentConfig, context) => {
@@ -452,12 +406,31 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const currentEntries = bootstrappingFirstAgent ? [] : listAgentEntries(currentConfig);
           const existingIndex = findAgentEntryIndex(currentEntries, agentId);
           const existingEntry = currentEntries[existingIndex];
+          if (existingIndex >= 0 && restoringRetained) {
+            await migrateRetainedAgentStores({
+              agentId,
+              allowRestore: !automaticBootstrap,
+              paths:
+                recoveryPaths.length > 0
+                  ? recoveryPaths
+                  : resolveConfiguredAgentDatabaseTargets(currentConfig, {
+                      env: process.env,
+                      agentId,
+                    }).map((target) => target.path),
+              assertCurrent: beforePersistentApply,
+            });
+          }
+          if (existingIndex >= 0 && deletion?.cleanupCompleted) {
+            if (!(await claimCompletedAgentDeletion(agentId, deletion.operationId))) {
+              throw new Error(`agent "${agentId}" deletion tombstone changed during creation`);
+            }
+            tombstoneClaimed = true;
+          }
           if (
             isBootstrapMain &&
             currentEntries.length > 0 &&
             !currentEntries.some((entry) => normalizeAgentId(entry.id) === BOOTSTRAP_AGENT_ID)
           ) {
-            // Never inject implicit bootstrap main into a concurrently authored fleet.
             throw new DuplicateAgentError();
           }
           if (existingIndex >= 0 && !isBootstrapMain && recoveryPaths.length === 0) {
@@ -500,7 +473,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             : (params.stagedConfig?.config ?? currentConfig);
           let nextConfig = applyAgentConfig(creationBase, {
             agentId,
-            name: safeName,
+            name,
             workspace: workspaceDir,
             agentDir,
             model,
@@ -524,7 +497,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
                 : {}),
               ...params.entry,
               id: agentId,
-              name: safeName,
+              name,
               workspace: workspaceDir,
               agentDir,
               identity,
@@ -555,13 +528,24 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             agentId,
             assertCurrent: beforePersistentApply,
           });
+          if (restoringRetained) {
+            await migrateRetainedAgentStores({
+              agentId,
+              allowRestore: !automaticBootstrap,
+              paths:
+                recoveryPaths.length > 0
+                  ? recoveryPaths
+                  : resolveConfiguredAgentDatabaseTargets(nextConfig, {
+                      env: process.env,
+                      agentId,
+                    }).map((target) => target.path),
+              assertCurrent: beforePersistentApply,
+            });
+          }
 
-          // The outer lock makes this result-bearing transform single-attempt: setup
-          // finishes before the final entry becomes visible to readers or delete flows.
           const skipBootstrap = template
             ? false
             : (params.skipBootstrap ?? nextConfig.agents?.defaults?.skipBootstrap);
-          // Role files must not supply completion evidence for an unfinished workspace.
           if (template && (await isWorkspaceBootstrapPending(workspaceDir))) {
             throw new UnfinishedRoleBootstrapError();
           }
@@ -573,15 +557,16 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             purpose: params.purpose,
             ...(template
               ? {
-                  templates: params.entry?.identity
-                    ? {
-                        ...template.files,
-                        [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
-                          template.files[DEFAULT_IDENTITY_FILENAME],
-                          identity,
-                        ),
-                      }
-                    : template.files,
+                  templates:
+                    params.entry?.identity && identity
+                      ? {
+                          ...template.files,
+                          [DEFAULT_IDENTITY_FILENAME]: mergeIdentityMarkdownContent(
+                            template.files[DEFAULT_IDENTITY_FILENAME],
+                            identity,
+                          ),
+                        }
+                      : template.files,
                 }
               : {}),
             skipOptionalBootstrapFiles: template
@@ -607,9 +592,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           }
           beforePersistentApply();
           await fs.mkdir(resolveSessionTranscriptsDirForAgent(agentId), { recursive: true });
-          // A creation-time name is config, not proof that the fresh workspace hatched.
-          // Keep IDENTITY.md templated until BOOTSTRAP completes its first-turn ceremony.
           if (
+            identity &&
             !template &&
             !workspace.bootstrapPending &&
             !skipBootstrap &&
@@ -620,12 +604,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               identity,
               guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             });
-            // Publish the config projection of these accepted bytes even if new
-            // uploads close; delegated and recovery authority remain live above.
             identityPublished = true;
           }
-          // The receipt owns compensation until the config transform publishes this result.
-          // Capture the receipt before settlement so a failed close still reaches rollback.
           beforePersistentApply();
           await withCreationClaim(async () => {
             configCommitReceipt = (await params.prepareConfigCommit?.(nextConfig)) ?? undefined;
@@ -651,8 +631,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           };
         },
       });
-      // Successful publication owns completion of tombstone/provenance bookkeeping,
-      // even after delegated authority closes; it must not roll staged state back.
       const committedReceipt = configCommitReceipt;
       configCommitReceipt = undefined;
       const result = {

@@ -3,6 +3,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../../config/sessions.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SkillCommandSpec } from "../../skills/types.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
@@ -24,6 +25,7 @@ import {
   type HandleInlineActionsInput,
 } from "./get-reply-inline-actions.test-support.js";
 import { stripInlineStatus } from "./reply-inline.js";
+import { resolveSessionResetCommand } from "./session-reset-command.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 function commandCtx(body: string, overrides: Parameters<typeof buildTestCtx>[0] = {}) {
@@ -91,7 +93,6 @@ vi.mock("../../channels/plugins/index.js", () => ({
 
 const renderedSlackMentionPattern = "<@BOT> \\(Bek \\(Ops\\)\\)";
 
-// Model the plugin-owned exact substitution fact at the loaded-plugin seam.
 vi.mock("../../channels/plugins/registry-loaded.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../channels/plugins/registry-loaded.js")>()),
   getLoadedChannelPluginById: (id: string) =>
@@ -141,7 +142,7 @@ async function routeSender(ctx: ReturnType<typeof buildTestCtx>, isGroup: boolea
 
 function toolFixture<T = { content: string }>(
   name: "spawn_subagent" | "set_profile" | "send_status" | "list_sessions",
-  execute?: () => Promise<T>,
+  execute: () => Promise<T>,
   extra: Partial<
     Pick<
       Parameters<typeof createInlineToolDispatchFixture>[0],
@@ -165,7 +166,7 @@ function toolFixture<T = { content: string }>(
   return createInlineToolDispatchFixture<T | { content: string }>({
     body: `/${name} ${args}`,
     toolName,
-    execute: execute ?? (async () => ({ content: "sent" })),
+    execute,
     skill,
     sourceFilePath: `/tmp/plugin/commands/${name.replaceAll("_", "-")}.md`,
     ...extra,
@@ -313,8 +314,7 @@ describe("handleInlineActions", () => {
       directives: clearInlineDirectives("<@123> what's next?"),
       abortedLastRun: false,
     });
-    expect(buildStatusReplyMock).toHaveBeenCalledTimes(1);
-    expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+    expectCallCount(1, buildStatusReplyMock, handleCommandsMock);
   });
 
   it.each(["stale queued message", "empty channel config"])(
@@ -351,8 +351,7 @@ describe("handleInlineActions", () => {
       });
       expect(result).toEqual({ kind: "reply", reply: undefined });
       expect(typing.cleanup).toHaveBeenCalledOnce();
-      expect(handleCommandsMock).not.toHaveBeenCalled();
-      expect(prepareSkillCommandsForWorkspaceMock).not.toHaveBeenCalled();
+      expectNoCalls(handleCommandsMock, prepareSkillCommandsForWorkspaceMock);
       expect(createOpenClawToolsMock).not.toHaveBeenCalled();
       expect(toolExecute).not.toHaveBeenCalled();
     },
@@ -674,8 +673,6 @@ describe("handleInlineActions", () => {
       throw new Error("expected reply");
     }
     expect(result.reply).toEqual({ text: "⚙️ Compacted (76k → 934 tokens)" });
-    // Source suppression keeps the existing message-tool contract; command
-    // provenance permits final delivery beside an active session operation.
     expect(getReplyPayloadMetadata(result.reply as object)).toMatchObject({
       commandReply: true,
       deliverDespiteSourceReplySuppression: true,
@@ -702,23 +699,22 @@ describe("handleInlineActions", () => {
     const { result, routing, onBlockReply } = await routeSender(ctx, false);
     expect(result.kind).toBe("continue");
     expect(routing.cleanedBody).toBe(agentText);
-    expect(onBlockReply).not.toHaveBeenCalled();
-    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expectNoCalls(onBlockReply, handleCommandsMock);
   });
   it.each([
     {
       name: "channel mention",
-      rawText: "<@BOT> (Bek (Ops)) Please /help continue",
-      commandSourceText: "<@BOT> (Bek (Ops)) Please /help continue",
-      commandText: "Please /help continue",
+      rawText: "<@BOT> (Bek (Ops)) /help Please continue",
+      commandSourceText: "<@BOT> (Bek (Ops)) /help Please continue",
+      commandText: "/help Please continue",
       expected: "<@BOT> (Bek (Ops)) Please continue",
     },
 
     {
       name: "multiline sender before attachment context",
-      rawText: "<@BOT> (Bek (Ops)) Please /help\ncontinue\n[slack attachment unavailable]",
-      commandSourceText: "<@BOT> (Bek (Ops)) Please /help\ncontinue",
-      commandText: "Please /help continue",
+      rawText: "<@BOT> (Bek (Ops)) /help Please\ncontinue\n[slack attachment unavailable]",
+      commandSourceText: "<@BOT> (Bek (Ops)) /help Please\ncontinue",
+      commandText: "/help Please",
       expected: "<@BOT> (Bek (Ops)) Please\ncontinue\n[slack attachment unavailable]",
     },
   ])("routes a Slack inline shortcut once after $name rendering", async (params) => {
@@ -743,7 +739,6 @@ describe("handleInlineActions", () => {
       text: "Sender help output",
       isStatusNotice: true,
     });
-    // The ordinary command pass still sees the full sender body; only one call selects /help.
     expect(
       handleCommandsMock.mock.calls
         .map(([commandParams]) => commandParams.command.commandBodyNormalized)
@@ -788,7 +783,41 @@ describe("sender command dispatch ownership", () => {
     buildStatusReplyMock.mockReset();
   });
 
-  it.each([
+  it.each<{
+    name: string;
+    shape: "prose" | "skill" | "standalone" | "inline";
+    surface?: string;
+    forwarded: boolean;
+    commandName: string;
+    commandText: string;
+    normalized?: string;
+    botUsername?: string;
+    expectedPrompt?: string;
+  }>([
+    ...["discord", "slack", "telegram", "whatsapp", "signal", "imessage", "webchat"].map(
+      (surface) => ({
+        name: `${surface} slash mentions in prose`,
+        shape: "prose" as const,
+        surface,
+        forwarded: false,
+        commandName: "/help",
+        commandText: "Please explain /help and /status before /reset.",
+      }),
+    ),
+    {
+      name: "bracketed command example",
+      shape: "prose",
+      forwarded: false,
+      commandName: "/help",
+      commandText: "[example] /help",
+    },
+    {
+      name: "sender-label command example",
+      shape: "prose",
+      forwarded: false,
+      commandName: "/status",
+      commandText: "Ada: /status",
+    },
     {
       name: "explicit skill reference",
       shape: "skill",
@@ -831,6 +860,7 @@ describe("sender command dispatch ownership", () => {
       normalized = commandText,
       botUsername,
       expectedPrompt,
+      surface = "discord",
     }) => {
       const suffix = forwarded ? "\n[Forwarded message]\nA separate quoted request." : "";
       const agentText = commandText + suffix;
@@ -840,11 +870,12 @@ describe("sender command dispatch ownership", () => {
         RawBody: commandText,
         CommandBody: commandText,
         CommandAuthorized: true,
-        Provider: "discord",
-        Surface: "discord",
-        From: "discord:123456789012345678",
+        Provider: surface,
+        Surface: surface,
+        From: `${surface}:123456789012345678`,
         To: "channel:223456789012345678",
         SenderId: "123456789012345678",
+        SenderName: "Ada",
         BotUsername: botUsername,
       });
       const sessionCtx = { ...ctx, BodyStripped: ctx.agentText };
@@ -853,6 +884,7 @@ describe("sender command dispatch ownership", () => {
         commands: { text: true },
         agents: { defaults: { thinkingDefault: "off" as const, reasoningDefault: "off" as const } },
       });
+      const sessionKey = `agent:main:${surface}:direct:123456789012345678`;
       const sessionEntry = { sessionId: "sender-command-session", updatedAt: 1 };
       const onBlockReply = vi.fn(async (_reply: { text?: string }) => {});
       const commandReply = "Output for " + commandName;
@@ -862,6 +894,16 @@ describe("sender command dispatch ownership", () => {
           : { shouldContinue: true },
       );
 
+      const resetCommand = resolveSessionResetCommand({
+        ctx,
+        cfg,
+        agentId: "main",
+        isGroup: false,
+        commandText: ctx.commandText,
+        rawText: ctx.rawText,
+        resetTriggers: ["/new", "/reset"],
+        resetAuthorized: true,
+      });
       const directiveResult = await resolveReplyDirectives(
         replyDirectiveParams({
           ctx,
@@ -869,9 +911,9 @@ describe("sender command dispatch ownership", () => {
           agentCfg: cfg.agents.defaults,
           sessionCtx,
           sessionEntry,
-          sessionKey: "agent:main:discord:direct:123456789012345678",
+          sessionKey,
           storePath: undefined,
-          triggerBodyNormalized: ctx.commandText,
+          triggerBodyNormalized: resetCommand.triggerBodyNormalized,
           commandAuthorized: true,
           typing,
         }),
@@ -893,7 +935,7 @@ describe("sender command dispatch ownership", () => {
         overrides: {
           cfg,
           sessionEntry,
-          sessionKey: "agent:main:discord:direct:123456789012345678",
+          sessionKey,
           allowTextCommands: routed.allowTextCommands,
           inlineStatusRequested: routed.inlineStatusRequested,
           inlineCommand: routed.inlineCommand,
@@ -908,7 +950,12 @@ describe("sender command dispatch ownership", () => {
         ([params]) => params.command.commandBodyNormalized,
       );
 
-      if (shape === "skill") {
+      if (shape === "prose") {
+        expect(result.kind).toBe("continue");
+        expect(sessionCtx.agentText).toBe(commandText);
+        expect(dispatched).toEqual([]);
+        expectNoCalls(onBlockReply, buildStatusReplyMock);
+      } else if (shape === "skill") {
         const expected = expandedOfficeHoursRequest(commandText);
         expect(result.kind).toBe("continue");
         expect(sessionCtx.agentText).toBe(expected);

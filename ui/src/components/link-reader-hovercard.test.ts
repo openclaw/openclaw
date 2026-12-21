@@ -5,9 +5,11 @@ import type {
   ControlUiLinkReaderDescriptor,
   ControlUiLinkReaderPreview,
 } from "../../../src/shared/control-ui-link-reader.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { i18n } from "../i18n/index.ts";
+import { createLinkHover } from "../test-helpers/link-reader.ts";
 import { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 
 const ELEMENT_NAME = "test-openclaw-link-reader-hovercard-provider-" + crypto.randomUUID();
@@ -73,11 +75,7 @@ function connect(
 function card() {
   return document.querySelector<HTMLElement>(".link-reader-hovercard");
 }
-async function hover(anchor: HTMLAnchorElement) {
-  await Promise.resolve(); // Allow the bridge to mount before dispatching intent.
-  anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
-  await vi.advanceTimersByTimeAsync(250);
-}
+const hover = createLinkHover(vi);
 function leave(anchor: HTMLAnchorElement) {
   anchor.dispatchEvent(
     new MouseEvent("pointerout", { bubbles: true, composed: true, relatedTarget: document.body }),
@@ -131,6 +129,49 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     await hover(anchor);
     expect(request).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["ctrlKey", "metaKey"] as const)(
+    "suppresses held %s pointer and focus previews, then restores normal hover",
+    async (modifier) => {
+      const { anchor, provider } = createLink();
+      const request = connect(provider);
+      anchor.dispatchEvent(
+        new MouseEvent("pointerover", { bubbles: true, composed: true, [modifier]: true }),
+      );
+      anchor.focus();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(card()).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+      document.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+      leave(anchor);
+      await hover(anchor);
+      expect(card()?.textContent).toContain("Keep previews compact");
+    },
+  );
+
+  it.each(["ctrlKey", "metaKey"] as const)(
+    "dismisses open and pending previews on %s without reopening on release",
+    async (modifier) => {
+      const { anchor, provider } = createLink();
+      connect(provider);
+      await hover(anchor);
+      expect(card()).not.toBeNull();
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, [modifier]: true }));
+      expect(card()).toBeNull();
+      document.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(card()).toBeNull();
+      leave(anchor);
+      anchor.dispatchEvent(new MouseEvent("pointerover", { bubbles: true, composed: true }));
+      document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, [modifier]: true }));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(card()).toBeNull();
+      window.dispatchEvent(new Event("blur"));
+      leave(anchor);
+      await hover(anchor);
+      expect(card()).not.toBeNull();
+    },
+  );
 
   it("preserves co-author faces, missing-face counts, and accessible credit", async () => {
     const { anchor, provider } = createLink();
@@ -348,7 +389,7 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     const { anchor, provider } = createLink(href, [
       { ...github, linkReader: { ...github.linkReader, previewMethod: undefined } },
     ]);
-    const pending = deferredPreview();
+    const pending = createDeferred<ControlUiLinkReaderPreview>();
     const request = connect(provider, vi.fn().mockReturnValue(pending.promise));
     await hover(anchor);
     expect(request).not.toHaveBeenCalled();
@@ -381,7 +422,6 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     await vi.advanceTimersByTimeAsync(250);
     expect(card()).toBeNull();
     const signal = new AbortController().signal;
-    // Fill the same cache without creating 100 disposable hovercard portals.
     for (let index = 1; index <= 100; index++) {
       await provider.prefetch(
         { href: "https://github.com/openclaw/openclaw/issues/" + index, reader: github },
@@ -413,11 +453,3 @@ describe("openclaw-link-reader-hovercard-provider", () => {
     }
   });
 });
-
-function deferredPreview() {
-  let resolve!: (value: ControlUiLinkReaderPreview) => void;
-  const promise = new Promise<ControlUiLinkReaderPreview>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}

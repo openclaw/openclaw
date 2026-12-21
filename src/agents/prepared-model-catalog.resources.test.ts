@@ -11,7 +11,6 @@ import {
 import { cleanupNativeFixture } from "../plugins/native-resource.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -40,6 +39,7 @@ import {
 } from "./auth-profiles/sqlite.js";
 import { withEnvOnlyAuthProfileStore } from "./auth-profiles/store.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
 import { formatModelCatalogAuthLabel } from "./model-catalog-auth-labels.js";
 import { withPreparedModelCatalogOwner } from "./prepared-model-catalog.js";
@@ -117,7 +117,6 @@ const selectedSource = vi.hoisted(() => ({
   input: undefined as PreparedModelRuntimeInput | undefined,
 }));
 
-// Select an existing managed publication without enabling configured producer disposal.
 vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("./prepared-model-runtime.js")>();
   return {
@@ -199,8 +198,7 @@ module.exports = {
         async () => {
           await resetPreparedModelRuntimeSnapshotsForTest();
           clearPluginMetadataLifecycleCaches();
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const enteredGate = createEnteredGate();
           const failure = new Error("catalog projection failed");
           let first: RuntimeLease | undefined;
           let replacement: typeof first;
@@ -216,8 +214,7 @@ module.exports = {
                   ?.provider.normalizeModelId,
                 "registered catalog hook",
               );
-              entered.resolve();
-              await resume.promise;
+              await enteredGate.hold();
               const row = normalize({ provider: pluginId, modelId: "model" });
               if (outcome === "reject") {
                 throw failure;
@@ -233,7 +230,7 @@ module.exports = {
               void firstRelease.catch(() => {});
             }
             await Promise.race([
-              entered.promise,
+              enteredGate.entered,
               projection.then(() => {
                 throw new Error("Projection did not enter the published owner");
               }),
@@ -245,7 +242,7 @@ module.exports = {
             replacement = await acquireStatic(input);
             const successor = expectDefined(connections[1], "replacement provider registration");
             expect(original.database.isOpen).toBe(true);
-            resume.resolve();
+            enteredGate.release();
             expect(await result).toEqual(
               outcome === "reject" ? { error: failure } : { rows: ["42"] },
             );
@@ -256,7 +253,7 @@ module.exports = {
             await replacement[Symbol.asyncDispose]();
             await expect.poll(() => successor.disposals).toBe(1);
           } finally {
-            resume.resolve();
+            enteredGate.release();
             await Promise.allSettled([projection]);
             selectedSource.input = undefined;
             await Promise.all([
@@ -393,8 +390,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
           await closeOpenClawAgentDatabasesAsync(ambient.stateDir);
           await closeOpenClawAgentDatabasesAsync(selected.stateDir);
           const hold = scenario === "ambient changes after capture";
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const enteredGate = createEnteredGate();
           const readShared = authRows.readSharedAuthProfileRows;
           const selectedSharedPath = resolveSharedAuthStorePath(selected.env);
           let held = false;
@@ -404,8 +400,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
               const rows = await readShared(context);
               if (hold && context.admission.databasePath === selectedSharedPath && !held) {
                 held = true;
-                entered.resolve();
-                await resume.promise;
+                await enteredGate.hold();
               }
               return rows;
             });
@@ -422,19 +417,19 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
               observation.calibrate();
               const pending = acquireStatic(input).then((acquired) => (lease = acquired));
               resources.defer(async () => {
-                resume.resolve();
+                enteredGate.release();
                 await Promise.allSettled([pending]);
                 await lease?.[Symbol.asyncDispose]();
               });
               if (hold) {
                 await Promise.race([
-                  entered.promise,
+                  enteredGate.entered,
                   pending.then(() => {
                     throw new Error("Cold auth acquisition completed before its source gate");
                   }),
                 ]);
                 process.env.OPENCLAW_STATE_DIR = ambient.stateDir;
-                resume.resolve();
+                enteredGate.release();
               }
               lease = await pending;
               expect(lease.snapshot.findConfiguredRuntimeModel(provider, modelId)).toMatchObject({

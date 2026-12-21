@@ -1,8 +1,11 @@
-// Gateway maintenance tests cover periodic cleanup for media, dedupe records,
-// stale chat buffers, expired runs, health summaries, and timer disposal.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import type { ManagedWorktreeGcResult } from "../agents/worktrees/types.js";
+import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
+import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
+import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
+import { SqliteSessionMutationConflictError } from "../config/sessions/session-mutation-conflict-error.js";
+import * as subagentArchive from "../config/sessions/session-subagent-archive.js";
+import * as sessionTargets from "../config/sessions/targets-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -12,11 +15,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import {
-  retireSessionControllerInput,
-  trackSessionControllerSourceWork,
-} from "../sessions/session-controller.mailbox.js";
-import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
+import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import {
   createGatewaySchedulerClock,
@@ -28,8 +27,8 @@ import { DEDUPE_MAX, DEDUPE_TTL_MS, TICK_INTERVAL_MS } from "./server-constants.
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
 import { createChannelThawScenario } from "./server-maintenance.thaw.test-support.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
+import { prepareGatewayWorktreeMaintenance } from "./server-worktree-maintenance.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
-import { createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 import * as worktreeMaintenance from "./worktree-maintenance.js";
 
 const {
@@ -38,12 +37,14 @@ const {
   prunePlaybackTranscodeCacheMock,
   cleanupManagedOutgoingMediaRecordsMock,
   startDevicePairSetupMaintenanceMock,
+  pruneToolUsageMock,
 } = vi.hoisted(() => ({
   cleanOldMediaMock: vi.fn(async () => {}),
   pruneOutboundMediaMock: vi.fn(async () => {}),
   prunePlaybackTranscodeCacheMock: vi.fn(async () => {}),
   cleanupManagedOutgoingMediaRecordsMock: vi.fn(async () => {}),
   startDevicePairSetupMaintenanceMock: vi.fn(async () => 0),
+  pruneToolUsageMock: vi.fn(async (_input: { now: number; assertCurrent: () => void }) => {}),
 }));
 
 // mock-isolation: In-memory maintenance timers must not start the device expiry worker.
@@ -66,15 +67,12 @@ vi.mock("./managed-image-attachments.js", () => ({
   cleanupManagedOutgoingMediaRecords: cleanupManagedOutgoingMediaRecordsMock,
 }));
 
+// mock-isolation: The scheduler owns cadence and cancellation; worker retention has its database-boundary proof.
+vi.mock("../config/sessions/tool-usage.js", () => ({
+  pruneRegisteredAgentToolUsage: pruneToolUsageMock,
+}));
+
 const MEDIA_CLEANUP_TTL_MS = 24 * 60 * 60_000;
-const fixtureSources: RpcSourceRef[] = [];
-
-function createActiveRun(sessionKey: string, kind?: RpcSourceRef["adapter"]["kind"]): RpcSourceRef {
-  const ref = createRpcSourceForTest({ kind }, { sessionKey, sessionId: "sess-1" });
-  fixtureSources.push(ref);
-  return ref;
-}
-
 function createMaintenanceTimerDeps(
   restartRunningChannels?: (shouldContinue: () => boolean) => Promise<boolean>,
 ) {
@@ -88,12 +86,6 @@ function createMaintenanceTimerDeps(
 type MaintenanceTimerDeps = ReturnType<typeof createMaintenanceTimerDeps>;
 
 async function createThawScenario() {
-  // Thaw timing assertions exclude unrelated root work and admission waiters.
-  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
-    request: vi.fn(),
-    notifyArchive: vi.fn(),
-    stop: async () => {},
-  });
   const clock = createGatewaySchedulerClock();
   let nowMs = 0;
   let cpuUsage = { user: 0, system: 0 };
@@ -192,9 +184,6 @@ async function stopMaintenanceTimers(
 
 describe("startGatewayMaintenanceTimers", () => {
   afterEach(() => {
-    for (const ref of fixtureSources.splice(0)) {
-      retireSessionControllerInput(ref.input);
-    }
     resetGatewayWorkAdmission();
     vi.useRealTimers();
     vi.restoreAllMocks();
@@ -204,6 +193,107 @@ describe("startGatewayMaintenanceTimers", () => {
     prunePlaybackTranscodeCacheMock.mockReset().mockResolvedValue(undefined);
     startDevicePairSetupMaintenanceMock.mockReset().mockResolvedValue(0);
     cleanupManagedOutgoingMediaRecordsMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  function startArchiveSweep() {
+    const clock = createGatewaySchedulerClock();
+    const stores = [
+      { agentId: "first", storePath: "first.sqlite" },
+      { agentId: "second", storePath: "second.sqlite" },
+    ];
+    vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue(stores);
+    const page = { archived: 0, unresolved: 0, samples: [] };
+    const reconcile = vi
+      .spyOn(subagentArchive, "reconcileSubagentArchivePage")
+      .mockResolvedValue(page);
+    const deps = createMaintenanceTimerDeps();
+    const timers = startGatewayMaintenanceTimers({
+      ...deps,
+      isNixMode: true,
+      scheduler: createTestGatewayScheduler(clock.clock),
+    });
+    return {
+      page,
+      reconcile,
+      errors: deps.logHealth.error,
+      tick: () => clock.advanceBy(1_000),
+      visits: () =>
+        reconcile.mock.calls.map(([{ store, afterSessionKey }]) => [
+          store.agentId,
+          afterSessionKey,
+        ]),
+      stop: () => stopMaintenanceTimers(timers),
+    };
+  }
+
+  it("rechecks the same archive page on the next tick after a preservation change", async () => {
+    const sweep = startArchiveSweep();
+    try {
+      sweep.reconcile
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "a" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("personal session pins changed"),
+        )
+        .mockResolvedValueOnce({ ...sweep.page, nextSessionKey: "b" })
+        .mockRejectedValueOnce(
+          new SqliteSessionMutationConflictError("unfinished GitHub publications changed"),
+        );
+      await sweep.tick();
+      await sweep.tick();
+      expect(sweep.visits()).toEqual([
+        ["first", undefined],
+        ["first", "a"],
+      ]);
+      for (let i = 0; i < 4; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits().slice(2)).toEqual([
+        ["first", "a"],
+        ["first", "b"],
+        ["first", "b"],
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).not.toHaveBeenCalled();
+    } finally {
+      await sweep.stop();
+    }
+  });
+
+  it.each([
+    {
+      failure: "repeated conflict",
+      error: new SqliteSessionMutationConflictError("personal session pins changed"),
+      attempts: 2,
+    },
+    {
+      failure: "unrelated conflict",
+      error: new SqliteSessionMutationConflictError("session maintenance"),
+      attempts: 1,
+    },
+    {
+      failure: "matching message only",
+      error: new Error("Session state changed while preparing personal session pins changed"),
+      attempts: 1,
+    },
+  ])("defers the failing archive store on $failure", async ({ error, attempts }) => {
+    const sweep = startArchiveSweep();
+    try {
+      for (let i = 0; i < attempts; i++) {
+        sweep.reconcile.mockRejectedValueOnce(error);
+      }
+      for (let i = 0; i <= attempts; i++) {
+        await sweep.tick();
+      }
+      expect(sweep.visits()).toEqual([
+        ...Array.from({ length: attempts }, () => ["first", undefined]),
+        ["second", undefined],
+      ]);
+      expect(sweep.errors).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("Subagent archive maintenance deferred a store"),
+      );
+    } finally {
+      await sweep.stop();
+    }
   });
 
   it.each(["deferred", "same-clock", "health-first"] as const)(
@@ -256,6 +346,7 @@ describe("startGatewayMaintenanceTimers", () => {
         }
         expect(harness.stops).toEqual(["first"]);
         expect(harness.starts).toEqual(["first", "second", "first"]);
+        await harness.advance(0);
         harness.state.busy = false;
         await harness.advance(TICK_INTERVAL_MS);
         expect(harness.stops).toEqual(["first", "second"]);
@@ -530,6 +621,27 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
+  it("prunes tool usage while the lab and media cleanup are disabled, then revokes maintenance", async () => {
+    const clock = createGatewaySchedulerClock();
+    const timers = startGatewayMaintenanceTimers({
+      ...createMaintenanceTimerDeps(),
+      scheduler: createTestGatewayScheduler(clock.clock),
+      getRuntimeConfig: () => ({}),
+    });
+    for (let tick = 0; tick < 4; tick++) {
+      await clock.advanceBy(30_000);
+    }
+    await clock.advanceBy(10_000);
+    expect(pruneToolUsageMock).toHaveBeenCalledTimes(1);
+    const lifetime = pruneToolUsageMock.mock.calls[0]![0];
+    expect(() => lifetime.assertCurrent()).not.toThrow();
+    await timers.stopMediaCleanup();
+    expect(() => lifetime.assertCurrent()).toThrow();
+    await clock.advanceBy(60 * 60_000);
+    expect(pruneToolUsageMock).toHaveBeenCalledTimes(1);
+    await stopMaintenanceTimers(timers);
+  });
+
   it("does not run media cleanup before the lifecycle owner activates it", async () => {
     vi.useFakeTimers();
     const timers = startGatewayMaintenanceTimers({
@@ -567,29 +679,102 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
-  it("delays worktree cleanup until the first hourly tick and joins slow sweeps", async () => {
+  it("accepts one manual worktree job before background maintenance starts", async () => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-03-22T00:00:00Z"));
     const deps = createMaintenanceTimerDeps();
-    const sweep = createDeferred<ManagedWorktreeGcResult>();
-    deps.worktreeGc.mockReturnValueOnce(sweep.promise);
-    const timers = startGatewayMaintenanceTimers(deps);
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    const request = () =>
+      worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(deps.worktreeGc).not.toHaveBeenCalled();
 
-    await Promise.resolve();
-    expect(deps.worktreeGc).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(60 * 60_000 - 1);
-    expect(deps.worktreeGc).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2);
-    expect(deps.worktreeGc).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
-    expect(deps.worktreeGc).toHaveBeenCalledTimes(1);
-    sweep.resolve(deps.worktreeGcResult);
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.worktreeGc).toHaveBeenCalledTimes(2);
+      const queued = request();
+      expect(queued).toMatchObject({ jobId: expect.any(String), state: "queued" });
+      expect(request()).toEqual(queued);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
 
-    await stopMaintenanceTimers(timers);
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.worktreeGc).toHaveBeenCalledTimes(2);
+      maintenance.startBackground();
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
+      await vi.advanceTimersByTimeAsync(WORKTREE_GC_INTERVAL_MS);
+      expect(deps.worktreeGc).toHaveBeenCalledTimes(2);
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+    expect(request).toThrow(/not running/);
+  });
+
+  it("distinguishes active worktree pressure waits from failed cleanup", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const { onPressureWait, onError } = start.mock.calls[0]![0];
+      onPressureWait?.("still waiting for host IO");
+      expect(deps.logHealth.error).toHaveBeenCalledWith("still waiting for host IO");
+      onError("cleanup error");
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        "managed worktree cleanup failed: cleanup error",
+      );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+  });
+
+  it("samples interrupted creations in health logs and keeps the full receipt", async () => {
+    vi.useFakeTimers();
+    const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      const progress = new WorktreeGcProgress();
+      for (let i = 0; i < 70; i++) {
+        const path = `worktrees/task-${i}`;
+        progress.result.retiredCheckoutPaths.push(path);
+        progress.record(
+          "orphans",
+          "failed",
+          `Interrupted creation at ${path}`,
+          `task-${i}`,
+          "retained-creation",
+        );
+      }
+      progress.record("snapshots", "failed", "snapshot unavailable", "latest");
+      const { result } = progress;
+      const original = structuredClone(result);
+      start.mock.calls[0]![0].onComplete(result);
+      const message = deps.logHealth.error.mock.calls[0]![0];
+      expect(message).toContain("preserved 70 checkout paths, first: worktrees/task-0");
+      expect(message).toContain("task-0: Interrupted creation");
+      expect(message).not.toContain("worktrees/task-1");
+      expect(message).toContain("latest: snapshot unavailable");
+      expect(message).toContain("orphans (70 failed)");
+      expect(message).toContain("plus 69 more");
+      expect(result).toEqual(original);
+      const full = formatWorktreeGcResult(result);
+      expect(full).toContain("preserved checkout: worktrees/task-69");
+      expect(full).toContain("task-1: Interrupted creation");
+      expect(full).toContain("plus 7 more");
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
   });
 
   it("records partial managed worktree cleanup in health logs", async () => {
@@ -611,23 +796,17 @@ describe("startGatewayMaintenanceTimers", () => {
       failedCount: 1,
       limitsSatisfied: false,
     });
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.logHealth.error).toHaveBeenCalledWith(
-      expect.stringContaining("retained: cleanup-failed"),
-    );
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("delegates setup-outcome deadlines to the device owner", async () => {
-    const timers = startGatewayMaintenanceTimers(createMaintenanceTimerDeps());
-    expect(startDevicePairSetupMaintenanceMock).toHaveBeenCalledOnce();
-    expect(startDevicePairSetupMaintenanceMock).toHaveBeenCalledWith({
-      scheduler: expect.objectContaining({ signal: expect.any(AbortSignal) }),
-      onError: expect.any(Function),
-    });
-    await stopMaintenanceTimers(timers);
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained: cleanup-failed"),
+      );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
   });
 
   it("updates attachment cleanup policy between sweeps without restarting maintenance", async () => {
@@ -694,6 +873,11 @@ describe("startGatewayMaintenanceTimers", () => {
         expect.stringContaining("synthetic media sweep failure"),
       );
     });
+    expect(cleanupManagedOutgoingMediaRecordsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scheduledSweep: { intervalMs: 60 * 60_000, signal: expect.any(AbortSignal) },
+      }),
+    );
 
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     await vi.waitFor(() => {
@@ -703,39 +887,6 @@ describe("startGatewayMaintenanceTimers", () => {
     });
 
     await stopMaintenanceTimers(timers);
-  });
-
-  it("warms health once and refreshes passively only while clients are connected", async () => {
-    const clock = createGatewaySchedulerClock();
-    const deps = createMaintenanceTimerDeps();
-    deps.scheduler = createTestGatewayScheduler(clock.clock);
-    deps.refreshGatewayHealthSnapshot = vi.fn(async () => ({ ok: true }) as HealthSummary);
-
-    const timers = startGatewayMaintenanceTimers(deps);
-    try {
-      await clock.advanceBy(0);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledWith({ probe: false });
-
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(1);
-
-      deps.clients.add({
-        connect: {
-          minProtocol: 1,
-          maxProtocol: 1,
-          client: { id: "test", version: "test", platform: "test", mode: "test" },
-        },
-      });
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(2);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenLastCalledWith({ probe: false });
-
-      deps.clients.clear();
-      await clock.advanceBy(60_000);
-      expect(deps.refreshGatewayHealthSnapshot).toHaveBeenCalledTimes(2);
-    } finally {
-      await stopMaintenanceTimers(timers);
-    }
   });
 
   it("keeps managed outgoing cleanup independent of a hung general media sweep", async () => {
@@ -933,64 +1084,6 @@ describe("startGatewayMaintenanceTimers", () => {
     expect(deps.dedupe.has(pendingChatSendDedupeKey("expired-chat"))).toBe(false);
     expect(deps.dedupe.size).toBe(DEDUPE_MAX);
 
-    await stopMaintenanceTimers(timers);
-  });
-
-  it("evicts pending accepted agent dedupe entries with invalid run expiry", async () => {
-    const { deps, now } = await createTimedMaintenanceScenario();
-    deps.dedupe.set(
-      "agent:invalid-expiry-pending-agent",
-      pendingDedupe("invalid-expiry-pending-agent", now, Number.POSITIVE_INFINITY),
-    );
-
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(deps.dedupe.has("agent:invalid-expiry-pending-agent")).toBe(false);
-
-    await stopMaintenanceTimers(timers);
-  });
-
-  it.each(["active", "wedged", "fresh", "persisted"] as const)(
-    "leaves %s source expiry to its controller owner",
-    async (phase) => {
-      const { deps } = await createTimedMaintenanceScenario();
-      const runId = `run-${phase}`;
-      const source = createActiveRun("main");
-      if (phase === "wedged" || phase === "fresh") {
-        source.adapter.projectSessionTerminalPending = true;
-      }
-      if (phase === "persisted") {
-        source.adapter.projectSessionTerminalPersisted = true;
-      }
-      // A fresh abort reservation has no observation; wedged/persisted sources do.
-      if (phase === "wedged" || phase === "persisted") {
-        source.adapter.projectSessionTerminalObservedAt = Date.now() - 120_000;
-      }
-      rpcSourceTesting.set(runId, source);
-      const timers = startGatewayMaintenanceTimers(deps);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(source.input.abortSignal.aborted).toBe(false);
-      expect(rpcSourceTesting.get(runId)).toBe(source);
-      await stopMaintenanceTimers(timers);
-    },
-  );
-
-  it("leaves stalled terminal persistence with the controller", async () => {
-    const { deps } = await createTimedMaintenanceScenario();
-    const runId = "run-terminal-persistence";
-    const terminalRun = createActiveRun("main");
-    terminalRun.input.retirementRequested = true;
-    terminalRun.adapter.lifecycleGeneration = "generation-1";
-    terminalRun.adapter.projectSessionTerminalObservedAt = Date.now() - 120_000;
-    terminalRun.adapter.projectSessionTerminalPersistence = new Promise<void>(() => {});
-    rpcSourceTesting.set(runId, terminalRun);
-    const timers = startGatewayMaintenanceTimers(deps);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    expect(terminalRun.input.abortSignal.aborted).toBe(false);
-    expect(rpcSourceTesting.get(runId)).toBe(terminalRun);
     await stopMaintenanceTimers(timers);
   });
 

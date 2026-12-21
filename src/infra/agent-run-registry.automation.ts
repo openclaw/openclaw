@@ -1,14 +1,44 @@
-import { parseAutomationResult } from "../cron/automation-result.js";
+import { isDeepStrictEqual } from "node:util";
+import { ToolInputError } from "../agents/tool-input-error.js";
+import { isAutomationChecks, parseAutomationResult } from "../cron/automation-result.js";
+import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   getAgentRunContext,
   getAgentRunContextOwnership,
   hasAgentRunContextExecutionOwner,
   getAgentRunLifecycleGeneration,
+  listAgentRunsForSession,
   validateAgentRunDelegatedAuthority,
 } from "./agent-run-registry.js";
 import type { AutomationResult } from "./agent-run-registry.types.js";
 
-/** Presentation reads the existing invocation; it never decides execution or delivery. */
+export const CRON_RUN_ENDED_ERROR = "cron run has ended; inspect the result in its run record";
+
+export function isEndedCronRun(sessionKey: string): boolean {
+  return (
+    isCronRunSessionKey(sessionKey) &&
+    !listAgentRunsForSession({ sessionKey, anySessionId: true }).some(
+      (run) =>
+        getAgentRunContext(run.runId)?.cronRunsByJobId?.size &&
+        hasAgentRunContextExecutionOwner(run.runId),
+    )
+  );
+}
+
+export function cronRunAcceptance(
+  sessionKey: string,
+  producer: (() => void) | undefined,
+): (() => void) | undefined {
+  const assertAccepted = () => {
+    producer?.();
+    if (isEndedCronRun(sessionKey)) {
+      throw new Error(CRON_RUN_ENDED_ERROR);
+    }
+  };
+  assertAccepted();
+  return assertAccepted;
+}
+
 export function readAutomationDisplayState(
   runId: string | undefined,
 ): "ordinary" | "checking" | "quiet" {
@@ -24,7 +54,6 @@ export function readAutomationDisplayState(
   return "checking";
 }
 
-/** A meaningful recorded result is the scheduled run's authored outcome, like a visible reply. */
 export function hasMeaningfulAutomationResult(runId: string | undefined): boolean {
   const invocations = runId ? getAgentRunContext(runId)?.cronRunsByJobId : undefined;
   return [...(invocations?.values() ?? [])].some(
@@ -32,7 +61,6 @@ export function hasMeaningfulAutomationResult(runId: string | undefined): boolea
   );
 }
 
-/** Records the latest next-check proposal on the matching live cron run. */
 export function recordCronNextCheckProposal(runId: string, jobId: string, delayMs: number): void {
   const context = getAgentRunContext(runId);
   const cronRun = context?.cronRunsByJobId?.get(jobId);
@@ -45,7 +73,6 @@ export function recordCronNextCheckProposal(runId: string, jobId: string, delayM
   cronRun.nextCheckMs = delayMs;
 }
 
-/** Capture the invocation itself so recycled run and job IDs never renew a retained tool. */
 export function createAutomationRunGuard(runId: string, jobId: string): () => void {
   const context = getAgentRunContext(runId);
   const run = context?.cronRunsByJobId?.get(jobId);
@@ -72,33 +99,40 @@ export function createAutomationRunGuard(runId: string, jobId: string): () => vo
   };
 }
 
-/** Accept one structured result while this exact invocation still owns execution. */
 export function createAutomationResultRecorder(
   runId: string,
   jobId: string,
-): (result: unknown) => AutomationResult {
+): (result: unknown, checks?: unknown) => AutomationResult {
   const run = getAgentRunContext(runId)?.cronRunsByJobId?.get(jobId);
   const assertCurrent = createAutomationRunGuard(runId, jobId);
-  return (result) => {
+  return (result, checks) => {
     assertCurrent();
     if (!run) {
       throw new Error("record_result is only available to the currently running automation");
     }
+    const normalized = parseAutomationResult(result);
+    if (checks !== undefined && !isAutomationChecks(checks)) {
+      throw new ToolInputError(
+        "Use a unique id and either requestRepair or verified for each check.",
+      );
+    }
     if (run.result) {
+      if (isDeepStrictEqual(normalized, run.result) && isDeepStrictEqual(checks, run.checks)) {
+        return run.result;
+      }
       throw new Error("record_result already accepted for this automation run");
     }
-    const normalized = parseAutomationResult(result);
     if (!normalized) {
-      throw new Error(
-        "record_result requires a valid outcome and trimmed summary of 1–2000 characters (optional only for no_change)",
+      throw new ToolInputError(
+        "Set outcome to no_change, progress, done, blocked, or needs_attention. Include a trimmed summary of 1–2000 characters unless outcome is no_change.",
       );
     }
     run.result = normalized;
+    run.checks = checks;
     return normalized;
   };
 }
 
-/** Consumes one successful cron run's proposal so it cannot affect a later run. */
 export function consumeCronNextCheckProposal(runId: string, jobId: string): number | undefined {
   const context = getAgentRunContext(runId);
   const cronRuns = context?.cronRunsByJobId;

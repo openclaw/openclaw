@@ -5,17 +5,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
-import { renderPanelFixture } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import {
   connectPaneTestView,
   createTestChatPane,
   getPaneTestRuntime,
 } from "./chat-pane.test-support.ts";
-import type { ChatSessionRailElement } from "./components/chat-session-rail.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -61,58 +58,15 @@ function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
   return h;
 }
 
-it("projects the Side Chat model catalog only when its panel mounts", async () => {
-  const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
-  const context = pane.context;
-  state.hello!.features!.methods!.push("sessions.companion.state");
-  context.gateway.snapshot.hello = state.hello;
+it("presents the neighboring terminal instead of a saved legacy Side Chat tab", () => {
+  const { pane, state } = createTestChatPane();
   state.chatModelCatalog = [{ id: "test-model", name: "Test model", provider: "example" }];
-  state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "companion"), "terminal"));
-  const mount = document.body.appendChild(document.createElement("div"));
-  onTestFinished(() => mount.remove());
-  const renderPanels = async () => {
-    const layout = expectDefined(pane.render().layout, "Pane layout");
-    await renderPanelFixture(
-      mount,
-      layout.region.layout,
-      layout.region.panelDefinitions,
-      undefined,
-      context,
-    );
-  };
+  state.updateSidebarLayout(openSlot(openSlot({ columns: [] }, "terminal"), "companion"));
 
-  await renderPanels();
-  expect(mount.querySelector("openclaw-chat-session-rail")).toBeNull();
-
-  state.updateSidebarLayout(openSlot(state.sidebarLayout, "companion"));
-  await renderPanels();
-  await waitForSolid(() =>
-    expect(mount.querySelector("openclaw-chat-session-rail")).not.toBeNull(),
-  );
-  const rail = expectDefined(
-    mount.querySelector<ChatSessionRailElement>("openclaw-chat-session-rail"),
-    "Side Chat panel",
-  );
-  expect(rail.presented).toBe(true);
-  await waitForSolid(() =>
-    expect(rail.modelControls?.modelCatalog?.[0]).toEqual(state.chatModelCatalog[0]),
-  );
-  state.chatModelsLoading = true;
-  await waitForSolid(() => expect(rail.modelControls?.modelCatalogState.status).toBe("loading"));
-  state.chatModelCatalog = [{ id: "loaded-model", name: "Loaded model", provider: "example" }];
-  state.chatModelCatalogInitialized = true;
-  state.chatModelsLoading = false;
-  await waitForSolid(() => {
-    expect(rail.modelControls?.modelCatalog?.[0]?.id).toBe("loaded-model");
-    expect(rail.modelControls?.modelCatalogState.status).toBe("ready");
-  });
-  rail.modelControls?.onModelSelect?.("example/loaded-model", `side-chat:${state.sessionKey}`);
-  await renderPanels();
-  await waitForSolid(() =>
-    expect(rail.modelControls?.modelOverrides).toEqual({
-      [`side-chat:${state.sessionKey}`]: "example/loaded-model",
-    }),
-  );
+  const layout = expectDefined(pane.render().layout, "Pane layout").region.layout;
+  expect(layout.columns[0]?.panels.map((panel) => panel.slot)).toEqual(["terminal"]);
+  expect(isSidebarSlotVisible(layout, "terminal")).toBe(true);
+  expect(state.chatModelCatalog[0]?.id).toBe("test-model");
 });
 
 it.each([true, false])(
@@ -120,7 +74,7 @@ it.each([true, false])(
   async (panePresented) => {
     installTranscriptDomMocks();
     onTestFinished(resetTranscriptTestDom);
-    const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
+    const { pane, state } = createTestChatPane();
     const hidden = setSidebarExpanded(
       promoteSidebarPanel(openSlot({ columns: [] }, "terminal"), "terminal"),
       true,
@@ -236,6 +190,7 @@ it("discards a Details process request after switching agents on the same global
   state.assistantAgentId = "research";
   expect(runtime.companionIntents.processesShowRequest?.()).toBeUndefined();
 
+  state.currentSessionId = "research-global-session";
   open();
   expect(runtime.companionIntents.processesShowRequest?.()).toEqual({
     instanceId: "process-main",

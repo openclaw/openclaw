@@ -128,7 +128,6 @@ it.each(["explicit token", "auth none", "generated token", "tailscale only"] as 
         expect(candidate.runtimeConfig.gateway?.auth?.rateLimit).toEqual({ maxAttempts: 7 });
       }
       expect(sourceConfig.gateway.port).toBe(sourcePort);
-      // Strict equality also checks the gateway and auth property sets.
       expectDeepEqual(candidate.runtimeConfig.gateway, kernel.cfgAtStart.gateway);
       expect(candidate.runtimeEnv.env).toMatchObject({
         OPENCLAW_STATE_DIR: state.stateDir,

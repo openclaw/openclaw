@@ -5,10 +5,27 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as nativeSleep } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
+import {
+  closeOpenClawAgentDatabaseByPathAsync,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
+import { borrowOpenClawStateDatabaseForAsyncRead } from "../state/openclaw-state-db-cache.js";
+import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
+import {
+  openOpenClawStateDatabase,
+  closeOpenClawStateDatabaseAsync,
+} from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
 import * as gatewayLockProcessModule from "./gateway-lock-process.js";
@@ -23,7 +40,12 @@ import {
   acquireGatewayStateOwner,
   captureGatewayStateOwner,
   captureStateDatabaseAccess,
+  tryAcquireGatewayStateOwner,
 } from "./gateway-state-owner.js";
+import {
+  captureSqliteDatabaseAdmissions,
+  captureSqliteDatabaseDescriptorCustodyLocations,
+} from "./sqlite-database-admission.js";
 
 type GatewayLock = NonNullable<Awaited<ReturnType<typeof acquireGatewayLock>>>;
 type GatewayLockOptions = NonNullable<Parameters<typeof acquireGatewayLock>[0]>;
@@ -190,6 +212,106 @@ beforeEach(() => {
 
 afterAll(() => fixtureRootTracker.cleanup());
 
+it.each([false, true])(
+  "releases shared, control, and agent identity descriptors before handing off custody (borrowed=%s)",
+  async (borrowed) => {
+    const env = await makeEnv();
+    const lock = expectGatewayLock(
+      await acquireForTest(env, { listenerMode: "foreground", port: 43823 }),
+    );
+    const database = lock.run(() => openOpenClawStateDatabase({ env }));
+    try {
+      const descriptorFor = (location: string) => {
+        const admissions = captureSqliteDatabaseAdmissions(undefined, { location });
+        expect(admissions).toHaveLength(1);
+        return admissions[0]!.descriptor;
+      };
+      const controlPath = resolveDaemonRuntimePinStorePath(env);
+      const control = lock.run(() =>
+        withDaemonRuntimePinStore(env, true, (db) => ({
+          db,
+          descriptor: descriptorFor(controlPath),
+        })),
+      );
+      if (!control) {
+        throw new Error("Runtime pin store was not created.");
+      }
+      const agent = lock.run(() => openOpenClawAgentDatabase({ env, agentId: "custody" }));
+      const descriptors = [
+        [database.path, descriptorFor(database.path)],
+        [controlPath, control.descriptor],
+        [agent.path, descriptorFor(agent.path)],
+      ] as const;
+      await closeOpenClawAgentDatabaseByPathAsync(agent.path);
+      await executeExistingOpenClawStateRead({ env }, { type: "backup.runs" });
+      expect(database.db.isOpen).toBe(true);
+      expect(control.db.isOpen).toBe(false);
+      expect(agent.db.isOpen).toBe(false);
+      for (const [location, descriptor] of descriptors) {
+        expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toContain(location);
+        expect(fsSync.fstatSync(descriptor).isFile()).toBe(true);
+      }
+      if (borrowed) {
+        const read = borrowOpenClawStateDatabaseForAsyncRead(database.path);
+        if (!read) {
+          throw new Error("Expected a borrowed canonical native read.");
+        }
+        const borrowerHeld = createDeferred<string>();
+        let releaseSettled = false;
+        const releasing = runWithProcessCleanupBudget(
+          { deadline: Number.MAX_SAFE_INTEGER, warn: borrowerHeld.resolve },
+          () => lock.release(),
+        ).finally(() => {
+          releaseSettled = true;
+        });
+        void releasing.catch(() => {});
+        try {
+          const warning = await awaitGateBeforeSettlement(
+            borrowerHeld.promise,
+            releasing,
+            "Gateway custody released without joining its native borrower",
+          );
+          expect(warning).toContain(database.path);
+          await awaitGateBeforeSettlement(
+            expectContention(env, { timeoutMs: 0 }),
+            releasing,
+            "Gateway custody released before its native borrower",
+          );
+          expect(releaseSettled).toBe(false);
+          read.assertCurrent();
+          expect(read.database.db.prepare("SELECT 17 AS value").get()).toMatchObject({ value: 17 });
+          expect(database.db.isOpen).toBe(true);
+          for (const [, descriptor] of descriptors) {
+            expect(fsSync.fstatSync(descriptor).isFile()).toBe(true);
+          }
+          expect(tryAcquireGatewayStateOwner(database.path)).toBeNull();
+          await fs.access(lock.lockPath);
+          await fs.access(lock.stateLockPath);
+        } finally {
+          read.release();
+        }
+        await releasing;
+      } else {
+        await lock.release();
+      }
+      expect(database.db.isOpen).toBe(false);
+      for (const [, descriptor] of descriptors) {
+        expect(() => fsSync.fstatSync(descriptor)).toThrowError(
+          expect.objectContaining({ code: "EBADF" }),
+        );
+      }
+      expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual([]);
+      await expect(fs.access(lock.lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.access(lock.stateLockPath)).rejects.toMatchObject({ code: "ENOENT" });
+      const successor = expectGatewayLock(await acquireForTest(env, { databaseAccess: "none" }));
+      await successor.release();
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await lock.release();
+    }
+  },
+);
+
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -215,7 +337,6 @@ it.each(["root", "projection"])(
     const pathname = kind === "root" ? seed.lockPath : seed.stateLockPath;
     const record = JSON.parse(await fs.readFile(pathname, "utf8"));
     await seed.release();
-    // A dead PID alone must not authorize reclamation of a malformed record.
     const corrupt = JSON.stringify({ ...record, pid: 2_147_483_647, createdAt: 42 });
     await fs.writeFile(pathname, corrupt);
     await expect(acquireForTest(env, { timeoutMs: 0 })).rejects.toThrow();
@@ -228,7 +349,6 @@ it.each(["root", "projection"])(
         const access = await captureStateDatabaseAccess(databasePath);
         expect(captured).toBeDefined();
         captured!.assertCurrent();
-        // Preserve the acquisition token: exact payload bytes still bind custody.
         const held = fsSync.readFileSync(pathname, "utf8");
         fsSync.writeFileSync(pathname, held.replace(/"createdAt":\s*"[^"]*"/u, '"createdAt":42'));
         await expect(access.prepareAccess()).rejects.toThrow();
@@ -340,6 +460,15 @@ it.each([
     }
   },
 );
+
+it("reports the recorded folder for a live Gateway lock without an explicit role", async () => {
+  const env = await makeEnv();
+  const { lockPath, configPath, stateDir } = resolveLockPath(env);
+  const owner = createLockPayload({ configPath, startTime: 111, port: 48789 });
+  await fs.writeFile(lockPath, JSON.stringify({ ...owner, stateDir }));
+  mockProcessIdentity(["openclaw-gateway"], 111);
+  expect((await readActiveGatewayLockIdentity(observation(env)))?.stateDir).toBe(stateDir);
+});
 
 it("serializes concurrent stale-lock reclamation", async () => {
   const env = await makeEnv();
@@ -544,6 +673,28 @@ it("bounds a live owner's wait at five minutes and names state ownership", async
   expect(elapsedMs).toBe(300_000);
   expect(sleep).toHaveBeenCalled();
 });
+
+it.each(["agent-embedded", "sqlite-maintenance"] as const)(
+  "tells restart health that the state owner is %s",
+  async (role) => {
+    const env = await makeEnv();
+    mockProcessIdentity(["openclaw", "gateway"]);
+    await withLock(env, { platform: "darwin", role, timeoutMs: 30 }, async () => {
+      const options = {
+        ...observation(env),
+        includeEmbedded: true,
+        requireInspection: true,
+      } as const;
+      await expect(readActiveGatewayLockIdentity(options)).resolves.toMatchObject({
+        pid: process.pid,
+        role: "agent-embedded",
+      });
+      await expect(
+        readActiveGatewayLockIdentity({ ...options, includeMaintenance: true }),
+      ).resolves.toMatchObject({ pid: process.pid, role });
+    });
+  },
+);
 
 it("observes embedded custody only when requested", async () => {
   const env = await makeEnv();

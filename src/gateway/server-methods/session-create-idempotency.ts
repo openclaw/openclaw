@@ -55,9 +55,7 @@ export function idempotentSessionCreate(
       );
       return;
     }
-    // Hosted tools retain a live operator source without impersonating a human connection.
     const operatorAuthority = request.client?.internal?.operatorRunAuthority;
-    operatorAuthority?.assertCurrent();
     const principal =
       request.client?.authenticatedUserProfile?.profileId ??
       request.client?.authenticatedUserId ??
@@ -136,7 +134,6 @@ export function idempotentSessionCreate(
       });
       return;
     }
-    // Reserve a full owner's capacity for other principals while bounding process-wide state.
     if ((entries?.size ?? 0) >= DEDUPE_MAX || retainedEntryCount >= DEDUPE_MAX * 2) {
       respondError(
         respond,
@@ -155,7 +152,6 @@ export function idempotentSessionCreate(
         entriesByOwner.delete(owner);
       }
     };
-    // The entry is installed before work begins; in-flight identity is never TTL/cap-evictable.
     const work = Promise.resolve().then(async (): Promise<GatewayInflightResult> => {
       try {
         let result: GatewayInflightResult | undefined;

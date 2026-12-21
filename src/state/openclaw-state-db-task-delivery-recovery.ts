@@ -1,4 +1,3 @@
-// Doctor owns preservation-first recovery of delivery metadata whose task no longer exists.
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -8,10 +7,8 @@ import {
   createPrivateSqliteTempDirectorySync,
 } from "../infra/sqlite-private-directory.js";
 import { withPreparedSqliteSnapshot } from "../infra/sqlite-readonly-location-cleanup.js";
-import {
-  resolveSqliteInspectionSignal,
-  runSqliteReadOnlyWorker,
-} from "../infra/sqlite-readonly-worker.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { runSqliteReadOnlyWorker } from "../infra/sqlite-readonly-worker.js";
 import {
   prepareSqliteReadOnlyLocation,
   prepareSqliteReadOnlyLocationSync,
@@ -32,21 +29,21 @@ function recoveryFailure(error: unknown, recoveryDirectory?: string): Error {
   );
 }
 
-/**
- * Synchronous SDK/native update-ledger callers retain their existing immediate transaction.
- * Foreign-key actions stay disabled; inbound dependents must fail the post-check, never cascade.
- */
-export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: string): string[] {
+/** `fullCheck: false` (automatic callers) never scans the live file; the preserved snapshot is still verified. */
+export function recoverOrphanTaskDeliveryRows(
+  database: DatabaseSync,
+  pathname: string,
+  fullCheck: boolean,
+): string[] {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return [];
   }
   assertOpenClawStateDatabaseOwner(database, { pathname });
   assertOrphanTaskDeliveryRecoveryShape(database);
-  const count = assertKnownOrphanTaskDeliveryIntegrity(database);
+  const count = fullCheck ? assertKnownOrphanTaskDeliveryIntegrity(database) : undefined;
   if (!database.isTransaction) {
     throw new Error("Orphan task delivery recovery requires the Doctor write transaction.");
   }
-  // Copying source descriptors in another process preserves this native owner's POSIX locks.
   const prepared = prepareSqliteReadOnlyLocationSync(pathname);
   let recoveryDirectory: string | undefined;
   try {
@@ -59,11 +56,17 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
       pathname,
       recoveryDirectory,
     );
-    if (evidence.count !== count) {
+    if (count !== undefined && evidence.count !== count) {
       throw new Error("Orphan task delivery snapshot changed before preservation.");
     }
     assertOpenClawStateDatabaseOwner(database, { pathname });
-    return applyOrphanTaskDeliveryRecovery(database, pathname, evidence, recoveryDirectory);
+    return applyOrphanTaskDeliveryRecovery(
+      database,
+      pathname,
+      evidence,
+      recoveryDirectory,
+      fullCheck,
+    );
   } catch (error) {
     throw recoveryFailure(error, recoveryDirectory);
   } finally {
@@ -71,10 +74,10 @@ export function recoverOrphanTaskDeliveryRows(database: DatabaseSync, pathname: 
   }
 }
 
-/** Prepare evidence without a source write transaction; the caller's original fences remain held. */
 export async function prepareOrphanTaskDeliveryRecovery(
   database: DatabaseSync,
   pathname: string,
+  fullCheck: boolean,
 ): Promise<() => string[]> {
   if (!hasOrphanTaskDeliveryRows(database)) {
     return () => [];
@@ -117,6 +120,7 @@ export async function prepareOrphanTaskDeliveryRecovery(
           pathname,
           prepared.evidence,
           prepared.directory,
+          fullCheck,
         );
       } catch (error) {
         throw recoveryFailure(error, prepared.directory);

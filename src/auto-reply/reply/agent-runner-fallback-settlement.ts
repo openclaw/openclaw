@@ -1,6 +1,8 @@
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
+import { isProviderRequestSizeCeilingError } from "../../agents/failover/message-patterns.js";
 import {
   PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE,
   renderControlUiAgentFailureCopy,
@@ -11,8 +13,10 @@ import {
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
+import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -23,7 +27,6 @@ import { drainPendingToolTasks } from "./pending-tool-task-drain.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import { resolveReplyOperationAbortReason } from "./reply-operation-abort.js";
 
-/** Settles abort, lifecycle, and terminal failure state after fallback execution. */
 export async function settleAgentFallbackCycle(params: {
   cycle: AgentFallbackCycleParams;
   fallbackResult: AgentFallbackCandidatesResult;
@@ -34,10 +37,13 @@ export async function settleAgentFallbackCycle(params: {
   const fallbackProvider = fallbackResult.provider;
   const fallbackModel = fallbackResult.model;
   const fallbackExhausted = fallbackResult.outcome === "exhausted";
-  // run-entry owns the canonical reply/receipt facts. Carry them through the
-  // fallback backstop so downstream waiters never have to rederive them.
   const terminalMetadata = fallbackResult.terminal.metadata;
   const terminalOutcome = fallbackResult.terminal.outcome;
+  const { goalTokens, goalUsageUnavailable } = fallbackResult;
+  const goalUsage = {
+    ...(goalTokens !== undefined ? { goalTokens } : {}),
+    ...(goalUsageUnavailable ? { goalUsageUnavailable } : {}),
+  };
   const settledLifecycleTerminal =
     cycle.state.pendingLifecycleTerminal?.provider === fallbackProvider &&
     cycle.state.pendingLifecycleTerminal.model === fallbackModel
@@ -55,7 +61,9 @@ export async function settleAgentFallbackCycle(params: {
     provider: attempt.provider,
     model: attempt.model,
     error: attempt.error,
+    errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
+    authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,
   }));
@@ -70,10 +78,14 @@ export async function settleAgentFallbackCycle(params: {
   const hostMissingReplyError = isHostMissingReplyNoticeText(embeddedError?.message)
     ? embeddedError?.message
     : undefined;
-  // The timeout owner distinguishes its diagnostic from earlier tool failures.
+  const deferredTerminal = resolveDeferredLifecycleTerminal(
+    runResult,
+    deferredLifecycleError,
+    terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
+    terminalMetadata,
+  );
   const terminalErrorMessage =
-    deferredLifecycleError ??
-    (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
+    deferredTerminal.error ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
@@ -95,22 +107,44 @@ export async function settleAgentFallbackCycle(params: {
       },
     });
   };
-  const isCompactionFailure = embeddedError && isContextOverflowError(embeddedError.message);
-  if (isCompactionFailure || embeddedError?.kind === "role_ordering") {
+  if (
+    userFacingErrorPayload &&
+    (embeddedError?.kind === "context_overflow" || embeddedError?.kind === "compaction_failure") &&
+    isProviderRequestSizeCeilingError(embeddedError.message)
+  ) {
+    emitSettledLifecycleError(new Error(userFacingErrorPayload), {
+      ...terminalMetadata,
+      errorNotice: userFacingErrorPayload,
+      summaryAsTitle: true,
+    });
+    turn.replyOperation?.fail("run_failed", embeddedError);
+    return {
+      kind: "final",
+      ...goalUsage,
+      payload: markAgentRunFailureReplyPayload({ text: userFacingErrorPayload }),
+      postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
+    };
+  }
+  const isContextOverflow =
+    embeddedError &&
+    embeddedError.kind !== "compaction_failure" &&
+    isContextOverflowError(embeddedError.message);
+  if (isContextOverflow || embeddedError?.kind === "role_ordering") {
     emitSettledLifecycleError(new Error(terminalErrorMessage ?? "Agent run failed"));
-    if (isCompactionFailure) {
+    if (isContextOverflow) {
       defaultRuntime.error(
         `Auto-compaction failed (${embeddedError.message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
       );
     }
     turn.replyOperation?.fail("run_failed", embeddedError);
-    const text = isCompactionFailure
+    const text = isContextOverflow
       ? buildContextOverflowRecoveryText()
       : cycle.shouldSurfaceToControlUi
         ? renderControlUiAgentFailureCopy()
         : PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE;
     return {
       kind: "final",
+      ...goalUsage,
       payload: markAgentRunFailureReplyPayload({ text }),
       postCompactionModelFailure: cycle.state.postCompactionModelAttempted || undefined,
     };
@@ -135,6 +169,7 @@ export async function settleAgentFallbackCycle(params: {
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
+        replyOperation: turn.replyOperation,
         scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
       }),
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,
@@ -164,7 +199,33 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    emitSettledLifecycleError(terminalError, terminalMetadata);
+    const failureObservation = settledLifecycleTerminal
+      ? settledLifecycleTerminal.getDeferredErrorObservation(deferredTerminal.metadata)
+      : projectChatErrorDetail(deferredTerminal.metadata.errorObservation);
+    const failureReason = failureObservation?.failoverReason;
+    const hostMissingFinal =
+      embeddedError?.kind === "incomplete_turn" &&
+      hostMissingReplyError !== undefined &&
+      embeddedError.notice === undefined &&
+      runResult.meta?.terminalReply?.disposition === "empty" &&
+      (deferredTerminal.error === undefined || deferredTerminal.error === hostMissingReplyError);
+    if (
+      (((terminalOutcome.status === "timeout" || hostMissingFinal) &&
+        !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
+        failureObservation === undefined) ||
+        failureReason === "timeout" ||
+        failureReason === "unknown") &&
+      suppressPendingExecFailureNotice(turn, cycle.runId)
+    ) {
+      runResult.meta.suppressErrorNotice = true;
+      deferredTerminal.metadata.suppressErrorNotice = true;
+    }
+    emitSettledLifecycleError(
+      terminalError,
+      embeddedError?.notice
+        ? { errorNotice: embeddedError.notice, ...deferredTerminal.metadata }
+        : deferredTerminal.metadata,
+    );
     turn.replyOperation?.fail("run_failed", terminalError);
   } else {
     if (privateFinalTerminalReply) {
@@ -180,6 +241,7 @@ export async function settleAgentFallbackCycle(params: {
   }
   return {
     kind: "completed",
+    ...goalUsage,
     runResult,
     fallbackProvider,
     fallbackModel,

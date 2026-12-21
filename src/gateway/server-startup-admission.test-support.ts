@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import {
   prepareSessionStoreCandidatesInWorker,
-  targetDiscoveryLane,
+  sessionStoreLane,
   withSessionHistoryWorkerReadCandidates,
 } from "../config/sessions/session-transcript-worker-resources.js";
 import type {
@@ -48,7 +48,7 @@ export function registerGatewayStartupAdmissionTests(params: {
       .spyOn(owner, "resumeMarkedSessions")
       .mockImplementation(async ({ onPrepared }) => {
         await discovery.run();
-        onPrepared?.();
+        await onPrepared?.();
         await resume.run();
       });
     const unlockStartupMethods = vi.fn(() => unlocked.resolve());
@@ -99,8 +99,13 @@ export function registerGatewayStartupAdmissionTests(params: {
       workerUrl: new URL("file:///synthetic-private-root/private-worker.js"),
       maxPendingBytes: 8,
     });
-    const originalPool = targetDiscoveryLane.pool;
-    targetDiscoveryLane.pool = { ...pool, canCloseNativeResources: () => false };
+    const originalPool = sessionStoreLane.pool;
+    sessionStoreLane.pool = {
+      ...pool,
+      runDatabaseRead: (prepare, options) => pool.run(prepare, options),
+      hasActiveDatabaseReads: () => false,
+      canCloseNativeResources: () => false,
+    };
     const tracked: Promise<unknown>[] = [];
     const lifetime = new AbortController();
     const owner = await import("./session-restart-resume.js");
@@ -120,7 +125,7 @@ export function registerGatewayStartupAdmissionTests(params: {
               paths: new Map(),
               registeredDatabases: { status: "deferred" },
             }),
-          targetDiscoveryLane,
+          sessionStoreLane,
         );
         return;
       }
@@ -170,7 +175,7 @@ export function registerGatewayStartupAdmissionTests(params: {
       lifetime.abort();
       await Promise.allSettled(tracked);
       resumeSpy.mockRestore();
-      targetDiscoveryLane.pool = originalPool;
+      sessionStoreLane.pool = originalPool;
       await pool.close();
     }
   });
@@ -249,7 +254,6 @@ export function registerGatewayStartupAdmissionTests(params: {
         return null;
       });
       const sidecarsReady = vi.fn();
-      // Session resumption and the hook retain their own startup admission.
       if (stage === "session-resume") {
         pluginRegistry.typedHooks.length = 0;
         hookLoad.release();
@@ -298,10 +302,8 @@ export function registerGatewayStartupAdmissionTests(params: {
           expect(suspension?.commit()).toBe(true);
         }
         hookLoad.release();
-        // Dynamic imports can outlive a turn; close only after the real admission waiter parks.
         await admissionParked.promise;
         connectionWork.beginClose();
-        // Close retains admitted imports, but must retire parked admission without reopening it.
         await connectionWork.drain();
         expect(sidecarsReady).toHaveBeenCalledOnce();
         expect(gatewayStart).not.toHaveBeenCalled();

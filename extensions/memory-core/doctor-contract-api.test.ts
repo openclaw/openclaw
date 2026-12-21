@@ -18,7 +18,7 @@ import {
 } from "./doctor-contract-api.test-support.js";
 import { runVectorKnnQuery } from "./src/memory/manager-search-knn.test-support.js";
 import { searchKeyword } from "./src/memory/manager-search.js";
-import { resetMemoryCoreDreamingStateForTests } from "./src/test-helpers.js";
+import { resetMemoryCoreStateForTests } from "./src/test-helpers.js";
 
 function hostEvent(query: string, timestamp = "2026-07-01T00:00:00.000Z") {
   return { type: "memory.recall.recorded" as const, timestamp, query, resultCount: 0, results: [] };
@@ -334,7 +334,7 @@ describe("memory-core doctor dreaming migration", () => {
     fixture,
     context,
     params: migrationParams,
-  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreDreamingStateForTests);
+  } = useDoctorWorkspace("openclaw-memory-core-doctor-", resetMemoryCoreStateForTests);
 
   beforeEach(() => {
     ({ rootDir, workspaceDir, stateDir, env } = fixture);
@@ -400,6 +400,41 @@ describe("memory-core doctor dreaming migration", () => {
 
   const expectEventQueries = (queries: string[], limit?: number) =>
     expect(readEvents(limit)).resolves.toMatchObject(queries.map((query) => ({ query })));
+
+  it("keeps literal recall queries when skipping retired events in a mixed log", async () => {
+    const alias = path.join(rootDir, "workspace-link");
+    await fs.symlink(workspaceDir, alias, "junction");
+    const aliased = () => migrationParams(workspaceConfig({ id: "main", workspace: alias }));
+    const importMixed = () => hostEventsMigration().migrateLegacyState(aliased());
+    const relative = "memory/dreaming/light/2026-01-01.md";
+    const reportPath = path.join(alias, relative);
+    const inlinePath = path.join(alias, "memory/2026-01-01.md");
+    const completion = {
+      type: "memory.dream.completed",
+      timestamp: "2026-01-01T00:00:00Z",
+      outcome: "completed",
+      phase: "light",
+      lineCount: 1,
+      storageMode: "both",
+      inlinePath,
+      reportPath,
+    };
+    const recall = {
+      ...hostEvent("__dreaming_daily__:2026-01-01"),
+      resultCount: 1,
+      results: [{ path: "memory/2026-01-01.md", startLine: 1, endLine: 1, score: 0.62 }],
+    };
+    const raw = `${JSON.stringify(completion)}\n${JSON.stringify(recall)}\n`;
+    await fs.writeFile(eventPath, raw);
+    const retirement = getMigration("memory-core-retired-dreaming-state");
+    await retirement.migrateLegacyState(aliased());
+    expect(await fs.readFile(eventPath, "utf8")).toBe(raw);
+    expect((await importMixed()).warnings).toEqual([]);
+    await expectEventQueries([recall.query]);
+    await importMixed();
+    expect(await fs.readFile(`${eventPath}.migrated`, "utf8")).toBe(raw);
+    await expectEventQueries([recall.query]);
+  });
 
   it("imports legacy memory host events into plugin state", async () => {
     await writeEvents(eventPath, [hostEvent("sqlite policy")]);
@@ -693,7 +728,6 @@ describe("memory-core doctor dreaming migration", () => {
     const raw = `${events.map((event) => JSON.stringify(event)).join("\n")}\n`;
     await fs.writeFile(eventPath, raw);
     await eventStore().clear();
-    // The age-preserving importer owns a native connection distinct from the async store.
     openOpenClawStateDatabase({ env });
     const db = new DatabaseSync(path.join(rootDir, "state", "state", "openclaw.sqlite"));
     try {
@@ -801,7 +835,6 @@ describe("memory-core doctor dreaming migration", () => {
         await fs.writeFile(file, "preserve or reclaim");
         await fs.utimes(file, old, old);
       }
-      // A recent companion protects the entire family, even when its base is old.
       await fs.writeFile(`${survivors[0]}-wal`, "recent WAL");
       const linked = `${base}.tmp-22222222-2222-3333-4444-555555555555`;
       await fs.symlink(`${base}.migrated`, linked);
@@ -1307,7 +1340,6 @@ describe("memory-core doctor dreaming migration", () => {
     const revision = readMemoryIndexRevision(agentPath);
 
     expect((await migrateIndex()).warnings).toEqual([]);
-    // Import and the subsequent provenance backfill each commit one index batch.
     expect(readMemoryIndexRevision(agentPath)).toBe(revision + 2);
     expect(await searchMigratedKeywordRows(agentPath, "stale")).toEqual([]);
     expect((await searchMigratedKeywordRows(agentPath, "remember")).map((row) => row.id)).toEqual([
@@ -1332,4 +1364,3 @@ describe("memory-core doctor dreaming migration", () => {
     expect(readMemoryIndexRevision(agentPath)).toBe(revision + 2);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

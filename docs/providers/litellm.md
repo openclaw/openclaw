@@ -20,8 +20,11 @@ spend limits, and backend failover without changing OpenClaw config.
 
     Onboarding prompts for the proxy base URL. Press Enter to keep the `http://localhost:4000`
     default, or enter your proxy's URL. After the API key, choose a model returned by the proxy's
-    `/v1/models` endpoint. The first advertised model is selected by default; you can also enter a
-    model ID manually. If discovery fails, onboarding shows the reason and asks for a manual ID.
+    `/v1/models` endpoint. Setup skips disabled and explicitly non-chat models, then selects the
+    first remaining model in proxy order. You can also enter a model ID manually. If discovery
+    fails or returns no eligible models, setup explains why and asks for a model ID.
+    Setup saves the selected deployment's advertised `max_input_tokens` and `max_output_tokens`
+    as the model's `contextWindow` and `maxTokens`, with `maxTokens` capped at `contextWindow`.
     If the configuration changes while credentials are being prepared, setup stops before
     sending the discovery request. Rerun onboarding with the updated configuration.
 
@@ -114,6 +117,15 @@ Interactive setup records the selected model in both merge and replace modes whi
 authored provider models. Non-interactive setup with an explicit proxy URL leaves the model list
 available for discovery in merge mode; replace mode keeps its documented default. Run
 `openclaw models list --provider litellm --refresh --json` to refresh the proxy's model list.
+Refresh reads `max_input_tokens` and `max_output_tokens` from each listing row or its
+`model_info` object and adopts them as `contextWindow` and `maxTokens`, even for the static
+starter `claude-opus-4-6` ID.
+
+Chat model choices include the models the proxy lists with `mode: "chat"`, which LiteLLM sets
+from its model map or from `model_info.mode` in the proxy config, and `claude-opus-4-6`. Models
+listed with another mode stay out of chat choices. Models listed without a mode follow the
+[shared listing rule](/plugins/sdk-provider-plugins/model-catalogs#live-model-discovery); set
+`model_info.mode` on a deployment to classify it explicitly.
 
 Re-running authentication also combines case-variant provider keys, such as `LiteLLM` and `litellm`,
 into one canonical row while preserving authored provider options and model settings, including when

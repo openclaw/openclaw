@@ -67,7 +67,6 @@ import { tryRouteCli } from "./route.js";
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-channels-list-catalog-rows-"));
 
-// Configured official external channels with missing owners exercise row repair hints.
 const OWNERLESS_CHANNEL_IDS = ["feishu", "googlechat", "matrix", "twitch"] as const;
 
 async function runChannelsListJson(channelIds: readonly string[]) {
@@ -149,15 +148,17 @@ throw new Error("JSON inventory must not execute setup");`,
 );
 
 afterAll(() => {
-  fs.rmSync(tempRoot, { recursive: true, force: true });
-  vi.unstubAllEnvs();
+  try {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("resolves catalog-row repair hints without rebuilding the manifest registry", async () => {
   const empty = await runChannelsListJson([]);
   const rows = await runChannelsListJson(OWNERLESS_CHANNEL_IDS);
 
-  // Every row still resolves its repair hint, so the presence policy really ran.
   expect(rows.chat).toEqual(
     Object.fromEntries(
       OWNERLESS_CHANNEL_IDS.map((channelId) => [
@@ -166,6 +167,5 @@ it("resolves catalog-row repair hints without rebuilding the manifest registry",
       ]),
     ),
   );
-  // Discovery is prepared once per invocation, so row count cannot move this number.
   expect({ noRows: empty.rebuilds, fourRows: rows.rebuilds }).toEqual({ noRows: 0, fourRows: 0 });
 });

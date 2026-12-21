@@ -1,8 +1,8 @@
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { toPublicCronJob } from "./public-job.js";
-import type { CronDeliveryPreview, CronJob } from "./types.js";
+import { cronJobNeedsCreatorReauthorization } from "./tools-allow.js";
+import type { CronDeliveryPreview, CronJob, CronToolsAllowProvenance } from "./types.js";
 
-// Migration provenance stays internal; the result schema exposes only public scratch fields.
 export function cronScratchReadView(
   scratch: { content: string; revision: number; updatedAtMs: number } | undefined,
 ) {
@@ -35,11 +35,14 @@ export function cronAddResultReadView(params: {
   };
 }
 
-export function cronJobReadView(job: CronJob) {
+export function cronJobReadView(
+  job: CronJob & { toolsAllowProvenance?: CronToolsAllowProvenance },
+) {
   const publicJob = toPublicCronJob(job);
   return {
     ...publicJob,
     configRevision: resolveCronJobConfigRevision(job),
+    reauthorizationRequired: cronJobNeedsCreatorReauthorization({ job }),
     nextRunAtMs: job.state.nextRunAtMs,
     lastRunAtMs: job.state.lastRunAtMs,
     lastRunStatus: job.state.lastRunStatus ?? job.state.lastStatus,
@@ -54,14 +57,21 @@ export function cronJobReadView(job: CronJob) {
   };
 }
 
-// Strip only metadata added by the public read view, never unknown definition fields.
-// Stored revisions and privacy projection have separate owners and stay unchanged.
 export function cronJobDefinitionFromReadView(
-  view: Partial<ReturnType<typeof cronJobReadView>> & { effectiveAgentId?: string | null },
+  view: Partial<ReturnType<typeof cronJobReadView>> & {
+    effectiveAgentId?: string | null;
+    canManage?: boolean;
+    canAcceptTransfer?: boolean;
+    transferBlockedBySuspension?: true;
+  },
 ) {
   const {
     effectiveAgentId: _effectiveAgentId,
+    canManage: _canManage,
+    canAcceptTransfer: _canAcceptTransfer,
+    transferBlockedBySuspension: _transferBlockedBySuspension,
     configRevision: _configRevision,
+    reauthorizationRequired: _reauthorizationRequired,
     streamExecutionHost: _streamExecutionHost,
     payloadSource: _payloadSource,
     nextRunAtMs: _nextRunAtMs,

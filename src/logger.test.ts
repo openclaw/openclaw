@@ -1,4 +1,3 @@
-// Tests root logger formatting and file output behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +36,6 @@ describe("logger helpers", () => {
     expect(logVerboseLocal).not.toHaveBeenCalled();
 
     setVerbose(true);
-    logVerboseLocal.mockClear();
     logDebug("loud");
     expect(logVerboseLocal).toHaveBeenCalled();
     logVerboseLocal.mockRestore();
@@ -49,7 +47,6 @@ describe("logger helpers", () => {
       setLoggerOverride({ level: "warn", file: logPath });
       logInfo("info-only");
       logWarn("warn-only");
-      // The file transport appends asynchronously; drain it before reading.
       await flushLogger();
       const content = fs.readFileSync(logPath, "utf-8");
       expect(content).toContain("warn-only");

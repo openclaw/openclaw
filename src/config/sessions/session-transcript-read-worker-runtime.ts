@@ -53,7 +53,6 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
       new WorkerTaskPool<Input, SessionTranscriptWorkerReply<Input["kind"]>>({
         workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.sessionTranscript),
         prepareWorker: () => {
-          // Bun loads one SQLite library per process; workers inherit the parent's selection.
           ensureSqliteLibrarySelected();
           return {
             options: { workerData: { databaseEngineSelection: getDatabaseEngineSelection() } },
@@ -67,7 +66,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   );
   return {
     async run(
-      input: Input,
+      input: Input | (() => Input),
       options: WorkerTaskOptions<Input>,
       databases: {
         storePaths: readonly string[];
@@ -75,7 +74,6 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
         families?: readonly string[];
       },
     ) {
-      // Register before admission yields; cleanup also owns reads waiting to dispatch.
       const resources = new Set<HistoryDatabaseResource>();
       clearDatabaseWorkerIdleRetirement(lane);
       lane.pending++;
@@ -98,11 +96,12 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
                   "unavailable",
                 );
               }
+              const prepared = typeof input === "function" ? input() : input;
               lane.native = true;
               for (const resource of resources) {
                 resource.nativeLanes.add(lane);
               }
-              return input;
+              return prepared;
             }, options),
           databases.families,
         );
@@ -118,14 +117,12 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   };
 }
 
-// Callers retain writer admission and validate snapshots before consuming parallel reads.
 const modelContextReads = createSessionTranscriptReadPool<
   | SessionModelContextWorkerInput
   | SessionSqliteTargetWorkerInput
   | SessionContextMessagesWorkerInput
 >(SESSION_TRANSCRIPT_FOREGROUND_WORKERS);
 
-// Background transcript exports cannot occupy the foreground context worker.
 const sessionEntries = createSessionTranscriptReadPool<
   SessionEntriesWorkerInput | SessionResetRecallWorkerInput
 >(resolveWorkerPoolSize("singleton"), true);
@@ -137,13 +134,21 @@ export async function readSessionTranscriptModelContextInWorker(
   through?: SessionModelContextWorkerInput["through"],
   limits?: SessionModelContextWorkerInput["limits"],
   expectedIdentity?: SessionModelContextWorkerInput["expectedIdentity"],
+  forkRead?: SessionModelContextWorkerInput["forkRead"],
 ): Promise<ReturnType<typeof readSessionTranscriptModelContext>> {
   signal?.throwIfAborted();
   const value = unwrapSessionTranscriptWorkerReply(
     await modelContextReads
       .run(
-        { kind: "model-context", target, admission, through, limits, expectedIdentity },
-        // Successful reads on slow hosts take 42–44s (#155627); allow startup headroom.
+        {
+          kind: "model-context",
+          target,
+          admission,
+          through,
+          limits,
+          expectedIdentity,
+          ...(forkRead ? { forkRead } : {}),
+        },
         { timeoutMs: 180_000, signal },
         {
           storePaths: [target.storePath],
@@ -214,31 +219,28 @@ export async function readSessionTranscriptContextMessagesInWorker(
 
 type SessionEntriesStreamResult = Extract<SessionEntriesWorkerUpdate, { value: unknown }>["value"];
 
-/**
- * Streams a bounded group of exports through one background worker request. Each delivered page
- * and reset is acknowledged only after `deliver` settles, so neither side retains a whole export.
- */
 export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
-  deliver: (
-    index: number,
-    update: Exclude<SessionEntriesWorkerUpdate, { value: unknown }>,
-  ) => Promise<void>,
+  deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<SessionEntriesStreamResult[]> {
+  signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
+  const admitted = entries.map((entry) => {
+    const receipt = resolveSessionTranscriptReadFence(entry.options);
+    return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
+  });
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
     await sessionEntries.run(
-      {
-        kind: "session-entries",
-        entries: entries.map((entry) => {
-          const receipt = resolveSessionTranscriptReadFence(entry.options);
-          return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
-        }),
+      () => {
+        signal?.throwIfAborted();
+        return { kind: "session-entries", entries: admitted };
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
         onRequest: async (progress) => {
+          signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
             kind: "session-entries";
@@ -256,9 +258,16 @@ export async function streamSessionEntriesInWorker(
           if ("value" in update) {
             results[update.index] = update.value;
             received++;
+            await deliver(update.index, { value: update.value });
           } else {
-            await deliver(update.index, "page" in update ? { page: update.page } : { reset: true });
+            await deliver(
+              update.index,
+              "page" in update
+                ? { page: update.page }
+                : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
+            );
           }
+          signal?.throwIfAborted();
           return { input: undefined, timeoutMs: 60_000 };
         },
       },

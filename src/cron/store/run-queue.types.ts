@@ -8,8 +8,6 @@ export type CronRunRequestContext = {
   mode: "scheduled" | "force" | "if-enabled" | "on-exit";
   onExitSchedule?: { kind: "on-exit"; command: string; cwd?: string };
   event?: CronEventAdmission;
-  /** Set when a manual or stream run still evaluates the job's condition before its payload. */
-  evaluateTrigger?: boolean;
 };
 
 export type CronQueuedRun = {
@@ -22,6 +20,11 @@ export type CronSkippedRequest = {
   runReceipt: CronRunReceiptHandle;
   error: string;
   eventInvalidated?: true;
+};
+
+export type CronProviderBackoffSnapshot = {
+  allowances: { provider: string; slots: number }[];
+  charges: { receiptId: string; provider?: string }[];
 };
 
 export type CronRunQueueOperations = {
@@ -52,26 +55,20 @@ export type CronRunQueueOperations = {
       nowMs: number;
       defaultAgentId?: string;
       maxConcurrentRuns: number;
+      memoryAllowsExtraRun?: boolean;
+      providerBackoff?: CronProviderBackoffSnapshot;
       requests: CronRunRequestContext[];
       schedulingPaused?: boolean;
       preparingAgentIds?: string[];
-      /** Jobs continuing a conversation that is busy now; their timed occurrences stay queued. */
       busyConversationJobIds?: string[];
-      /**
-       * The draining Gateway process. Private command schedules from another process, or a
-       * drain without this identity, retire before spending an attempt.
-       */
       hostProcessId?: string;
-      /**
-       * Plugin instances loaded in the draining process that can serve command schedules. A
-       * restartable schedule from an earlier process re-arms onto a matching one in the claim.
-       */
       pluginCommandHosts?: PluginCommandScheduleHost[];
     };
     output: {
       launches: CronQueuedRun[];
       preparing: CronQueuedRun[];
       skipped: CronSkippedRequest[];
+      promotedReceiptIds?: string[];
     };
   };
   "cron.cancelRequests": {
@@ -84,9 +81,8 @@ export type CronRunQueueOperations = {
     };
     output: { skipped: CronSkippedRequest[] };
   };
-  /** A fired condition stops counting as a check while its payload runs. */
-  "cron.settleConditionCheck": {
-    input: { storeKey: string; jobId: string; receiptId: string };
-    output: { job?: CronStoredJob };
+  "cron.reconcileRunSlot": {
+    input: { storeKey: string; jobId: string; receiptId: string; parkProvider?: string };
+    output: { job?: CronStoredJob; runSlot: boolean; stale?: true };
   };
 };

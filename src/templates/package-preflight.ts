@@ -17,6 +17,7 @@ export async function preflightTemplatePackage(
     packageRoot?: string;
     snapshot?: import("./dependency-directory.js").TemplateDirectorySnapshot;
     config?: OpenClawConfig;
+    prepareDependencies?: boolean;
     deps?: { preflightPlugin?: typeof preflightPluginInstall } & TemplatePluginProbeDeps;
   } = {},
 ): Promise<TemplatePackagePreflightResult> {
@@ -43,6 +44,7 @@ export async function preflightTemplatePackage(
             snapshot: options.snapshot,
             config: options.config,
             env: options.env,
+            prepareDependencies: options.prepareDependencies,
           })
         : {
             ok: false,

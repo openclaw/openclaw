@@ -167,8 +167,6 @@ describe("AuthStorage OAuth refresh ownership", () => {
           "test-oauth",
           createCredential({ provider: "test-oauth" }),
         );
-        // A populated SQLite owner treats legacy files as leftover bytes. Once
-        // emptied, its matching legacy credential must block further credential use.
         const migrationStore = { version: 1, profiles: {} };
         writePersistedAuthProfileStoreRaw(migrationStore, agentDir);
         await state.writeJson(
@@ -736,9 +734,6 @@ describe("SQLite auth storage", () => {
       }),
     );
 
-    // The store already owns this profile, so a retired file appearing mid-call is
-    // leftover bytes: discarding a completed refresh over it would strand the agent
-    // on an expired token. Doctor never overwrites a usable stored credential.
     await expect(storage.getApiKey("test-oauth")).resolves.toBe("not-a-real");
     expect(stored()).not.toMatchObject({ expires: 1 });
   });

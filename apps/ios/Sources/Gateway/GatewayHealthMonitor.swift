@@ -22,13 +22,18 @@ final class GatewayHealthMonitor {
     }
 
     func start(
+        initialSuccessIsCurrent: (@Sendable () async -> Bool)? = nil,
         check: @escaping @Sendable () async throws -> Bool,
         onFailure: @escaping @Sendable (_ failureCount: Int) async -> Void)
     {
         self.stop()
         let config = self.config
         let sleep = self.sleep
+        let interval = UInt64(config.intervalSeconds * 1_000_000_000)
         self.task = Task { @MainActor in
+            if let initialSuccessIsCurrent, await initialSuccessIsCurrent(), !Task.isCancelled {
+                await sleep(interval)
+            }
             var failures = 0
             while !Task.isCancelled {
                 // The Gateway request owns its timeout; do not race a second deadline here.
@@ -45,7 +50,7 @@ final class GatewayHealthMonitor {
                 }
 
                 if Task.isCancelled { break }
-                await sleep(UInt64(config.intervalSeconds * 1_000_000_000))
+                await sleep(interval)
             }
         }
     }

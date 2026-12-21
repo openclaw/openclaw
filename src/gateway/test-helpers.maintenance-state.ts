@@ -1,9 +1,8 @@
-// Gateway maintenance-state test helper.
-// Builds minimal timer/health/chat state for maintenance tests.
 import { vi } from "vitest";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as hostIoPressure from "../infra/host-io-pressure.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createSnapshotManager } from "./channel-health-monitor.test-support.js";
 import type { HealthSummary } from "./health/types.js";
@@ -12,18 +11,21 @@ import { createChatRunState } from "./server-chat-state.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 import * as localWorkspaceGc from "./worker-environments/local-workspace-gc.js";
 
-/** Create a Gateway maintenance-state stub with configurable health/presence versions. */
 export function createGatewayMaintenanceStateForTest(params?: {
   healthSummary?: HealthSummary;
   healthVersion?: number;
   presenceVersion?: number;
   restartRunningChannels?: (shouldContinue: () => boolean) => Promise<boolean>;
 }) {
-  const config: OpenClawConfig = {};
+  const config: OpenClawConfig = {
+    session: { maintenance: { coldStorage: { enabled: false } } },
+  };
   const chatRunState = createChatRunState();
   const worktreeGcResult = new WorktreeGcProgress().result;
   const worktreeGc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(worktreeGcResult);
-  // Timer fixtures keep worktree cleanup inventories out of shared-state workers.
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockResolvedValue(worktreeGcResult);
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  vi.spyOn(hostIoPressure, "createBtrfsReservationProbe").mockReturnValue(async () => false);
   vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue(undefined);
   vi.spyOn(localWorkspaceGc, "sweepLocalWorkspaceManifests").mockResolvedValue(undefined);
   vi.spyOn(scratchMaintenance, "prepareScratchMaintenanceTargets").mockResolvedValue({

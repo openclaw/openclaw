@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ErrorShape } from "../../packages/gateway-protocol/src/index.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
@@ -33,7 +34,6 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 import { loadIncognitoGatewaySessionEntryReadOnly } from "./session-utils-store.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
 
-/** Select and retain the agent's admission through creation, finalization, and rollback. */
 export async function withSessionCreateAdmission(
   params: CreateGatewaySessionParams,
   create: (
@@ -56,6 +56,7 @@ export async function withSessionCreateAdmission(
     params.commitGuard?.();
   };
   const admission = await beginSessionEffect({
+    producer: "session-create",
     agentId: selectedAgent.agentId,
     scope: `agent:${selectedAgent.agentId}`,
     identities: [params.key ?? selectedAgent.agentId],
@@ -109,7 +110,6 @@ async function createAdmittedGatewaySession(
         return await create(params, agentId, generatedKey);
       } finally {
         const captured = captureSessionActorStorageOwner({ sessionActor: memory });
-        // Failed creation may outlive its caller's authority; only empty state is discarded.
         const entry = captured?.owner?.readSession(memory.actor.target.sessionKey, {
           assertCurrent() {},
           authorize() {},
@@ -143,7 +143,6 @@ export async function validateSessionCreateIncognitoTarget(
       return invalidSessionRequest("incognito sessions are web-only");
     }
     const durableStorePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
-    // A legacy durable collision contains user data and must still block creation.
     const durableEntry = await withSessionEntriesFromStoresInWorker(
       [
         {
@@ -183,12 +182,12 @@ export async function readRequestedSessionCreateTarget(
     : undefined;
 }
 
-// The caller holds target lifecycle custody from this reread through commit and rollback.
 export async function readSessionCreateTarget(
   params: CreateGatewaySessionParams,
   target: GatewaySessionStoreTarget,
   expectedSessionId: string | undefined,
   lifecycleIdentities: readonly string[],
+  operatorAuthority?: AdmittedRunOperatorAuthority,
 ): Promise<Result<InternalSessionEntry | undefined, ErrorShape>> {
   const assertRoutingCurrent = captureSessionMutationRouting(params.cfg, undefined, [
     { agentId: target.agentId, sessionKey: target.canonicalKey },
@@ -201,7 +200,6 @@ export async function readSessionCreateTarget(
     currentTargetEntry: InternalSessionEntry | undefined,
   ): Result<InternalSessionEntry | undefined, ErrorShape> => {
     assertCurrent();
-    // Lifecycle custody keeps this owner stable through naming and filesystem preparation.
     const existingOwnershipError = resolvePluginSessionOwnershipError({
       action: "adopt",
       entry: currentTargetEntry,
@@ -227,8 +225,6 @@ export async function readSessionCreateTarget(
             requestedNode !== currentTargetEntry.execNode ||
             (requestedExecCwd !== undefined && requestedExecCwd !== currentTargetEntry.execCwd)));
       if (changesFilesystemBinding) {
-        // The fence queues new work; it cannot move a checkout underneath an admitted turn.
-        // Preparation can allocate before returning, so reject before invoking it.
         if (currentTargetEntry.sessionId !== expectedSessionId) {
           return unavailableSessionRequest(
             `Session ${target.canonicalKey} changed before workspace preparation; retry.`,
@@ -245,9 +241,11 @@ export async function readSessionCreateTarget(
       const creationError = authorizeGatewaySessionCreation({
         cfg: params.cfg,
         agentId: target.agentId,
-        ...(params.operatorRoleActor
-          ? { actor: params.operatorRoleActor }
-          : { profileId: params.requestingOperatorProfileId }),
+        ...(operatorAuthority
+          ? { authority: operatorAuthority }
+          : params.operatorRoleActor
+            ? { actor: params.operatorRoleActor }
+            : { profileId: params.requestingOperatorProfileId }),
       });
       if (creationError) {
         return { ok: false, error: creationError };
@@ -281,6 +279,7 @@ export async function finalizeSessionCreateTarget(
   target: Pick<CreatedGatewaySession, "key" | "storePath">,
   expectedEntry: InternalSessionEntry,
   commitGuard: CreateGatewaySessionParams["commitGuard"],
+  templateSetup?: InternalSessionEntry["templateSetup"],
 ): Promise<InternalSessionEntry> {
   const finalized = await patchSessionEntryCore(
     { sessionKey: target.key, storePath: target.storePath },
@@ -288,7 +287,11 @@ export async function finalizeSessionCreateTarget(
       if (!isDeepStrictEqual(current, expectedEntry)) {
         throw new Error(`created session ${target.key} changed before finalization`);
       }
-      return { initializationPending: undefined, templateInitialization: undefined };
+      return {
+        initializationPending: undefined,
+        templateInitialization: undefined,
+        ...(templateSetup ? { templateSetup } : {}),
+      };
     },
     {
       preserveActivity: true,
@@ -302,7 +305,6 @@ export async function finalizeSessionCreateTarget(
   return finalized;
 }
 
-/** Persist a verified continuation without releasing this exact pending incarnation. */
 export async function checkpointSessionCreateTarget(
   target: Pick<CreatedGatewaySession, "key" | "storePath">,
   expectedEntry: InternalSessionEntry,

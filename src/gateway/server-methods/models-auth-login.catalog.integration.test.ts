@@ -150,7 +150,6 @@ it.for([false, true])(
           };
         };
         expect((await list()).ids).not.toContain("account-exclusive");
-        // A configured provider can queue this refresh behind startup discovery.
         await waitForCatalogPublication({
           signal,
           start: () => list(true),
@@ -200,7 +199,7 @@ it.for([false, true])(
           10_000,
           "Login did not start automatic catalog discovery",
         );
-        await expectPassiveReads(["known-chat"], true);
+        await expectPassiveReads([], true);
         await waitForCatalogPublication({
           signal,
           start: () => {
@@ -247,7 +246,6 @@ it.for([false, true])(
           selectedRefresh.release.resolve();
           await refresh;
         }
-        // A listing started for the signed-out account must not republish its rows.
         const staleRefresh = holdNextCatalogResponse();
         const staleRefreshSettled = Promise.allSettled([
           client.request("models.list", { agentId: "main", provider, refresh: true }),
@@ -262,8 +260,6 @@ it.for([false, true])(
         await staleRefreshSettled;
         expect(signedOut.ids).toEqual([]);
         expect((await list()).ids).toEqual([]);
-        // API-key sign-in also rewrites auth.profiles; its config reload must keep the known rows,
-        // and a failed first listing must not take them away.
         listingStatus = 500;
         const apiKeyListing = holdNextCatalogResponse();
         await client.request("models.authSetApiKey", {
@@ -274,14 +270,14 @@ it.for([false, true])(
         await withinTest(apiKeyListing.started.promise, signal);
         const apiKeyPending = await list();
         apiKeyListing.release.resolve();
-        expect(apiKeyPending.ids).toEqual(["known-chat"]);
+        expect(apiKeyPending.ids).toEqual([]);
         const apiKeyFailed = await waitForCatalogPublication({
           signal,
           read: list,
           ready: ({ result }) =>
             result.refreshFailed === true && !result.pendingProviders?.includes(provider),
         });
-        expect(apiKeyFailed.ids).toEqual(["known-chat"]);
+        expect(apiKeyFailed.ids).toEqual([]);
         listingStatus = 200;
         await waitForCatalogPublication({
           signal,

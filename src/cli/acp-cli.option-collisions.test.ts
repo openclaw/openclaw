@@ -80,7 +80,7 @@ it("warns when inline secret flags are used", async () => {
 });
 
 it("trims token file path before reading", async () => {
-  await withTempSecretFiles("openclaw-acp-cli-", { token: "tok_file\n" }, async (files) => {
+  await withTempSecretFiles("openclaw-acp-cli-", { token: " tok_file \n" }, async (files) => {
     await parseAcp(["--token-file", `  ${files.tokenFile ?? ""}  `]);
   });
 

@@ -8,6 +8,7 @@ import {
   parseOAuthAuthorizationInput,
   resolveOAuthTokenExpiresAt,
 } from "../../../plugin-sdk/provider-oauth-runtime.js";
+import { providerAuthFailureFromOAuthError } from "../../../plugins/provider-auth-failure.js";
 import {
   buildOAuthRequestSignal,
   createOAuthLoginCancelledError,
@@ -37,7 +38,6 @@ function resolveCallbackHost(env: NodeJS.ProcessEnv = process.env): string {
 const SCOPES =
   "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 
-/** Max response body bytes for Anthropic OAuth token endpoint (16 MiB). */
 const OAUTH_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 function formatErrorDetails(error: unknown): string {
@@ -65,7 +65,6 @@ function formatErrorDetails(error: unknown): string {
   return String(error);
 }
 
-// Only locally constructed, body-free diagnostics may reach refresh messages.
 class TokenResponseError extends Error {}
 
 function formatTokenResponseParseContext(responseBody: string): string {
@@ -131,7 +130,7 @@ async function startCallbackServer(expectedState: string) {
       try {
         const result = await callback.waitForCallback();
         if (result.type === "oauth_error") {
-          throw new Error(`Anthropic OAuth error: ${result.error}`);
+          throw providerAuthFailureFromOAuthError(result.error);
         }
         return { code: result.code, state: result.state };
       } catch (error) {
@@ -174,9 +173,7 @@ async function postJson(
     let payload: unknown;
     try {
       payload = JSON.parse(responseBody);
-    } catch {
-      /* Invalid success is handled below. */
-    }
+    } catch {}
     if (!response.ok || (payload && typeof payload === "object" && "error" in payload)) {
       throw createOAuthRefreshResponseError("Anthropic token refresh", response.status, payload);
     }
@@ -233,13 +230,10 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
   const expectedState = generateOAuthState();
   const server = await startCallbackServer(expectedState);
 
-  const parseAuthorizationInput = (input: string) => {
-    const parsed = parseOAuthAuthorizationInput(input);
-    if (parsed.state && parsed.state !== expectedState) {
-      throw new Error("OAuth state mismatch");
-    }
-    return { code: parsed.code, state: parsed.state ?? expectedState };
-  };
+  const parseAuthorizationInput = (input: string) => ({
+    code: parseOAuthAuthorizationInput(input, { state: expectedState }).code,
+    state: expectedState,
+  });
 
   try {
     throwIfOAuthLoginAborted(options.signal);
@@ -264,7 +258,7 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
     const manualPromise = options.onManualCodeInput?.().then(
       (input) => {
         server.cancelWait();
-        return parseAuthorizationInput(input);
+        return input.trim() ? parseAuthorizationInput(input) : null;
       },
       (err: unknown) => {
         server.cancelWait();
@@ -283,7 +277,7 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
       server.cancelWait,
     );
 
-    if (!result?.code) {
+    if (!result) {
       const input = await withOAuthLoginAbort(
         options.onPrompt({
           message: "Paste the authorization code or full redirect URL:",
@@ -293,14 +287,6 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
         server.cancelWait,
       );
       result = parseAuthorizationInput(input);
-    }
-
-    if (!result.code) {
-      throw new Error("Missing authorization code");
-    }
-
-    if (!result.state) {
-      throw new Error("Missing OAuth state");
     }
 
     options.onProgress?.("Exchanging authorization code for tokens...");

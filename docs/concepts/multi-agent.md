@@ -12,6 +12,8 @@ An **agent** is the full per-persona scope: workspace files, auth profiles, mode
 
 For a focused setup guide with account and conversation examples, see [Agent bindings](/concepts/agent-bindings).
 
+A second agent does not have to be a separate person, persona, or channel account. It can also be a separate job, such as reviewing pull requests or watching dependencies, with its own instructions, skills, and schedule. See [Agents and Templates](/concepts/agents-and-templates) for when to make one and how to package it for others.
+
 ## What is one agent
 
 Each agent has its own:
@@ -176,7 +178,7 @@ Use `--prefix <p>` to namespace all team ids, `--coordinator <id>` to rename the
 coordinator, and `--workspace-root <dir>` to choose the parent directory for the
 separate workspaces. All ids are checked for conflicts before creation. See
 [`agents team create`](/cli/agents#agents-team-create) for flags and examples,
-or use the team choice during [onboarding](/start/wizard#choose-one-agent-or-a-team).
+or use the team choice during [onboarding](/start/onboarding#choose-one-agent-or-a-team).
 
 ## Quick start
 

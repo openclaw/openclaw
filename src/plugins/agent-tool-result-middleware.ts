@@ -1,16 +1,11 @@
-// Applies plugin middleware to agent tool results at runtime boundaries.
 import type {
   AgentToolResultMiddlewareOptions,
   AgentToolResultMiddlewareRuntime,
   AgentToolResultMiddlewareScope,
 } from "./agent-tool-result-middleware-types.js";
 import type { PluginAgentToolResultMiddlewareRegistration } from "./registry-types.js";
-import { getActivePluginRegistry } from "./runtime.js";
-import {
-  createPluginToolMatcherScope,
-  pluginToolMatcherCoversTool,
-  type PluginToolMatcherScope,
-} from "./tool-hook-matcher.js";
+import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
+import { pluginToolMatcherCoversTool } from "./tool-hook-matcher.js";
 
 const AGENT_TOOL_RESULT_MIDDLEWARE_RUNTIMES = [
   "openclaw",
@@ -96,24 +91,15 @@ export function agentToolResultMiddlewareRegistrationCoversTool(
   );
 }
 
-export function getAgentToolResultMiddlewareMatcherScope(
-  runtime: AgentToolResultMiddlewareRuntime,
-): PluginToolMatcherScope | undefined {
-  const matchers = (getActivePluginRegistry()?.agentToolResultMiddlewares ?? []).flatMap(
-    (registration) =>
-      readAgentToolResultMiddlewareScopes(registration)
-        .filter((scope) => scope.runtimes.includes(runtime))
-        .map((scope) => scope.matcher),
-  );
-  return createPluginToolMatcherScope(matchers);
-}
-
 export function listAgentToolResultMiddlewareRegistrations(
   runtime: AgentToolResultMiddlewareRuntime,
+  toolName?: string,
 ): PluginAgentToolResultMiddlewareRegistration[] {
   return (
-    getActivePluginRegistry()?.agentToolResultMiddlewares?.filter((entry) =>
-      entry.runtimes.includes(runtime),
+    getPluginRegistryForContext()?.agentToolResultMiddlewares?.filter((entry) =>
+      toolName === undefined
+        ? entry.runtimes.includes(runtime)
+        : agentToolResultMiddlewareRegistrationCoversTool(entry, runtime, toolName),
     ) ?? []
   );
 }

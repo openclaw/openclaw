@@ -84,7 +84,7 @@ class WearVoiceLayoutTest {
     val capturing: Boolean = false,
     val playing: Boolean = false,
     val stopping: Boolean = false,
-    val audioFailed: Boolean = false,
+    val audioFailure: WearTalkAudioFailure? = null,
     val permissionRequired: Boolean = false,
     val settingsRequired: Boolean = false,
     val label: Int? = null,
@@ -350,9 +350,10 @@ class WearVoiceLayoutTest {
           Scenario("thinking", status = WearRealtimeTalkStatus.THINKING, active = true, label = R.string.thinking),
           Scenario("speaking", active = true, playing = true, label = R.string.speaking),
           Scenario("stopping", stopping = true, label = R.string.stopping),
-          Scenario("channel-error", audioFailed = true, label = R.string.real_time_audio_failed),
+          Scenario("channel-error", audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
+          Scenario("interrupted", audioFailure = WearTalkAudioFailure.INTERRUPTED, label = R.string.live_interrupted),
           Scenario("remote-error", status = WearRealtimeTalkStatus.ERROR, label = R.string.real_time_audio_failed),
-          Scenario("audio-error-active", active = true, audioFailed = true, label = R.string.real_time_audio_failed),
+          Scenario("audio-error-active", active = true, audioFailure = WearTalkAudioFailure.AUDIO, label = R.string.real_time_audio_failed),
           Scenario("microphone-retry", permissionRequired = true, label = R.string.microphone_permission_required),
           Scenario("microphone-settings", permissionRequired = true, settingsRequired = true, label = R.string.microphone_permission_required),
         )
@@ -379,6 +380,7 @@ class WearVoiceLayoutTest {
           for (text in texts) {
             failures += textErrors(key, text)
           }
+          val scrolling = centerVoiceTarget(hasContentDescription(resources.getString(R.string.talk)))
           if (next.permissionRequired) {
             val before = recoveryClicks
             compose.onNodeWithText(texts.last()).performClick()
@@ -388,24 +390,33 @@ class WearVoiceLayoutTest {
             compose.runOnIdle { assertEquals(before + 1, recoveryClicks) }
           } else {
             compose.onNodeWithContentDescription(resources.getString(R.string.talk)).assertExists()
-            if (next.name == "idle") {
+            if (next.name == "idle" || next.name == "interrupted") {
               val before = liveClicks
               compose.onNodeWithContentDescription(resources.getString(R.string.talk)).performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
               compose.runOnIdle { assertEquals(before + 1, liveClicks) }
-              println("VOICE_LAYOUT key=$key status=absent root=${root.size}")
+              println("VOICE_LAYOUT key=$key status=$status root=${root.size}")
             }
           }
           if (!next.permissionRequired) {
+            centerVoiceTarget(hasText(resources.getString(R.string.double_tap)))
             failures += textErrors(key, resources.getString(R.string.double_tap))
+            centerVoiceTarget(hasText(resources.getString(R.string.thread)))
             failures += textErrors(key, resources.getString(R.string.thread))
             val threadBounds = compose.onNodeWithText(resources.getString(R.string.thread), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val orbBounds = compose.onNodeWithContentDescription(resources.getString(R.string.talk)).fetchSemanticsNode().boundsInRoot
-            if (threadBounds.bottom > orbBounds.top) failures += "$key Thread overlaps the Talk control: $threadBounds / $orbBounds"
+            val threadTargetBounds = threadTarget().fetchSemanticsNode().boundsInRoot
+            compose.onAllNodes(hasContentDescription(resources.getString(R.string.talk))).fetchSemanticsNodes().forEach { talk ->
+              val orbBounds = talk.boundsInRoot
+              val overlaps = if (scrolling) threadTargetBounds.top < orbBounds.bottom && orbBounds.top < threadTargetBounds.bottom else threadBounds.bottom > orbBounds.top
+              if (overlaps) failures += "$key Thread overlaps the Talk control: $threadBounds / $orbBounds"
+            }
           }
           if (!next.permissionRequired && status != null) {
+            centerVoiceTarget(hasText(status))
             val statusBounds = compose.onNodeWithText(status, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-            val orbBounds = compose.onNodeWithContentDescription(resources.getString(R.string.talk)).fetchSemanticsNode().boundsInRoot
-            if (orbBounds.bottom > statusBounds.top) failures += "$key status overlaps the Talk control: $orbBounds / $statusBounds"
+            compose.onAllNodes(hasContentDescription(resources.getString(R.string.talk))).fetchSemanticsNodes().forEach { talk ->
+              val orbBounds = talk.boundsInRoot
+              if (orbBounds.bottom > statusBounds.top) failures += "$key status overlaps the Talk control: $orbBounds / $statusBounds"
+            }
           }
         }
         compose.runOnIdle { scenario.value = Scenario("idle") }
@@ -496,7 +507,7 @@ class WearVoiceLayoutTest {
               realtimeCapturing = value.capturing,
               realtimePlaying = value.playing,
               realtimeMouthLevel = 0.4f,
-              realtimePlaybackFailed = value.audioFailed,
+              realtimePlaybackFailure = value.audioFailure,
               realtimeThinkingOverride = false,
               realtimeStopping = value.stopping,
               microphonePermissionRequired = value.permissionRequired,

@@ -25,6 +25,8 @@ import { mergeSessionEntryPatch } from "./session-entry-patch-operation.js";
 import type { SqliteSessionEntrySnapshotPatchParams } from "./session-entry-patch-source.js";
 import {
   acceptSessionSourceValidation,
+  composeSessionSourceAssertion,
+  prepareSessionSourceEffect,
   prepareSessionSourceAuthority,
   releaseSessionSourceAuthorities,
   type SessionSourceValidation,
@@ -33,7 +35,6 @@ import { prepareSessionMaintenancePreservation } from "./store-maintenance-prese
 import { resolveMaintenanceConfig } from "./store-maintenance-runtime.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Return undefined synchronously so durable callers capture their store before yielding. */
 export function patchSessionActorEntryInScope(
   scope: SessionActorStorageScope,
   params: Pick<SqliteSessionEntrySnapshotPatchParams, "update" | "options" | "sessionKey">,
@@ -67,7 +68,6 @@ export function patchSessionActorEntryInScope(
   });
 }
 
-/** Async callbacks keep one compare-and-swap; closed reducers apply directly to current state. */
 async function patchSessionActorEntry(
   binding: SessionActorStorageBinding,
   params: Pick<SqliteSessionEntrySnapshotPatchParams, "update" | "options" | "sessionKey">,
@@ -91,7 +91,6 @@ async function patchSessionActorEntry(
       prepareIf: options.prepareIf,
       guards: {
         shouldCommitIf: options.workerGuard?.shouldCommitIf,
-        cliHistory: options.workerGuard?.cliHistory,
         conversation: options.workerGuard?.conversation,
         sources: source.checks.map(({ predicate }) => predicate),
       },
@@ -146,6 +145,11 @@ async function patchSessionActorEntry(
       },
       {
         ...authority,
+        workspaceEvidence: [
+          ...(authority.workspaceEvidence ?? []),
+          ...(source.workspaceEvidence ?? []),
+        ],
+        readCustody: [...(authority.readCustody ?? []), ...(source.readCustody ?? [])],
         authorize(stage, facts, publication) {
           authority.authorize(stage, facts, publication);
           if (options.shouldCommit?.() === false) {
@@ -216,7 +220,6 @@ async function patchSessionActorEntry(
   }
 }
 
-/** Creation selects the memory namespace before any durable database preparation. */
 export async function createSessionActorEntryWithTranscriptInScope<TError>(
   scope: SessionActorStorageScope,
   createEntry: (
@@ -244,7 +247,6 @@ export async function createSessionActorEntryWithTranscriptInScope<TError>(
   }
 }
 
-/** The entry, label claim, transcript and owner assignment install in one actor command. */
 async function createSessionActorEntryWithTranscript<TError>(
   binding: SessionActorStorageBinding,
   env: NodeJS.ProcessEnv,
@@ -285,6 +287,10 @@ async function createSessionActorEntryWithTranscript<TError>(
       }
       const commit = async (assertSourceCurrent?: () => void) => {
         options.onPhase?.("commit");
+        const source = await prepareSessionSourceEffect(
+          composeSessionSourceAssertion([options.commitGuard, assertSourceCurrent]),
+        );
+        await using _ = { [Symbol.asyncDispose]: async () => source.release?.() };
         const outcome = await actor.storage!.mutate(
           {
             type: "session.entry.create",
@@ -299,10 +305,14 @@ async function createSessionActorEntryWithTranscript<TError>(
           },
           {
             ...authority,
+            workspaceEvidence: [
+              ...(authority.workspaceEvidence ?? []),
+              ...(source.workspaceEvidence ?? []),
+            ],
+            readCustody: [...(authority.readCustody ?? []), ...(source.readCustody ?? [])],
             assertCurrent() {
               authority.assertCurrent();
-              options.commitGuard?.();
-              assertSourceCurrent?.();
+              source.assertCurrent();
             },
           },
           { committed: ({ value }) => options.onLifecycleCommitted?.(value) },

@@ -1,8 +1,16 @@
-import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
+
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
+import { requestCalls } from "../chat-host.test-support.ts";
+import { createChatPaneResourceProps } from "../chat-pane-resource-presentation.ts";
+import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
+import { nativeMessage, openAIModel, person } from "../chat-thread-fixtures.test-support.ts";
+import { compileTranscriptSearch } from "../chat-transcript-query.ts";
 import {
   createTestTranscript as createTranscript,
   stubAnimationFrames,
@@ -13,7 +21,15 @@ import {
   renderChatThread,
   renderTranscriptSearch,
 } from "../test-helpers/chat-transcript-native.tsx";
-import { toggleTranscriptSearch, type ChatThreadProps } from "./chat-thread-interactions.ts";
+import {
+  getTranscriptState,
+  toggleTranscriptSearch,
+  type ChatThreadProps,
+} from "./chat-thread-interactions.ts";
+import {
+  emitTranscriptResize,
+  transcriptContainer,
+} from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
   installTranscriptDomMocks,
@@ -29,7 +45,7 @@ function createTestTranscript(...args: Parameters<typeof createTranscript>) {
   return transcript;
 }
 function threadView(props: ChatThreadProps, transcript = createTestTranscript()) {
-  const container = document.body.appendChild(document.createElement("div"));
+  const container = transcriptContainer();
   const rerender = (start = false) => {
     render(renderChatThread(props, transcript), container);
     if (start) {
@@ -68,6 +84,81 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
+it("requests live output when reply navigation reveals an auto-expanded running card", async () => {
+  const sessionKey = "agent:main:dashboard:reply-tool";
+  const runId = "run-reply";
+  const host = makeChatPageHost({
+    sessionKey,
+    chatVerboseLevel: "full",
+    requestHandlers: {
+      "sessions.messages.subscribe": { key: sessionKey },
+    },
+  });
+  host.settings = { ...host.settings, chatInlineCommands: false };
+  await syncSelectedSessionMessageSubscription(host);
+  const fullRequests = () =>
+    requestCalls(host.request, "sessions.messages.subscribe").filter(
+      ([, params]) => (params as { includeLiveToolOutput?: boolean }).includeLiveToolOutput,
+    );
+  const source = {
+    role: "assistant",
+    runId,
+    toolCallId: "recent",
+    timestamp: 1000,
+    __openclawToolStreamLive: true,
+    __openclaw: { id: "original", runId },
+    content: [
+      { type: "toolcall", id: "recent", name: "exec", arguments: { command: "printf report" } },
+    ],
+  };
+  const followUp = turn("followup", "user", "Follow up", { replyToId: "original" }, 2000);
+  const access = replyAccess(() => source);
+  const props = threadProps("reply-tool", sessionKey, [source, followUp], {
+    ...createChatPaneResourceProps()(host, createInitializationContext()),
+    runId,
+    runActive: true,
+    showToolCalls: true,
+    replyMessageAccess: access,
+  });
+  const { container, transcript, start, rerender } = threadView(
+    props,
+    createTestTranscript(props.paneId),
+  );
+  await start();
+  await vi.dynamicImportSettled();
+  await expect
+    .poll(() => container.querySelector(".chat-tool-row")?.getAttribute("aria-expanded"), {
+      message: "initial automatic disclosure",
+    })
+    .toBe("true");
+  await expect.poll(() => fullRequests().length).toBe(1);
+  const search = getTranscriptState(props.paneId).search;
+  search.toggle();
+  search.setQuery(compileTranscriptSearch("Follow up"));
+  rerender();
+  await waitForSolid(() => expect(container.querySelector(".chat-tool-row")).toBeNull());
+  await expect
+    .poll(() => host.chatSessionMessageSubscription?.includeLiveToolOutput === true)
+    .toBe(false);
+  const beforeReveal = fullRequests().length;
+  requireElement(container, inlineReply).click();
+  expect(access.open).toHaveBeenCalledWith("original");
+  props.replyMessageAccess = { ...access, revision: 1, navigationId: "original" };
+  props.messages = [source, followUp];
+  render(renderChatThread({ ...props }, transcript), container);
+  await vi.dynamicImportSettled();
+  expect(transcript.revealMessage("original")).toBe(true);
+  rerender();
+  await flushDeferredRowPrune();
+  await expect
+    .poll(() => container.querySelector(".chat-tool-row")?.getAttribute("aria-expanded"), {
+      message: "reply target disclosure",
+    })
+    .toBe("true");
+  await expect.poll(() => fullRequests().length).toBe(beforeReveal + 1);
+  render(null, container);
+});
+
 function replyMessages() {
   return [
     turn("source", "assistant", "The original answer", {}, 1_000),
@@ -80,16 +171,14 @@ it.each([
   { name: "reduced motion", reducedMotion: true, textless: false },
   { name: "textless original", reducedMotion: false, textless: true },
 ])(
-  "reveals loaded replies and owns their flash lifetime: $name",
+  "reveals read-only loaded replies and owns their flash lifetime: $name",
   async ({ reducedMotion, textless }) => {
-    const flushFrames = stubAnimationFrames();
     vi.stubGlobal("matchMedia", (query: string) => ({
       matches: query.includes("prefers-reduced-motion") && reducedMotion,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     }));
     const [source, reply] = replyMessages();
-    const access = replyAccess();
     const props = replyProps([
       textless
         ? {
@@ -101,10 +190,9 @@ it.each([
         : source,
       reply,
     ]);
-    props.replyMessageAccess = access;
     const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
 
     const preview = await waitForSolid(() =>
       expectDefined(container.querySelector<HTMLButtonElement>(inlineReply), "reply preview"),
@@ -115,6 +203,7 @@ it.each([
     expect(preview?.textContent).not.toContain("source");
 
     const sourceBubble = requireElement(container, ".chat-bubble[data-entry-id='source']");
+    const flushFrames = stubAnimationFrames();
     const clickReply = async () => {
       preview?.click();
       await Promise.resolve();
@@ -127,7 +216,6 @@ it.each([
     const duration = reducedMotion ? 1_000 : 1_200;
     vi.useFakeTimers({ toNotFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     await clickReply();
-    expect(access.open).not.toHaveBeenCalled();
     expect(sourceBubble.classList.contains(replyTarget)).toBe(true);
     if (!textless) {
       sourceBubble.firstElementChild!.dispatchEvent(new Event("animationend", { bubbles: true }));
@@ -197,9 +285,15 @@ it.each([false, true])(
         timestamp: 0,
         ...(framed ? { __openclaw: { idempotencyKey: "source-run:user" } } : {}),
       },
-      { ...sourceMessage, ...(framed ? { runId: "source-run" } : {}) },
+      {
+        ...sourceMessage,
+        ...openAIModel,
+        phase: "commentary",
+        ...(framed ? { runId: "source-run" } : {}),
+      },
       {
         role: "assistant",
+        ...openAIModel,
         phase: "final_answer",
         content: "Final answer",
         timestamp: 1_500,
@@ -230,10 +324,12 @@ it.each([true, false])(
       turn("question", "user", "How was that approved?", prompt, 1_000),
       {
         ...turn("commentary", "assistant", "Checking the saved approval.", run, 2_000),
+        ...openAIModel,
         phase: "commentary",
       },
       {
         ...turn("answer", "assistant", "An operator approved it.", run, 3_000),
+        ...openAIModel,
         stopReason: "stop",
       },
     ]);
@@ -273,11 +369,6 @@ it.each([true, false])(
   },
 );
 
-const person = (id: string, name: string) => ({
-  senderId: id,
-  senderName: name,
-  senderIdentity: { type: "profile", id },
-});
 const alice = person("alice", "Alice");
 const bob = person("bob", "Bob");
 const owner: NonNullable<GatewaySessionRow["owner"]> = {
@@ -289,12 +380,7 @@ const turn = (
   content: string,
   openclaw: object = {},
   timestamp = Number(id.replace(/\D/g, "")),
-) => ({
-  role,
-  content,
-  timestamp,
-  __openclaw: { id, ...openclaw },
-});
+) => nativeMessage(role, content, timestamp, { id, ...openclaw });
 const ownPromptReply = [
   turn("p1", "user", "Deploy?", alice),
   turn("a2", "assistant", "Deploying", { replyToId: "p1" }),
@@ -319,6 +405,64 @@ const systemReply = [
   },
   { ...turn("a3", "assistant", "Report", { replyToId: "p1" }), runId: "run-b" },
 ];
+const deliveredSend = (automation?: object) => ({
+  role: "assistant",
+  api: "openclaw-transcript",
+  provider: "openclaw",
+  model: "automation-result",
+  stopReason: "stop",
+  content: "Has the payment been recorded?",
+  timestamp: 4,
+  __openclaw: { id: "a4", idempotencyKey: "outbound-delivery:delivery-1:0" },
+  ...(automation ? { openclawAutomation: automation } : {}),
+});
+
+it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
+  const run = { runId: "run-a" };
+  const messages = [
+    turn("p1", "user", "Earlier", bob),
+    prompt,
+    { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
+    {
+      ...turn("a4", "assistant", "", {
+        ...run,
+        contextHandoff: { previousModel: "fixture/old", omitted: 12 },
+      }),
+      ...openAIModel,
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "check", name: "exec", arguments: { command: "pwd" } }],
+    },
+    {
+      ...turn("a5", "assistant", "Checking the controls", run),
+      ...openAIModel,
+      phase: "commentary",
+    },
+  ];
+  const props = threadProps("handoff", "agent:main:dashboard:handoff", messages, {
+    showToolCalls: true,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Context handoff");
+  expectEntryText(container, "a3", "Checking the layout");
+  expectEntryText(container, "a5", "Checking the controls");
+  const names = () =>
+    [...container.querySelectorAll(replyName)].map((el) => el.textContent?.trim());
+  expect(names()).toEqual(["Alice"]);
+
+  props.messages = [
+    ...messages,
+    { ...turn("a6", "assistant", "All checks passed", run), ...openAIModel, stopReason: "stop" },
+  ];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a6", "All checks passed");
+  expect(requireElement(container, ".chat-work-group button").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(names()).toEqual(["Alice"]);
+});
+
 type ContextSession = Pick<GatewaySessionRow, "owner" | "participants">;
 type ReplyContext = [string, ChatThreadProps["messages"], string[], ContextSession?];
 const outsideParticipant: ContextSession = {
@@ -339,6 +483,22 @@ it.each<ReplyContext>([
   ["ambiguous owners", [duplicatePrompt, prompt, unrelated, linkedAnswer], []],
   ["channel mirror", [prompt, unrelated, mirroredAnswer], []],
   ["system turn answers older human", systemReply, ["Alice"]],
+  [
+    "send from another conversation",
+    [prompt, unrelated, deliveredSend({ kind: "session", sessionKey: "agent:main:other" })],
+    [],
+  ],
+  ["send with no producing conversation", [prompt, unrelated, deliveredSend()], []],
+  [
+    "a delivery interrupts a foreground run",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
   ["off-page participant", ownPromptReply, ["Alice"], outsideParticipant],
   ["reordered owner identity", ownPromptReply, [], ownerParticipant],
 ])(
@@ -353,9 +513,9 @@ it.each<ReplyContext>([
         ...session,
       } as GatewaySessionRow);
     }
-    const { container, rerender } = threadView(props);
+    const { transcript, container, rerender } = threadView(props);
     rerender(true);
-    await flushDeferredRowPrune();
+    await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
     const names = [...container.querySelectorAll(".chat-reply-attribution--reply")].map((strip) =>
       strip.querySelector(replyName)?.textContent?.trim(),
     );
@@ -370,8 +530,8 @@ it.each([
   { target: "loaded automatic in a read-only archive", loaded: true, readOnly: true },
 ])("clears search and navigates to a $target reply target", async ({ loaded, readOnly }) => {
   const transcript = createTestTranscript();
-  const searchContainer = document.body.appendChild(document.createElement("div"));
-  const threadContainer = document.body.appendChild(document.createElement("div"));
+  const searchContainer = transcriptContainer();
+  const threadContainer = transcriptContainer();
   const access = replyAccess();
   const [sourceMessage, followUp] = replyMessages();
   const sourceId = readOnly ? "p2" : "source";
@@ -431,11 +591,11 @@ it.each([
   await Promise.resolve();
 
   expect(searchContainer.querySelector("input")).toBeNull();
-  if (loaded) {
+  if (readOnly) {
     expect(access.open).not.toHaveBeenCalled();
-    expect(requireElement(threadContainer, sourceSelector).classList.contains(replyTarget)).toBe(
-      true,
-    );
+    const target = requireElement(threadContainer, sourceSelector);
+    emitTranscriptResize(expectDefined(target.closest(".chat-virtual-row"), "reply row"), 800, 100);
+    await waitForSolid(() => expect(target.classList.contains(replyTarget)).toBe(true));
   } else {
     expect(access.open).toHaveBeenCalledWith(sourceId);
   }

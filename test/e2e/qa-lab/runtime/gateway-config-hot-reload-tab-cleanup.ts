@@ -1,4 +1,3 @@
-// Real elapsed-time proof owns one Gateway and external Chromium across all three phases.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -24,7 +23,6 @@ const SCENARIO_ID = "gateway-config-hot-reload-tab-cleanup";
 const SOURCE_PATH = "test/e2e/qa-lab/runtime/gateway-config-hot-reload-tab-cleanup.ts";
 const MODEL = "mock-openai/gpt-5.6-luna";
 const SESSION_KEY = "agent:qa:hot-reload-plugin";
-// Production cadence and cap: two disabled witnesses plus an enabled sweep can take 940s.
 const SWEEP_MS = 5 * 60_000;
 const TAB_CAP = 8;
 const CLEANUP_PROFILE = "cleanup-proof";
@@ -62,7 +60,6 @@ async function runProof(repoRoot: string, appendLog: (text: string) => void) {
       const external = await externalOwner.start();
       gateway = await gatewayOwner.start({
         repoRoot,
-        initializeCurrentRuntimeState: true,
         useRepoCli: true,
         command: {
           executablePath: process.execPath,
@@ -91,7 +88,6 @@ async function runProof(repoRoot: string, appendLog: (text: string) => void) {
             executablePath: chromium.executablePath(),
             ssrfPolicy: { allowedHostnames: [new URL(fixture.baseUrl).hostname] },
             tabCleanup: { enabled: false },
-            // Managed opens have a separate eight-page cap. Attach-only isolates periodic cleanup.
             profiles: { [CLEANUP_PROFILE]: { cdpUrl: external.cdpUrl, attachOnly: true } },
           },
           gateway: { ...cfg.gateway, reload: { mode: "hybrid" } },
