@@ -4986,7 +4986,6 @@
 ["src/node-host/worker-runtime.test.ts","../infra/path-env.js","a9614f85c0216d8b45f7ff68922336716a93b133a7108595edc8d57cf3c74696",1]
 ["src/node-host/worker-runtime.test.ts","./config.js","590e2b97a8a62486b3f2eabf99dfa8ee401da1beb7a764a7da9130aa3126f2a0",1]
 ["src/node-host/worker-runtime.test.ts","./invoke.js","29a4ee75fb58c62d6509ab277caec93581b1e08bcd44da7d0d9e1618b819a1a4",1]
-["src/node-host/worker-runtime.test.ts","./plugin-node-host.js","d77ac5fb2396004765954618d25f8d1218fa7c5ed564ab691f676c136a7027ec",1]
 ["src/node-host/worker-runtime.test.ts","./runtime.js","6ce45203c67c7176f16d41263d1f09c99f00b185d9e29334e50353ce24627718",1]
 ["src/node-host/worker-runtime.test.ts","./startup-state-readiness.js","11eaa6259aa5f8d0de177def36f02c7104210bda9634027d1d2f9fd99b44cadf",1]
 ["src/pairing/setup-code.test.ts","../infra/device-bootstrap.js","a0093c68f5e0bca4247849b4fcf0c493d619f810469ef77b7a3a7fc85ac18e80",1]
