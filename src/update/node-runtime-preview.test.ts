@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { Command } from "commander";
 import { expect, it, vi } from "vitest";
-import { registerUpdateCli } from "../cli/update-cli.js";
+import { invokeUpdateCli } from "../cli/update-cli-invocation.test-support.js";
 import { resolveTargetVersion } from "../cli/update-cli/shared.js";
 import { allowPackageRuntime } from "../cli/update-cli/update-command-fresh-preview.test-support.js";
 import {
@@ -25,6 +24,7 @@ it.each([
   [earlier, newer, "current", "relative", newer + " (managed)"],
   [earlier, target, "current", "default", target + " (managed)"],
   [newer, newer, "current", "home", newer + " (managed)"],
+  [earlier, newer, "current", "dotenv", newer + " (managed)"],
   [earlier, earlier, "current", "relative", target + " (package)"],
   [earlier, newer, "current.previous", "relative", newer + " (managed)"],
   [earlier, newer, "current.saved", "home", target + " (package)"],
@@ -46,7 +46,12 @@ it.each([
     if (relative) {
       environment.OPENCLAW_STATE_DIR = "service-state";
     }
-    const runtime = path.join(home, relative ? "service-state" : ".openclaw", "node-runtime");
+    const state = path.join(home, relative || context === "dotenv" ? "service-state" : ".openclaw");
+    if (context === "dotenv") {
+      await fs.mkdir(path.join(home, ".openclaw"), { recursive: true });
+      await fs.writeFile(path.join(home, ".openclaw", ".env"), `OPENCLAW_STATE_DIR=${state}\n`);
+    }
+    const runtime = path.join(state, "node-runtime");
     const link = path.join(runtime, selector);
     const release = path.join(runtime, "releases", "selected");
     if (selected) {
@@ -70,10 +75,8 @@ it.each([
         readCommand: async () => (kind === "node" ? command : null),
       }),
     );
-    const program = new Command();
-    registerUpdateCli(program);
-    const args = ["update", "--dry-run", "--tag", target];
-    await program.parseAsync([...args, "--json"], { from: "user" });
+    const opts = { tag: target, dryRun: true };
+    await invokeUpdateCli({ ...opts, json: true });
     const note = expect.stringContaining("Next node start: " + expected);
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
       currentVersion: installed,
@@ -81,9 +84,9 @@ it.each([
       downgradeRisk: installed === newer,
       notes: expect.arrayContaining([note]),
     });
-    if (installed === newer || selected === target) {
+    if (installed === newer || selected === target || context === "dotenv") {
       const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
-      await program.parseAsync(args, { from: "user" });
+      await invokeUpdateCli(opts);
       expect(log).toHaveBeenCalledWith(note);
     }
     if (before) {

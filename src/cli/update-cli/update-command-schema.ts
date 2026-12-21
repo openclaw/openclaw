@@ -67,7 +67,6 @@ import {
 } from "./schema-preflight.js";
 import {
   DEFAULT_PACKAGE_NAME,
-  normalizeTag,
   resolveGitInstallDir,
   UpdatePreMutationError,
   type UpdateCommandOptions,
@@ -185,7 +184,7 @@ export async function previewUpdateCommand(params: {
       !owned &&
       (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
-      !isMainPackageTarget(normalizeTag(opts.tag)) &&
+      !isMainPackageTarget(target.explicitTag) &&
       !(await findSystemServicePackageUnit(env, target.root));
     const packageUpdate =
       prepared.installKind === "package" && target.updateInstallKind === "package";

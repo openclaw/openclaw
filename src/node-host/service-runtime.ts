@@ -7,6 +7,7 @@ import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { hasGatewayServiceLauncherOverride } from "../daemon/service-types.js";
 import { withUserPathBaseDirectory } from "../infra/home-dir.js";
+import { mergeProcessEnv } from "../infra/process-env.js";
 import {
   compareOpenClawReleaseVersions,
   resolveNodeHostLauncherStateDir,
@@ -31,12 +32,10 @@ export async function readNodeServiceRuntime(
     return undefined;
   }
   const { programArguments: argv, workingDirectory: cwd } = command;
-  const [node, entry] = argv;
+  const [node = "", entry = ""] = argv;
   if (
-    !node ||
     !path.isAbsolute(node) ||
     !isNodeRuntime(node) ||
-    !entry ||
     !path.isAbsolute(entry) ||
     (cwd !== undefined && !path.isAbsolute(cwd)) ||
     (await fs.realpath(entry)) !== (await fs.realpath(path.join(root, "openclaw.mjs")))
@@ -54,7 +53,7 @@ export async function readNodeServiceRuntime(
     ) {
       return null;
     }
-    return resolveNodeHostLauncherStateDir(argv, serviceEnv);
+    return resolveNodeHostLauncherStateDir(argv, mergeProcessEnv([serviceEnv]));
   });
   if (!stateDir) {
     return undefined;
@@ -64,7 +63,5 @@ export async function readNodeServiceRuntime(
     version,
     compareOpenClawReleaseVersions,
   );
-  return managed
-    ? { version: managed.manifest.version, managed: true }
-    : { version, managed: false };
+  return { version: managed?.manifest.version ?? version, managed: Boolean(managed) };
 }
