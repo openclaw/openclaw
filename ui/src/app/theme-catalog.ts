@@ -9,6 +9,7 @@ import {
   type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
+import { CONTROL_UI_BOOT_COLORS } from "../../../src/shared/control-ui-theme-boot.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
@@ -101,12 +102,7 @@ export function createThemeCatalog(
 
   const refresh = () => {
     const client = gateway.snapshot.client;
-    if (
-      disposed ||
-      gateway.connection.gatewayUrl !== ownerScope ||
-      gateway.snapshot.phase !== "connected" ||
-      !client
-    ) {
+    if (disposed || gateway.snapshot.phase !== "connected" || !client) {
       return undefined;
     }
     ownerClient = client;
@@ -264,20 +260,23 @@ export function createThemeCatalog(
       try {
         const key = settingsKeyForGateway(ownerScope) + ":palette";
         if (theme) {
-          const raw = JSON.stringify({ theme: id, fixedMode: theme.mode, ...theme.palette });
-          if (new Blob([raw]).size <= 65536) localStorage.setItem(key, raw);
+          localStorage.setItem(
+            key,
+            JSON.stringify({ theme: id, fixedMode: theme.mode, ...theme.palette }, [
+              "theme",
+              "fixedMode",
+              "light",
+              "dark",
+              ...CONTROL_UI_BOOT_COLORS,
+            ]),
+          );
         } else if (unavailable && JSON.parse(localStorage.getItem(key) ?? "null")?.theme === id) {
           localStorage.removeItem(key);
         }
-      } catch {
-        // A full or unavailable store must not prevent applying the live theme.
-      }
+      } catch {}
       return unavailable ? null : theme;
     },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
-      if (gateway.connection.gatewayUrl !== ownerScope) {
-        return { themes: [], error: null };
-      }
       for (const entry of snapshot.themes) {
         ensureDefinition(entry.id);
       }
@@ -300,9 +299,6 @@ export function createThemeCatalog(
       return { ...value, read };
     },
     theme(id: ThemeName) {
-      if (gateway.connection.gatewayUrl !== ownerScope) {
-        return undefined;
-      }
       ensureDefinition(id);
       return definitions.get(id);
     },

@@ -40,7 +40,7 @@
       href="/manifest.webmanifest"
       crossorigin="use-credentials"
     />
-    <script id="openclaw-boot" data-cfasync="false">
+    <script data-cfasync="false">
       window.__OPENCLAW_NATIVE_COMMANDS_READY__ = false;
 
       globalThis.__zod_globalConfig ??= {};
@@ -100,21 +100,16 @@
           clawdash: "dash:light",
           system: "claw:system",
         };
-        var reader = root.hasAttribute("data-openclaw-public-reader");
         var s, settingsKey;
         try {
-          var bootScope =
-            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
-          var remote = root.dataset.openclawRemoteIngress === "true";
+          var bootScope = location.origin.replace("http", "ws") + bootBase;
           var nativeGateway =
-            !remote &&
+            !root.hasAttribute("data-openclaw-remote-ingress") &&
             (window.__OPENCLAW_NATIVE_CONTROL_AUTH__?.gatewayUrl ||
               new URLSearchParams(location.hash.slice(1)).get("nativeControlAuth"));
           var selected =
             nativeGateway ||
-            (!remote &&
-              !/^\/(approve|ask)(\/|$)/.test(bootPath) &&
-              localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope));
+            localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
           function readSettings(scope) {
             settingsKey = "openclaw.control.settings.v1:" + scope;
             return JSON.parse(localStorage.getItem(settingsKey));
@@ -148,17 +143,16 @@
           if (!nativeIOS) return;
         }
         try {
-          if (reader && !s && !nativeIOS) return;
           var t = nativeIOS ? "claw" : s?.theme;
-          var m = nativeIOS ? "system" : s?.themeMode;
           var legacy = LEGACY[t]?.split(":");
           var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
-          var mode = m || legacy?.[1];
+          var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
           if (mode !== "light" && mode !== "dark") {
             mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
           var family = theme === "knot" ? "openknot" : theme;
-          root.dataset.theme = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
+          root.dataset.theme =
+            theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
           root.dataset.themeMode = root.dataset.themeResolved = mode;
           var custom = t === "custom" || t?.includes("/");
           if (custom || theme !== "claw" || nativeIOS) {
@@ -169,7 +163,8 @@
             };
             if (custom) {
               palette.themeKey = settingsKey;
-              /* control-ui-theme-presentation */
+              palette.settings = s;
+              palette.src = bootBase + "/theme-boot.js";
             } else {
               var buildId = root.dataset.openclawControlUiBuildId;
               var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
@@ -199,8 +194,7 @@
         color-scheme: light;
       }
 
-      html[data-theme="custom"],
-      html[data-theme="custom-light"] {
+      html[data-theme^="custom"] {
         background: var(--bg);
       }
 

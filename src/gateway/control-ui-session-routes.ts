@@ -294,7 +294,6 @@ export function createControlUiSessionRoutes(options: {
           basePath,
           projection,
           gate: publicGate(),
-          controlUiRoot: options.controlUiRoot,
           serveApp,
         });
       }

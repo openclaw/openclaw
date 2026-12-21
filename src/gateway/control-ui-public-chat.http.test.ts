@@ -1,12 +1,10 @@
 import fs from "node:fs";
 import type { Server } from "node:http";
 import path from "node:path";
-import { JSDOM } from "jsdom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { reloadControlUiDocument } from "../../ui/src/app/stale-chunk-reload.ts";
 import { sessionNavigationTarget } from "../../ui/src/lib/sessions/route-navigation.ts";
-import { createMediaQueryList } from "../../ui/src/test-helpers/media-query.ts";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -44,14 +42,14 @@ let projection: ReturnType<typeof createSessionRowProjectionFixture>;
 const route = "/control/chat/main/launch-12345678aaaa40008000000000000001";
 const servers: Server[] = [];
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-function server(
-  mode: "token" | "password" = "token",
-  document = "<html><head></head><body><openclaw-app></openclaw-app></body></html>",
-  root = dirs.make("chat-deeplink-"),
-) {
+function server(mode: "token" | "password" = "token") {
   const cfg = { gateway: { publicOrigin: "https://example.test", trustedProxies: ["127.0.0.1"] } };
   setRuntimeConfigSnapshot(cfg);
-  fs.writeFileSync(path.join(root, "index.html"), document);
+  const root = dirs.make("chat-deeplink-");
+  fs.writeFileSync(
+    path.join(root, "index.html"),
+    "<html><head></head><body><openclaw-app></openclaw-app></body></html>",
+  );
   const created = createTestGatewayServer({
     resolvedAuth: { ...AUTH_TOKEN, mode, password: "test-password" },
     overrides: {
@@ -110,92 +108,6 @@ afterEach(() => {
 });
 
 describe("canonical anonymous HTTP entry", () => {
-  it.each([200, 404])(
-    "shares the raw boot script and strict CSP in the %s document",
-    async (status) => {
-      const integrity = "sha256-" + "A".repeat(43) + "=";
-      const index = fs
-        .readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8")
-        .replace(
-          "/* control-ui-theme-presentation */",
-          `palette.src = bootBase + "/assets/theme-presentation-fixture.js"; palette.integrity = "${integrity}";`,
-        );
-      const script = index.match(/<script\b[^>]*id="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/)?.[1];
-      expect(script).toBeTruthy();
-      if (status === 404) {
-        resolveSession.mockResolvedValue(null);
-      }
-      const root = dirs.make("boot-palette-");
-      const instance = server("token", index, root);
-      const response = await request(instance);
-      expect(response.res.statusCode).toBe(status);
-      const html = response.getBody();
-      expect(html.match(/<script\b[^>]*id="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/)?.[1]).toBe(
-        script,
-      );
-      const header = (name: string) =>
-        response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
-      const csp = String(header("Content-Security-Policy"));
-      expect(csp).toContain(`'${integrity}'`);
-      expect(csp.split("script-src ")[1]?.split(";")[0]).not.toMatch(
-        /unsafe-inline|unsafe-eval|'self'/,
-      );
-      for (const hash of computeInlineScriptHashes(html)) {
-        expect(csp).toContain(`'${hash}'`);
-      }
-      expect(header("Cache-Control")).toBe("no-store");
-      const probe = vi.fn().mockReturnValue(new Promise(() => {}));
-      const page = new JSDOM(html, {
-        url: "https://example.test" + route,
-        runScripts: "dangerously",
-        beforeParse(window) {
-          window.matchMedia = (media) => createMediaQueryList(media, true);
-          Reflect.set(window, "AbortSignal", AbortSignal);
-          Reflect.set(window, "fetch", probe);
-          const settingsStorageKey = "openclaw.control.settings.v1:wss://example.test/control";
-          window.localStorage.setItem(
-            settingsStorageKey,
-            JSON.stringify({ theme: "user/ink", themeMode: "light" }),
-          );
-        },
-      });
-      try {
-        expect(probe).toHaveBeenCalledTimes(1);
-        const asset = page.window.document.querySelector<HTMLScriptElement>(
-          'script[blocking="render"]',
-        );
-        expect(asset?.src).toBe(
-          "https://example.test/control/assets/theme-presentation-fixture.js",
-        );
-        expect(asset?.integrity).toBe(integrity);
-        expect(page.window.document.querySelector("main")?.hasAttribute("data-entry-pending")).toBe(
-          status === 404,
-        );
-      } finally {
-        page.window.close();
-      }
-      if (status === 200) {
-        const etag = String(header("ETag"));
-        const cached = await request(instance, route, { "if-none-match": etag });
-        expect(cached.res.statusCode).toBe(304);
-        expect(reader).toHaveBeenCalledTimes(1);
-        expect(
-          cached.setHeader.mock.calls.findLast(
-            ([headerName]) => headerName === "Content-Security-Policy",
-          )?.[1],
-        ).toBe(csp);
-        fs.writeFileSync(path.join(root, "index.html"), index.replace(script!, script + "\n;"));
-        const changed = await request(instance, route, { "if-none-match": etag });
-        expect(changed.res.statusCode).toBe(200);
-        expect(changed.getBody()).toContain(script + "\n;");
-        expect(reader).toHaveBeenCalledTimes(2);
-        expect(
-          changed.setHeader.mock.calls.findLast(([headerName]) => headerName === "ETag")?.[1],
-        ).not.toBe(etag);
-      }
-    },
-  );
-
   it("renders widgets with document-scoped links on the canonical chat route", async () => {
     reader.mockResolvedValue({
       title: "Public chart",

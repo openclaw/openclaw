@@ -34,14 +34,13 @@ function subscribeMediaQuery(query: string, onChange: () => void): () => void {
   return listen(globalThis.matchMedia(query), "change", onChange);
 }
 
-function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogTheme | null): void {
-  if (typeof document === "undefined") {
-    return;
-  }
-  const root = document.documentElement;
+function applyThemePresentation(
+  settings: UiPreferences,
+  catalogTheme?: CatalogTheme | null,
+): "light" | "dark" {
+  const root = globalThis.document?.documentElement;
   const dynamic = settings.theme.includes("/");
-  // An unresolved catalog can keep the boot sheet. A confirmed removal restores Claw.
-  const pending = dynamic && catalogTheme === undefined && root.dataset.themeId === settings.theme;
+  const pending = dynamic && catalogTheme === undefined && root?.dataset.themeId === settings.theme;
   const effectiveTheme = dynamic && !catalogTheme && !pending ? "claw" : settings.theme;
   const mode = pending
     ? root.dataset.themeMode === "dark"
@@ -50,6 +49,9 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
     : (catalogTheme?.mode ?? settings.themeMode);
   const resolvedTheme = resolveTheme(effectiveTheme, mode);
   const resolvedMode = resolvedTheme.endsWith("light") ? "light" : "dark";
+  if (!root) {
+    return resolvedMode;
+  }
   root.dataset.themeId = effectiveTheme;
   root.dataset.theme = resolvedTheme;
   root.dataset.themeMode = resolvedMode;
@@ -72,6 +74,7 @@ function applyThemePresentation(settings: UiPreferences, catalogTheme?: CatalogT
   }
   applyControlUiAccent(settings.accent);
   syncControlUiSystemChrome(true);
+  return resolvedMode;
 }
 
 function livePreferencesKey(settings: UiPreferences): string {
@@ -86,6 +89,7 @@ function livePreferencesKey(settings: UiPreferences): string {
 
 function appearanceKey(settings: UiPreferences): string {
   return JSON.stringify([
+    settings.gatewayUrl,
     settings.theme,
     settings.themeMode,
     settings.accent,
@@ -138,12 +142,10 @@ export function createApplicationTheme(
       if (generation !== presentationGeneration) {
         return;
       }
-      applyThemePresentation(presentation, catalogTheme);
-      const mode = catalogTheme?.mode ?? presentation.themeMode;
       appliedPalette = {
         revision: generation,
         theme: presentation.theme,
-        resolvedMode: resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark",
+        resolvedMode: applyThemePresentation(presentation, catalogTheme),
       };
       if (preferencesPublished) {
         listeners.publish();
@@ -231,8 +233,7 @@ export function createApplicationTheme(
   const refresh = (options?: { notify?: boolean }) => {
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
-    const appearanceChanged =
-      next.gatewayUrl !== settings.gatewayUrl || appearanceKey(next) !== appearanceKey(settings);
+    const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
     settings = next;
     if (changed) {
       void loadCatalog();
@@ -291,8 +292,12 @@ export function createApplicationTheme(
     },
     get resolvedMode() {
       const presentation = presentationPreferences();
-      const mode = catalog?.theme(presentation.theme)?.mode ?? presentation.themeMode;
-      return resolveTheme(presentation.theme, mode).endsWith("light") ? "light" : "dark";
+      if (appliedPalette?.theme === presentation.theme && presentation.theme.includes("/")) {
+        return appliedPalette.resolvedMode;
+      }
+      return resolveTheme(presentation.theme, presentation.themeMode).endsWith("light")
+        ? "light"
+        : "dark";
     },
     get appliedPalette() {
       return appliedPalette;

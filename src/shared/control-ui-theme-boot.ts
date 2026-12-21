@@ -1,0 +1,49 @@
+export const CONTROL_UI_BOOT_COLORS = [
+  "bg",
+  "bg-content",
+  "card",
+  "text",
+  "text-strong",
+  "muted",
+  "border",
+  "bg-elevated",
+];
+
+export const CONTROL_UI_THEME_BOOT = `(() => {
+  const script = document.currentScript;
+  const root = document.documentElement;
+  if (script.src) script.remove();
+  try {
+    const key = script.themeKey || "openclaw.control.settings.v1:" +
+      location.origin.replace("http", "ws") + script.dataset.base;
+    const saved = script.settings || JSON.parse(localStorage.getItem(key));
+    if (!saved || window.__OPENCLAW_NATIVE_EMBED__?.platform === "ios") return;
+    let palette = saved.customTheme;
+    if (saved.theme !== "custom") {
+      if (!saved.theme?.includes("/")) return;
+      const raw = localStorage.getItem(key + ":palette");
+      if (!raw || raw.length > 65536) return;
+      palette = JSON.parse(raw);
+      if (palette.theme !== saved.theme) return;
+    }
+    let mode = palette?.fixedMode || saved.themeMode;
+    if (mode !== "light" && mode !== "dark") {
+      mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+    }
+    const colors = palette?.[mode];
+    if (!colors || !CSS.supports("color", colors.bg) || !CSS.supports("color", colors.text)) return;
+    const style = document.createElement("style");
+    style.id = "openclaw-custom-theme";
+    document.head.append(style);
+    const sheet = style.sheet;
+    const rule = sheet.cssRules[sheet.insertRule(":root:root{}")];
+    for (const token of ${JSON.stringify(CONTROL_UI_BOOT_COLORS)}) {
+      const value = colors[token];
+      if (value && CSS.supports("color", value)) rule.style.setProperty("--" + token, value);
+    }
+    rule.style.colorScheme = mode;
+    root.dataset.themeId = saved.theme;
+    root.dataset.theme = mode === "light" ? "custom-light" : "custom";
+    root.dataset.themeMode = root.dataset.themeResolved = mode;
+  } catch {}
+})();`;

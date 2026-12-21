@@ -37,8 +37,7 @@ export async function startControlUi(
     }
     bootStyles.media = "all";
   }
-  // Render blocking alone does not order a dynamically inserted script before the app.
-  const palette = document.querySelector('script[src*="/assets/theme-presentation-"]');
+  const palette = document.querySelector('script[src*="/theme-boot"]');
   if (palette) {
     await waitForAsset(palette);
   }

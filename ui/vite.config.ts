@@ -6,7 +6,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
-import { transformSync } from "esbuild";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
@@ -21,6 +20,7 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
+import { CONTROL_UI_THEME_BOOT } from "../src/shared/control-ui-theme-boot.ts";
 import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
@@ -50,61 +50,6 @@ const outDir = path.resolve(here, "../dist/control-ui");
 const CONTROL_UI_GIT_READ_TIMEOUT_MS = 2_000;
 const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
-
-function buildControlUiThemePresentation(inputs: Set<string>) {
-  const file = path.join(here, "src/app/theme-boot.js");
-  inputs.add(file);
-  const source = transformSync(fs.readFileSync(file, "utf8"), {
-    minify: true,
-    target: "es2020",
-  }).code;
-  const digest = createHash("sha256").update(source).digest();
-  const fileName = `assets/theme-presentation-${digest.toString("hex").slice(0, 16)}.js`;
-  const integrity = `sha256-${digest.toString("base64")}`;
-  return { source, fileName, integrity };
-}
-
-function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
-  let presentation = isBuild ? buildControlUiThemePresentation(inputs) : undefined;
-  const developmentAssets = new Map<string, string>();
-  return {
-    name: "control-ui-theme-presentation",
-    buildStart() {
-      if (isBuild && presentation) {
-        this.emitFile({
-          type: "asset",
-          fileName: presentation.fileName,
-          source: presentation.source,
-        });
-      }
-    },
-    transformIndexHtml: {
-      order: "pre",
-      handler(html) {
-        if (!isBuild || !presentation) {
-          presentation = buildControlUiThemePresentation(inputs);
-        }
-        if (!isBuild) {
-          developmentAssets.set(`/${presentation.fileName}`, presentation.source);
-        }
-        return html.replace(
-          "/* control-ui-theme-presentation */",
-          `palette.src = bootBase + "/${presentation.fileName}"; palette.integrity = "${presentation.integrity}";`,
-        );
-      },
-    },
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const source = developmentAssets.get(req.url?.split("?")[0] ?? "");
-        if (source === undefined) {
-          return next();
-        }
-        res.setHeader("Content-Type", "text/javascript; charset=utf-8");
-        res.end(source);
-      });
-    },
-  };
-}
 
 type ControlUiViteAlias = {
   find: string | RegExp;
@@ -695,6 +640,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
 }
 
 function compactControlUiDocument(html: string): string {
+  const { transformSync }: typeof import("esbuild") = require("esbuild");
   const scripts = html.replace(
     /<script\b([^>]*)>([\s\S]*?)<\/script>/gu,
     (element, attributes: string, source: string) => {
@@ -734,9 +680,13 @@ function controlUiBuildOutputPlugin(
   buildInfo: ControlUiBuildInfo,
   copiedInputs: Set<string>,
 ): Plugin {
+  const themeAsset = `assets/theme-boot-${createHash("sha256").update(CONTROL_UI_THEME_BOOT).digest("hex").slice(0, 12)}.js`;
   let publicDir: string | false = false;
   return {
     name: "control-ui-build-output",
+    buildStart() {
+      this.emitFile({ type: "asset", fileName: themeAsset, source: CONTROL_UI_THEME_BOOT });
+    },
     apply: "build",
     configResolved(config) {
       publicDir = (config.build.copyPublicDir && config.publicDir) || false;
@@ -747,10 +697,9 @@ function controlUiBuildOutputPlugin(
     transformIndexHtml: {
       order: "post",
       handler(html) {
-        const marked = html.replace(
-          /<script\b(?![^>]*\bdata-cfasync\s*=)/giu,
-          '<script data-cfasync="false"',
-        );
+        const marked = html
+          .replace("/theme-boot.js", "/" + themeAsset)
+          .replace(/<script\b(?![^>]*\bdata-cfasync\s*=)/giu, '<script data-cfasync="false"');
         const nonblocking = marked.replace(
           /<link\b(?=[^>]*\brel="stylesheet")[^>]*>/gu,
           (link) =>
@@ -1011,7 +960,6 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
-      controlUiThemePresentationPlugin(copiedInputs, options.command !== "serve"),
       {
         name: "control-ui-status-sidebar",
         transformIndexHtml: { order: "pre", handler: inlineControlUiStatusSidebar },
@@ -1021,6 +969,10 @@ export default function controlUiViteConfig(
       {
         name: "control-ui-dev-stubs",
         configureServer(server) {
+          server.middlewares.use("/theme-boot.js", (_req, res) => {
+            res.setHeader("Content-Type", "text/javascript");
+            res.end(CONTROL_UI_THEME_BOOT);
+          });
           if (devGateway) {
             return;
           }

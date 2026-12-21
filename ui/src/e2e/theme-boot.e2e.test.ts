@@ -204,11 +204,10 @@ async function checkStartup({
         (url) =>
           url.origin === appAssets.origin &&
           url.pathname.startsWith(appAssets.pathname) &&
+          !url.pathname.includes("/theme-boot-") &&
           url.pathname.endsWith(".js"),
         async (route) => {
-          if (new URL(route.request().url()).pathname.includes("/theme-presentation-")) {
-            expect(custom).toBe(true);
-          } else if (route.request().resourceType() === "script") {
+          if (route.request().resourceType() === "script") {
             await appScriptsReady;
           }
           await route.fallback();

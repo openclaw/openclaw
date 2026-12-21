@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { buildControlUiPublicSessionCardPath } from "@openclaw/session-url-contract/public-share";
 import { isCoreCanvasHostEnabled } from "../canvas/config.js";
@@ -24,7 +23,6 @@ import {
 } from "./control-ui-public-session-read.js";
 import {
   PUBLIC_SESSION_CONTENT_SECURITY_POLICY,
-  buildPublicSessionContentSecurityPolicy,
   renderPublicSessionDocument,
 } from "./control-ui-public-session-render.js";
 import {
@@ -40,11 +38,7 @@ import {
 import { resolveControlUiSessionPath } from "./control-ui-session-path-resolve.js";
 import { resolveControlUiShareOrigin } from "./control-ui-share.js";
 import { matchesHttpIfNoneMatch } from "./http-conditional.js";
-import {
-  getRemoteControlUiIngressContext,
-  type GatewayAttributedIngress,
-} from "./ingress-attribution.js";
-import { readControlUiRootAsset, type ControlUiRootState } from "./server-control-ui-root.js";
+import type { GatewayAttributedIngress } from "./ingress-attribution.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 
@@ -70,7 +64,6 @@ export async function servePublicSessionRepresentation(params: {
     | "clientAuthBasePath"
     | "assetBasePath"
     | "mediaBaseUrl"
-    | "themeScript"
   >;
   olderUrl: (offset: number) => string;
   unavailable: (status: 404 | 429 | 503, retryAfterSeconds?: number) => true | Promise<true>;
@@ -152,10 +145,6 @@ export async function servePublicSessionRepresentation(params: {
           if (typeof body !== "string") {
             return 503 as const;
           }
-          res.setHeader(
-            "Content-Security-Policy",
-            buildPublicSessionContentSecurityPolicy(params.document.themeScript),
-          );
           res.setHeader("ETag", etag);
           if (matchesHttpIfNoneMatch(req.headers["if-none-match"], etag)) {
             res.statusCode = 304;
@@ -192,7 +181,6 @@ export async function serveControlUiPublicChat(params: {
   projection?: SessionRowProjection;
   gate: ControlUiPublicSessionRequestGate;
   auth: ResolvedGatewayAuth;
-  controlUiRoot?: ControlUiRootState;
   serveApp: (path: string) => Promise<boolean>;
 }): Promise<true> {
   const { req, res, basePath, config, projection, gate } = params;
@@ -251,19 +239,7 @@ export async function serveControlUiPublicChat(params: {
     await params.serveApp(entryPath);
     return true;
   }
-  const readThemeScript = async () => {
-    const root = params.controlUiRoot;
-    const index =
-      root &&
-      !getRemoteControlUiIngressContext(req) &&
-      (root.kind === "bundled" || root.kind === "resolved")
-        ? await readControlUiRootAsset(root, "index.html", true).catch(() => null)
-        : null;
-    return index?.file.body
-      ?.toString()
-      .match(/<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
-  };
-  const unavailable = async (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
+  const unavailable = (status: 404 | 429 | 503 = 404, retryAfterSeconds = 1) => {
     if (status !== 404) {
       res.setHeader("Retry-After", status === 429 ? retryAfterSeconds : "1");
       return end(
@@ -273,21 +249,20 @@ export async function serveControlUiPublicChat(params: {
           : "This conversation is temporarily unavailable. Please retry.",
       );
     }
-    const themeScript = await readThemeScript();
-    const body = renderPublicSessionDocument({
-      title: "Conversation unavailable",
-      messages: [],
-      truncated: false,
-      latestUrl: url.pathname,
-      entryUrl,
-      clientAuthBasePath,
-      assetBasePath: basePath,
-      cardUrl: `${origin}${basePath}/share/card.png`,
-      unavailable: true,
-      themeScript,
-    });
-    res.setHeader("Content-Security-Policy", buildPublicSessionContentSecurityPolicy(themeScript));
-    return end(404, body);
+    return end(
+      404,
+      renderPublicSessionDocument({
+        title: "Conversation unavailable",
+        messages: [],
+        truncated: false,
+        latestUrl: url.pathname,
+        entryUrl,
+        clientAuthBasePath,
+        assetBasePath: basePath,
+        cardUrl: `${origin}${basePath}/share/card.png`,
+        unavailable: true,
+      }),
+    );
   };
   const admitted = gate.admitClient(params.ingress.rateLimit.subject.key);
   if (admitted.kind === "rate-limited") {
@@ -328,7 +303,6 @@ export async function serveControlUiPublicChat(params: {
     };
     const offset = Number(offsetText);
     const token = await mintExistingPublicSessionShareToken(locator);
-    const themeScript = await readThemeScript();
     return await servePublicSessionRepresentation({
       ...params,
       locator,
@@ -344,10 +318,8 @@ export async function serveControlUiPublicChat(params: {
         origin,
         entryUrl,
         clientAuthBasePath,
-        themeScript ? createHash("sha256").update(themeScript).digest("hex") : null,
       ]),
       document: {
-        themeScript,
         latestUrl: url.pathname,
         ...(token ? { mediaBaseUrl: buildPublicSessionMediaBaseUrl(basePath, token) } : {}),
         entryUrl,
