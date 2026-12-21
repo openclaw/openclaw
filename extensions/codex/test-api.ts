@@ -49,6 +49,7 @@ export async function playLateCodexCommentaryForTest(
   calls: readonly [string] | readonly [string, string],
   flush: () => Promise<void>,
   beforePreview: (round: number) => () => void,
+  resetBeforeEqualPreview = false,
 ) {
   const { join } = await import("node:path");
   const { createContractToolTerminalObserver } =
@@ -90,10 +91,12 @@ export async function playLateCodexCommentaryForTest(
     let clock = 0;
     try {
       for (const [index, callId] of calls.entries()) {
-        const progress =
-          index === 0
-            ? item("progress", "PLUM.", "commentary")
-            : item("next-progress", "LARK.", "commentary");
+        const preview = resetBeforeEqualPreview ? "Checking." : index === 0 ? "PLUM." : "LARK.";
+        const progress = item(
+          index === 0 ? "progress" : "next-progress",
+          resetBeforeEqualPreview && index === 0 ? "" : preview,
+          "commentary",
+        );
         const read = {
           type: "mcpToolCall",
           id: callId,
@@ -107,7 +110,7 @@ export async function playLateCodexCommentaryForTest(
         };
         await deliver(events.started(item(progress.id, "", null), { startedAtMs: ++clock }));
         const checkPreview = beforePreview(index);
-        await deliver(events.delta(progress.text, progress.id));
+        await deliver(events.delta(preview, progress.id));
         checkPreview();
         await deliver(events.completed(progress, { completedAtMs: ++clock }));
         await deliver(

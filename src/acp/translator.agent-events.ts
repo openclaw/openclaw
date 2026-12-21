@@ -105,6 +105,7 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
           replace: true,
@@ -174,6 +175,10 @@ export class AcpTranslatorAgentEvents {
         pending.toolCalls ??= new Map();
         if (pending.toolCalls.has(toolCallId)) {
           return;
+        }
+        if (pending.retainedTextAfterReset !== undefined) {
+          pending.sentText = pending.retainedTextAfterReset;
+          pending.retainedTextAfterReset = undefined;
         }
         if (typeof data.textLengthBeforeTool === "number") {
           pending.textLengthBeforeTool = data.textLengthBeforeTool;

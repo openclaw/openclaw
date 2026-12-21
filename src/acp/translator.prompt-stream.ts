@@ -310,10 +310,23 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
+          const delivered = pending[sentField] ?? "";
+          if (state === "delta" && blockType === "text") {
+            if (
+              payload.replace === true &&
+              fullText !== undefined &&
+              fullText.length < delivered.length &&
+              delivered.startsWith(fullText)
+            ) {
+              pending.retainedTextAfterReset = fullText;
+            } else if (pending.retainedTextAfterReset !== fullText) {
+              pending.retainedTextAfterReset = undefined;
+            }
+          }
           if (!fullText) {
             continue;
           }
-          let sent = pending[sentField] ?? "";
+          let sent = delivered;
           if (state === "final" && blockType === "text" && !fullText.startsWith(sent)) {
             sent = await this.resolveSentReplyText(pending, fullText);
             if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {

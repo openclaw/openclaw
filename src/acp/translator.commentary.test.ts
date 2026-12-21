@@ -504,6 +504,30 @@ it.each([
   },
 );
 
+it("keeps earlier answer text across a tool after an unpaired preview reset", async () => {
+  const prefix = "First answer.";
+  const preview = prefix + "\n\nChecking.";
+  await h.chat(prefix);
+  await h.chat(preview);
+  await h.chat(prefix, { replace: true });
+  await h.round("first");
+  await h.chat(preview);
+  await h.chat(prefix, { replace: true });
+  await h.preamble("second-preview", "Checking.", { preamble: { retainedText: prefix } });
+  await h.round("second");
+  await h.finish(prefix + "\n\nDone.");
+  expect(h.updates()).toEqual([
+    prefix,
+    "\n\nChecking.",
+    "first:in_progress",
+    "first:completed",
+    "\n\nChecking.",
+    "second:in_progress",
+    "second:completed",
+    "\n\nDone.",
+  ]);
+});
+
 it("keeps a distinct preamble with identical text and ignores unprojected or foreign events", async () => {
   await h.chat("Answer.");
   await h.chat("", { replace: true });
@@ -514,7 +538,10 @@ it("keeps a distinct preamble with identical text and ignores unprojected or for
   expect(h.updates()).toEqual(["Answer.", "Answer."]);
 });
 
-async function checkLateCommentary(calls: readonly [string] | readonly [string, string]) {
+async function checkLateCommentary(
+  calls: readonly [string] | readonly [string, string],
+  resetBeforeEqualPreview = false,
+) {
   const { GATEWAY_CLIENT_CAPS: caps } =
     await import("../../packages/gateway-protocol/src/client-info.js");
   const { createAgentEventTestHarness } =
@@ -535,12 +562,13 @@ async function checkLateCommentary(calls: readonly [string] | readonly [string, 
       calls: readonly [string] | readonly [string, string],
       flush: () => Promise<void>,
       beforePreview: (round: number) => () => void,
+      resetBeforeEqualPreview?: boolean,
     ): Promise<string[]>;
   }>({ pluginId: "codex", artifactBasename: "test-api.js" });
 
   const { sessionKey, runId } = h;
   const conn = "editor";
-  const previews = ["PLUM.", "LARK."];
+  const previews = resetBeforeEqualPreview ? ["Checking.", "Checking."] : ["PLUM.", "LARK."];
   const frameCountAfterPreview: number[] = [];
   const results = ["MINT.", "JADE."];
   const gw = createAgentEventTestHarness();
@@ -592,23 +620,49 @@ async function checkLateCommentary(calls: readonly [string] | readonly [string, 
   }));
   try {
     const source = await withTestDir({ prefix: "acp-commentary-" }, (dir) =>
-      codex.playLateCodexCommentaryForTest(dir, runId, sessionKey, calls, flush, (round) => {
-        const before = h.updates();
-        if (round === 0) {
-          expect(before, "setup: fresh prompt").toEqual([]);
-        } else {
-          expect(before.at(-1), "setup: preceding tool not complete").toBe(
-            calls[round - 1] + ":completed",
-          );
-        }
-        return () => {
-          expect(
-            h.updates().slice(before.length).join(""),
-            "setup: current preview not observed",
-          ).toBe(previews[round]);
-          frameCountAfterPreview.push(peer.frames.length);
-        };
-      }),
+      codex.playLateCodexCommentaryForTest(
+        dir,
+        runId,
+        sessionKey,
+        calls,
+        flush,
+        (round) => {
+          const before = h.updates();
+          const firstFrame = peer.frames.length;
+          if (round === 0) {
+            expect(before, "setup: fresh prompt").toEqual([]);
+          } else {
+            expect(before.at(-1), "setup: preceding tool not complete").toBe(
+              calls[round - 1] + ":completed",
+            );
+          }
+          return () => {
+            if (resetBeforeEqualPreview) {
+              expect(
+                peer.frames
+                  .slice(firstFrame)
+                  .filter((f) => f.event === "chat")
+                  .map((f) => f.payload),
+              ).toContainEqual(
+                expect.objectContaining({
+                  runId,
+                  sessionKey,
+                  state: "delta",
+                  deltaText: previews[round],
+                }),
+              );
+            }
+            if (!resetBeforeEqualPreview || round === 0) {
+              expect(
+                h.updates().slice(before.length).join(""),
+                "setup: current preview not observed",
+              ).toBe(previews[round]);
+            }
+            frameCountAfterPreview.push(peer.frames.length);
+          };
+        },
+        resetBeforeEqualPreview,
+      ),
     );
     expect(source).toEqual(["WREN: GOLD."]);
     emitAgentEvent({ runId, sessionKey, stream: "lifecycle", data: { phase: "end" } });
@@ -648,24 +702,37 @@ async function checkLateCommentary(calls: readonly [string] | readonly [string, 
     for (const [i, callId] of calls.entries()) {
       const afterPreview = frames
         .slice(frameCountAfterPreview[i])
-        .filter(
-          (f) =>
-            f.event === "agent" && f.payload.runId === runId && f.payload.sessionKey === sessionKey,
-        );
-      const tool = afterPreview.findIndex((f) => f.payload.stream === "tool");
+        .filter((f) => f.payload.runId === runId && f.payload.sessionKey === sessionKey);
+      const tool = afterPreview.findIndex(
+        (f) => f.event === "agent" && f.payload.stream === "tool",
+      );
       expect(afterPreview[tool]?.payload.data).toMatchObject({
         phase: "start",
         toolCallId: callId,
       });
-      const items = afterPreview.slice(0, tool).filter((f) => f.payload.stream === "item");
-      expect(items.map((f) => f.payload.data)).toContainEqual(
-        expect.objectContaining({
-          source: "codex-app-server",
-          kind: "preamble",
-          itemId: i === 0 ? "progress" : "next-progress",
-          progressText: previews[i],
-        }),
-      );
+      const items = afterPreview
+        .slice(0, tool)
+        .filter((f) => f.event === "agent" && f.payload.stream === "item");
+      if (resetBeforeEqualPreview && i === 0) {
+        expect(
+          afterPreview
+            .slice(0, tool)
+            .filter((f) => f.event === "chat")
+            .map((f) => f.payload),
+        ).toContainEqual(expect.objectContaining({ state: "delta", replace: true, deltaText: "" }));
+        expect(items.map((f) => f.payload.data)).not.toContainEqual(
+          expect.objectContaining({ kind: "preamble" }),
+        );
+      } else {
+        expect(items.map((f) => f.payload.data)).toContainEqual(
+          expect.objectContaining({
+            source: "codex-app-server",
+            kind: "preamble",
+            itemId: i === 0 ? "progress" : "next-progress",
+            progressText: previews[i],
+          }),
+        );
+      }
       const start = updates.indexOf(callId + ":in_progress", from);
       const end = updates.indexOf(callId + ":completed", start + 1);
       expect(start).toBeGreaterThanOrEqual(from);
@@ -690,6 +757,9 @@ it("delivers the answer once when a pre-tool preview is later identified as comm
 
 it("preserves both late previews and the answer across two native tools in one prompt", () =>
   checkLateCommentary(["read-note", "read-other"]));
+
+it("delivers distinct equal narration after an unpaired clear in the preceding tool round", () =>
+  checkLateCommentary(["read-note", "read-other"], true));
 
 it("delivers replaced ACPX post-tool answers through Gateway event projection and retires live text", async () => {
   const sessionKey = "agent:main:main";
