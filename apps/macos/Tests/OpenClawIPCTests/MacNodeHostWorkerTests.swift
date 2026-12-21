@@ -47,27 +47,55 @@ private actor StubMacNodeHostWorker: MacNodeHostWorking {
 
 @Suite(.serialized, .testWaitLimit)
 struct MacNodeHostWorkerTests {
-    @Test func `native desktop children require the pending stream and release its execution`() async throws {
+    @Test(arguments: ["unfinished", "closed", "close-failed"])
+    func `native desktop children require the pending stream and release its execution`(
+        disposition: String) async throws
+    {
         let gateway = GatewayNodeSession()
         let socketSession = GatewayTestWebSocketSession()
         let worker = MacNodeHostWorker(session: gateway)
         let (requests, continuation) = AsyncStream<BridgeInvokeRequest>.makeStream()
         worker.setNativeDesktopHandler { _, request in
             continuation.yield(request)
+            if request.id == "explicit-close", disposition == "close-failed" {
+                return BridgeInvokeResponse(
+                    id: request.id,
+                    ok: false,
+                    error: OpenClawNodeError(code: .unavailable, message: "Synthetic close failure"))
+            }
             return BridgeInvokeResponse(id: request.id, ok: true, payloadJSON: #"{"format":"jpeg","base64":"eA=="}"#)
         }
         let script = #"""
-        printf '%s\n' '{"type":"ready","version":"test","manifest":{"caps":[],"commands":["desktop.stream"],"pathEnv":"/bin"}}'
+        printf '%s%s\n' '{"type":"ready","version":"test",' \
+          '"manifest":{"caps":[],"commands":["desktop.stream"],"pathEnv":"/bin"}}'
         while IFS= read -r line; do
           generation=$(printf '%s' "$line" | sed -n 's/.*"generation":\([0-9][0-9]*\).*/\1/p')
           case "$line" in
             *'"type":"invoke"'*)
-              printf '{"type":"native-desktop","generation":%s,"id":"orphan","parentInvokeId":"missing","executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}\n' "$generation"
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"orphan","parentInvokeId":"missing",' \
+                '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
               ;;
             *'"id":"orphan"'*)
-              printf '{"type":"native-desktop","generation":%s,"id":"capture","parentInvokeId":"stream","executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}\n' "$generation"
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"capture","parentInvokeId":"stream",' \
+                '"executionId":"00000000-0000-4000-8000-000000000001","command":"screen.snapshot","params":{}}'
               ;;
             *'"id":"capture"'*)
+              if [ '\#(disposition)' != unfinished ]; then
+                printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                  '"id":"explicit-close","parentInvokeId":"stream",' \
+                  '"executionId":"00000000-0000-4000-8000-000000000001","command":"close","params":{}}'
+              else
+                printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true}}\n' "$generation"
+              fi
+              ;;
+            *'"id":"explicit-close"'*)
+              printf '{"type":"native-desktop","generation":%s,%s%s\n' "$generation" \
+                '"id":"replacement","parentInvokeId":"stream",' \
+                '"executionId":"00000000-0000-4000-8000-000000000002","command":"screen.snapshot","params":{}}'
+              ;;
+            *'"id":"replacement"'*)
               printf '{"type":"invoke-result","generation":%s,"result":{"id":"stream","ok":true}}\n' "$generation"
               ;;
           esac
@@ -79,11 +107,19 @@ struct MacNodeHostWorkerTests {
                 url: #require(URL(string: "ws://native-desktop.example.invalid")),
                 credentials: GatewayNodeSessionCredentials(),
                 connectOptions: GatewayConnectOptions(
-                    role: "node", scopes: [], caps: [], commands: ["desktop.stream"], permissions: [:],
-                    clientId: "openclaw-macos", clientMode: "node", clientDisplayName: "Test",
+                    role: "node",
+                    scopes: [],
+                    caps: [],
+                    commands: ["desktop.stream"],
+                    permissions: [:],
+                    clientId: "openclaw-macos",
+                    clientMode: "node",
+                    clientDisplayName: "Test",
                     includeDeviceIdentity: false),
                 sessionBox: WebSocketSessionBox(session: socketSession),
-                onConnected: {}, onDisconnected: { _ in }, onInvoke: { await worker.invoke($0) })
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { await worker.invoke($0) })
             let route = try #require(await gateway.currentRoute())
             #expect(await worker.setRoute(route, authorityGeneration: 1))
             await worker.gatewayConnected(ifCurrentRoute: route)
@@ -95,10 +131,23 @@ struct MacNodeHostWorkerTests {
             #expect(capture.command == "screen.snapshot")
             #expect(capture.nodeId == "test-node")
             #expect(capture.sessionKey == "test-session")
+            var closingExecutionID = "00000000-0000-4000-8000-000000000001"
+            if disposition != "unfinished" {
+                let explicitClose = try #require(await iterator.next())
+                #expect(explicitClose.id == "explicit-close")
+                #expect(explicitClose.command == "computer.act")
+                #expect(explicitClose.paramsJSON?.contains("__close_execution") == true)
+                if disposition == "closed" {
+                    let replacement = try #require(await iterator.next())
+                    try #require(replacement.command == "screen.snapshot")
+                    #expect(replacement.id == "replacement")
+                    closingExecutionID = "00000000-0000-4000-8000-000000000002"
+                }
+            }
             let close = try #require(await iterator.next())
             #expect(close.command == "computer.act")
             #expect(close.paramsJSON?.contains("__close_execution") == true)
-            #expect(close.paramsJSON?.contains("00000000-0000-4000-8000-000000000001") == true)
+            #expect(close.paramsJSON?.contains(closingExecutionID) == true)
         } catch {
             await worker.stop()
             await gateway.disconnect()

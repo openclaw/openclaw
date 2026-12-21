@@ -104,6 +104,7 @@ async function runNodeDesktopStreamCommand(params: {
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   port: number;
+  preparedProbe?: Awaited<ReturnType<typeof connectRfbServer>>;
   passwordFile?: string;
   username?: string;
   signal: AbortSignal;
@@ -113,12 +114,14 @@ async function runNodeDesktopStreamCommand(params: {
     throw new Error("desktop stream target port is invalid");
   }
   void params.emitStatus?.("checking local RFB server\n").catch(() => undefined);
-  const probe = await connectRfbServer({
-    host: "127.0.0.1",
-    port: params.port,
-    timeoutMs: PROBE_TIMEOUT_MS,
-    signal: params.signal,
-  });
+  const probe =
+    params.preparedProbe ??
+    (await connectRfbServer({
+      host: "127.0.0.1",
+      port: params.port,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal: params.signal,
+    }));
   if (probe.kind !== "rfb") {
     throw new Error(
       probe.kind === "not-rfb"
@@ -185,11 +188,25 @@ export async function invokeNodeDesktopStream(params: {
     throw new Error("desktop host streaming is disabled on this node");
   }
   const command = decodeDesktopStreamParams(params.paramsJSON);
+  let preparedProbe: Awaited<ReturnType<typeof connectRfbServer>> | undefined;
   if (
     params.openComputer &&
     params.config.port === undefined &&
     params.config.passwordFile === undefined
   ) {
+    preparedProbe = await connectRfbServer({
+      host: "127.0.0.1",
+      port: DEFAULT_DESKTOP_PORT,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      signal: params.signal,
+    });
+  }
+  if (
+    params.openComputer &&
+    preparedProbe?.kind === "unreachable" &&
+    preparedProbe.connectionRefused === true
+  ) {
+    // An offline legacy server is indistinguishable from a new native setup; retry after it starts.
     const computer = await params.openComputer();
     let closing: Promise<void> | undefined;
     const close = (reason: string) => (closing ??= computer.close(reason));
@@ -230,6 +247,7 @@ export async function invokeNodeDesktopStream(params: {
     gatewayTlsFingerprint: params.gatewayTlsFingerprint,
     gatewayCloudflareAccess: params.gatewayCloudflareAccess,
     port: params.config.port ?? DEFAULT_DESKTOP_PORT,
+    preparedProbe,
     passwordFile: params.config.passwordFile,
     signal: params.signal,
     emitStatus: params.emitStatus,

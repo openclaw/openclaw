@@ -781,6 +781,8 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
             nodeId: parent.request.nodeId,
             sessionKey: parent.request.sessionKey,
             timeoutMs: 30000)
+        let closesExecution = request.command == "computer.act" &&
+            params["action"] as? String == "__close_execution"
         let task = Task { [weak self] in
             guard let self else { return }
             let current = await self.onQueue {
@@ -795,6 +797,9 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                 guard self.pendingInvokes[parentID]?.cancellationState === parent.cancellationState,
                       self.processGeneration == parent.processGeneration,
                       self.gatewayGeneration == parent.gatewayGeneration else { return }
+                if closesExecution, result.ok, self.nativeDesktopExecutions[parentID]?.id == executionID {
+                    self.nativeDesktopExecutions.removeValue(forKey: parentID)
+                }
                 let payload = result.payloadJSON.flatMap { text in
                     text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
                 } ?? result.payload.flatMap { value in

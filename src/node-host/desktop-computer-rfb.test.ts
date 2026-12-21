@@ -1,10 +1,120 @@
 import { once } from "node:events";
+import { createRequire } from "node:module";
+import path from "node:path";
 import type { Duplex } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { crc32 } from "node:zlib";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createDesktopComputerRfbStream } from "./desktop-computer-rfb.js";
+
+type ViewerRfb = {
+  sendKey(keysym: number, code: string | null, down?: boolean): void;
+  clipboardPasteFrom(text: string): void;
+};
+
+async function viewer(stream: Duplex, platform = "Linux x86_64") {
+  const require = createRequire(path.join(process.cwd(), "ui/package.json"));
+  const source = require.resolve("@novnc/novnc");
+  const { default: Rfb }: { default: { prototype: ViewerRfb } } = await import(
+    pathToFileURL(source).href
+  );
+  const {
+    default: Keyboard,
+  }: {
+    default: new (target: HTMLElement) => {
+      onkeyevent: (symbol: number, code: string, down: boolean) => void;
+      grab(): void;
+      ungrab(): void;
+    };
+  } = await import(pathToFileURL(path.join(path.dirname(source), "input/keyboard.js")).href);
+  const browser = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+  onTestFinished(() => browser.mockRestore());
+  let bytes: number[] = [];
+  const wire: Buffer[] = [];
+  const socket = {
+    sQpush8(value: number) {
+      bytes.push(value & 255);
+    },
+    sQpush16(value: number) {
+      bytes.push((value >>> 8) & 255, value & 255);
+    },
+    sQpush32(value: number) {
+      bytes.push((value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255);
+    },
+    sQpushBytes(value: Uint8Array) {
+      bytes.push(...value);
+    },
+    flush() {
+      const message = Buffer.from(bytes);
+      bytes = [];
+      wire.push(message);
+      stream.write(message);
+    },
+  };
+  const rfb: ViewerRfb = Object.assign(Object.create(Rfb.prototype), {
+    _rfbConnectionState: "connected",
+    _viewOnly: false,
+    _qemuExtKeyEventSupported: false,
+    _clipboardServerCapabilitiesFormats: {},
+    _clipboardServerCapabilitiesActions: {},
+    _sock: socket,
+  });
+  const target = document.createElement("canvas");
+  document.body.append(target);
+  const keyboard = new Keyboard(target);
+  keyboard.onkeyevent = (symbol, code, down) => rfb.sendKey(symbol, code, down);
+  keyboard.grab();
+  onTestFinished(() => {
+    keyboard.ungrab();
+    target.remove();
+  });
+  const event = (type: string, keyValue: string, code: string, modifiers: KeyboardEventInit = {}) =>
+    target.dispatchEvent(
+      new KeyboardEvent(type, {
+        key: keyValue,
+        code,
+        location: /^(?:Meta|Control|Alt|Shift)Left$/u.test(code)
+          ? 1
+          : /^(?:Meta|Control|Alt|Shift)Right$/u.test(code)
+            ? 2
+            : 0,
+        bubbles: true,
+        cancelable: true,
+        ...modifiers,
+      }),
+    );
+  const pasteKey = (mac = false) => {
+    const symbol = mac ? 0xffeb : 0xffe3;
+    const code = mac ? "MetaLeft" : "ControlLeft";
+    rfb.sendKey(symbol, code, true);
+    rfb.sendKey(118, "KeyV");
+    rfb.sendKey(symbol, code, false);
+  };
+  return {
+    event,
+    wire,
+    pasteKey,
+    paste(text: string, mac = false) {
+      rfb.clipboardPasteFrom(text);
+      pasteKey(mac);
+    },
+    clipboard(text: string) {
+      rfb.clipboardPasteFrom(text);
+    },
+    text(text: string) {
+      for (const character of text) {
+        if (character.length === 2) {
+          rfb.sendKey(0x01000000 | character.codePointAt(0)!, null);
+        } else {
+          event("keydown", character, "Unidentified");
+        }
+      }
+    },
+  };
+}
 
 // Real 2x2 PNGs, independently encoded red and blue pixels.
 const RED =
@@ -105,6 +215,126 @@ function key(down: boolean, symbol: number): Buffer {
   message.writeUInt32BE(symbol, 4);
   return message;
 }
+
+it.each(["linux", "darwin"] as const)(
+  "inserts one real viewer paste and preserves later shortcuts on %s",
+  async (platform) => {
+    const host = mockProcessPlatform(platform);
+    onTestFinished(() => host.mockRestore());
+    const { stream, computer } = fixture();
+    await handshake(stream);
+    stream.write(request);
+    await frame(stream);
+    const client = await viewer(stream, platform === "darwin" ? "MacIntel" : "Linux x86_64");
+    const mac = platform === "darwin";
+    client.clipboard("café");
+    stream.write(request);
+    await frame(stream);
+    expect(computer.act).not.toHaveBeenCalled();
+    client.pasteKey(mac);
+    client.pasteKey(mac);
+    client.text("x");
+    stream.write(request);
+    await frame(stream);
+    expect(client.wire[0]?.[0]).toBe(6);
+    expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+      { action: "type", text: "café", refWidth: 1600, screenIndex: 0 },
+      { action: "key", keys: `${mac ? "meta" : "ctrl"}+v`, refWidth: 1600, screenIndex: 0 },
+      { action: "type", text: "x", refWidth: 1600, screenIndex: 0 },
+    ]);
+    client.paste("again", mac);
+    client.paste("twice", mac);
+    client.event("keydown", "Shift", "ShiftLeft", { shiftKey: true });
+    client.paste("plain", mac);
+    client.event("keyup", "Shift", "ShiftLeft");
+    client.paste("", mac);
+    client.text("y");
+    stream.write(request);
+    await frame(stream);
+    expect(computer.act.mock.calls.slice(3).map(([action]) => action)).toEqual(
+      ["again", "twice", "plain", "y"].map((text) => ({
+        action: "type",
+        text,
+        refWidth: 1600,
+        screenIndex: 0,
+      })),
+    );
+    expect(stream.destroyed).toBe(false);
+  },
+);
+
+it("decodes the real viewer's legacy Greek, Cyrillic and other Unicode keyboard messages", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  const text = "ΩάςЖёяҐїŁشאกカ€😀";
+  client.text(text);
+  stream.write(request);
+  await frame(stream);
+  expect(client.wire[0]?.readUInt32BE(4)).toBe(0x07d9);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
+    Array.from(text).map((character) => ({
+      action: "type",
+      text: character,
+      refWidth: 1600,
+      screenIndex: 0,
+    })),
+  );
+  expect(stream.destroyed).toBe(false);
+});
+
+it.each(["darwin", "linux"] as const)(
+  "normalizes real viewer modifiers for native %s shortcuts and Apple layout text",
+  async (platform) => {
+    const host = mockProcessPlatform(platform);
+    onTestFinished(() => host.mockRestore());
+    const { stream, computer } = fixture();
+    await handshake(stream);
+    stream.write(request);
+    await frame(stream);
+    const mac = platform === "darwin";
+    const client = await viewer(stream, mac ? "MacIntel" : "Linux x86_64");
+    client.event(
+      "keydown",
+      mac ? "Meta" : "Control",
+      mac ? "MetaLeft" : "ControlLeft",
+      mac ? { metaKey: true } : { ctrlKey: true },
+    );
+    client.event("keydown", "a", "KeyA", mac ? { metaKey: true } : { ctrlKey: true });
+    client.event("keyup", "a", "KeyA", mac ? { metaKey: true } : { ctrlKey: true });
+    client.event("keyup", mac ? "Meta" : "Control", mac ? "MetaLeft" : "ControlLeft");
+    client.event("keydown", "Alt", "AltLeft", { altKey: true });
+    client.event("keydown", "ArrowLeft", "ArrowLeft", { altKey: true });
+    client.event("keyup", "ArrowLeft", "ArrowLeft", { altKey: true });
+    client.event("keyup", "Alt", "AltLeft");
+    if (mac) {
+      client.event("keydown", "Alt", "AltRight", { altKey: true });
+      client.event("keydown", "ArrowRight", "ArrowRight", { altKey: true });
+      client.event("keyup", "ArrowRight", "ArrowRight", { altKey: true });
+      client.event("keyup", "Alt", "AltRight");
+      client.event("keydown", "Alt", "AltLeft", { altKey: true });
+      client.text("Ω@");
+      client.event("keyup", "Alt", "AltLeft");
+    }
+    stream.write(request);
+    await frame(stream);
+    expect(client.wire[0]?.readUInt32BE(4)).toBe(mac ? 0xffe9 : 0xffe3);
+    expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+      { action: "key", keys: `${mac ? "meta" : "ctrl"}+a`, refWidth: 1600, screenIndex: 0 },
+      { action: "key", keys: "alt+Left", refWidth: 1600, screenIndex: 0 },
+      ...(mac
+        ? [
+            { action: "key", keys: "alt+Right", refWidth: 1600, screenIndex: 0 },
+            { action: "type", text: "Ω", refWidth: 1600, screenIndex: 0 },
+            { action: "type", text: "@", refWidth: 1600, screenIndex: 0 },
+          ]
+        : []),
+    ]);
+    expect(stream.destroyed).toBe(false);
+  },
+);
 
 it("handshakes in-process and sends newly captured real PNG pixels only on update demand", async () => {
   const snapshot = vi
@@ -307,3 +537,4 @@ it("aborts an in-flight capture and closes the native owner once without late pi
   expect(computer.close).toHaveBeenCalledOnce();
   expect(stream.readableLength).toBe(0);
 });
+/* @vitest-environment jsdom */

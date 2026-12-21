@@ -88,6 +88,14 @@ describe("RFB server probe", () => {
   it("reports an unreachable port", async () => {
     const port = await listenScriptedRfb(() => undefined);
     await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+    await expect(probe(port)).resolves.toEqual({ kind: "unreachable", connectionRefused: true });
+  });
+
+  it("does not report a refused connection when a listening server closes during negotiation", async () => {
+    const port = await listenScriptedRfb((socket) => {
+      socket.write(VERSION);
+      socket.once("data", () => socket.destroy());
+    });
     await expect(probe(port)).resolves.toEqual({ kind: "unreachable" });
   });
 

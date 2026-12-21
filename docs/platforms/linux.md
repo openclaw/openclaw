@@ -156,8 +156,9 @@ Sharing requires a local OpenClaw CLI, including when your Gateway is remote.
 On Linux and Windows, enable the `cua-computer` provider in the interactive
 session to use native streaming without a separate VNC password. Native macOS
 streaming requires the signed OpenClaw macOS app and its OS permissions.
-Without a configured native provider, the existing authenticated loopback VNC
-route remains on port `5900`. Explicit external attach settings retain local VNC
+An existing loopback VNC server on the implicit port `5900` retains its route and
+authentication, including when a native provider is configured. Native streaming
+is selected only when that port refuses the connection. Explicit external attach settings retain local VNC
 authentication; on macOS,
 that external route requires **Screen Sharing** in System Settings. Approve the
 computer's desktop capability on the Primary Gateway when requested, then open

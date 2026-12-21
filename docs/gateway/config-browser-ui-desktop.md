@@ -239,10 +239,11 @@ a Gateway connection keep TTL-only tokens.
   Stops it after the desktop session's linger period when no observer or active
   computer execution holds it. Default: `false`.
 - `desktop.host.port`: explicitly selects an external loopback RFB server on
-  `127.0.0.1`. Without external-server settings or managed mode, the native
-  configured computer provider supplies the desktop stream without a separate password.
-  Gateways without a configured computer provider retain external attach mode
-  on the default port `5900`.
+  `127.0.0.1`. Without external-server settings or managed mode, an existing
+  server on the default port `5900` retains external attach mode. If that port
+  refuses the connection, a configured native computer provider can supply the
+  desktop stream without a separate password. Other probe or authentication
+  failures remain visible rather than selecting a different transport.
 - `desktop.host.passwordFile`: optional UTF-8 VNC password file for attach mode.
   Without it, the Control UI prompts for a VNC password and keeps it in browser
   memory for that connection. Managed mode always creates its own ephemeral
@@ -359,10 +360,12 @@ shared SQLite migration ledger; it does not rewrite your config. Doctor applies
 the same preservation when importing older pairing files.
 
 A paired macOS, Windows, or Linux node can expose its own desktop in the same
-Control UI Desktop panel and **Systems**. Desktop sharing is enabled by default
-and uses the same native computer provider as agent capture and input. An
-explicit port or password file selects an external node-local RFB server instead;
-the Gateway never supplies a caller-selected host or port.
+Control UI Desktop panel and **Systems**. Desktop sharing is enabled by default.
+An existing server on the implicit loopback port `5900` retains its VNC route;
+when that port refuses the connection, the configured native computer provider
+can supply the same capture and input used by the agent. An explicit port or
+password file pins an external node-local RFB server. The Gateway never supplies
+a caller-selected host or port.
 
 In the macOS app, use **Settings → This Mac → Capabilities → Desktop sharing**.
 This controls the Mac running the app, even when its dashboard connects to a
@@ -396,12 +399,18 @@ To use a nondefault port or password file, configure attach mode on the node:
 
 Restart CLI node hosts after changing their config. `managed: true` is a Gateway
 host feature and does not start a managed desktop inside a node host; paired
-nodes with a configured native computer provider use it unless external attach
-mode is explicitly configured. Windows and Linux native streaming require the
+nodes preserve an existing loopback VNC server on the implicit port `5900`, even
+with a configured native provider. If that port refuses the connection, a native
+provider can supply the stream. Explicit external attach settings always keep
+VNC. Windows and Linux native streaming require the
 enabled `cua-computer` provider; macOS requires the signed app and its OS
 permissions. Without a native provider, existing nodes retain authenticated
 loopback VNC on port `5900`. Pairing alone does not enable OS permissions. A
 configured native provider's capture failure never falls back to another server.
+
+An offline legacy server is indistinguishable from a new native setup with an
+implicit port. Retry after starting that server to restore its route, or set
+`desktop.host.port` explicitly to require it even while it is unavailable.
 
 The Gateway permits `desktop.stream` for an approved desktop node without an
 extra `gateway.nodes.commands.allow` entry. Explicit

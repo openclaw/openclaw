@@ -31,8 +31,12 @@ A real human-only blocker can instead use the same source in an
 [`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
 
 With desktop sharing and Computer Control enabled, ordinary paired computers
-stream the same native provider that supplies agent screenshots and input. The
-Gateway's own desktop uses its configured computer provider. Gateway access,
+can stream the same native provider that supplies agent screenshots and input.
+The Gateway's own desktop can use its configured computer provider. An existing
+loopback VNC server on the implicit port `5900` keeps its existing route and
+authentication, even when a native provider is configured. Native streaming is
+selected when that port refuses the connection and no external attach settings
+or managed desktop select another route. For a native stream, Gateway access,
 node pairing, command policy, and **Take control** authorize the viewer; there
 is no additional VNC password or macOS account sign-in. Pairing does not grant
 OS permissions or enable a disabled provider.
@@ -48,7 +52,7 @@ This is not a video frame-rate guarantee.
 A Gateway running outside the graphical session may have no usable desktop.
 Windows secure/UAC screens and locked sessions can be unavailable. Linux native
 Wayland is not qualified; use the supported X11 setup. Managed desktop creation
-remains Linux-only. Explicit external VNC configuration retains its separate
+remains Linux-only. External VNC routes retain their separate
 server authentication; verify it shows the same desktop as the computer provider
 before claiming a human-to-agent recheck. Android connections saved with a TLS
 fingerprint continue to refuse embedded pages; use a separately authorized

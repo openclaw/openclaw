@@ -119,6 +119,7 @@ type HostDesktopProbeAuthority = {
 export async function inspectHostDesktop(
   params: HostDesktopInspectionParams,
   authority?: HostDesktopProbeAuthority,
+  preparedProbe?: RfbProbeResult,
 ): Promise<HostDesktopInspection> {
   if (params.config?.enabled !== true) {
     return {
@@ -130,13 +131,14 @@ export async function inspectHostDesktop(
       detail: "disabled; enable the Desktop lab with desktop.host.enabled=true",
     };
   }
-  return inspectConfiguredHostDesktop(params, true, authority);
+  return inspectConfiguredHostDesktop(params, true, authority, preparedProbe);
 }
 
 export async function inspectHostDesktopSetup(
   params: Omit<HostDesktopInspectionParams, "managedDesktop">,
+  preparedProbe?: RfbProbeResult,
 ): Promise<NonNullable<EnvironmentSummary["desktopSetup"]>> {
-  const inspection = await inspectConfiguredHostDesktop(params, false);
+  const inspection = await inspectConfiguredHostDesktop(params, false, undefined, preparedProbe);
   if (inspection.status.state === "attached") {
     return { state: "ready" };
   }
@@ -179,6 +181,7 @@ async function inspectConfiguredHostDesktop(
   params: HostDesktopInspectionParams,
   authenticate: boolean,
   authority?: HostDesktopProbeAuthority,
+  preparedProbe?: RfbProbeResult,
 ): Promise<HostDesktopInspection> {
   const port = params.config?.port ?? DEFAULT_HOST_DESKTOP_PORT;
   const platform = params.platform ?? process.platform;
@@ -187,14 +190,16 @@ async function inspectConfiguredHostDesktop(
     ? await readConfiguredVncPassword(params.config?.passwordFile)
     : {};
   authority?.assertCurrent?.();
-  const probe = await probeRfbServer({
-    host: "127.0.0.1",
-    port,
-    timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
-    signal: authority?.signal,
-    assertCurrent: authority?.assertCurrent,
-    ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
-  });
+  const probe =
+    preparedProbe ??
+    (await probeRfbServer({
+      host: "127.0.0.1",
+      port,
+      timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
+      signal: authority?.signal,
+      assertCurrent: authority?.assertCurrent,
+      ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
+    }));
   const unavailable = (
     detail: string,
     unavailableReason: NonNullable<HostDesktopInspection["unavailableReason"]>,
@@ -285,18 +290,23 @@ export function createHostDesktopSource(params: {
     };
   };
 
-  const acquire = async (assertCurrent?: () => void): Promise<HostDesktopAcquireResult> => {
+  const acquire = async (
+    assertCurrent?: () => void,
+    preparedProbe?: RfbProbeResult,
+  ): Promise<HostDesktopAcquireResult> => {
     assertCurrent?.();
     selectedManagedDesktop = false;
     const configuredPassword = await readConfiguredVncPassword(params.config.passwordFile);
     assertCurrent?.();
-    const probe = await probeRfbServer({
-      host: "127.0.0.1",
-      port,
-      timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
-      assertCurrent,
-      ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
-    });
+    const probe =
+      preparedProbe ??
+      (await probeRfbServer({
+        host: "127.0.0.1",
+        port,
+        timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
+        assertCurrent,
+        ...(configuredPassword.password ? { vncPassword: configuredPassword.password } : {}),
+      }));
     assertCurrent?.();
     if (probe.kind === "unreachable" || probe.kind === "timeout") {
       if (params.config.port === undefined && params.config.managed === true) {
@@ -341,7 +351,7 @@ export function createHostDesktopSource(params: {
           return managedDesktop.stop();
         }
       : undefined,
-    inspect: (authority?: HostDesktopProbeAuthority) =>
+    inspect: (authority?: HostDesktopProbeAuthority, preparedProbe?: RfbProbeResult) =>
       inspectHostDesktop(
         {
           config: params.config,
@@ -349,6 +359,7 @@ export function createHostDesktopSource(params: {
           managedDesktop,
         },
         authority,
+        preparedProbe,
       ),
   };
 }
@@ -447,8 +458,8 @@ export function createHostDesktopService(params: {
     }
     return current;
   };
-  const acquire = async () => {
-    const runtime = await resolveRuntime();
+  const acquire = async (preparedProbe?: RfbProbeResult, selectedRuntime?: HostDesktopRuntime) => {
+    const runtime = selectedRuntime ?? (await resolveRuntime());
     if (!runtime) {
       throw new Error(
         "gateway host desktop is disabled; enable the Desktop lab (config: desktop.host.enabled=true)",
@@ -458,7 +469,7 @@ export function createHostDesktopService(params: {
     const acquired = await params.registry.acquire({
       sourceKey: "host",
       ownerEpoch: runtime.ownerEpoch,
-      start: () => runtime.source.acquire(() => assertCurrent(runtime)),
+      start: () => runtime.source.acquire(() => assertCurrent(runtime), preparedProbe),
       ...(runtime.source.teardown ? { teardown: runtime.source.teardown } : {}),
     });
     assertCurrent(runtime);
@@ -494,6 +505,28 @@ export function createHostDesktopService(params: {
       ? await params.computerStatus({ probe: false })
       : { configured: true, available: false };
     return status.configured ? status : undefined;
+  };
+  const selectComputerSource = async (
+    config: DesktopHostConfig | undefined,
+    authority?: HostDesktopProbeAuthority,
+  ) => {
+    const native = await nativeComputerStatus(config);
+    authority?.assertCurrent?.();
+    if (!native) {
+      return { native: undefined, probe: undefined };
+    }
+    const probe = await probeRfbServer({
+      host: "127.0.0.1",
+      port: DEFAULT_HOST_DESKTOP_PORT,
+      timeoutMs: HOST_DESKTOP_PROBE_TIMEOUT_MS,
+      signal: authority?.signal,
+      assertCurrent: authority?.assertCurrent,
+    });
+    authority?.assertCurrent?.();
+    // An offline legacy server is indistinguishable from a new native setup; retry after it starts.
+    return probe.kind === "unreachable" && probe.connectionRefused === true
+      ? { native, probe: undefined }
+      : { native: undefined, probe };
   };
   const observeNative = async (
     runtime: HostDesktopRuntime,
@@ -583,12 +616,12 @@ export function createHostDesktopService(params: {
     assertComputerInputAllowed,
     async inspectSetup(): Promise<NonNullable<EnvironmentSummary["desktopSetup"]>> {
       const config = params.getConfig();
-      const native = await nativeComputerStatus(config);
+      const { native, probe } = await selectComputerSource(config);
       if (native) {
         // Setup eligibility does not start capture or certify a painted frame.
         return native.error ? { state: "unsupported", detail: native.error } : { state: "ready" };
       }
-      return await inspectHostDesktopSetup({ config });
+      return await inspectHostDesktopSetup({ config }, probe);
     },
     takeControl(this: void, idempotencyKey: string) {
       assertAvailable();
@@ -612,11 +645,17 @@ export function createHostDesktopService(params: {
       credentials?: { username?: string; password?: string };
     }) {
       const selected = await resolveRuntime();
-      if (selected && (await nativeComputerStatus(selected.config))) {
+      const source = selected
+        ? await selectComputerSource(selected.config, {
+            signal: selected.controller.signal,
+            assertCurrent: () => assertCurrent(selected),
+          })
+        : undefined;
+      if (selected && source?.native) {
         assertCurrent(selected);
         return await observeNative(selected, observeParams);
       }
-      const { acquired, runtime } = await acquire();
+      const { acquired, runtime } = await acquire(source?.probe, selected);
       assertCurrent(runtime);
       const auth = acquired.auth;
       const audio = acquired.resolveAudio?.();
@@ -698,7 +737,10 @@ export function createHostDesktopService(params: {
         return (await inspectHostDesktop({ config: params.getConfig() })).status;
       }
       assertCurrent(runtime);
-      const native = await nativeComputerStatus(runtime.config);
+      const { native, probe } = await selectComputerSource(runtime.config, {
+        signal: runtime.controller.signal,
+        assertCurrent: () => assertCurrent(runtime),
+      });
       if (native) {
         assertCurrent(runtime);
         return {
@@ -709,10 +751,13 @@ export function createHostDesktopService(params: {
         };
       }
       return (
-        await runtime.source.inspect({
-          assertCurrent: () => assertCurrent(runtime),
-          signal: runtime.controller.signal,
-        })
+        await runtime.source.inspect(
+          {
+            assertCurrent: () => assertCurrent(runtime),
+            signal: runtime.controller.signal,
+          },
+          probe,
+        )
       ).status;
     },
     reconcileRuntimePolicy,

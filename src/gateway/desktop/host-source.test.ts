@@ -500,10 +500,10 @@ it("takes control without opening a viewer and ignores an idle superseded viewer
 });
 
 describe("provider-owned Gateway desktop", () => {
-  it("opens a paired-native stream without probing or asking for an OS password", async () => {
+  it("opens a paired-native stream only after the implicit VNC server is absent", async () => {
     const registry = createDesktopSessionRegistry();
     cleanups.push(() => registry.stopAll());
-    const probe = unreachable();
+    const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
     const close = vi.fn(async () => {});
     const openComputer = vi.fn(async () => ({
       snapshot: async () => ({
@@ -531,9 +531,68 @@ describe("provider-owned Gateway desktop", () => {
       control: false,
     });
     expect(openComputer).toHaveBeenCalledOnce();
-    expect(probe).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledOnce();
     expect(await releaseDesktopObserverToken(observed.wsPath, requester)).toBe(true);
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an existing implicit VNC server ahead of a configured native provider", async () => {
+    const registry = createDesktopSessionRegistry();
+    cleanups.push(() => registry.stopAll());
+    const port = await listenRfb({ securityTypes: [2] });
+    const runProbe = rfbProbe.probeRfbServer;
+    const probe = vi
+      .spyOn(rfbProbe, "probeRfbServer")
+      .mockImplementation((request) => runProbe({ ...request, port }));
+    const openComputer = vi.fn(async () => {
+      throw new Error("native must not replace existing VNC");
+    });
+    const service = createHostDesktopService({
+      getConfig: () => ({ enabled: true }),
+      registry,
+      openComputer,
+      computerStatus: async () => ({ configured: true, available: true }),
+    });
+    expect(await service.inspectSetup()).toEqual({ state: "ready" });
+    expect(await service.status()).toMatchObject({
+      state: "attached",
+      security: "VncAuth",
+      port: 5900,
+    });
+    expect(await service.observe({ control: false })).toMatchObject({ auth: "vnc-password" });
+    expect(openComputer).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { kind: "unreachable" as const },
+    { kind: "timeout" as const },
+    { kind: "not-rfb" as const, banner: "HTTP/1.1 200" },
+    { kind: "auth-rejected" as const, reason: "denied" },
+    { kind: "rfb" as const, securityTypes: [1] },
+    { kind: "rfb" as const, securityTypes: [19] },
+  ])("does not select native after an ambiguous or refused VNC probe ($kind)", async (result) => {
+    const registry = createDesktopSessionRegistry();
+    cleanups.push(() => registry.stopAll());
+    const probe = vi.spyOn(rfbProbe, "probeRfbServer").mockResolvedValue(result);
+    const openComputer = vi.fn(async () => {
+      throw new Error("native must not bypass VNC refusal");
+    });
+    const service = createHostDesktopService({
+      getConfig: () => ({ enabled: true }),
+      registry,
+      openComputer,
+    });
+    expect(await service.inspectSetup()).toMatchObject({
+      state:
+        result.kind === "unreachable" || result.kind === "timeout" ? "needs-server" : "unsupported",
+    });
+    expect(await service.status()).toMatchObject({ state: "unavailable" });
+    await expect(service.observe({ control: false })).rejects.toThrow(
+      /unavailable|non-VNC|authentication failed|unauthenticated|not supported/,
+    );
+    expect(openComputer).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledTimes(3);
   });
 
   it("preserves explicit external VNC configuration and never falls back after provider failure", async () => {
@@ -549,15 +608,16 @@ describe("provider-owned Gateway desktop", () => {
     expect(openComputer).not.toHaveBeenCalled();
     config = { enabled: true };
     probe.mockClear();
+    probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
     await expect(service.observe({ control: false })).rejects.toThrow("provider unavailable");
-    expect(probe).not.toHaveBeenCalled();
+    expect(probe).toHaveBeenCalledOnce();
   });
 });
 
 it("projects native setup eligibility passively without starting capture or granting access", async () => {
   const registry = createDesktopSessionRegistry();
   cleanups.push(() => registry.stopAll());
-  const probe = unreachable();
+  const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
   const readiness: { error?: string } = {};
   let config: DesktopHostConfig = { enabled: false };
   const computerStatus = vi.fn(async (_options?: { probe?: boolean }) => ({
@@ -577,7 +637,7 @@ it("projects native setup eligibility passively without starting capture or gran
   expect(await service.inspectSetup()).toEqual({ state: "ready" });
   readiness.error = "Enable the configured computer provider in its interactive desktop session";
   expect(await service.inspectSetup()).toMatchObject({ state: "unsupported" });
-  expect(probe).not.toHaveBeenCalled();
+  expect(probe).toHaveBeenCalledTimes(2);
   expect(openComputer).not.toHaveBeenCalled();
   await expect(service.observe({ control: false })).rejects.toThrow("disabled");
   config = { enabled: true };

@@ -39,6 +39,8 @@ const MODIFIERS = new Map([
   [0xffea, "alt"],
   [0xffeb, "meta"],
   [0xffec, "meta"],
+  [0xff7e, "alt"],
+  [0xfe03, "alt"],
 ]);
 const KEYS = new Map([
   [0xff08, "Backspace"],
@@ -58,6 +60,118 @@ const KEYS = new Map([
 ]);
 for (let index = 0; index < 12; index++) {
   KEYS.set(0xffbe + index, `F${index + 1}`);
+}
+
+/*
+ * X11 legacy KEYSYM identifier data, encoded from xorgproto-2024.1
+ * include/X11/keysymdef.h in https://www.x.org/releases/individual/proto/xorgproto-2024.1.tar.xz
+ * Original notices for this protocol data follow.
+ */
+/*!**********************************************************
+Copyright 1987, 1994, 1998  The Open Group
+
+Permission to use, copy, modify, distribute, and sell this software and its
+documentation for any purpose is hereby granted without fee, provided that
+the above copyright notice appear in all copies and that both that
+copyright notice and this permission notice appear in supporting
+documentation.
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE OPEN GROUP BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+Except as contained in this notice, the name of The Open Group shall
+not be used in advertising or otherwise to promote the sale, use or
+other dealings in this Software without prior written authorization
+from The Open Group.
+
+
+Copyright 1987 by Digital Equipment Corporation, Maynard, Massachusetts
+
+                        All Rights Reserved
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose and without fee is hereby granted,
+provided that the above copyright notice appear in all copies and that
+both that copyright notice and this permission notice appear in
+supporting documentation, and that the name of Digital not be
+used in advertising or publicity pertaining to distribution of the
+software without specific, written prior permission.
+
+DIGITAL DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE, INCLUDING
+ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS, IN NO EVENT SHALL
+DIGITAL BE LIABLE FOR ANY SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR
+ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS
+SOFTWARE.
+
+******************************************************************/
+
+const LEGACY_CHARACTERS: ReadonlyArray<readonly [number, string]> = [
+  [
+    0x1a1,
+    "Ą˘Ł\0ĽŚ\0\0ŠŞŤŹ\0ŽŻ\0ą˛ł\0ľśˇ\0šşťź˝žżŔ\0\0Ă\0ĹĆ\0Č\0Ę\0Ě\0\0ĎĐŃŇ\0\0Ő\0\0ŘŮ\0Ű\0\0Ţ\0ŕ\0\0ă\0ĺć\0č\0ę\0ě\0\0ďđńň\0\0ő\0\0řů\0ű\0\0ţ˙",
+  ],
+  [
+    0x2a1,
+    "Ħ\0\0\0\0Ĥ\0\0İ\0ĞĴ\0\0\0\0ħ\0\0\0\0ĥ\0\0ı\0ğĵ\0\0\0\0\0\0\0\0ĊĈ\0\0\0\0\0\0\0\0\0\0\0\0\0\0Ġ\0\0Ĝ\0\0\0\0ŬŜ\0\0\0\0\0\0ċĉ\0\0\0\0\0\0\0\0\0\0\0\0\0\0ġ\0\0ĝ\0\0\0\0ŭŝ",
+  ],
+  [
+    0x3a2,
+    "ĸŖ\0ĨĻ\0\0\0ĒĢŦ\0\0\0\0\0\0ŗ\0ĩļ\0\0\0ēģŧŊ\0ŋĀ\0\0\0\0\0\0Į\0\0\0\0Ė\0\0Ī\0ŅŌĶ\0\0\0\0\0Ų\0\0\0ŨŪ\0ā\0\0\0\0\0\0į\0\0\0\0ė\0\0ī\0ņōķ\0\0\0\0\0ų\0\0\0ũū",
+  ],
+  [
+    0x47e,
+    "‾\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン゛゜",
+  ],
+  [0x5ac, "،\0\0\0\0\0\0\0\0\0\0\0\0\0\0؛\0\0\0؟\0ءآأؤإئابةتثجحخدذرزسشصضطظعغ\0\0\0\0\0ـفقكلمنهوىيًٌٍَُِّْ"],
+  [
+    0x6a1,
+    "ђѓёєѕіїјљњћќґўџ№ЂЃЁЄЅІЇЈЉЊЋЌҐЎЏюабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ",
+  ],
+  [
+    0x7a1,
+    "ΆΈΉΊΪ\0ΌΎΫ\0Ώ\0\0΅―\0άέήίϊΐόύϋΰώ\0\0\0\0\0ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ\0ΤΥΦΧΨΩ\0\0\0\0\0\0\0αβγδεζηθικλμνξοπρσςτυφχψω",
+  ],
+  [
+    0x8a1,
+    "⎷┌─⌠⌡│⎡⎣⎤⎦⎛⎝⎞⎠⎨⎬\0\0\0\0\0\0\0\0\0\0\0≤≠≥∫∴∝∞\0\0∇\0\0∼≃\0\0\0⇔⇒≡\0\0\0\0\0\0√\0\0\0⊂⊃∩∪∧∨\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0∂\0\0\0\0\0\0ƒ\0\0\0\0←↑→↓",
+  ],
+  [0x9e0, "◆▒␉␌␍␊\0\0␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│"],
+  [
+    0xaa1,
+    "        —–\0␣\0…‥⅓⅔⅕⅖⅗⅘⅙⅚℅\0\0‒〈.〉\0\0\0\0⅛⅜⅝⅞\0\0™☓\0◁▷○▯‘’“”℞‰′″\0✝\0▬◀▶●▮◦▫▭△▽☆•▪▲▼☜☞♣♦♥\0✠†‡✓✗♯♭♂♀☎⌕℗‸‚„",
+  ],
+  [
+    0xba3,
+    "<\0\0>\0∨∧\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0¯\0⊤∩⌊\0_\0\0\0∘\0⎕\0⊥○\0\0\0⌈\0\0∪\0⊃\0⊂\0⊣\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0⊢",
+  ],
+  [0xcdf, "‗אבגדהוזחטיךכלםמןנסעףפץצקרשת"],
+  [0xda1, "กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรฤลฦวศษสหฬอฮฯะัาำิีึืฺุู\0\0\0฾฿เแโใไๅๆ็่้๊๋์ํ\0\0๐๑๒๓๔๕๖๗๘๙"],
+  [
+    0xea1,
+    "ㄱㄲㄳㄴㄵㄶㄷㄸㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅃㅄㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣᆨᆩᆪᆫᆬᆭᆮᆯᆰᆱᆲᆳᆴᆵᆶᆷᆸᆹᆺᆻᆼᆽᆾᆿᇀᇁᇂㅭㅱㅸㅿㆁㆄㆆㆍㆎᇫᇰᇹ\0\0\0\0₩",
+  ],
+  [0x13bc, "ŒœŸ"],
+  [0x20ac, "€"],
+];
+
+function legacyCharacter(symbol: number): string | undefined {
+  for (const [start, characters] of LEGACY_CHARACTERS) {
+    const character = characters[symbol - start];
+    if (character && character !== "\0") {
+      return character;
+    }
+  }
+  return undefined;
 }
 
 function protocolError(message: string): Error {
@@ -103,7 +217,9 @@ class ComputerRfbStream extends Duplex {
   private busy = false;
   private actions: DesktopInput[] = [];
   private keys = new Set<number>();
-  private key: { symbol: number; modifiers: string[] } | undefined;
+  private key: { symbol: number; modifiers: string[]; layout: boolean } | undefined;
+  private clipboardText: string | undefined;
+  private readonly platform = process.platform;
   private pointer: { button: number; x: number; y: number } | undefined;
   private buttons = 0;
   private readonly controller = new AbortController();
@@ -156,6 +272,7 @@ class ComputerRfbStream extends Duplex {
     this.frame = undefined;
     this.keys.clear();
     this.key = undefined;
+    this.clipboardText = undefined;
     this.pointer = undefined;
     void this.computer.close(error ? "error" : "closed").then(
       () => callback(error),
@@ -293,10 +410,10 @@ class ComputerRfbStream extends Duplex {
         this.pointerEvent(message[1]!, message.readUInt16BE(2), message.readUInt16BE(4));
         break;
       case 6:
-        // RFB ClientCutText is Latin-1. This provider types text; it never reads a clipboard.
-        if (message.length > 8) {
-          this.enqueue({ action: "type", text: message.subarray(8).toString("latin1") });
+        if (!this.frame) {
+          throw protocolError("input requires a delivered desktop image");
         }
+        this.clipboardText = message.subarray(8).toString("latin1");
         break;
       default:
         throw protocolError(`unsupported client message ${message[0]}`);
@@ -332,20 +449,29 @@ class ComputerRfbStream extends Duplex {
       }
       this.key = {
         symbol,
-        modifiers: [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))],
+        modifiers: [
+          ...new Set(
+            [...this.keys].map((key) =>
+              this.platform === "darwin" && key === 0xffe9 ? "meta" : MODIFIERS.get(key)!,
+            ),
+          ),
+        ],
+        layout: this.keys.has(0xff7e) || this.keys.has(0xfe03),
       };
       return;
     }
     if (!this.key || this.key.symbol !== symbol) {
       throw protocolError("key release without matching tap");
     }
-    const modifiers = this.key.modifiers;
+    const { modifiers, layout } = this.key;
     this.key = undefined;
     const named = KEYS.get(symbol);
-    if (!named && symbol > 255 && symbol < 0x01000000) {
+    const legacy = legacyCharacter(symbol);
+    if (!named && !legacy && symbol > 255 && symbol < 0x01000000) {
       throw protocolError("unsupported legacy keysym");
     }
-    const codepoint = symbol >= 0x01000000 ? symbol - 0x01000000 : symbol;
+    const codepoint =
+      legacy?.codePointAt(0) ?? (symbol >= 0x01000000 ? symbol - 0x01000000 : symbol);
     if (
       !named &&
       (codepoint < 32 || codepoint > 0x10ffff || (codepoint >= 0xd800 && codepoint <= 0xdfff))
@@ -353,8 +479,27 @@ class ComputerRfbStream extends Duplex {
       throw protocolError("unsupported keysym");
     }
     const text = named ? undefined : String.fromCodePoint(codepoint);
+    const clipboard = this.clipboardText;
+    this.clipboardText = undefined;
+    if (
+      clipboard !== undefined &&
+      text?.toLowerCase() === "v" &&
+      modifiers.some((modifier) => modifier === "ctrl" || modifier === "meta") &&
+      modifiers.every(
+        (modifier) => modifier === "ctrl" || modifier === "meta" || modifier === "shift",
+      )
+    ) {
+      if (clipboard) {
+        this.enqueue({ action: "type", text: clipboard });
+      }
+      return;
+    }
     // noVNC already resolves Shift and the browser's layout into the printable keysym.
-    if (!named && modifiers.every((modifier) => modifier === "shift")) {
+    if (
+      !named &&
+      (modifiers.every((modifier) => modifier === "shift") ||
+        (layout && modifiers.every((modifier) => modifier === "shift" || modifier === "alt")))
+    ) {
       this.enqueue({ action: "type", text });
     } else {
       if (!named && !/^[a-z]$/i.test(text!)) {
@@ -365,6 +510,7 @@ class ComputerRfbStream extends Duplex {
   }
 
   private pointerEvent(buttons: number, x: number, y: number): void {
+    this.clipboardText = undefined;
     if (!this.frame || x >= this.width || y >= this.height) {
       throw protocolError("pointer outside delivered desktop");
     }
