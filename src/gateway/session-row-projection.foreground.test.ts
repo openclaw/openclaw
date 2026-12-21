@@ -26,6 +26,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { sessionByKeyReadHandlers } from "./server-methods/sessions-read-by-key.js";
 import {
   identifiedClient,
@@ -162,14 +163,11 @@ it("prepares a sidebar page's linked child from another agent before disclosure"
   withSessionRowProjectionState(async (create) => {
     const config: OpenClawConfig = {
       agents: { ownership: "explicit", entries: { main: {}, other: {} } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: { agents: "*", scopes: ["operator.read"], sessions: { others: "invited" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        agents: "*",
+        scopes: ["operator.read"],
+        sessions: { others: "invited" },
+      }),
     };
     setRuntimeConfigSnapshot(config);
     const viewer = ensureProfileForEmail("viewer@linked.test");
