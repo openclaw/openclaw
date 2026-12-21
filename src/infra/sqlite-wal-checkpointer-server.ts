@@ -26,6 +26,7 @@ const log = createSubsystemLogger("infra/sqlite-wal-checkpointer");
 
 // A writer that dies without releasing (a retired carrier) leaves at most this much idle time.
 const IDLE_CONNECTION_MS = 60_000;
+const STARTUP_RETRY_MS = 60_000;
 
 /** Serves checkpoint-only requests on this thread until the returned stop runs. */
 export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number): () => void {
@@ -151,7 +152,7 @@ export function ensureSqliteWalCheckpointer(): void {
     if (checkpointer?.worker === worker) {
       checkpointer = undefined;
     }
-    // Only a checkpointer that was serving is replaced, so a startup failure cannot loop.
+    // A serving checkpointer is replaced at once; a startup failure retries after a delay so it cannot spin.
     if (Atomics.compareExchange(slot, 0, generation, 0) === generation) {
       const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
       const post: (message: SqliteWalCheckpointerMessage) => void =
@@ -161,7 +162,10 @@ export function ensureSqliteWalCheckpointer(): void {
       log.warn("SQLite WAL checkpointer exited; starting a replacement", { exitCode });
       ensureSqliteWalCheckpointer();
     } else {
-      log.warn("SQLite WAL checkpointer exited before serving", { exitCode });
+      log.warn("SQLite WAL checkpointer exited before serving; retrying in a minute", {
+        exitCode,
+      });
+      setTimeout(ensureSqliteWalCheckpointer, STARTUP_RETRY_MS).unref();
     }
   });
 }

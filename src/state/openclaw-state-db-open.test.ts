@@ -378,6 +378,7 @@ it("records and reports SQLite errors from scheduled shared-state checkpoints", 
     open.mockClear();
     // The checkpointer thread's connection runs the scheduled checkpoint.
     const { prototype } = nodeSqlite.requireNodeSqlite().DatabaseSync;
+    // oxlint-disable-next-line typescript/unbound-method -- called below with the spied receiver.
     const prepare = prototype.prepare;
     const checkpointFailure = new Error("checkpoint storage unavailable");
     const intercepted = vi.spyOn(prototype, "prepare").mockImplementation(function (

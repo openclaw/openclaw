@@ -57,6 +57,21 @@ describe("SQLite WAL checkpointer thread", () => {
     await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
   });
 
+  it("refuses a file that replaced the writer's database before its first tick", async () => {
+    const clock = sqliteSchedulerClock();
+    const { databasePath, writer, maintenance } = writerWithCheckpointer();
+    writer.exec("INSERT INTO events VALUES ('patch')");
+    const copy = `${databasePath}.copy`;
+    fs.copyFileSync(databasePath, copy);
+    fs.renameSync(databasePath, `${databasePath}.moved`);
+    fs.renameSync(copy, databasePath);
+
+    await clock.advanceBy(10_000);
+    await clock.advanceBy(10_000);
+
+    expect(maintenance.health).toBeUndefined();
+  });
+
   it("never checkpoints on the writer's thread when no checkpointer serves", async () => {
     const clock = sqliteSchedulerClock();
     const databasePath = resources.file();

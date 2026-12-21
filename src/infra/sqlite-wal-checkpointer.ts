@@ -101,14 +101,15 @@ export function connectSqliteWalCheckpointer(
   if (!slot) {
     return undefined;
   }
-  let identity: { key: string; birthtime?: string } | undefined;
+  // Read when the writer connects, right after it opened the file, so a later
+  // replacement at this path fails the server's identity check.
+  const identity = readDatabasePathIdentitySync(databasePath);
   let released: Promise<void> | undefined;
   return {
     checkpoint: (request) => {
       if (released) {
         return Promise.resolve(undefined);
       }
-      identity ??= readDatabasePathIdentitySync(databasePath);
       return send(slot, {
         type: "checkpoint",
         path: databasePath,
@@ -118,8 +119,6 @@ export function connectSqliteWalCheckpointer(
       });
     },
     release: () =>
-      (released ??= identity
-        ? send(slot, { type: "release", path: databasePath }).then(() => {})
-        : Promise.resolve()),
+      (released ??= send(slot, { type: "release", path: databasePath }).then(() => {})),
   };
 }

@@ -361,6 +361,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "sqliteWalCheckpointer": {
+    "processCheckpointer": {
+      "owner": "src/infra/sqlite-wal-checkpointer-server.ts",
+      "start": "lazy",
+      "retire": "Start with the first SQLite worker slot and live for the process. A serving checkpointer that exits is replaced at once; a startup failure retries after a minute. Idle database connections close after 60 seconds.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 24 }
+    }
+  },
   "stallObserver": {
     "gatewayEventLoopMonitor": {
       "owner": "src/logging/diagnostic-stall-kernel.ts",
