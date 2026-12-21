@@ -397,6 +397,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
               : delivery === "missing"
                 ? "empty"
                 : delivery,
+      // An empty current input does not settle an undelivered final answer.
+      delivery === "missing" && turnLedger.hasAttemptedTerminalReply()
+        ? undefined
+        : owned?.intentionalTerminalCompletion,
     );
   };
   const replyAdmission = state.replyOperationRunState.admission;

@@ -165,6 +165,7 @@ export async function prepareReplyAgentPayloads(state: {
   const {
     resolveCompletion,
     successfulTerminal,
+    intentionalEmptyReply,
     authoredSilence,
     pendingContinuation,
     automationNoChange,
@@ -222,7 +223,11 @@ export async function prepareReplyAgentPayloads(state: {
   const onDeliveredTerminalDuplicate = canCompleteFromMessagingToolDuplicate
     ? () => {
         if (completion.outcome !== "blocked") {
-          completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+          completion = resolveReplyCompletion(
+            terminalReplyExpectation,
+            "delivered",
+            intentionalEmptyReply ? "tool-batch" : undefined,
+          );
           if (replyOperationRunState) {
             replyOperationRunState.replyCompletion = completion;
           }
@@ -286,6 +291,7 @@ export async function prepareReplyAgentPayloads(state: {
       payloads: [],
       finalText: "",
       terminalReply: runResult.meta?.terminalReply,
+      intentionalEmptyReply,
       sourceReplyDeliveryMode: sourceReplyPolicy.sourceReplyDeliveryMode,
       sendPolicyDenied: sourceReplyPolicy.sendPolicyDenied,
       successfulSourceReplyDelivery: completedSourceReplyDelivery,
@@ -542,6 +548,7 @@ export async function prepareReplyAgentPayloads(state: {
   if (
     (quietFinal && sourcePayloads.length === 0) ||
     (!strandedFinal &&
+      !intentionalEmptyReply &&
       completion.outcome !== "delivered" &&
       payloadArray.length === 0 &&
       fallbackNoticePayloads.length === 0 &&
@@ -617,6 +624,7 @@ export async function prepareReplyAgentPayloads(state: {
   );
   if (
     !strandedFinal &&
+    !intentionalEmptyReply &&
     completion.outcome !== "delivered" &&
     (replyPayloads.length === 0 ||
       (!hasVisibleReplyPayload &&

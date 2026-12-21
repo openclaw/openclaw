@@ -550,7 +550,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     const suffix = compactionCount !== undefined ? ` (count ${compactionCount})` : "";
     compactionNotice = setReplyPayloadMetadata(
       { text: `🧹 Auto-compaction complete${suffix}.` },
-      { hostNotice: true },
+      { hostNotice: true, sourceReplyFinal: false },
     );
   }
   return {

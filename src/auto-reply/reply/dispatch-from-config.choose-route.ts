@@ -315,6 +315,8 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     throwIfFinalDeliveryAborted();
     await flushPendingCommentaryProgress();
     throwIfFinalDeliveryAborted();
+    // A channel can veto a terminal reply before it reaches the delivery queue.
+    turnLedger.recordAttempt("final", inputPayload);
     const preparation = prepareReplyPayloadForDispatcher(dispatcher, "final", inputPayload);
     if (preparation.kind === "suppress") {
       await suppressPendingFinalDelivery(inputPayload);

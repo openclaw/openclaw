@@ -275,3 +275,14 @@ it.each([
 it("requires an active failed fallback", () => {
   expect(fallbackPayload(false)).toBeUndefined();
 });
+
+it.each([
+  { expectation: "required", intentional: undefined, outcome: "missing" },
+  { expectation: "required", intentional: "tool-batch", outcome: "empty" },
+  { expectation: "result-required", intentional: "tool-batch", outcome: "missing" },
+] as const)(
+  "reconciles an empty $expectation completion with $intentional",
+  ({ expectation, intentional, outcome }) => {
+    expect(resolveReplyCompletion(expectation, "empty", intentional).outcome).toBe(outcome);
+  },
+);

@@ -372,6 +372,23 @@ describe("resolveFollowupDeliveryDecision", () => {
     },
   );
 
+  it("records a retained queued reply deduplicated after NO_REPLY", async () => {
+    const text = "The earlier answer is complete.";
+    const execution = createSettledExecution("NO_REPLY");
+    execution.outcome.result.messagingToolSentTargets = [
+      { ...sourceReplyTarget, text, sourceReplyFinal: false },
+    ];
+    const onObservedReplyDelivery = vi.fn();
+    const decision = await decide(
+      undefined,
+      execution,
+      createAccounting([setReplyPayloadMetadata({ text }, { precedingInputAnswer: true })]),
+      { onObservedReplyDelivery },
+    );
+    expect(decision).toMatchObject(silent);
+    expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+  });
+
   it.each(["hook", "approval"] as const)(
     "preserves %s output even when a silent terminal marker is present",
     async (source) => {
@@ -561,6 +578,32 @@ describe("resolveFollowupDeliveryDecision", () => {
         replyToMode: "all",
       });
     }
+  });
+
+  it("keeps a host compaction notice after intentional tool completion", async () => {
+    const execution = createSettledExecution();
+    execution.outcome.result.meta.intentionalTerminalCompletion = "tool-batch";
+    const decision = await decide(
+      undefined,
+      execution,
+      createAccounting([], { compactionNotice: { text: "Context compacted." } }),
+    );
+    expect(decision).toMatchObject({
+      kind: "deliver",
+      payloads: [{ text: "Context compacted." }],
+    });
+  });
+
+  it("keeps an authored silent turn quiet when a compaction notice exists", async () => {
+    const execution = createSettledExecution("NO_REPLY");
+    execution.outcome.result.meta.intentionalTerminalCompletion = "tool-batch";
+    expect(
+      await decide(
+        undefined,
+        execution,
+        createAccounting([], { compactionNotice: { text: "Context compacted." } }),
+      ),
+    ).toEqual(silent);
   });
 
   it.each([

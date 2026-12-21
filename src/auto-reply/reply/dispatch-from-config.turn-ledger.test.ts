@@ -28,10 +28,23 @@ it("distinguishes visible progress from a settled terminal reply", async () => {
   await ledger.settleQueued();
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("missing");
+  expect(ledger.hasAttemptedTerminalReply()).toBe(false);
   ledger.sendQueued("final", { text: "hello" });
   await ledger.settleQueued();
   expect(ledger.mayHaveDelivered()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+  expect(ledger.hasAttemptedTerminalReply()).toBe(true);
+});
+
+it("remembers a cancelled terminal reply after settling", async () => {
+  const { ledger } = trackedLedger({
+    deliver: async () => {},
+    beforeDeliver: async () => null,
+  });
+  ledger.sendQueued("final", { text: "The requested answer." });
+  await ledger.settleQueued();
+  expect(ledger.resolveTerminalDelivery()).toBe("missing");
+  expect(ledger.hasAttemptedTerminalReply()).toBe(true);
 });
 
 it("preserves a legacy idle observer's rejection", async () => {

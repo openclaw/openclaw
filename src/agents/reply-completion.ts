@@ -1,4 +1,9 @@
-import { setReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -18,6 +23,7 @@ import {
 } from "../utils/message-channel-constants.js";
 import { isDeliverableMessageChannel } from "../utils/message-channel-normalize.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
+import { hasVisibleAgentPayload } from "./embedded-agent-runner/message-visibility.js";
 import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
   ReplyCompletion,
@@ -220,14 +226,44 @@ export function shouldDeliverMissingReplyNotice(
   );
 }
 
+export function isIntentionalEmptyReply(
+  meta:
+    | {
+        intentionalTerminalCompletion?: "tool-batch";
+        terminalReply?: AgentRunTerminalReplySnapshot;
+      }
+    | undefined,
+  payloads: readonly ReplyPayload[] | undefined,
+): boolean {
+  return (
+    meta?.intentionalTerminalCompletion === "tool-batch" &&
+    meta.terminalReply?.disposition === "empty" &&
+    meta.terminalReply.code === undefined &&
+    !hasVisibleAgentPayload(
+      {
+        payloads: payloads?.filter(
+          (payload) =>
+            !isHostNoticePayload(payload) &&
+            !getReplyPayloadMetadata(payload)?.precedingInputAnswer,
+        ),
+      },
+      { requireTerminalContent: true },
+    )
+  );
+}
+
 export function resolveReplyCompletion(
   expectation: ReplyExpectation,
   evidence: ReplyCompletionEvidence,
+  intentionalTerminalCompletion?: "tool-batch",
 ): ReplyCompletion {
   return {
     expectation,
+    ...(intentionalTerminalCompletion ? { intentionalTerminalCompletion } : {}),
     outcome:
-      (evidence === "empty" && expectation !== "optional") ||
+      (evidence === "empty" &&
+        (expectation === "result-required" ||
+          (expectation === "required" && !intentionalTerminalCompletion))) ||
       (evidence === "silent" && expectation === "result-required")
         ? "missing"
         : evidence,

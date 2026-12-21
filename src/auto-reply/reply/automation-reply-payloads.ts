@@ -1,5 +1,6 @@
 import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import {
+  isIntentionalEmptyReply,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
   type ReplyDeliveryState,
@@ -30,6 +31,8 @@ export function resolveAutomationReplyState(
     !terminalFailurePayload;
   const authoredSilence =
     successfulTerminal && result.meta?.terminalReply?.disposition === "silent";
+  const intentionalEmptyReply =
+    successfulTerminal && isIntentionalEmptyReply(result.meta, result.payloads);
   const pendingContinuation = hasPendingAutomationContinuation(result.meta);
   if (successfulTerminal && pendingContinuation) {
     opts?.onReplyPending?.();
@@ -52,7 +55,11 @@ export function resolveAutomationReplyState(
         return resolveReplyCompletion(claimed, "blocked");
       }
       if (delivery !== "missing" && (!authoredSilence || expectation === "result-required")) {
-        return resolveReplyCompletion(claimed, delivery);
+        return resolveReplyCompletion(
+          claimed,
+          delivery,
+          intentionalEmptyReply ? "tool-batch" : undefined,
+        );
       }
       return resolveReplyCompletion(
         claimed,
@@ -61,9 +68,11 @@ export function resolveAutomationReplyState(
           : pendingContinuation
             ? "pending"
             : "empty",
+        intentionalEmptyReply ? "tool-batch" : undefined,
       );
     },
     successfulTerminal,
+    intentionalEmptyReply,
     authoredSilence,
     pendingContinuation,
     automationNoChange,

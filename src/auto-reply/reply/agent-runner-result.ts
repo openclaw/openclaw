@@ -11,7 +11,11 @@ import { getReplyOperationSessionReader } from "../../sessions/session-controlle
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
-import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
@@ -111,7 +115,12 @@ export async function finalizeReplyAgentRun(
       const prefixNotices: ReplyPayload[] = [];
 
       if (verboseEnabled && activeIsNewSession) {
-        prefixNotices.push({ text: `🧭 New session: ${followupRun.run.sessionId}` });
+        prefixNotices.push(
+          setReplyPayloadMetadata(
+            { text: `🧭 New session: ${followupRun.run.sessionId}` },
+            { hostNotice: true, sourceReplyFinal: false },
+          ),
+        );
       }
 
       if (autoCompactionCount > 0) {
@@ -205,6 +214,8 @@ export async function finalizeReplyAgentRun(
                 payloads: finalPayloads,
                 finalText: assistantFinalText,
                 terminalReply: runResult.meta?.terminalReply,
+                intentionalEmptyReply:
+                  prepared.replyCompletion.intentionalTerminalCompletion === "tool-batch",
                 sourceReplyDeliveryMode: recoverySourceReplyPolicy.sourceReplyDeliveryMode,
                 sendPolicyDenied: recoverySourceReplyPolicy.sendPolicyDenied,
                 successfulSourceReplyDelivery: completedSourceReplyDelivery,
@@ -237,8 +248,17 @@ export async function finalizeReplyAgentRun(
             finalPayloads = [...finalPayloads, createMissingReplyNotice()];
           }
         }
+        const recoverableFinalPayloads = finalPayloads.filter((payload) => {
+          const metadata = getReplyPayloadMetadata(payload);
+          return (
+            !(metadata?.hostNotice === true && metadata.sourceReplyFinal === false) &&
+            (prepared.replyCompletion.intentionalTerminalCompletion !== "tool-batch" ||
+              isReplyPayloadTerminalContent(payload) ||
+              payload.isError === true)
+          );
+        });
         const recoverablePendingFinalText = buildRecoverablePendingFinalDeliveryText(
-          normalizePendingFinalRecoveryPayloads(finalPayloads),
+          normalizePendingFinalRecoveryPayloads(recoverableFinalPayloads),
         );
         const pendingText = recoverySourceReplyPolicy.suppressDelivery
           ? ""
@@ -247,7 +267,7 @@ export async function finalizeReplyAgentRun(
           isInternalSourceReplyChannel(sessionCtx) && !prepared.reminderNoteAppended;
         const sendableFinalPayloads = recoverySourceReplyPolicy.suppressDelivery
           ? []
-          : finalPayloads.filter((payload) => {
+          : recoverableFinalPayloads.filter((payload) => {
               const metadata = getReplyPayloadMetadata(payload);
               const committedSourceReply =
                 metadata?.sourceReplyTranscriptMirror?.transcriptOwner === true;

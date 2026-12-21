@@ -8,10 +8,14 @@ import {
   resetPluginTtsAndThreadMocks,
   sessionStoreMocks,
   setDiscordTestRegistry,
+  ttsMocks,
 } from "./dispatch-from-config.shared.test-harness.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAgentHarnesses } from "../../agents/harness/registry.js";
-import { resolveReplyCompletion } from "../../agents/reply-completion.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  resolveReplyCompletion,
+} from "../../agents/reply-completion.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -20,15 +24,19 @@ import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { appendUsageLine } from "./agent-runner-usage-line.js";
+import { resolveAutomationReplyState } from "./automation-reply-payloads.js";
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
+import { installCaptionedVoiceTestPlugin } from "./dispatch-from-config.test-support.js";
 import type { DispatchFromConfigParams } from "./dispatch-from-config.types.js";
 import {
   createDispatchMemorySession,
   dispatchMemorySessionScope,
 } from "./dispatch-memory-session.test-support.js";
+import { createSettledExecution } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { assertSessionWriterDeliveryAuthorized } from "./session-writer-delivery-authority.js";
+import { buildTestCtx } from "./test-ctx.js";
 
 let dispatchReplyFromConfig: typeof import("./dispatch-from-config.js").dispatchReplyFromConfig;
 let resetInboundDedupe: typeof import("./inbound-dedupe.js").resetInboundDedupe;
@@ -137,6 +145,111 @@ describe("accepted continuation status delivery", () => {
     settle = vi.fn<(delivered: boolean) => Promise<void>>(async () => {});
     dispatcher = createReplyDispatcher({ deliver: vi.fn() });
   });
+  it("preserves intentional empty completion through dispatch reconciliation", async () => {
+    const deliver = vi.fn();
+    const result = await dispatchSettled({
+      dispatcher: createReplyDispatcher({ deliver }),
+      replyResolver: async (_ctx, opts) => {
+        const runState = resolveReplyOperationRunState(opts);
+        if (!runState) {
+          throw new Error("expected reply operation run state");
+        }
+        runState.replyCompletion = resolveReplyCompletion("required", "empty", "tool-batch");
+        return undefined;
+      },
+    });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(result.noVisibleReplyFallbackEligible).not.toBe(true);
+    expect(result.deliberateSilentTerminalReply).not.toBe(true);
+  });
+
+  it.each(["beforeDeliver", "transformReplyPayload"] as const)(
+    "keeps fallback when %s rejects a synthesized final after an intentional tool stop",
+    async (vetoStage) => {
+      installCaptionedVoiceTestPlugin("telegram");
+      ttsMocks.state.synthesizeFinalAudio = true;
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const veto = vi.fn((payload: ReplyPayload) => {
+        if (vetoStage === "transformReplyPayload") {
+          return payload.mediaUrl ? null : payload;
+        }
+        return payload.text === MISSING_REPLY_NOTICE_TEXT ? payload : null;
+      });
+      const result = await dispatchSettled({
+        ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+        cfg: { tts: { auto: "always" } },
+        dispatcher: createReplyDispatcher({ deliver, [vetoStage]: veto }),
+        replyResolver: async (_ctx, opts) => {
+          await opts?.onBlockReply?.({ text: "Buffered answer." });
+          const runState = resolveReplyOperationRunState(opts);
+          if (!runState) {
+            throw new Error("expected reply operation run state");
+          }
+          runState.replyCompletion = resolveReplyCompletion("required", "empty", "tool-batch");
+          return undefined;
+        },
+      });
+      expect(veto.mock.calls.map(([payload]) => payload)).toContainEqual(
+        expect.objectContaining({ mediaUrl: "https://example.com/tts-synth.opus" }),
+      );
+      expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual([
+        MISSING_REPLY_NOTICE_TEXT,
+      ]);
+      expect(result.noVisibleReplyFallbackDelivered).toBe(true);
+    },
+  );
+
+  it.each([
+    { kind: "text", finalText: "Retained answer", payload: { text: "Retained answer" } },
+    {
+      kind: "earlier answer",
+      finalText: "",
+      payload: setReplyPayloadMetadata(
+        { text: "The earlier answer is complete." },
+        { precedingInputAnswer: true },
+      ),
+    },
+    {
+      kind: "location",
+      finalText: "",
+      payload: { location: { latitude: 0, longitude: 0 } },
+    },
+    {
+      kind: "media",
+      finalText: "",
+      payload: { mediaUrl: "https://example.invalid/answer.png" },
+    },
+  ])(
+    "delivers fallback when an intentional tool stop retains cancelled $kind",
+    async ({ finalText, payload: finalPayload }) => {
+      const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+      const execution = createSettledExecution(finalText);
+      execution.outcome.result.meta.intentionalTerminalCompletion = "tool-batch";
+      execution.outcome.result.payloads = [finalPayload];
+      const result = await dispatchSettled({
+        dispatcher: createReplyDispatcher({
+          deliver,
+          beforeDeliver: async (payload) =>
+            payload.text === MISSING_REPLY_NOTICE_TEXT ? payload : null,
+        }),
+        replyResolver: async (_ctx, opts) => {
+          const runState = resolveReplyOperationRunState(opts);
+          if (!runState) {
+            throw new Error("expected reply operation run state");
+          }
+          runState.replyCompletion = resolveAutomationReplyState(
+            execution.outcome,
+          ).resolveCompletion("required", "missing");
+          return finalPayload;
+        },
+      });
+      expect(deliver.mock.calls.map(([payload]) => payload.text)).toEqual([
+        MISSING_REPLY_NOTICE_TEXT,
+      ]);
+      expect(result.noVisibleReplyFallbackDelivered).toBe(true);
+    },
+  );
+
   const dispatchStatus = (payload = statusReply()) =>
     dispatchSettled({ dispatcher, replyResolver: statusResolver(settle, payload) });
   it.each([

@@ -74,7 +74,17 @@ export function createReplyTurnLedger(
   let observedPartial = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
   let queuedTerminalDeliveries = 0;
+  let terminalReplyAttempted = false;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
+  const recordAttempt = (kind: ReplyDispatchKind, payload: ReplyPayload) => {
+    const terminal =
+      hasOutboundReplyContent(payload, { trimText: true }) &&
+      kind !== "tool" &&
+      (isReplyPayloadTerminalContent(payload) ||
+        (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
+    terminalReplyAttempted ||= terminal;
+    return terminal;
+  };
   const recordDelivery = (
     kind: ReplyDispatchKind,
     payload: ReplyPayload,
@@ -88,9 +98,7 @@ export function createReplyTurnLedger(
     }
     outcomes.add(outcome);
     observedPartial ||= partial;
-    const terminalFailureNotice =
-      kind === "final" && payload.isError === true && payload.isStatusNotice === true;
-    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
+    if (!recordAttempt(kind, payload)) {
       return;
     }
     const delivery =
@@ -120,6 +128,7 @@ export function createReplyTurnLedger(
     operation: ReplyDispatchOperation,
   ): LedgerQueuedSend => {
     const payload = operation.kind === "prepared" ? operation.plan.payload : operation.payload;
+    const terminal = recordAttempt(kind, payload);
     const capture =
       dispatcher.supportsSettledReceipt === true
         ? captureReplyDispatchDeliveryOutcome(payload)
@@ -135,11 +144,6 @@ export function createReplyTurnLedger(
       recordDelivery(kind, payload, "failed-deliver", false);
       return { queued: true };
     }
-    const terminal =
-      hasOutboundReplyContent(payload, { trimText: true }) &&
-      kind !== "tool" &&
-      (isReplyPayloadTerminalContent(payload) ||
-        (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
     queuedTerminalDeliveries += Number(terminal);
     const outcome = capture.promise.then((settled) => {
       queuedTerminalDeliveries -= Number(terminal);
@@ -154,6 +158,7 @@ export function createReplyTurnLedger(
     return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };
   };
   return {
+    recordAttempt,
     sendQueued: (kind: ReplyDispatchKind, payload: ReplyPayload) =>
       sendOperation(kind, { kind: "raw", payload }),
     sendPreparedQueued: (kind: ReplyDispatchKind, plan: OutboundPayloadPlan) =>
@@ -204,6 +209,7 @@ export function createReplyTurnLedger(
     mayHaveDelivered,
     hasObservedDelivery: () => observedPartial || outcomes.has("delivered"),
     hasObservedPartialDelivery: () => observedPartial,
+    hasAttemptedTerminalReply: () => terminalReplyAttempted,
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: (): ReplyDeliveryState =>

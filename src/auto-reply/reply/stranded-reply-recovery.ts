@@ -25,11 +25,12 @@ type StrandedReplyRecovery =
   | { kind: "diagnostic"; payload: ReplyPayload };
 
 export function resolveStrandedReplyRecovery(params: {
+  terminalReply?: AgentRunTerminalReplySnapshot;
+  intentionalEmptyReply?: boolean;
   base: FollowupRun;
   replyOperation?: ReplyOperation;
   payloads: readonly ReplyPayload[];
   finalText: string;
-  terminalReply?: AgentRunTerminalReplySnapshot;
   sourceReplyDeliveryMode: SourceReplyDeliveryMode | undefined;
   sendPolicyDenied: boolean;
   successfulSourceReplyDelivery: boolean;

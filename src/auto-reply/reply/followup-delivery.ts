@@ -209,6 +209,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const {
     resolveCompletion,
     successfulTerminal,
+    intentionalEmptyReply,
     authoredSilence,
     pendingContinuation,
     automationNoChange,
@@ -256,7 +257,11 @@ export async function resolveFollowupDeliveryDecision(params: {
     onDeliveredTerminalDuplicate: canCompleteFromMessagingToolDuplicate
       ? () => {
           if (completion.outcome !== "blocked") {
-            completion = resolveReplyCompletion(terminalReplyExpectation, "delivered");
+            completion = resolveReplyCompletion(
+              terminalReplyExpectation,
+              "delivered",
+              intentionalEmptyReply ? "tool-batch" : undefined,
+            );
           }
         }
       : undefined,
@@ -273,6 +278,7 @@ export async function resolveFollowupDeliveryDecision(params: {
           payloads,
           finalText: assistantFinalText,
           terminalReply: result.meta?.terminalReply,
+          intentionalEmptyReply,
           sourceReplyDeliveryMode: sourcePolicy.sourceReplyDeliveryMode,
           sendPolicyDenied: sourcePolicy.sendPolicyDenied,
           successfulSourceReplyDelivery: completedSourceDelivery,

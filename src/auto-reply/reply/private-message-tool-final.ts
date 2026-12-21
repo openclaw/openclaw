@@ -9,12 +9,13 @@ import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 const privateFinalReplyLogger = createSubsystemLogger("source-reply/private-final");
 
 type PrivateMessageToolFinalContext = {
+  terminalReply?: AgentRunTerminalReplySnapshot;
+  intentionalEmptyReply?: boolean;
   replyExpectation: ReplyExpectation;
   sourceReplyDeliveryMode: SourceReplyDeliveryMode | undefined;
   sendPolicyDenied: boolean;
   successfulSourceReplyDelivery: boolean;
   isRoomEvent: boolean;
-  terminalReply?: AgentRunTerminalReplySnapshot;
 };
 
 export function isStrandedPrivateMessageToolFinal(params: PrivateMessageToolFinalContext): boolean {
@@ -22,6 +23,7 @@ export function isStrandedPrivateMessageToolFinal(params: PrivateMessageToolFina
     isRequiredReplyExpectation(params.replyExpectation) &&
     params.terminalReply &&
     params.terminalReply.disposition !== "silent" &&
+    (params.replyExpectation === "result-required" || !params.intentionalEmptyReply) &&
     params.sourceReplyDeliveryMode === "message_tool_only" &&
     !params.isRoomEvent &&
     !params.sendPolicyDenied &&

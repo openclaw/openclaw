@@ -1,11 +1,16 @@
 import path from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntryReadOnly,
+  replaceSessionEntry,
+} from "../../config/sessions/session-accessor.js";
 import {
   onAgentEvent as subscribeAgentEvent,
   type AgentEventPayload,
@@ -22,6 +27,7 @@ import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import {
   getReplyPayloadMetadata,
   markReplyPayloadForSourceSuppressionDelivery,
+  setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
 import {
@@ -91,6 +97,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     didDeliverSourceReplyViaMessageTool?: boolean;
     finalAssistantText?: string;
     finalAssistantRawText?: string;
+    terminalReply?: AgentRunTerminalReplySnapshot;
     stopReason?: string;
     payloads?: ReplyPayload[];
     successfulCronAdds?: number;
@@ -101,9 +108,14 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     persistedFallback?: boolean;
     sendPolicyDenied?: boolean;
     chatType?: "direct" | "group";
-    terminalReplyExpectation?: "required" | "optional";
+    terminalReplyExpectation?: "required" | "optional" | "result-required";
     pendingContinuation?: boolean;
     implicitContinuation?: boolean;
+    intentionalTerminalCompletion?: "tool-batch";
+    automaticReplies?: boolean;
+    autoCompaction?: boolean;
+    newSession?: boolean;
+    responseUsage?: "tokens";
     onDeliberateSilentTerminalReply?: () => void;
     onObservedReplyDelivery?: () => Promise<void> | void;
     onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
@@ -115,6 +127,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       sessionId: "session",
       updatedAt: Date.now(),
       totalTokens: 1_000,
+      ...(params.responseUsage ? { responseUsage: params.responseUsage } : {}),
       ...(params.sendPolicyDenied ? { sendPolicy: "deny" as const } : {}),
       ...(params.persistedFallback
         ? {
@@ -135,15 +148,18 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
           ? (params.payloads ?? [{ text: finalAssistantText }])
           : [{ text: retryText }],
       meta: {
-        agentMeta: {},
+        agentMeta: params.responseUsage ? { usage: { input: 120, output: 30 } } : {},
         finalAssistantVisibleText: retryText ?? finalAssistantText,
         stopReason: params.stopReason,
         yielded: params.pendingContinuation,
         continuationPending: params.implicitContinuation,
+        intentionalTerminalCompletion: params.intentionalTerminalCompletion,
         finalAssistantRawText: retryText ?? params.finalAssistantRawText,
-        terminalReply: prepareAgentRunTerminalReply({
-          rawText: retryText ?? params.finalAssistantRawText ?? finalAssistantText,
-        }).terminalReply,
+        terminalReply:
+          params.terminalReply ??
+          prepareAgentRunTerminalReply({
+            rawText: retryText ?? params.finalAssistantRawText ?? finalAssistantText,
+          }).terminalReply,
       },
       messagingToolSentTargets: params.messagingToolSentTargets,
       messagingToolSourceReplyPayloads: retryDelivered
@@ -175,11 +191,16 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         agentDir: path.join(rootDir, "agent"),
         sessionKey,
         workspaceDir: tmp,
-        config: { session: { store: storePath }, messages: { visibleReplies: "message_tool" } },
+        config: {
+          session: { store: storePath },
+          ...(params.automaticReplies
+            ? {}
+            : { messages: { visibleReplies: "message_tool" as const } }),
+        },
         thinkingCatalog: [{ provider: "anthropic", id: "claude", input: ["text"] }],
         thinkLevel: "low",
         reasoningLevel: "on",
-        sourceReplyDeliveryMode: "message_tool_only",
+        sourceReplyDeliveryMode: params.automaticReplies ? "automatic" : "message_tool_only",
         extraSystemPrompt: "Use message(action=send) for all visible replies.",
         terminalReplyExpectation:
           params.terminalReplyExpectation ??
@@ -192,7 +213,12 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     let attempt = 0;
     const execute = async (queuedRun: FollowupRun, runResult = createRunResult()) => {
       const runId = `stranded-${path.basename(tmp)}-${attempt++}`;
-      runEmbeddedAgentMock.mockResolvedValue(runResult);
+      runEmbeddedAgentMock.mockImplementation(async (runParams: RunEmbeddedAgentInternalParams) => {
+        if (params.autoCompaction) {
+          runParams.onAutoCompactionSucceeded?.(1);
+        }
+        return runResult;
+      });
       const agentEvents: AgentEventPayload[] = [];
       const unsubscribe = subscribeAgentEvent((event) => {
         if (event.runId === runId) {
@@ -210,8 +236,10 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
             sessionStore: { [sessionKey]: sessionEntry },
             sessionKey,
             storePath,
+            isNewSession: params.newSession ?? false,
             defaultModel: "anthropic/claude-opus-4-6",
             typingMode: "instant",
+            resolvedVerboseLevel: params.autoCompaction || params.newSession ? "on" : "off",
             opts: {
               runId,
               ...projectToolGrant(queuedRun.toolsAllow),
@@ -443,42 +471,274 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     },
   );
 
-  it.each([undefined, false, true])(
-    "attests only terminal source delivery (sourceReplyFinal=%s)",
-    async (sourceReplyFinal) => {
-      const onObservedReplyDelivery = vi.fn(async () => {});
-      const { terminalEvent, finalAssistantText } = await runPrivateFinalCase({
+  it("does not recover an intentional pending-yield completion after a progress reply", async () => {
+    const onObservedReplyDelivery = vi.fn();
+    const { terminalEvent, runResult, result } = await runPrivateFinalCase({
+      finalAssistantText: "",
+      payloads: [],
+      intentionalTerminalCompletion: "tool-batch",
+      didDeliverSourceReplyViaMessageTool: true,
+      messagingToolSentTargets: [
+        {
+          tool: "message",
+          provider: "whatsapp",
+          to: "+15550001111",
+          sourceReplyFinal: false,
+          text: "Working on it.",
+        },
+      ],
+      onObservedReplyDelivery,
+    });
+
+    expectNoRecovery();
+    expect(terminalEvent?.data.terminalReply).toEqual({ disposition: "empty" });
+    expect(hasCompletedSourceReplyDeliveryEvidence(runResult)).toBe(false);
+    expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+    expect(normalizeReplyPayloads(result).some((payload) => payload.isError)).toBe(false);
+
+    const turn = createTurn();
+    turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+    const execution = createSettledExecution();
+    execution.outcome.result.meta.intentionalTerminalCompletion = "tool-batch";
+    expect(
+      await resolveFollowupDeliveryDecision({ turn, execution, accounting: createAccounting() }),
+    ).toEqual({ kind: "suppress", reason: "message-tool-only" });
+  });
+
+  it("recovers an intentional empty private turn when a result is required", async () => {
+    await runPrivateFinalCase({
+      terminalReplyExpectation: "result-required",
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: "",
+      payloads: [],
+    });
+    expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])(
+    "keeps an earlier answer without recovering the current intentional empty turn (automatic=%s)",
+    async (automaticReplies) => {
+      const earlierAnswer = setReplyPayloadMetadata(
+        { text: "The earlier answer is complete." },
+        { precedingInputAnswer: true },
+      );
+      const { result, terminalEvent, runResult } = await runPrivateFinalCase({
+        automaticReplies,
+        finalAssistantText: "",
+        payloads: [earlierAnswer],
+        intentionalTerminalCompletion: "tool-batch",
         didDeliverSourceReplyViaMessageTool: true,
-        onObservedReplyDelivery,
-        messagingToolSentTargets:
-          sourceReplyFinal === undefined
-            ? undefined
-            : [
-                {
-                  tool: "message",
-                  provider: "whatsapp",
-                  to: "+15550001111",
-                  sourceReplyFinal,
-                  ...(sourceReplyFinal ? {} : { text: "Working on it." }),
-                },
-              ],
+        messagingToolSentTargets: [
+          {
+            tool: "message",
+            provider: "whatsapp",
+            to: "+15550001111",
+            sourceReplyFinal: false,
+            text: "Working on the next input.",
+          },
+        ],
       });
-      if (sourceReplyFinal === false) {
-        expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
-        expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
-        expect(onObservedReplyDelivery).not.toHaveBeenCalled();
-      } else {
-        expectNoRecovery();
-        if (sourceReplyFinal === undefined) {
-          expect(terminalEvent?.data.terminalReply).toEqual({
-            disposition: "visible",
-            text: finalAssistantText,
-          });
-          expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
-        }
-      }
+      expectNoRecovery();
+      expect(terminalEvent?.data.terminalReply).toEqual({ disposition: "empty" });
+      expect(runResult.payloads).toContainEqual(earlierAnswer);
+      expect(normalizeReplyPayloads(result)).toContainEqual(
+        expect.objectContaining({ text: earlierAnswer.text }),
+      );
     },
   );
+
+  it("recovers a stranded terminal snapshot after intentional tool completion", async () => {
+    const { terminalEvent } = await runPrivateFinalCase({
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: "",
+      payloads: [],
+      terminalReply: { disposition: "visible", text: "The requested summary is ready." },
+    });
+    expect(terminalEvent?.data.terminalReply).toEqual({
+      disposition: "empty",
+      code: "message-tool-not-called",
+    });
+    expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an immediate host notice after an intentional empty completion", async () => {
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      autoCompaction: true,
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: "",
+      payloads: [],
+    });
+    expectNoRecovery();
+    const payloads = normalizeReplyPayloads(result);
+    expect(payloads.some((payload) => payload.text?.includes("Auto-compaction complete"))).toBe(
+      true,
+    );
+    expect(payloads.some((payload) => payload.isError)).toBe(false);
+    const notice = payloads.find((payload) => payload.text?.includes("Auto-compaction complete"));
+    expect(getReplyPayloadMetadata(notice ?? {})).toMatchObject({
+      hostNotice: true,
+      sourceReplyFinal: false,
+    });
+    expect(getReplyPayloadMetadata(notice ?? {})?.pendingFinalDeliveryCompletion).toBeUndefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toBeUndefined();
+  });
+
+  it("keeps a new-session notice out of final-answer custody", async () => {
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      newSession: true,
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: "",
+      payloads: [],
+    });
+    const notice = normalizeReplyPayloads(result).find((payload) =>
+      payload.text?.includes("New session:"),
+    );
+    expect(notice).toBeDefined();
+    expect(getReplyPayloadMetadata(notice ?? {})).toMatchObject({
+      hostNotice: true,
+      sourceReplyFinal: false,
+    });
+    expect(getReplyPayloadMetadata(notice ?? {})?.pendingFinalDeliveryCompletion).toBeUndefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toBeUndefined();
+  });
+
+  it("keeps terminal error notices in durable final delivery", async () => {
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      finalAssistantText: "",
+      payloads: [],
+    });
+    const notice = normalizeReplyPayloads(result).find((payload) => payload.isError);
+    expect(notice).toBeDefined();
+    expect(getReplyPayloadMetadata(notice ?? {})?.pendingFinalDeliveryCompletion).toBeDefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toMatchObject({ kind: "replayable", text: MISSING_REPLY_NOTICE_TEXT });
+  });
+
+  it("keeps usage outside final-answer custody on an intentional empty turn", async () => {
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      responseUsage: "tokens",
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: "",
+      payloads: [],
+    });
+    const notice = normalizeReplyPayloads(result).find(
+      (payload) => payload.text === "Usage: 120 in / 30 out",
+    );
+    expect(notice).toMatchObject({ isStatusNotice: true });
+    expect(getReplyPayloadMetadata(notice ?? {})?.pendingFinalDeliveryCompletion).toBeUndefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toBeUndefined();
+  });
+
+  it("preserves durable delivery for an unrelated status notice", async () => {
+    const text = "The fallback model is ready.";
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      finalAssistantText: text,
+      payloads: [{ text, isStatusNotice: true }],
+    });
+    const notice = normalizeReplyPayloads(result).find((payload) => payload.text === text);
+    expect(notice).toBeDefined();
+    expect(getReplyPayloadMetadata(notice ?? {})?.pendingFinalDeliveryCompletion).toBeDefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toMatchObject({ kind: "replayable", text: expect.stringContaining(text) });
+  });
+
+  it("persists retained final text after intentional tool completion", async () => {
+    const text = "The requested summary is ready.";
+    const { result, storePath } = await runPrivateFinalCase({
+      automaticReplies: true,
+      autoCompaction: true,
+      intentionalTerminalCompletion: "tool-batch",
+      finalAssistantText: text,
+    });
+    expectNoRecovery();
+    const payload = normalizeReplyPayloads(result).find((entry) => entry.text === text);
+    expect(payload).toBeDefined();
+    expect(getReplyPayloadMetadata(payload ?? {})?.pendingFinalDeliveryCompletion).toBeDefined();
+    expect(
+      loadSessionEntryReadOnly({ storePath, sessionKey: "stranded" })?.pendingFinalDelivery,
+    ).toMatchObject({ kind: "replayable", text });
+  });
+
+  it.each([
+    { name: "unspecified final", sourceReplyFinal: undefined, params: {} },
+    { name: "progress", sourceReplyFinal: false, params: {} },
+    { name: "final", sourceReplyFinal: true, params: {} },
+    {
+      name: "intentional stop with text",
+      sourceReplyFinal: false,
+      params: { intentionalTerminalCompletion: "tool-batch" },
+    },
+    {
+      name: "intentional stop with location",
+      sourceReplyFinal: false,
+      params: {
+        intentionalTerminalCompletion: "tool-batch",
+        finalAssistantText: "",
+        payloads: [{ location: { latitude: 0, longitude: 0 } }],
+      },
+    },
+    {
+      name: "intentional stop with media",
+      sourceReplyFinal: false,
+      params: {
+        intentionalTerminalCompletion: "tool-batch",
+        finalAssistantText: "",
+        payloads: [{ mediaUrl: "https://example.invalid/answer.png" }],
+      },
+    },
+  ] satisfies Array<{
+    name: string;
+    sourceReplyFinal: boolean | undefined;
+    params: Parameters<typeof runPrivateFinalCase>[0];
+  }>)("attests only terminal source delivery: $name", async ({ sourceReplyFinal, params }) => {
+    const onObservedReplyDelivery = vi.fn(async () => {});
+    const { terminalEvent, finalAssistantText } = await runPrivateFinalCase({
+      didDeliverSourceReplyViaMessageTool: true,
+      onObservedReplyDelivery,
+      ...params,
+      messagingToolSentTargets:
+        sourceReplyFinal === undefined
+          ? undefined
+          : [
+              {
+                tool: "message",
+                provider: "whatsapp",
+                to: "+15550001111",
+                sourceReplyFinal,
+                ...(sourceReplyFinal ? {} : { text: "Working on it." }),
+              },
+            ],
+    });
+    if (sourceReplyFinal === false) {
+      expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+      expect(onObservedReplyDelivery).not.toHaveBeenCalled();
+    } else {
+      expectNoRecovery();
+      if (sourceReplyFinal === undefined) {
+        expect(terminalEvent?.data.terminalReply).toEqual({
+          disposition: "visible",
+          text: finalAssistantText,
+        });
+        expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
 
   it("does not recover a source-owned retry terminal reply before delivery", async () => {
     const text =
@@ -545,6 +805,30 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       expectNoRecovery();
     },
   );
+
+  it("records a retained reply deduplicated after NO_REPLY", async () => {
+    const text = "The earlier answer is complete.";
+    const onObservedReplyDelivery = vi.fn();
+    const { result } = await runPrivateFinalCase({
+      automaticReplies: true,
+      finalAssistantText: "NO_REPLY",
+      finalAssistantRawText: "NO_REPLY",
+      payloads: [setReplyPayloadMetadata({ text }, { precedingInputAnswer: true })],
+      messagingToolSentTargets: [
+        {
+          tool: "message",
+          provider: "whatsapp",
+          to: "+15550001111",
+          text,
+          sourceReplyFinal: false,
+        },
+      ],
+      onObservedReplyDelivery,
+    });
+    expect(normalizeReplyPayloads(result)).toEqual([]);
+    expect(onObservedReplyDelivery).toHaveBeenCalledOnce();
+    expectNoRecovery();
+  });
 
   it("returns one missing-answer notice if the retry cannot be enqueued", async () => {
     vi.mocked(enqueueFollowupRun).mockReturnValueOnce(false);

@@ -9,6 +9,7 @@ import {
   isReplyPayloadTerminalContent,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
+import { normalizeOutboundLocation } from "../../channels/location.js";
 import { resolveAssistantMessagePhase } from "../../shared/chat-message-content.js";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../delivery-evidence-values.js";
 
@@ -33,6 +34,14 @@ function collectMediaUrlsFromRecord(
         collectMediaUrlsFromRecord(nested, output, seen);
       }
     }
+  }
+}
+
+function hasVisibleLocation(value: unknown): boolean {
+  try {
+    return normalizeOutboundLocation(value) !== undefined;
+  } catch {
+    return false;
   }
 }
 
@@ -77,6 +86,7 @@ export function hasVisibleAgentPayload(
         hasVisibleAttachmentReference(record.attachments) ||
         record.visible === true ||
         record.presentation ||
+        hasVisibleLocation(record.location) ||
         record.interactive ||
         record.channelData,
       );

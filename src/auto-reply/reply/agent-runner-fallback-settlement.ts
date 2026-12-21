@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover/user-copy.js";
 import {
   isHostMissingReplyNoticeText,
+  isIntentionalEmptyReply,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -177,6 +178,7 @@ export async function settleAgentFallbackCycle(params: {
       successfulSourceReplyDelivery,
       isRoomEvent: turn.sessionCtx.InboundEventKind === "room_event",
       terminalReply: runResult.meta?.terminalReply,
+      intentionalEmptyReply: isIntentionalEmptyReply(runResult.meta, runResult.payloads),
     })
       ? ({ disposition: "empty", code: "message-tool-not-called" } as const)
       : undefined;

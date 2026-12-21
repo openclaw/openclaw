@@ -128,7 +128,23 @@ describe("route-checkable messaging-tool aggregate evidence", () => {
   });
 });
 
-describe("hasVisibleAgentPayload attachment recursion", () => {
+describe("hasVisibleAgentPayload", () => {
+  it.each([
+    { latitude: 91, longitude: 0 },
+    { latitude: 0, longitude: 0, accuracy: 1501 },
+  ])("does not count an undeliverable location as visible: %j", (location) => {
+    expect(hasVisibleAgentPayload({ payloads: [{ location }] })).toBe(false);
+  });
+
+  it("counts a location-only reply as terminal content", () => {
+    expect(
+      hasVisibleAgentPayload(
+        { payloads: [{ location: { latitude: 0, longitude: 0 } }] },
+        { requireTerminalContent: true },
+      ),
+    ).toBe(true);
+  });
+
   it("finds nested media while rejecting blank and malformed attachments", () => {
     const invalidAttachments = [
       null,
