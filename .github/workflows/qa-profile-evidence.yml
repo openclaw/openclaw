@@ -861,7 +861,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Stop the shared generator before the next transcript read
+    name: Measure bounded SDK delivery on fresh in-memory ledgers
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -886,7 +886,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 29ddbf9dc41e1f5008d41c428e738a60615461f0 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == fb8f4de7032f903db6440a61a8ba2f87ec26335f && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -897,21 +897,21 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo '2adc869ff52c0008e99020ec60da8407657e358c8c414192d1e3cb4792fa1907  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '3b98b55355d5b6c0875ae7032217d2a6ee279bfa37a7939a56f96fe93ecf586e  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
           cp scripts/qa/chaos-claw/lineage-planner.ts "$box/planner.ts"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: 652780671000868b20ed4fb29b73f62d42c5a38f
+          ref: e28aa7b15650592553816b82877489d2a56efe2e
           fetch-depth: 1
           persist-credentials: false
       - name: Verify public upstream input
         run: |
           set -euo pipefail
-          [[ "$(git rev-parse HEAD)" == 652780671000868b20ed4fb29b73f62d42c5a38f ]]
-          [[ "$(git rev-parse 'HEAD^{tree}')" == 48d29444ac6404fb37123ebdb5dc5bffeb7c5853 ]]
+          [[ "$(git rev-parse HEAD)" == e28aa7b15650592553816b82877489d2a56efe2e ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == ef3ad7ae4dd09240a79afa0e12b12e10ed8cab5c ]]
           git rev-parse HEAD > "$RUNNER_TEMP/cc-viewer/product"
           echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
           git diff --exit-code --quiet HEAD
@@ -967,171 +967,239 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "2adc869ff52c0008e99020ec60da8407657e358c8c414192d1e3cb4792fa1907  $box/fixture.patch" | sha256sum -c -
+          echo "3b98b55355d5b6c0875ae7032217d2a6ee279bfa37a7939a56f96fe93ecf586e  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == 79a4588abb26e7ea136877ae0b6901ade97f6a0f ]]
+          [[ "$(git write-tree)" == d3963304c20456fb88703644df321f10864c6684 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
-          {"base":"652780671000868b20ed4fb29b73f62d42c5a38f","files":{"scripts/qa/chaos-claw/healthy-views.ts":"9cccd57ebf4baf68e933fd3f7fe0c809f3161824d6bca8654d76fad69f93b17c","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","scripts/qa/chaos-claw/observed-lineage.ts":"1e1f8492bb054566e71d15ed23a60828dde555c17e2b2cf5a4bb530fa37f1730","src/config/sessions/session-accessor.budget-stops.test-support.ts":"1bc16011d005a03247fc85f1b07b3282c7113db4dc89aa89a47fda9310a1368e","src/config/sessions/session-accessor.pending-inputs-consumed.test.ts":"0163401bff78704a336f7c0d86d1776a37081093bc6365c3b60a9837aeed199e"},"patch":"2adc869ff52c0008e99020ec60da8407657e358c8c414192d1e3cb4792fa1907","processes":["queue-first","queue-replay"],"reports":{"queue":{"keys":["addresses","after","attemptedUnknown","attempts","axes","binding","bits","budget","call","called","calls","census","contains","controlRequired","cost","eid","entered","entries","epoch","firings","fork","fresh","frozen","goal","hi","home","image","images","index","inputs","known","ledger","lo","logical","mask","menu","meter","minima","open","origin","output","pid","plan","point","q","reads","reason","result","returned","returns","roots","rows","rule","seed","seq","shared","source","target","terms","tick","tie","totals","trace","trials","unresolved","untried","values","version","withheld","writes"],"literals":["budget","cursor-return","lower","strict-budget-v1","upper","views-exhausted"],"roles":["binding","lower-0","lower-1","strict-window-exact","upper-0","upper-1"],"schemaSha256":"a72bd88da300b6c879ccfa1839c5ee05cc91c0c87a92c3a932e4cfc9aaaee0e6","validatorSha256":"7a1315813c6d70b46f1e17db6225166d8ad552ce1db45b8a8c05fa1136cd2c33"}},"selectorSha256":"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1","suites":{"queue":{"ancestorTitles":[],"config":"test/vitest/vitest.runtime-config.config.ts","file":"src/config/sessions/session-accessor.pending-inputs-consumed.test.ts","metaKey":"budgetStops01","project":"runtime-config","title":"stops the shared generator before the next transcript read at every budget","version":1}},"tree":"79a4588abb26e7ea136877ae0b6901ade97f6a0f","version":1}
+          {"base":"e28aa7b15650592553816b82877489d2a56efe2e","files":{"packages/sdk/src/run-recovery-lineage.test.ts":"3be0c102d2110d24cc30de9a08f4239c9263105a2ece4ba212713bc4eb95ea86","scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501"},"patch":"3b98b55355d5b6c0875ae7032217d2a6ee279bfa37a7939a56f96fe93ecf586e","processes":["first","replay"],"selectorSha256":"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca","suites":{"sdk":{"config":"test/vitest/vitest.unit-support.config.ts","file":"packages/sdk/src/run-recovery-lineage.test.ts","project":"unit-support","title":"measures every bounded SDK recovery request on a fresh ledger"}},"transport":{"eff":6,"eot":10,"keys":["ackDigest","action","actor","actorReleased","actual","allRequested","answerAnchor","answerBytes","answerDigest","binding","clean","clientClosed","completed","digest","eotReached","epoch","exact","failure","firstStage","forcedAborts","fork","frameDigest","frameIdPresent","harness","historyDigest","historyRunMatches","historyRunPresent","identities","input","kind","lateOutputs","linked","logical","markCount","marks","mask","match","nodeFrames","occurrence","origin","outcome","outputs","ownerClosed","peerStops","pending","physical","present","publicFrames","rawRunPresent","readerAttached","reason","receipt","recovery","returned","rows","run","size","slot","source","sqlite","stage","store","tick","trace","trials","unavailable","userAnchor","version","waitDigest","waitReceiptKeyMatches","waitReceiptPresent","waitReplyPresent","witness","workers"],"literals":["aborted","ack","actor","admission","assistant_commit","attach","attached","bound","boundary","cancelled","chat","cleanup","commit","completed","connect","construct","delivered","duplicate-terminal","eff","eot","epoch","exact","exception","exposed","failed","final","finished","frame","guard","healthy","hello","history","history_slot","incomplete","input_commit","invalid","mismatch","no-terminal","none","not_requested","omit","other","protocol","raw_read","reader","reconnect","recovered","recovery","reply_not_found","requested","retired","retirement","schedule","scope","send","start","timed_out","unattributed","unavailable","unexpected-terminal","unexpected_repeat","validated","wait","wait_slot","watchdog"],"masks":[0,1,2,3,4,5,6],"maxMisses":2,"validatorSha256":"e2e49688136966ab9822b946c7d59b2c4caf4d8e5bb1642cbc3f7d8d8aadfc55"},"tree":"d3963304c20456fb88703644df321f10864c6684","version":1}
           SPEC
-          sha256sum -c - <<< "0d099d578dd8f84cd98ca2891775b941bcb9d33b8139145cbe6a2c583632bdbf  $box/spec.json"
+          sha256sum -c - <<< "42fcd0a1e37fb0c81dd9fe044d2c16656a59b8ca393bac1c58c8320e4cc84ba2  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare independent budget and call-count checker
+      - name: Prepare independent SDK delivery checker
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          """Independent stock cursor report verifier. No call into the tested generator."""
-          import hashlib,json,re,copy
-          def bneed(ok,reason):
-              if not ok:raise ValueError(reason)
-          def braw(v,sort=False):
-              return json.dumps(v,separators=(',',':'),ensure_ascii=False,sort_keys=sort,allow_nan=False).encode()
-          def bh(v):return hashlib.sha256(braw(v)).hexdigest()
-          def beq(a,b,reason):bneed(braw(a,True)==braw(b,True),reason)
-          def bkeys(v,ks):bneed(type(v)==dict and sorted(v)==sorted(ks.split()),'keys')
-          def bdigest(v):bneed(type(v)==str and re.fullmatch('[0-9a-f]{64}',v),'digest')
-          def bfresh(seen,values):
-              for v in values:
-                  bdigest(v);bneed(v not in seen,'identity reused');seen.add(v)
-          def bplan(b):
-              # Both axes appear together on the control; no later read exposes a third axis.
-              menus=[[],[1,2],[2],[3],[]]
-              def rank(bits):return [dict(bits=x,fresh=False,cost=x.bit_count(),tie=bh(['strict-budget-v1',b,x])) for x in bits]
-              row=rank(menus[b])
-              if b==1:bneed(row[0]['tie']<row[1]['tie'],'seed')
-              return dict(menu=row,attempts=row,frozen=row,withheld=[] if b<2 else row,
-                          open=list(range(b,4)),terms=[dict(mask=3,values=x) for x in range(b)],controlRequired=b==0)
-          def btrial(t,b,fork,seen):
-              bkeys(t,'epoch budget origin meter shared after binding result')
-              o=t['origin'];bkeys(o,'home ledger logical writes addresses point q target census frozen')
-              q=o['q'];census=o['census'];ledger=o['ledger'];target=o['target'];frozen=o['frozen']
-              bneed(type(q)==int and 0<q<2**53-3 and type(census)==list and 3<=len(census)<=16,'census')
-              last=-1
-              for x in census:
-                  bkeys(x,'seq eid image')
-                  bneed(type(x['seq'])==int and last<x['seq']<2**53,'sequence')
-                  last=x['seq'];bdigest(x['image'])
-              bneed(type(o['addresses'])==list and len(o['addresses'])==3,'address count')
-              bfresh(seen,[o['home'],ledger,o['logical'],*[x['eid'] for x in census],*o['addresses'],t['binding'],t['epoch']])
-              triple=[(x['seq'],x['eid']) for x in census if abs(x['seq']-q)<2]
-              bneed(type(o['writes'])==list and len(o['writes'])==3,'writes')
-              beq(triple,[(q+i-1,k) for i,k in enumerate(o['writes'])],'target census')
-              beq([o['point'],target],[o['addresses'][1],o['writes'][1]],'target')
-              seal=bh(['budget-census-v1',ledger,[[x['seq'],x['eid'],x['image']] for x in census]])
-              ep=bh(['budget-epoch-v1',fork,b,o['home'],ledger,o['logical'],target,o['point'],q,seal])
-              beq([t['budget'],frozen,t['after'],t['epoch']],[b,seal,seal,ep],'origin')
-              m=t['meter'];bkeys(m,'entered called returned entries calls returns')
-              beq([m['entered'],m['called'],m['returned']],[b]*3,'overrun')
-              for k in ('entries','calls','returns'):bneed(type(m[k])==list and len(m[k])==b,'missing record')
-              es=[];cs=[];rs=[];reads=[];proofs=[];known=[]
-              for i,(lo,hi) in enumerate([(q-2,q+2),(q,q+2),(q-2,q),(q,q)][:b]):
-                  tick=3*i
-                  def entry(at):return dict(epoch=ep,index=i,bits=i,tick=at)
-                  beq(m['entries'][i],entry(tick),'entry')
-                  beq(m['calls'][i],dict(entry(tick+1),ledger=ledger,frozen=seal,lo=lo,hi=hi),'forward')
-                  es.append([ep,i,i,tick])
-                  C=bh(['budget-call-v1',ep,i,i,tick+1,ledger,seal,lo,hi]);cs.append(C)
-                  rows=[x for x in census if lo<x['seq']<hi]
-                  ids=[x['eid'] for x in rows];images=[x['image'] for x in rows]
-                  beq(m['returns'][i],dict(entry(tick+2),call=C,rows=ids,images=images),'return')
-                  beq([o['writes'].index(x) for x in ids],[[0,1,2],[2],[0],[]][i],'slice')
-                  R=bh(['budget-return-v1',ep,i,i,tick+2,C,ids,images]);rs.append(R)
-                  tag=bh(['budget-query-v1',ep,target,q,C,R])
-                  roots=[ep+':binding',ep+':lower-'+str(int(lo==q)),ep+':upper-'+str(int(hi==q))]
-                  goal=ep+':strict-window-exact'
-                  events=[dict(rule='cursor-return',output=goal,inputs=roots,source=ep+':q'+str(i)+'-read-'+tag)]
-                  reads.append(dict(bits=i,trace=dict(epoch=ep,goal=goal,roots=roots,firings=events)))
-                  proofs.append([i,bh([ep,goal,roots,events])])
-                  known.append([i,target in ids])
-              reason='budget' if b<4 else 'views-exhausted'
-              beq(t['shared'],dict(reads=reads,plan=bplan(b),reason=reason),'generator')
-              pending=list(range(b,4))
-              losses=[i for i,yes in known if not yes]
-              minima=None if pending else [i for i in losses if not any((j&i)==j and j!=i for j in losses)]
-              beq(t['result'],dict(known=[dict(bits=i,contains=v) for i,v in known],untried=pending,attemptedUnknown=[],unresolved=pending,minima=minima),'closure')
-              beq(t['binding'],bh(['budget-report-v1',ep,b,seal,seal,o['writes'],o['addresses'],b,b,b,es,cs,rs,reason,proofs,known,pending,[],pending,minima]),'binding')
-              return len(reads)
-          def bpair(pair):
-              bneed(type(pair)==list and len(pair)==2,'slots')
-              seen=set()
-              for d in pair:
-                  bkeys(d,'version fork pid seed axes trials totals')
-                  bfresh(seen,[d['fork'],d['pid']])
-                  beq([d['version'],d['seed'],d['axes']],[1,'strict-budget-v1',['lower','upper']],'domain')
-                  bneed(type(d['trials'])==list and len(d['trials'])==5,'budgets')
-                  n=sum(btrial(t,b,d['fork'],seen) for b,t in enumerate(d['trials']))
-                  beq([n,d['totals']],[10,dict(entered=10,called=10,returned=10)],'totals')
-              return dict(processes=2,budgets=[0,1,2,3,4],calls=20,openByBudget=[4,3,2,1,0],minima=[1,2],scope='metered-transcript-query-only')
-          def bpartial(t):
-              # For a verified prefix with exactly one copied return deleted.
-              m=t["meter"]
-              entered=[x["bits"] for x in m["entries"]]
-              calls={x["bits"]:x for x in m["calls"]}
-              beq(entered,list(range(t["budget"])),"prefix")
-              beq(sorted(calls),entered,"missing forward")
-              returned=set()
-              for r in m["returns"]:
-                  mask=r["bits"];c=calls[mask]
-                  expected=bh(["budget-call-v1",c["epoch"],c["index"],mask,c["tick"],c["ledger"],c["frozen"],c["lo"],c["hi"]])
-                  beq(r["call"],expected,"unbound return")
-                  bneed(mask not in returned,"duplicate return")
-                  returned.add(mask)
-              open_rows=sorted(set(range(4))-set(entered))
-              unknown=sorted(set(entered)-returned)
-              unresolved=sorted(open_rows+unknown)
-              bneed(bool(unresolved),"expected an incomplete record")
-              return dict(attemptedUnknown=unknown,untried=open_rows,unresolved=unresolved,minima=None)
-          def bcontrols(pair):
-              result=bpair(pair)
-              for b in range(4):
-                  altered=copy.deepcopy(pair)
-                  rows=altered[1]["trials"]
-                  rows[b]["meter"]=copy.deepcopy(rows[4]["meter"])
-                  try:bpair(altered)
-                  except ValueError as e:
-                      if str(e)=="overrun":continue
-                      raise
-                  raise ValueError("full run accepted at short budget")
-              for b,missing,untried in ((2,[1],[2,3]),(4,[3],[])):
-                  altered=copy.deepcopy(pair)
-                  t=altered[1]["trials"][b]
-                  t["meter"]["returns"].pop()
-                  t["meter"]["returned"]-=1
-                  beq(bpartial(t),dict(attemptedUnknown=missing,untried=untried,unresolved=missing+untried,minima=None),"missing classified as empty")
-                  try:bpair(altered)
-                  except ValueError as e:
-                      if str(e)=="overrun":continue
-                      raise
-                  raise ValueError("absent return accepted")
-              for i,reason in enumerate(('overrun','missing record','return','return','closure','closure','generator','identity reused','forward','entry','binding','overrun')):
-                  altered=copy.deepcopy(pair)
-                  trials=altered[1]['trials'];full=trials[4];m=full['meter']
-                  if i==0:trials[1]['meter']['called']+=1
-                  if i==1:m['returns'].pop()
-                  if i==2:
-                      for key in ('rows','images'):m['returns'][3][key]=m['returns'][0][key]
-                  if i==3:trials[1]['meter']['returns'][0]=m['returns'][0]
-                  if i==4:trials[3]['result']['minima']=[1,2]
-                  if i==5:full['result']['minima']=[1,2,3]
-                  if i==6:trials[1]['shared']['reason']='views-exhausted'
-                  if i==7:altered[1]=altered[0]
-                  if i==8:m['calls'][3]['hi']+=1
-                  if i==9:m['entries'][0]['tick']=False
-                  if i==10:full['binding']='0'*64 if full['binding']!='0'*64 else '1'*64
-                  if i==11:m['entered']+=1
-                  try:bpair(altered)
-                  except ValueError as e:
-                      if str(e)==reason:continue
-                      raise
-                  raise ValueError('negative accepted')
-              return dict(**result,controls=18)
+          import json,hashlib,copy,re
+          from itertools import combinations
+          def check(cond,reason='bad observation'):
+              if not cond:raise ValueError(reason)
+          def equal(a,b):check(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False))
+          def unique(ps):
+              d=dict(ps);check(len(ps)==len(d));return d
+          def load(b):return json.loads(b,object_pairs_hook=unique)
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          def order(v,fields):
+              check(type(v)==dict and set(v)==set(fields.split()),"shape")
+              return {k:v[k] for k in fields.split()}
+          def ordered(t):
+              u=order(t,"mask marks outputs actual allRequested clean exact witness outcome completed returned peerStops pending unavailable lateOutputs harness receipt")
+              u["marks"]=[order(z,"tick epoch slot action digest") for z in t["marks"]]
+              u["outputs"]=[order(z,"tick epoch kind origin present size digest match recovery reason markCount") for z in t["outputs"]]
+              u["harness"]=order(t["harness"],"stage firstStage failure actorReleased ownerClosed clientClosed readerAttached eotReached forcedAborts sqlite workers")
+              return u
+          def seal(t):
+              t=ordered(t)
+              return sha(json.dumps({k:v for k,v in t.items() if k!='receipt'},ensure_ascii=False,separators=(',',':')).encode())
+          def digest(s):check(type(s)==str and re.fullmatch('[0-9a-f]{64}',s) is not None)
+          slots=('final','wait','history')
+          domain={sum(1<<i for i in c) for n in range(3) for c in combinations(range(3),n)}
+          def check_trace(t,source):
+              t=ordered(t)
+              check(14<=len(t["marks"])<=128 and len(t["outputs"])<=64)
+              m=t['mask'];check(type(m)==int and m in domain)
+              equal(t['receipt'],seal(t))
+              equal([t[x] for x in ('clean','returned','peerStops','pending')],[True,True,1,0])
+              equal(t["lateOutputs"],[])
+              equal(t["harness"],dict(stage="finished",firstStage=None,failure=None,actorReleased=True,ownerClosed=True,clientClosed=True,readerAttached=True,eotReached=True,forcedAborts=0,sqlite=0,workers=0))
+              marks=t['marks']
+              ix=[(a['tick'],a['epoch'],a['slot'],a['action']) for a in marks]
+              check(all(type(x[0])==int and type(x[1])==int for x in ix))
+              check([x[0] for x in ix]==sorted(x[0] for x in ix))
+              non=[x for x in ix if x[2] not in slots]
+              equal(non,[(0,0,'hello','delivered'),(0,0,'send','validated'),(0,0,'ack','delivered'),(1,0,'reader','attached'),(1,0,'commit','exposed'),(3,0,'epoch','retired'),(3,1,'hello','delivered'),(6,1,'eff','boundary'),(6,1,'epoch','retired'),(7,2,'hello','delivered'),(10,2,'eot','boundary')])
+              equal(marks[2]['digest'],source['ackDigest']);equal(marks[4]['digest'],source['answerAnchor'])
+              for v in marks:
+                  k,op,h=v["slot"],v["action"],v["digest"]
+                  if op=="requested" or k=="send":digest(h)
+                  elif op in ("delivered","exposed") and k in ("ack","commit","wait","history","final"):digest(h)
+                  else:equal(h,"")
+              check(ix[:8]==non[:5]+[(2,0,"final","omit" if m&1 else "delivered")]+non[5:7] and ix[-1]==non[-1])
+              check(ix.index(non[7])>ix.index(non[6]))
+              enabled=[];actual=[];unavailable=[];pending=set();done=set();served=set();req=set()
+              for i,(tick,ep,slot,act) in enumerate(ix):
+                  if slot not in slots:continue
+                  check((tick<=2 and ep==0) or (3<=tick<=6 and ep==1) or (7<=tick<=10 and ep==2))
+                  key=(ep,slot);s=marks[i]['digest'];bit=1<<slots.index(slot)
+                  if ep==2:check(slot!='final' and act in ('requested','delivered'))
+                  if act=='requested':
+                      if slot=='history':check((ep,'wait') in done and any(z[1:]==(ep,'wait','delivered') for z in ix[:i]))
+                      digest(s)
+                      check(ep in (1,2) and slot!='final' and key not in req and key not in done)
+                      check(i>ix.index((3 if ep==1 else 7,ep,'hello','delivered')))
+                      req.add(key);pending.add(key);continue
+                  if act=='aborted':
+                      check(ep==1 and tick==6 and key in pending and slot in actual and ix.index((6,1,'eff','boundary'))<i<ix.index((6,1,'epoch','retired')))
+                      pending.remove(key);continue
+                  check(key not in done);done.add(key)
+                  if ep<2:
+                      check(slot not in served and tick==dict(final=2,wait=4,history=5)[slot]);served.add(slot)
+                      if slot!='final' and key not in pending:
+                          check(act=='not_requested' and s=='')
+                          if m & bit:unavailable.append(slot)
+                          continue
+                      enabled.append(slot)
+                      if m & bit:
+                          check(tick<6 and act=='omit' and s=='');actual.append(slot);continue
+                  if slot!='final':
+                      check(key in pending);pending.remove(key)
+                  check(act=='delivered');equal(s,source[('frame' if slot=='final' else slot)+'Digest'])
+              check(not pending and served==set(slots) and len(actual)<=2)
+              equal(unavailable,t['unavailable'])
+              equal(sorted(actual),t['actual']);equal(not unavailable,t['allRequested'])
+              for slot in ("wait","history"):
+                  check(len({v["digest"] for v in marks if v["slot"]==slot and v["action"]=="requested"})<=1)
+              check([ev["tick"] for ev in t["outputs"]]==sorted(ev["tick"] for ev in t["outputs"]))
+              count=0
+              for ev in t["outputs"]:
+                  n=ev["markCount"]
+                  check(type(n)==int and count<=n<len(marks) and n>=5)
+                  check(marks[n-1]["tick"]<=ev["tick"]<=marks[n]["tick"])
+                  check(all(x[1]<=ev["epoch"] for x in ix[:n]))
+                  if ev["epoch"]>0:check((3 if ev["epoch"]==1 else 7,ev["epoch"],"hello","delivered") in ix[:n])
+                  count=n
+                  check(type(ev["epoch"])==int and type(ev["tick"])==int and 0<=ev["tick"]<=10 and 0<=ev["epoch"]<=2)
+                  check(ev["origin"] in ("chat","recovery","other") and ev["kind"] in ("completed","failed","cancelled","timed_out","other"))
+                  check(ev["recovery"] in ("none","recovered","unavailable") and ev["reason"] in ("none","reply_not_found","other"))
+                  check(type(ev["present"])==bool and type(ev["size"])==int and 0<=ev["size"]<=1048576)
+                  if ev["present"]:digest(ev["digest"])
+                  else:equal([ev["size"],ev["digest"]],[0,""])
+                  equal(ev["match"],ev["present"] and ev["size"]==source["answerBytes"] and ev["digest"]==source["answerDigest"])
+              terminal=[o for o in t['outputs'] if o['kind']!='other']
+              completed=[o for o in terminal if o['kind']=='completed']
+              equal(t["completed"],len(completed))
+              outcome="no-terminal" if not terminal else "duplicate-terminal" if len(terminal)>1 else "unexpected-terminal"
+              witness=[]
+              if len(terminal)==len(completed)==1:
+                  o=completed[0];ep=o["epoch"]
+                  if ep==0 and o["origin"]=="chat" and (o["tick"]==2 and (2,0,"final","delivered") in ix[:o["markCount"]]):
+                      witness=["final"]
+                  if ep in (1,2) and o["origin"]=="recovery" and all(any(e==ep and tick<=o["tick"] and slot==s and action=="delivered" for tick,e,slot,action in ix[:o["markCount"]]) for s in ("wait","history")):
+                      witness=["wait","history"] if ep==1 else ["healthy_epoch"]
+                  outcome="unattributed" if not witness else "exact" if o["match"] else "mismatch"
+              exact=outcome=="exact"
+              equal([t["exact"],t["outcome"],t["witness"]],[exact,outcome,witness if exact else []])
+              if not m:check(exact and completed[0]["origin"]=="chat")
+              return dict(outcome=outcome,events=ix,outputs=t["outputs"],active=sum(1<<slots.index(s) for s in actual),mask=m,opportunities=enabled,missed=actual,unavailable=unavailable,exact=exact)
+          def census(rows):
+              equal([r["mask"] for r in rows],list(range(7)))
+              pending=[r["mask"] for r in rows if r["outcome"] not in ("exact","mismatch")]
+              if pending:return dict(inconclusiveRequests=pending,observedMinima=None)
+              observed={}
+              for r in rows:
+                  k=r["active"]
+                  check(k&r["mask"]==k)
+                  if k in observed:equal(observed[k],r["exact"])
+                  observed[k]=r["exact"]
+              failed=sorted(k for k,v in observed.items() if not v)
+              proper=lambda k:[i for i in domain if i!=k and i&k==i]
+              minimal=[k for k in failed if all(observed.get(i) is True for i in proper(k))]
+              open_subsets=[k for k in failed if k not in minimal and not any(i in failed for i in proper(k))]
+              return dict(deliveredExactly=[r["mask"] for r in rows if r["exact"]],activated=sorted(observed),failingActive=failed,observedMinima=minimal,unresolved=open_subsets)
 
-          import re
+          def trial_check(obj,i):
+              order(obj,"identities source trace")
+              ids=order(obj["identities"],"fork store actor logical physical run input occurrence binding")
+              for h in ids.values():digest(h)
+              src=order(obj["source"],"userAnchor answerAnchor linked answerBytes answerDigest rows rawRunPresent historyRunPresent historyRunMatches waitReceiptPresent waitReceiptKeyMatches waitReplyPresent publicFrames frameIdPresent nodeFrames frameDigest historyDigest waitDigest ackDigest")
+              equal([src["userAnchor"],src["answerAnchor"]],[ids["input"],ids["occurrence"]])
+              for f in ("frameDigest","waitDigest","historyDigest","ackDigest"):digest(src[f])
+              equal([src[k] for k in ("linked","answerBytes","answerDigest","rows","publicFrames","nodeFrames")],[True,64,"bb215e27503e3d34e294f689ea67dfd2e35e741371545234e49afff0b6a8a2e6",2,1,1])
+              flags=[src[k] for k in ("rawRunPresent","historyRunPresent","historyRunMatches","waitReceiptPresent","waitReceiptKeyMatches","waitReplyPresent","frameIdPresent")]
+              check(all(type(v)==bool for v in flags) and flags[0]==flags[1]==flags[2])
+              equal(flags,[False,False,False,False,False,False,True])
+              equal(obj["trace"]["mask"],i)
+              row=check_trace(obj["trace"],src)
+              equal(ids["binding"],sha(json.dumps([*list(ids.values())[:-1],src["ackDigest"],src["frameDigest"],src["waitDigest"],src["historyDigest"],obj["trace"]["receipt"],src],separators=(",",":")).encode()))
+              row['flags']=flags
+              return row
+          def sdk_pair(pair):
+              check(len(pair)==2)
+              seen=set();routes=set();ledgers=[]
+              for cert in pair:
+                  order(cert,"version trials")
+                  equal(cert["version"],1)
+                  trials=cert["trials"]
+                  check(type(trials)==list and len(trials)==7)
+                  rows=[trial_check(t,i) for i,t in enumerate(trials)]
+                  forks={v["identities"]["fork"] for v in trials}
+                  check(len(forks)==1 and not forks&seen)
+                  seen.update(forks)
+                  for t in trials:
+                      for k,x in t["identities"].items():
+                          if k not in ("fork","binding"):check(x not in seen);seen.add(x)
+                      for x in [t["source"][k] for k in ("frameDigest","waitDigest","historyDigest","ackDigest")]+[t["trace"]["receipt"]]:
+                          check(x not in routes);routes.add(x)
+                  ledgers.append(rows)
+              equal(len(seen),100)
+              equal(ledgers[0],ledgers[1])
+              return dict(processes=2,trials=14,requests=list(range(7)),fresh=98,scope="synthetic-sdk-only",**census(ledgers[0]))
+          def sdk_controls(pair):
+              result=sdk_pair(pair)
+              for k in range(21):
+                  v=copy.deepcopy(pair);a=v[0]["trials"];b=v[1]["trials"]
+                  t=b[2]["trace"]
+                  if k==0:b.pop()
+                  if k==1:b[1],b[2]=b[2],b[1]
+                  if k==2:b[5]["identities"]["physical"]=a[1]["identities"]["run"]
+                  if k==3:b[0]["identities"]["occurrence"]=b[1]["identities"]["occurrence"]
+                  if k==4:b[1]["trace"]=a[1]["trace"]
+                  if k==5:b[2]["source"]["ackDigest"]=a[2]["source"]["ackDigest"]
+                  if k==6:t["marks"][8]["action"]="omit"
+                  if k==7:t["marks"].pop()
+                  if k==8:t["marks"].insert(-1,dict(slot="history",action="omit",tick=8,epoch=2,digest=""))
+                  if k==9:t["allRequested"]=not t["allRequested"]
+                  if k==10:t["unavailable"]=["final"]
+                  if k==11:t["harness"]["ownerClosed"]=False
+                  if k==12:t["outputs"]=[];t["completed"]=1
+                  if k==13:t["actual"]=["final","wait","history"]
+                  if k==14:t["harness"]["workers"]=1
+                  if k==15:b[2]["identities"]["actor"],a[2]["identities"]["actor"]=a[2]["identities"]["actor"],b[2]["identities"]["actor"]
+                  if k==16:t["outputs"]=[];t["completed"]=0;t["outcome"]="mismatch";t["exact"]=False;t["witness"]=[]
+                  if k==17:t["outputs"]*=2;t["completed"]=2;t["outcome"]="mismatch";t["exact"]=False;t["witness"]=[]
+                  if k in (18,19):
+                      for rows in [a,b]:
+                          for z in ([rows[3]] if k==18 else rows):
+                              for key in ("rawRunPresent","historyRunPresent","historyRunMatches"):
+                                  z["source"][key]=True
+                  if k==20:
+                      # Only a witnessed recovery can support this mutation.
+                      candidates=[z for z in b if z["trace"]["outcome"] in ("exact","mismatch") and any(e["origin"]=="recovery" and e["kind"]=="completed" for e in z["trace"]["outputs"])]
+                      if not candidates:
+                          check(not any(z["trace"]["outcome"]=="mismatch" for z in b))
+                          continue
+                      target=max(candidates,key=lambda z:max(e["epoch"] for e in z["trace"]["outputs"]))
+                      tr=target["trace"]
+                      ev=next(e for e in tr["outputs"] if e["kind"]=="completed")
+                      idx=next(j for j,r in enumerate(tr["marks"]) if r["epoch"]==ev["epoch"] and r["action"]=="delivered" and r["slot"]=="history")
+                      ev["markCount"]=idx
+                      tr["receipt"]=seal(tr)
+                      try:check_trace(tr,target["source"])
+                      except ValueError:continue
+                      raise ValueError("early recovery credited")
+                  if 6<=k<=14 or k in (16,17):
+                      t["receipt"]=seal(t)
+                      src=b[2]["source"];ids=b[2]["identities"]
+                      ids["binding"]=sha(json.dumps([*[ids[x] for x in "fork store actor logical physical run input occurrence".split()],src["ackDigest"],src["frameDigest"],src["waitDigest"],src["historyDigest"],t["receipt"],src],separators=(",",":")).encode())
+                  try:sdk_pair(v)
+                  except ValueError:continue
+                  raise ValueError("control accepted "+str(k))
+              return dict(result,controls=20+int(bool(candidates)))
           from pathlib import Path
           import hashlib, json, sys
 
@@ -1169,8 +1237,8 @@ jobs:
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
           CHECK
-          sha256sum -c - <<< "103248ba56c131ccca0651db8d14e6e3d57756e4f0cf63e0b06d75ac34e82a4c  $box/check.py"
-      - name: Prepare pinned GATE for isolated ledger reads
+          sha256sum -c - <<< "175b09174dc85d1394c345566c4069ad97a0d83b72f88115274334a1711377b0  $box/check.py"
+      - name: Prepare pinned GATE for offline SDK replay
         run: |
           set -euo pipefail
           umask 077
@@ -1188,7 +1256,7 @@ jobs:
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
           assert.equal(inner.HOSTNAME,"qa-queue");
           assert.equal(inner.OPENCLAW_VITEST_RUNTIME,"node");
-          assert(!Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
+          assert(!Object.hasOwn(inner,"CC_SDK_REPORT") && !Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1233,7 +1301,7 @@ jobs:
           clearTimeout(watchdog);
           import { execFileSync } from "node:child_process";
           import { createRequire } from "node:module";
-          import { slots,laneOf,checkSpec,admitReport } from "./report-interface.mjs";
+          import { slots,laneOf,checkSpec,admitReport,stockPins } from "./report-interface.mjs";
           import { mkdirSync, readdirSync, statfsSync } from "node:fs";
           import { createHash } from "node:crypto";
           step("user");
@@ -1267,11 +1335,11 @@ jobs:
           assert.equal(createHash("sha256").update(specBytes).digest("hex"),specPin);
           const spec=JSON.parse(specBytes);
           const selectorBytes=readFileSync("/opt/cc/selectors.json");
-          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1");
-          assert.equal(spec.selectorSha256,"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1");
+          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca");
+          assert.equal(spec.selectorSha256,"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca");
           const selectors=JSON.parse(selectorBytes);
           checkSpec(spec,selectors);
-          for (const [name, digest] of Object.entries(spec.files)) {
+          for (const [name, digest] of Object.entries({...stockPins,...spec.files})) {
             assert.equal(createHash("sha256").update(readFileSync(name)).digest("hex"),digest);
           }
           step("dependencies");
@@ -1306,14 +1374,14 @@ jobs:
             for(const [f,seal] of seals)assert.equal(hash(bytes(f,1<<20)),seal);
           }
           function checkInputs(){
-            for(const [f,digest] of Object.entries(spec.files))
+            for(const [f,digest] of Object.entries({...stockPins,...spec.files}))
               assert.equal(hash(bytes("/workspace/"+f,1<<20)),digest);
           }
           for(const slot of slots){
             const {file,project,config,title}=selectors.lanes[laneOf(slot)];
-            assert(/^[a-z ]+$/.test(title));
+            assert.equal(title,"measures every bounded SDK recovery request on a fresh ledger");
             const pattern="^"+title+"$";
-            const report="/results/"+slot+".json", capture=report+".capture.json", mine=[report,capture];
+            const report="/results/"+slot+".json", capture=report+".capture.json", census="/results/"+slot+".census.json", mine=[report,capture,census];
             const progress={slot,project,status:"starting",exit:null};
             let phase="inputs";
             journal.push(progress);
@@ -1321,7 +1389,7 @@ jobs:
             try {
               checkInputs();checkSeals();
               assert(mine.every(f=>!existsSync(f)));
-              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot};
+              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+slot+"/fs-cache",CC_SDK_REPORT:census};
               mkdirSync(env.HOME,{mode:0o700});
               mkdirSync(env.TMPDIR,{mode:0o700});
               phase="launcher";
@@ -1342,10 +1410,11 @@ jobs:
               progress.status="verify";progress.exit=0;record();
               checkInputs();
               phase="native-reports";
-              const docs=mine.map(f=>bytes(f,1<<20));
+              const docs=mine.map(f=>bytes(f,f===census?262144:1<<20));
               const a=JSON.parse(docs[0]), c=JSON.parse(docs[1]);
               phase="target-envelope";
-              admitReport(slot,spec,selectors,a,c);
+              phase="census";
+              admitReport(slot,spec,selectors,a,c,JSON.parse(docs[2]));
               phase="output-seal";
               for(const [j,f] of mine.entries())seals.set(f,hash(docs[j]));
               checkSeals();
@@ -1359,15 +1428,15 @@ jobs:
             }
           }
           if(!process.exitCode){
-            assert(journal.length===slots.length && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===slots.length*2);
+            assert(journal.length===slots.length && journal.every(x=>x.status==="pass" && x.exit===0) && seals.size===slots.length*3);
             checkInputs();
             checkSeals();
             writeFileSync("/results/report-hashes.json",JSON.stringify(Object.fromEntries(
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "934d740d038a6e32a5f889708aa45b65ecf432465e971c6a2bfd84842e537827  $box/isolation.mjs"
-      - name: Prepare pinned HOST for isolated ledger reads
+          sha256sum -c - <<< "d4161cc1b19ee988b04609b4ebde0785f16b4a936b1941ceec0af4cbd53211e0  $box/isolation.mjs"
+      - name: Prepare pinned HOST for offline SDK replay
         run: |
           set -euo pipefail
           umask 077
@@ -1384,7 +1453,7 @@ jobs:
           const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
-          let slots,laneOf,admitReport,failureClass,checkSpec,selectors;
+          let slots,laneOf,admitReport,failureClass,checkSpec,selectors,stockPins;
           const specPin=process.argv[2];
           const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
           let spec,successEnvelope;
@@ -1441,23 +1510,24 @@ jobs:
             assert(process.argv.length===3 && /^[a-f0-9]{64}$/.test(specPin) && sha(raw)===specPin);
             spec=JSON.parse(raw);
             const rules=bounded(box+"/selectors.json");
-            assert.equal(sha(rules),"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1");
-            assert.equal(spec.selectorSha256,"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1");
+            assert.equal(sha(rules),"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca");
+            assert.equal(spec.selectorSha256,"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca");
             selectors=JSON.parse(rules);
-            assert.equal(sha(bounded(box+"/report-interface.mjs")),"fa677d924d639d8072d5e53c224c0fa9e0c792223cc5562cde3e438955873848");
-            ({slots,laneOf,admitReport,failureClass,checkSpec}=await import(pathToFileURL(box+"/report-interface.mjs")));
+            assert.equal(sha(bounded(box+"/report-interface.mjs")),"ae6d6db10517481f035259ebf5581339daa3be59ac9d28a98c50708afae042c4");
+            ({slots,laneOf,admitReport,failureClass,checkSpec,stockPins}=await import(pathToFileURL(box+"/report-interface.mjs")));
             checkSpec(spec,selectors);
-            for(const f of [box+"/ledger-results.json",out+"/ledger-diagnostic.json",out+"/container.json"])
+            for(const f of [box+"/sdk-census-results.json",out+"/sdk-census-diagnostic.json",out+"/container.json"])
               assert(!fs.lstatSync(f,{throwIfNoEntry:false}));
             const git=(...args)=>execFileSync("/usr/bin/git",["-c","core.fsmonitor=false",...args],{cwd:root,
               env:{PATH:"/usr/bin:/bin",HOME:env.HOME,GIT_OPTIONAL_LOCKS:"0",GIT_NO_LAZY_FETCH:"1",GIT_TERMINAL_PROMPT:"0"},
               encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:32*1024*1024,timeout:20000});
             assert.equal(git("rev-parse","HEAD").trim(),spec.base);
+            assert.equal(git("rev-parse","HEAD^{tree}").trim(),"ef3ad7ae4dd09240a79afa0e12b12e10ed8cab5c");
             git("diff","--cached","--no-ext-diff","--no-textconv","--quiet",spec.tree,"--");
             git("diff","--no-ext-diff","--no-textconv","--quiet","--");
             assert.deepEqual(git("diff","--cached","--name-only","--no-renames","-z",spec.base,"--").split("\0").filter(Boolean).sort(),
               Object.keys(spec.files).sort());
-            for(const [f,want] of Object.entries(spec.files)) assert.equal(sha(bounded(root+"/"+f)),want);
+            for(const [f,want] of Object.entries({...stockPins,...spec.files})) assert.equal(sha(bounded(root+"/"+f,4<<20)),want);
             info.stage="rootless";
             for(const file of ["/usr/share/containers/mounts.conf","/etc/containers/mounts.conf",env.HOME+"/.config/containers/mounts.conf"]){
               if(fs.existsSync(file)) assert(fs.readFileSync(file,"utf8").split("\n").every(x=>!x.trim()||x.trim().startsWith("#")));
@@ -1487,9 +1557,9 @@ jobs:
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
             for(const file of ["spec.json","selectors.json","report-interface.mjs","isolation.mjs"])
               fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            assert.equal(sha(bounded(tools+"/isolation.mjs")),"934d740d038a6e32a5f889708aa45b65ecf432465e971c6a2bfd84842e537827");
-            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"fa677d924d639d8072d5e53c224c0fa9e0c792223cc5562cde3e438955873848");
-            assert.equal(sha(bounded(tools+"/selectors.json")),"2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1");
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"d4161cc1b19ee988b04609b4ebde0785f16b4a936b1941ceec0af4cbd53211e0");
+            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"ae6d6db10517481f035259ebf5581339daa3be59ac9d28a98c50708afae042c4");
+            assert.equal(sha(bounded(tools+"/selectors.json")),"6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca");
             assert.equal(sha(bounded(tools+"/spec.json")),specPin);
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
@@ -1596,7 +1666,7 @@ jobs:
                 if(info.exit!==0){
                   try{
                     const f=plain(results+"/slot-failure.json");
-                    if(f.slot===last.slot && ["inputs","launcher","native-reports","target-envelope","output-seal"].includes(f.phase))
+                    if(f.slot===last.slot && ["inputs","launcher","native-reports","target-envelope","census","output-seal"].includes(f.phase))
                       failure.phase=f.phase;
                   }catch{}
                 }
@@ -1606,15 +1676,46 @@ jobs:
                 assert(info.exit===0 && rows.length===slots.length && rows.every(x=>x.status==="pass" && x.exit===0));
                 const projections=[],hashes={};
                 for(const slot of slots){
-                  const f=slot+".json",c=f+".capture.json",a=bounded(results+"/"+f),b=bounded(results+"/"+c);
-                  hashes[f]=sha(a);hashes[c]=sha(b);
-                  projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b)));
+                  const f=slot+".json",c=f+".capture.json",d=slot+".census.json";
+                  const a=bounded(results+"/"+f),b=bounded(results+"/"+c),raw=bounded(results+"/"+d,262144);
+                  hashes[f]=sha(a);hashes[c]=sha(b);hashes[d]=sha(raw);
+                  projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b),JSON.parse(raw)));
                 }
                 assert.deepEqual(hashes,plain(results+"/report-hashes.json"));
+                assert(new Set(projections.map(p=>p.processDigest)).size===2);
                 successEnvelope={version:1,protocol:specPin,tree:spec.tree,rows,hashes,projections};
                 assert(Buffer.byteLength(JSON.stringify(successEnvelope))<=786432);
                 info.reportsComplete=true; code=0;
               } catch {code=1;process.exitCode=1;}
+            }
+            const observations=[];
+            if(info.removed){
+              const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
+              const labels=["exact","mismatch","no-terminal","duplicate-terminal","unexpected-terminal","unattributed","incomplete"];
+              for(const slot of ["first","replay"]){
+                try{
+                  const doc=JSON.parse(bounded(results+"/"+slot+".census.json",262144));
+                  if(!object(doc) || doc.version!==1 || !Array.isArray(doc.trials) ||
+                    Object.keys(doc).length!==2 || doc.trials.length>7)continue;
+                  const observed=[];
+                  for(const [mask,t] of doc.trials.entries()){
+                    if(!object(t) || Object.keys(t).length!==3 || !object(t.identities) ||
+                      !(t.source===null || object(t.source)) || !object(t.trace) ||
+                      t.trace.mask!==mask || !labels.includes(t.trace.outcome))break;
+                    observed.push([mask,t.trace.outcome]);
+                  }
+                  if(observed.length || doc.trials.length===0)observations.push({slot,observed});
+                }catch{}
+              }
+            }
+            const diagnostic=out+"/sdk-census-diagnostic.json";
+            const diagBytes=()=>JSON.stringify({version:1,verified:false,stage:info.stage,...failure,observations})+"\n";
+            let diagnosticSaved=false;
+            if(info.removed && (code || process.exitCode)){
+              try{
+                fs.writeFileSync(diagnostic,diagBytes(),{flag:"wx",mode:0o600});
+                diagnosticSaved=true;
+              }catch{code=1;process.exitCode=1;}
             }
             info.scratchRemoved=false;
             if(!attempted || info.removed){
@@ -1624,407 +1725,219 @@ jobs:
               } catch {code=1;process.exitCode=1;}
             }
             if(!code && !process.exitCode && info.gatePassed && info.reportsComplete && info.scratchRemoved && info.removed && successEnvelope){
-              fs.writeFileSync(box+"/ledger-results.json",JSON.stringify(successEnvelope)+"\n",{flag:"wx",mode:0o600});
+              fs.writeFileSync(box+"/sdk-census-results.json",JSON.stringify(successEnvelope)+"\n",{flag:"wx",mode:0o600});
             }else{
               code=1;
               if(!info.removed || !info.scratchRemoved)failure.kind="cleanup-unconfirmed";
-              fs.writeFileSync(out+"/ledger-diagnostic.json",JSON.stringify({version:1,verified:false,stage:info.stage,...failure})+"\n",{flag:"wx",mode:0o600});
+              if(!diagnosticSaved){
+                fs.writeFileSync(diagnostic,diagBytes(),{flag:"wx",mode:0o600});
+              }else if(!info.scratchRemoved){
+                const update=box+"/sdk-cleanup-diagnostic.next";
+                fs.writeFileSync(update,diagBytes(),{flag:"wx",mode:0o600});
+                fs.renameSync(update,diagnostic);
+              }
             }
             fs.writeFileSync(out+"/container.json",JSON.stringify(info)+"\n",{flag:"wx",mode:0o600});
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "d3f5ef782bb234d196d4eb62701b3369a58b8674404ba9f624239866174aa310  $box/container.mjs"
-      - name: Prepare pinned SELECTORS for isolated ledger reads
+          sha256sum -c - <<< "fe3860dad0daed2206b5026a11170a0d3fcbfda4ceb546d357c3389cbec7faa7  $box/container.mjs"
+      - name: Prepare pinned SELECTORS for offline SDK replay
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/selectors.json" <<'SELECTORS'
           {
+            "version": 1,
             "slots": [
-              "queue-first",
-              "queue-replay"
+              "first",
+              "replay"
             ],
             "lanes": {
-              "queue": {
-                "file": "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts",
-                "title": "stops the shared generator before the next transcript read at every budget",
-                "ancestorTitles": [],
-                "metaKey": "budgetStops01",
-                "version": 1,
-                "project": "runtime-config",
-                "config": "test/vitest/vitest.runtime-config.config.ts",
-                "filteredSiblings": [
-                  {
-                    "title": "retries display-only input after its receipt is retired without accepting changed text",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "permits exact persistence after custody closes (collected: false)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "permits exact persistence after custody closes (collected: true)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "releases custody without a writer lock (false, false)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "releases custody without a writer lock (true, true)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "commits one collected message and retains exact source receipts across rewrite and restart",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "never replays a steer the worker committed when the Gateway restarts before settling it",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with empty-metadata",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with transport-metadata",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with changed-payload",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves legacy consumed input identity with changed-sender",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "retains collected source correlation when private completion commits",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (pending)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (completed)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (transcript)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (prepared transcript)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "matches a shipped settle source by its whole request hash (public pending)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when content differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when sender differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when tool differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when run differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when outside cohort differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when session differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle completed when authority differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when content differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when run differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when outside cohort differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when authority after prepare differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "does not substitute a settle transcript when malformed differs",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed missing source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed outside cohort source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a committed wrong tool source before lossy preparation",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "opens a same-version store without completion tracking and installs it only on private use",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves a message-hook veto when retrying already committed private input",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves private retry semantics after operator stop",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "preserves private retry semantics after provider failure",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after owner changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after session changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "rejects a private completion after lifecycle changes",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "terminalizes rolled-back consumption (true, outer)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "terminalizes rolled-back consumption (false, savepoint)",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "atomically retires legacy owed output without model context or duplicate display",
-                    "ancestorTitles": []
-                  },
-                  {
-                    "title": "publishes a legacy output retirement through ordinary transcript notifications",
-                    "ancestorTitles": []
-                  }
-                ]
+              "sdk": {
+                "file": "packages/sdk/src/run-recovery-lineage.test.ts",
+                "project": "unit-support",
+                "config": "test/vitest/vitest.unit-support.config.ts",
+                "title": "measures every bounded SDK recovery request on a fresh ledger",
+                "filteredSiblings": []
               }
             }
           }
           SELECTORS
-          sha256sum -c - <<< "2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1  $box/selectors.json"
-      - name: Prepare pinned INTERFACE for isolated ledger reads
+          sha256sum -c - <<< "6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca  $box/selectors.json"
+      - name: Prepare pinned INTERFACE for offline SDK replay
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/report-interface.mjs" <<'INTERFACE'
           import assert from "node:assert/strict";
+          import {createHash} from "node:crypto";
 
-          export const slots=["queue-first","queue-replay"];
-          export const laneOf=slot=>slot.split("-")[0];
-          const hex=/^[a-f0-9]{64}$/;
-          const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
-          const keys=(o,names)=>{assert(object(o));assert.deepEqual(Object.keys(o).sort(),[...names].sort());};
-          const permittedFiles=new Set(["scripts/qa/chaos-claw/healthy-views.ts", "scripts/qa/chaos-claw/lineage-planner.ts", "scripts/qa/chaos-claw/observed-lineage.ts", "src/config/sessions/session-accessor.budget-stops.test-support.ts", "src/config/sessions/session-accessor.pending-inputs-consumed.test.ts"]);
-          export function checkSpec(spec,selectors){
-            keys(spec,["version","base","tree","patch","selectorSha256","suites","processes","files","reports"]);
-            assert(spec.version===1 && spec.base==="652780671000868b20ed4fb29b73f62d42c5a38f" &&
-              /^[0-9a-f]{40}$/.test(spec.tree) && hex.test(spec.patch) && /^[0-9a-f]{64}$/.test(spec.selectorSha256));
-            assert.deepEqual(spec.processes,slots);
-            assert.deepEqual(selectors.slots,slots);
-            keys(spec.suites,["queue"]);keys(spec.reports,["queue"]);
-            assert(object(spec.files) && Object.keys(spec.files).length===5);
-            for(const [path,digest] of Object.entries(spec.files)){
-              assert(permittedFiles.has(path) && !path.includes("..") && typeof digest==="string" && hex.test(digest));
-            }
-            for(const lane of ["queue"]){
-              const {filteredSiblings,...s}=selectors.lanes[lane];
-              assert.deepEqual(s,spec.suites[lane]);assert(Object.hasOwn(spec.files,s.file));
-              assert(filteredSiblings.length===43);
-              const r=spec.reports[lane];keys(r,["schemaSha256","validatorSha256","keys","literals","roles"]);
-              assert(hex.test(r.schemaSha256) && hex.test(r.validatorSha256));
-              for(const field of ["keys","literals","roles"]){
-                const list=r[field];assert(Array.isArray(list) && list.length<=512 && new Set(list).size===list.length);
-                assert(list.every(x=>typeof x==="string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,95}$/.test(x)));
-              }
-              assert(["version","trials","fork","pid"].every(k=>r.keys.includes(k)));
+          export const slots = ["first","replay"];
+          export const laneOf = () => "sdk";
+          const base = "e28aa7b15650592553816b82877489d2a56efe2e";
+          const file = "packages/sdk/src/run-recovery-lineage.test.ts";
+          const planner = "scripts/qa/chaos-claw/lineage-planner.ts";
+          const suite = {file,project:"unit-support",config:"test/vitest/vitest.unit-support.config.ts",title:"measures every bounded SDK recovery request on a fresh ledger"};
+          export const stockPins = {"packages/gateway-client/src/run-recovery-text.ts":"5159a8959fb3968ed2f1d27e86a676ee2498e3108b1e0e03d0e34fad9a0ba480","packages/sdk/src/chat-projection.ts":"eb2942cb480e1d022a1da85eb3489899b0e48200b5c9051c68eb0af23a75d6cf","packages/sdk/src/client.ts":"5b3342eccdac44cb6d9554baa1414bdee1041b063fdfe76350267fedd6f765d3","packages/sdk/src/event-hub.ts":"e11a0c5c86ed1bb996c90bd3cddd1ed680cbc0bdc116d5fe3ab4eadfb2a0a617","packages/sdk/src/normalize.ts":"ec372397f4b6e4dcc88c4d4a8c4cf91779f974c906cd88ab45e48c76812a712a","packages/sdk/src/run-event-replay.ts":"8fec9cce07e5299c4e0d15c72b47a6211d5dff1a19bda19b0db18f39e307270b","packages/sdk/src/run-reconnect.websocket.test.ts":"461ec724fcc7982c9e93d29d4e66b9c6fb799b032d45b4495b96f8e09313a9ed","packages/sdk/src/run-terminal.ts":"953e12b72c8758b4c4e124906c95769fae50abfe918981ba0febc4cb839e26e4","packages/sdk/src/transport.ts":"c65c088a9c456315ef5b7866aae516e2e43f1025ee4371975073fb985aeea7a4","pnpm-lock.yaml":"4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01","scripts/lib/openclaw-bun.json":"eaa07eca8de240abfc9167648b37d584b58aa265050aaed981c839d72c116d2b","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/lib/vitest-runtime-selection.mts":"b667a4497c24948cf330ae09cc7ab8d0cb6ba01b016f3f51775e902029255485","scripts/lib/vitest-worker-artifacts.mts":"20a5bc5399d1ffb70a0e6db4b0bdfc5072173cd9176b1fec99df0848da3eed64","scripts/lib/vitest-worker-bootstrap.mts":"133930ad7ca75cdea0b76cea075cdce841598b67ddcbf563b1f213e4b0c4824d","scripts/lib/vitest-worker-compiler.mts":"e158743553d2ba33d078e3a5c8f2ddfc39ace016885e9e2df28caab53d76d2e6","scripts/lib/vitest-worker-run.mts":"a40bdf47b8e94a474a0c8dc596c42a2486d7f4c8e66b610a2faf7bd2649a9240","scripts/prepare-protocol-validators.mjs":"7a2c9e131245e2faf0be55b8009420adeed2f254d818a2aa4900e8eefcf0be5a","scripts/run-vitest-child.mts":"bcc17494d2e7654b7204a749801b05de482393761fa6281df2fc62a6071ece28","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/run-vitest.mts":"4372ba68d103fdc6d1573dcd7fa0d278cfd94015d08b0f46a7c363451c948328","src/config/sessions/session-accessor.sqlite-transcript-turn.ts":"c327889a9b58c78d7c3a1113d6de8e061ab11bf3e7249b8f4ac760fba6bc453d","src/config/sessions/session-accessor.transcript-turn.ts":"a025e9afd2be9477c8c4c29af3113d8df1b43cdeefd9fbdc0006be96f0c07572","src/config/sessions/session-actor-memory.ts":"c942d99f6d279291765363f64a4fcd35dcb675606eb406bed47020aeab165030","src/config/sessions/session-actor-storage-binding.ts":"8712e6313ff34ff47196dcd1fcc81d00d1630bdf98ef8cb8a41e3408784339e8","src/config/sessions/session-transcript-events.ts":"51fbb727d32481dcc302f47fae165295484e07ea593f822a9a70bc25b05c887a","src/config/sessions/session-turn-memory.test.ts":"fef63aa9e88722ce846775216ade15396338d83f9297571ff482a9a2c31cf2c4","src/gateway/agent-turn/agent-dedupe.ts":"201b8c87191c5f99cea13e923e1b2c2f38b64b87c97d84307f3bd9e55d86d684","src/gateway/agent-turn/agent-job-dedupe-observation.ts":"ae121b1644f3e7c849b425f27e8711a45e6d9c0949a43355be03897d9885b64a","src/gateway/agent-turn/agent-job.ts":"0fa544b2ab2531f60fe28827b3b8e4054aae560258df469eb7a9eade0d400c18","src/gateway/agent-turn/agent-wait.ts":"d6c43baaaa8f5f2f08e94736beb59eb87362293bcf7ade9621b0e153f7cca3b1","src/gateway/chat-display-projection.history.ts":"c7b8a229941bb1e8a168c88811ceed43c11bb5fe591fabcb5e5f829259261ac5","src/gateway/chat-history-response-page.ts":"4dc946f583c6ee6c941d75b641b480280290a819e47e95828effa9665c3608cd","src/gateway/server-chat.ts":"f76159b37412dfd74118a1e04b978354ce280565b00a9bb334c0354e2cd6a931","src/gateway/server-methods/chat-broadcast.ts":"b006cd33f48de40cadaee6b1b589338cb6fd99223b2c1f1c555665c6aa088a21","src/gateway/server-methods/chat-history-handler.ts":"4aae6083753059c7d1ea9c7595f8964ff4f49f65141324a21403456d2b03ca3c","src/gateway/server-methods/chat-history-pages.ts":"4db5a25825904e61a0ab1cce1483e9954f33871edfeda0b76cd432c64669361e","src/gateway/server-methods/chat-history-session-read.ts":"24d23270182d9a87e93cd0adb5863f671d1ed42cdcad6c72202e8e94df2ef887","src/gateway/server-methods/chat-reply-media.ts":"d5fcab4de1c2d422addf08c2a09a9dcf860a33fa1acf05eeacac01117881812e","src/gateway/server-methods/chat-send-agent-dispatch.ts":"796dfdae618071ae134363367e79b8f04e351cc67a4edf700948b279ce7713c9","src/gateway/server-methods/chat-send-input-dispatch.ts":"121720a5ba3b1b6edec1ca116770495a239f202374febe9079c1ef62e2bbc749","src/gateway/server-methods/chat-send-reply-finalization.ts":"92fdee73d9e2da4c1d135f54036fee00f3563ce0318b98f223fc617d511ad9ea","src/gateway/server-methods/chat-transcript-inject.ts":"d295368e2bea9dbab4b3c1d2626e24ff2108fce69d75bcab4ff4dd375d3160fe","src/gateway/session-transcript-entry-message.ts":"647f84cc939e26e1b9b01aef1dac382b84b0439dd15bf77f38a4b78c38db00d4","src/gateway/session-transcript-memory-reader.ts":"b001557f43425ceb77a577ded8b54f9f9733962c63a272ff5ca625f217df9a65","src/gateway/session-transcript-message.ts":"5a77373aa639f3c5fc4bc0fed1253a8748d9180cf27d9e2b22a81840c330b88a","src/gateway/session-worker-placement-context.ts":"09f39300591634d13f6c222c9f98210bf4ecb909cd2c20c9f3a73244a8b89867","src/gateway/worker-environments/placement-store.ts":"06c78ff42935687d8c48edfc651684959b00f0c4f6efb3b20f30b1934086cf46","src/sessions/transcript-events.ts":"5bb476401078159ae33222e3f4039ddd7d726f899ad0ed150fddcacb94fd6a3e","src/sessions/user-turn-transcript.metadata.ts":"42c471a2f94e2f1c7ea22bf34b457331bda8d0a1742888e03c715364bade6de4","src/state/openclaw-state-db.paths.ts":"9358e363f463c9877f4de4c16f139a0466d8ce8e48b247b226a633d480c5b017","src/test-utils/memory-session-io-guard.test-support.ts":"4b05c40901cadd1aa52d42df4ed3a3cb78de278504c7e4138389867a15834bb9","test/vitest/vitest.unit-support.config.ts":"57d635fe2a5505c1ad156238b146089a042a767ccd42e0fd54e1645d95b42507"};
+          const hash = /^[0-9a-f]{64}$/;
+          const obj = x => x !== null && typeof x === "object" && !Array.isArray(x);
+          function keys(x,a){assert(obj(x));assert.deepEqual(Object.keys(x).sort(),[...a].sort());}
+          export function checkSpec(s,r){
+            keys(s,["version","base","tree","patch","files","selectorSha256","suites","processes","transport"]);
+            assert(s.version===1 && s.base===base && /^[0-9a-f]{40}$/.test(s.tree) && hash.test(s.patch) && hash.test(s.selectorSha256));
+            keys(s.files,[file,planner]);
+            assert(hash.test(s.files[file]) && s.files[planner]==="0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501");
+            assert.deepEqual(s.suites,{sdk:suite}); assert.deepEqual(s.processes,slots);
+            assert.deepEqual(r,{version:1,slots,lanes:{sdk:{...suite,filteredSiblings:[]}}});
+            keys(s.transport,["keys","literals","masks","eff","eot","maxMisses","validatorSha256"]);
+            const t=s.transport;
+            assert.deepEqual(t.masks,[0,1,2,3,4,5,6]);
+            assert(t.eff===6 && t.eot===10 && t.maxMisses===2 && hash.test(t.validatorSha256));
+            for(const a of [t.keys,t.literals]){
+              assert(Array.isArray(a) && a.length>0 && a.length<=192 && new Set(a).size===a.length);
+              assert(a.every(k=>typeof k==="string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(k) && !["prototype","constructor","__proto__"].includes(k)));
             }
           }
-          function safeCertificate(m,s,policy){
-            assert(object(m) && m.version===s.version && Array.isArray(m.trials) && m.trials.length===5);
-            keys(m,["version","fork","pid","seed","axes","trials","totals"]);
-            assert(Buffer.byteLength(JSON.stringify(m))<=131072);
-            const fields=new Set(policy.keys), literals=new Set(policy.literals), roles=new Set(policy.roles);
+          function readCensus(m,s){
+            keys(m,["version","trials"]);assert(m.version===1 && Array.isArray(m.trials) && m.trials.length===7);
+            assert(Buffer.byteLength(JSON.stringify(m))<=262144);
+            const allowedKeys=new Set(s.transport.keys), enums=new Set(s.transport.literals);
             let nodes=0;
-            function visit(x,epoch,depth,field){
-              assert(++nodes<=8192 && depth<=24);
-              if(x===null||typeof x==="boolean")return;
-              if(typeof x==="number"){assert(Number.isSafeInteger(x) && (x>=0||field==="lo"||field==="hi"));return;}
-              if(typeof x==="string"){
-                if(hex.test(x)||literals.has(x))return;
-                assert(epoch && x.startsWith(epoch+":"));
-                const suffix=x.slice(epoch.length+1);
-                assert(roles.has(suffix)||(field==="source" && /^q[0-3]-read-[0-9a-f]{64}$/u.test(suffix)));
-                return;
-              }
-              if(Array.isArray(x)){assert(x.length<=16);for(const y of x)visit(y,epoch,depth+1,field);return;}
-              assert(object(x) && Object.keys(x).length<=32);
-              for(const [k,y] of Object.entries(x)){assert(fields.has(k));visit(y,epoch,depth+1,k);}
+            function safe(x,depth){
+              assert(++nodes<=32768 && depth<=14);
+              if(x===null || typeof x==="boolean")return;
+              if(typeof x==="number"){assert(Number.isSafeInteger(x)&&x>=0&&x<=Number.MAX_SAFE_INTEGER);return;}
+              if(typeof x==="string"){assert(x==="" || hash.test(x) || enums.has(x));return;}
+              if(Array.isArray(x)){assert(x.length<=128);for(const y of x)safe(y,depth+1);return;}
+              assert(obj(x)&&Object.keys(x).length<=96);
+              for(const [k,y] of Object.entries(x)){assert(allowedKeys.has(k));safe(y,depth+1);}
             }
-            const {trials,...envelope}=m;
-            visit(envelope,null,0,"wrapper");
-            const seen=new Set();
-            for(const [budget,t] of trials.entries()){
-              const epoch=t.epoch;
-              assert(t.budget===budget && typeof epoch==="string" && hex.test(epoch) && !seen.has(epoch));
-              seen.add(epoch);
-              visit(t,epoch,0,"trial");
+            for(const [mask,t] of m.trials.entries()){
+              keys(t,["identities","source","trace"]);
+              assert(obj(t.identities)&&Object.keys(t.identities).length>0 && obj(t.source)&&Object.keys(t.source).length>0);
+              assert(obj(t.trace)&&t.trace.mask===mask);safe(t.identities,0);safe(t.source,0);safe(t.trace,0);
             }
             return m;
           }
-          export function admitReport(slot,spec,selectors,a,c){
-            assert(slots.includes(slot));const lane=laneOf(slot),s=selectors.lanes[lane],f="/workspace/"+s.file;
-            const module=c.modules?.[0];
-            assert(c.root==="/workspace" && c.processTimedOut===false && c.ignoreUnhandledErrors===false &&
-              c.modules.length===1 && module.name===s.project && module.file===f && module.root==="/workspace" &&
-              module.config==="/workspace/"+s.config && module.pool==="forks");
+          export function admitReport(slot,s,r,a,c,census){
+            assert(slots.includes(slot));
+            const f="/workspace/"+suite.file,p="/workspace/"+suite.config;
+            assert(c.root==="/workspace" && c.processTimedOut===false && c.ignoreUnhandledErrors===false);
+            const mod=c.modules?.[0];
+            assert(c.modules?.length===1 && mod.file===f && mod.name===suite.project && mod.config===p && mod.root===c.root && mod.pool==="forks");
+            assert(Number.isSafeInteger(c.pid) && c.pid>0);
             assert.deepEqual(c.ended,{reason:"passed",unhandledErrors:0,failedModules:0,suiteErrors:0});
-            const n=s.filteredSiblings.length;
-            assert(a.success===true && !a.snapshot?.failure && a.numFailedTests===0 && a.numFailedTestSuites===0 &&
-              a.numTodoTests===0 && a.numPassedTests===1 && a.numPendingTests===n && a.numTotalTests===n+1);
-            assert(a.testResults.length===1);
-            const row=a.testResults[0];
-            assert(row.name===f && row.status==="passed" && !row.message && row.assertionResults.length===n+1);
-            const id=(title,parents)=>JSON.stringify([parents,title]);
-            const left=new Set(s.filteredSiblings.map(x=>id(x.title,x.ancestorTitles)));
-            assert(left.size===n);
-            let certificate;const assertions=[];
-            for(const x of row.assertionResults){
-              assert(!x.failureMessages?.length && Array.isArray(x.ancestorTitles));
-              assert(x.fullName===[...x.ancestorTitles,x.title].join(" "));
-              if(x.title===s.title){
-                assert(!certificate && x.status==="passed");assert.deepEqual(x.ancestorTitles,[]);
-                certificate=safeCertificate(x.meta?.[s.metaKey],s,spec.reports[lane]);
-              }else{
-                assert(left.delete(id(x.title,x.ancestorTitles)) && x.status==="skipped" &&
-                  !Object.hasOwn(x.meta??{},s.metaKey));
-              }
-              assertions.push({title:x.title,ancestorTitles:x.ancestorTitles,status:x.status});
-            }
-            assert(certificate && !left.size);
-            return {slot,lane,project:module.name,config:s.config,file:s.file,title:s.title,metaKey:s.metaKey,
-              root:c.root,pool:module.pool,ended:c.ended,assertions,certificate};
+            assert(a.success===true && !a.snapshot?.failure && a.numTotalTests===1 && a.numPassedTests===1 &&
+              a.numFailedTests===0 && a.numPendingTests===0 && a.numTodoTests===0 && a.numFailedTestSuites===0);
+            assert(a.testResults?.length===1);
+            const row=a.testResults[0],x=row.assertionResults?.[0];
+            assert(row.name===f && row.status==="passed" && !row.message && row.assertionResults?.length===1);
+            assert(x.status==="passed" && x.title===suite.title && x.fullName===suite.title && x.failureMessages?.length===0);
+            assert.deepEqual(x.ancestorTitles,[]);
+            const certificate=readCensus(census,s);
+            return {slot,project:suite.project,file:suite.file,title:suite.title,status:"passed",
+              processDigest:createHash("sha256").update(String(c.pid)).digest("hex"),certificate};
           }
-          // Negative output is an enum projection. Never copy arbitrary metadata, error text, counts, paths or stack.
-          export function failureClass(slot,selectors,doc){
-            const s=selectors.lanes[laneOf(slot)];
-            if(!Array.isArray(doc?.testResults)||doc.testResults.length!==1 || doc.testResults[0]?.name!=="/workspace/"+s.file)return "no-target-evidence";
-            const a=doc.testResults[0]?.assertionResults;
-            if(!Array.isArray(a))return "no-target-evidence";
-            const hit=a.filter(t=>t?.title===s.title && t?.fullName===s.title &&
-              Array.isArray(t.ancestorTitles) && t.ancestorTitles.length===0);
-            if(hit.length!==1 || hit[0].status!=="failed")return "no-target-evidence";
-            const m=hit[0].meta?.[s.metaKey];
-            if(m?.version===s.version && m.status==="unobserved"){
-              if(m.which==="first")return "target-unobserved-first";
-              if(m.which==="replay")return "target-unobserved-replay";
-            }
-            return "target-failed";
+          export function failureClass(slot,r,a){
+            if(!slots.includes(slot)||a?.testResults?.length!==1)return "no-target-evidence";
+            const row=a.testResults[0], x=row.assertionResults?.[0];
+            return row.name==="/workspace/"+file && row.assertionResults?.length===1 && x?.title===suite.title && x.fullName===suite.title &&
+              Array.isArray(x.ancestorTitles) && x.ancestorTitles.length===0 && x.status==="failed" ? "target-failed" : "no-target-evidence";
           }
           INTERFACE
-          sha256sum -c - <<< "fa677d924d639d8072d5e53c224c0fa9e0c792223cc5562cde3e438955873848  $box/report-interface.mjs"
-      - name: Check five budget stops in two fresh processes
+          sha256sum -c - <<< "ae6d6db10517481f035259ebf5581339daa3be59ac9d28a98c50708afae042c4  $box/report-interface.mjs"
+      - name: Measure all seven SDK delivery requests in two fresh processes
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1  $box/selectors.json"
-          sha256sum -c - <<< "fa677d924d639d8072d5e53c224c0fa9e0c792223cc5562cde3e438955873848  $box/report-interface.mjs"
-          sha256sum -c - <<< "934d740d038a6e32a5f889708aa45b65ecf432465e971c6a2bfd84842e537827  $box/isolation.mjs"
-          sha256sum -c - <<< "d3f5ef782bb234d196d4eb62701b3369a58b8674404ba9f624239866174aa310  $box/container.mjs"
-          sha256sum -c - <<< "0d099d578dd8f84cd98ca2891775b941bcb9d33b8139145cbe6a2c583632bdbf  $box/spec.json"
-          node "$box/container.mjs" 0d099d578dd8f84cd98ca2891775b941bcb9d33b8139145cbe6a2c583632bdbf </dev/null >/dev/null 2>&1
-      - name: Check each budget meter and retain bounded evidence
+          sha256sum -c - <<< "d4161cc1b19ee988b04609b4ebde0785f16b4a936b1941ceec0af4cbd53211e0  $box/isolation.mjs"
+          sha256sum -c - <<< "fe3860dad0daed2206b5026a11170a0d3fcbfda4ceb546d357c3389cbec7faa7  $box/container.mjs"
+          sha256sum -c - <<< "6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca  $box/selectors.json"
+          sha256sum -c - <<< "ae6d6db10517481f035259ebf5581339daa3be59ac9d28a98c50708afae042c4  $box/report-interface.mjs"
+          sha256sum -c - <<< "42fcd0a1e37fb0c81dd9fe044d2c16656a59b8ca393bac1c58c8320e4cc84ba2  $box/spec.json"
+          node "$box/container.mjs" 42fcd0a1e37fb0c81dd9fe044d2c16656a59b8ca393bac1c58c8320e4cc84ba2 </dev/null >/dev/null 2>&1
+      - name: Verify delivery records and retain only bounded observations
         if: always()
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "103248ba56c131ccca0651db8d14e6e3d57756e4f0cf63e0b06d75ac34e82a4c  $box/check.py"
+          sha256sum -c - <<< "175b09174dc85d1394c345566c4069ad97a0d83b72f88115274334a1711377b0  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
-          slots=("queue-first","queue-replay")
-          protocol="0d099d578dd8f84cd98ca2891775b941bcb9d33b8139145cbe6a2c583632bdbf"
-          selector_hash="2d1dfc34a7e30590697aed27ea0b772ad5ceae13b9ed3cb013ac0956da31ded1"
+          process_slots=("first","replay")
+          protocol="42fcd0a1e37fb0c81dd9fe044d2c16656a59b8ca393bac1c58c8320e4cc84ba2"
+          selector_hash="6155b6f656bbf2638dff446a822ba41716cc233e541fbb27e91a718909e0ddca"
           def confirm_processes(p,plan):
               require_test(set(p)=={"tree","rows","hashes","protocol"} and p["tree"]==plan["tree"] and p["protocol"]==protocol)
-              require_match(plan["processes"],list(slots))
-              require_match(p["rows"],[dict(slot=k,project=plan["suites"][k.split("-")[0]]["project"],status="pass",exit=0) for k in slots])
-              names={k+suffix for k in slots for suffix in [".json",".json.capture.json"]}
+              require_match(plan["processes"],list(process_slots))
+              require_match(p["rows"],[dict(slot=k,project="unit-support",status="pass",exit=0) for k in process_slots])
+              names={k+suffix for k in process_slots for suffix in [".json",".json.capture.json",".census.json"]}
               require_test(type(p["hashes"]) is dict and set(p["hashes"])==names and all(re.fullmatch("[0-9a-f]{64}",v) for v in p["hashes"].values()))
 
-          def compare_lanes(projections,plan,sels):
+          def compare_lanes(projections,plan):
               require_test(type(projections) is list and len(projections)==2)
               certificates=[]
-              for slot,row in zip(slots,projections,strict=True):
-                  lane=slot.split("-")[0]
-                  suite=plan["suites"][lane]
-                  siblings=sels["lanes"][lane]["filteredSiblings"]
-                  require_match(sels["lanes"][lane],dict(suite,filteredSiblings=siblings))
-                  require_test(len(siblings)==43)
-                  assertions=[dict(title=suite["title"],ancestorTitles=[],status="passed")]+[dict(x,status="skipped") for x in siblings]
-                  require_test(type(row["assertions"]) is list)
-                  order=lambda rows:sorted(rows,key=lambda x:json.dumps([x["title"],x["ancestorTitles"]]))
-                  require_match(order(row["assertions"]),order(assertions))
-                  expected={k:suite[k] for k in ("file","title","metaKey","project","config")}
-                  expected.update(slot=slot,lane=lane,root="/workspace",pool="forks",ended=dict(reason="passed",unhandledErrors=0,failedModules=0,suiteErrors=0))
-                  require_match({k:v for k,v in row.items() if k not in ("certificate","assertions")},expected)
+              processes=set()
+              for slot,row in zip(process_slots,projections,strict=True):
+                  suite=plan["suites"]["sdk"]
+                  expected={k:suite[k] for k in ("file","title","project")}
+                  expected.update(slot=slot,status="passed")
+                  require_match({k:v for k,v in row.items() if k not in ("certificate","processDigest")},expected)
+                  digest(row["processDigest"])
+                  processes.add(row["processDigest"])
                   cert=row["certificate"]
-                  require_test(len(braw(cert))<=131072)
+                  require_test(len(json.dumps(cert,separators=(",",":")).encode())<=131072)
                   certificates.append(cert)
-              return bcontrols(certificates)
+              require_test(len(processes)==2)
+              return sdk_controls(certificates)
 
           def confirm_evidence(doc,plan):
               require_match(sorted(doc),["projections","selectors","titles","tree","version"])
               require_match(doc["version"],1)
               require_match(doc["tree"],plan["tree"])
-              require_match(doc["titles"],[plan["suites"][lane]["title"] for lane in ("queue",)])
+              require_match(doc["titles"],[plan["suites"]["sdk"]["title"]])
               require_match(plan["selectorSha256"],selector_hash)
-              selectors=doc["selectors"]
-              require_match(hashlib.sha256(json.dumps(selectors,sort_keys=True,ensure_ascii=True,separators=(",",":")).encode()).hexdigest(),"b9a05fc2c3408f5fafcacd957fccc7436e90bbe31b57619c9e00ac1d9dc05b59")
-              results=compare_lanes(doc["projections"],plan,selectors)
-              for k in range(3):
+              require_match(doc["selectors"],dict(version=1,slots=list(process_slots),lanes={"sdk":dict(plan["suites"]["sdk"],filteredSiblings=[])}))
+              require_match([plan["transport"][k] for k in ("masks","eff","eot","maxMisses")],[list(range(7)),6,10,2])
+              results=compare_lanes(doc["projections"],plan)
+              for k in range(4):
                   bad=copy.deepcopy(doc["projections"])
                   if k==0:bad[0],bad[1]=bad[1],bad[0]
-                  if k==1:bad[0]["assertions"].pop()
+                  if k==1:bad[0]["status"]="skipped"
                   if k==2:bad[1]["certificate"]=bad[0]["certificate"]
-                  try:compare_lanes(bad,plan,selectors)
+                  if k==3:bad[1]["processDigest"]=bad[0]["processDigest"]
+                  try:compare_lanes(bad,plan)
                   except ValueError:continue
                   raise ValueError("projection control")
-              return results
+              return dict(results,projectionControls=4)
+
+          def first_difference(projections):
+              try:
+                  left,right=(row["certificate"]["trials"] for row in projections)
+                  for i in range(7):
+                      a,b=(trial_check(unit[i],i) for unit in (left,right))
+                      if a==b:continue
+                      def diff(reason,**safe):return dict(mask=i,reason=reason,**safe)
+                      if a["outcome"]!=b["outcome"]:return diff("outcome",first=a["outcome"],replay=b["outcome"])
+                      if a["active"]!=b["active"]:return diff("actual-omissions",first=a["active"],replay=b["active"])
+                      if a["unavailable"]!=b["unavailable"]:return diff("not-requested")
+                      if len(a["outputs"])!=len(b["outputs"]):return diff("output-count",first=len(a["outputs"]),replay=len(b["outputs"]))
+                      for j,(x,y) in enumerate(zip(a["outputs"],b["outputs"],strict=True)):
+                          for field in ("present","kind","origin","recovery","reason","size","match","epoch","tick","markCount","digest"):
+                              if x[field]!=y[field]:
+                                  if field=="digest":return diff("byte-digest",output=j)
+                                  return diff(field,output=j,first=x[field],replay=y[field])
+                      if a["events"]!=b["events"]:return diff("delivery-order")
+                      return diff("normalized-observation")
+                  return dict(reason="no-normalized-difference")
+              except (KeyError,TypeError,ValueError,IndexError):
+                  return dict(reason="incomplete-or-invalid")
 
           def verify_reports(box,out):
               def retain(name,obj):
@@ -2035,24 +1948,37 @@ jobs:
               try:
                   plan=load_json(box/"spec.json",protocol)
                   selectors=load_json(box/"selectors.json",selector_hash)
-                  require_test(not (out/"ledger-diagnostic.json").exists())
+                  require_test(not (out/"sdk-census-diagnostic.json").exists())
                   confirm_host(load_json(out/"container.json"))
                   status["phase"]="processes"
-                  raw=load_json(box/"ledger-results.json")
+                  raw=load_json(box/"sdk-census-results.json")
                   require_match(sorted(raw),["hashes","projections","protocol","rows","tree","version"])
                   require_match(raw["version"],1)
                   p={k:raw[k] for k in ("tree","rows","hashes","protocol")}
                   confirm_processes(p,plan)
-                  status.update(phase="receipts",projects=p["rows"])
-                  doc=dict(tree=plan["tree"],version=1,selectors=selectors,titles=[plan["suites"][lane]["title"] for lane in ("queue",)],projections=raw["projections"])
-                  confirm_evidence(doc,plan)
+                  status["phase"]="receipts"
+                  doc=dict(tree=plan["tree"],version=1,selectors=selectors,titles=[plan["suites"]["sdk"]["title"]],projections=raw["projections"])
+                  try:confirm_evidence(doc,plan)
+                  except Exception:
+                      # No raw data or verdict from a rejected pair.
+                      rows=[]
+                      for n,projection in enumerate(raw["projections"][:2]):
+                          prefix=[]
+                          for i,trial in enumerate(projection["certificate"]["trials"][:7]):
+                              pair=trial["trace"]
+                              label=pair.get("outcome")
+                              if type(pair.get("mask"))!=int or pair["mask"]!=i or label not in ("exact","mismatch","unattributed","no-terminal","duplicate-terminal","unexpected-terminal","incomplete"):break
+                              prefix.append([i,label])
+                          rows.append(dict(slot=process_slots[n],observed=prefix))
+                      retain("sdk-compare-diagnostic.json",dict(verified=False,observations=rows,difference=first_difference(raw["projections"])))
+                      raise
                   retain("observation.json",doc)
                   retain("processes.json",p)
-                  status.update(phase="complete",verified=True)
+                  status.update(phase="complete",verified=True,projects=p["rows"])
               finally:
                   retain("assertions.json",status)
           CONTRACT
-          sha256sum -c - <<< "acd3339b2dc9ae051e0dbd35031b1ba15cd922ea810ef920cdc85595fc3a6c85  $box/contract.py"
+          sha256sum -c - <<< "26960e618ef8ae1972cbdcffe385720e7614942ee5b6debaed6ba2e585fbc630  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 

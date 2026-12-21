@@ -1,153 +1,511 @@
-diff --git a/scripts/qa/chaos-claw/healthy-views.ts b/scripts/qa/chaos-claw/healthy-views.ts
+diff --git a/packages/sdk/src/run-recovery-lineage.test.ts b/packages/sdk/src/run-recovery-lineage.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..44996c3e15d05922e82e3a378ba19eb41976a951
+index 0000000000000000000000000000000000000000..5184c37a130188768ffc977844a5ff416f5800f3
 --- /dev/null
-+++ b/scripts/qa/chaos-claw/healthy-views.ts
-@@ -0,0 +1,144 @@
-+import { createHash } from "node:crypto";
-+import { isDeepStrictEqual } from "node:util";
-+import { extractObserved, type ProofTrace } from "./observed-lineage.js";
++++ b/packages/sdk/src/run-recovery-lineage.test.ts
+@@ -0,0 +1,502 @@
++import { createHash, randomUUID } from "node:crypto";
++import { link, realpath, rename, unlink, writeFile } from "node:fs/promises";
++import { dirname, isAbsolute, relative, sep } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { Worker } from "node:worker_threads";
++import { setImmediate as checkpoint } from "node:timers/promises";
++import { isDeepStrictEqual as equal } from "node:util";
++import { expect, it, vi } from "vitest";
++import { prepareCommandTranscriptReply } from "../../../src/config/sessions/command-transcript.js";
++import { appendExpectedSessionTranscriptTurn } from "../../../src/config/sessions/session-accessor.sqlite-transcript-turn.js";
++import { createMemorySessionActorOwner } from "../../../src/config/sessions/session-actor-memory.js";
++import { runWithSessionActorStorage } from "../../../src/config/sessions/session-actor-storage-binding.js";
++import { loadSessionTranscriptEvents } from "../../../src/config/sessions/session-transcript-events.js";
++import { getAgentEventLifecycleGeneration } from "../../../src/infra/agent-events.js";
++import { setGatewayDedupeEntry, captureAgentJobSession } from "../../../src/gateway/agent-turn/agent-job.js";
++import { prepareExactAgentTurnWait } from "../../../src/gateway/agent-turn/agent-wait.js";
++import { resolveEffectiveChatHistoryMaxChars } from "../../../src/gateway/chat-display-projection.js";
++import { createChannelMentionProjector } from "../../../src/gateway/chat-display-projection.channel-mentions.js";
++import { getMaxChatHistoryMessagesBytes } from "../../../src/gateway/chat-history-budget.js";
++import { broadcastChatTerminal } from "../../../src/gateway/server-methods/chat-broadcast.js";
++import { projectChatCommandDisplay } from "../../../src/gateway/server-methods/chat-command-display.js";
++import { readChatHistoryRequestPage } from "../../../src/gateway/server-methods/chat-history-session-read.js";
++import { retainCommittedChatReplyMedia } from "../../../src/gateway/server-methods/chat-send-reply-finalization.js";
++import { appendInjectedAssistantMessageToTranscript } from "../../../src/gateway/server-methods/chat-transcript-inject.js";
++import { buildRunUserTurnIdempotencyKey } from "../../../src/sessions/user-turn-transcript.metadata.js";
++import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.js";
++import { OpenClaw } from "./client.js";
++import { GatewayClientTransport } from "./transport.js";
++import type { GatewayEvent, OpenClawEvent } from "./types.js";
 +
-+// The adapter owns legal *representations*, not an ordered experiment menu.
-+// A bit is a healthy input format, never an instruction to an external system.
-+export type Space = Readonly<{
-+  name: string;
-+  axes: readonly string[];
-+  legal: (bits: number) => boolean;
-+}>;
-+export type Reading = Readonly<{
-+  bits: number;
-+  trace: ProofTrace;
-+}>;
-+type Term = {mask: number; values: number};
-+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-+const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
-+const pop = (n: number) => n.toString(2).replaceAll("0", "").length;
-+function need(value: unknown, message: string): asserts value {
-+  if (!value) {
-+    throw new Error(message);
++type Hooks = { role?: string; caps?: string[]; onHelloOk: (hello: unknown) => void; onEvent: (frame: GatewayEvent) => void;
++  onClose: (code: number, reason: string) => void };
++type Peer = { hooks?: Hooks; start(): void; stop(): Promise<void>;
++  request(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
++const driver = vi.hoisted(() => ({ current: undefined as Peer | undefined }));
++vi.mock("@openclaw/gateway-client", async (original) => ({
++  ...await original<typeof import("@openclaw/gateway-client")>(),
++  GatewayClient: class {
++    readonly peer: Peer;
++    constructor(hooks: Hooks) {
++      if (!driver.current || driver.current.hooks || hooks.role !== "operator" ||
++          !equal(hooks.caps, ["chat-only-assistant-text"])) { throw new Error("peer_owner"); }
++      this.peer = driver.current;
++      this.peer.hooks = hooks;
++    }
++    start() { this.peer.start(); }
++    stopAndWait() { return this.peer.stop(); }
++    request(method: string, params: unknown, options?: { signal?: AbortSignal }) {
++      return this.peer.request(method, params, options);
++    }
++  },
++}));
++
++const io = await vi.hoisted(() => import("../../../src/test-utils/memory-session-io-guard.test-support.js"));
++vi.mock("node:sqlite", io.sqlite("disk_guard"));
++vi.mock("node:worker_threads", io.worker("worker_guard"));
++
++const agentId = "main";
++const command = "/whoami";
++const directText = "🧭 Identity\nChannel: webchat\nUser id: sample\nAllowFrom: sample";
++function freshScope() {
++  const sessionKey = "agent:main:dashboard:incognito-sdk-study-" + randomUUID();
++  const sessionId = randomUUID(), runId = randomUUID();
++  const env = { OPENCLAW_STATE_DIR: "/synthetic/sdk-memory/" + randomUUID() };
++  const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
++  return { sessionKey, sessionId, runId, env, storePath,
++    sendParams: { sessionKey, message: command, idempotencyKey: runId }, ack: { runId, status: "started" } };
++}
++type Scope = ReturnType<typeof freshScope>;
++const rec = (v: unknown): Record<string, unknown> =>
++  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
++function requireFact(value: unknown, stage: string): asserts value {
++  if (!value) { throw new Error(stage); }
++}
++const wire = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
++const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
++const seal = (v: unknown) => hash(JSON.stringify(v));
++function contentText(m: unknown) {
++  const c = rec(m).content;
++  if (typeof c === "string") { return c; }
++  if (Array.isArray(c) && c.length === 1 && rec(c[0]).type === "text" && typeof rec(c[0]).text === "string") {
++    return rec(c[0]).text as string;
 +  }
++  return undefined;
 +}
 +
-+function domain(space: Space) {
-+  const { axes, name } = space;
-+  need(axes.length > 0 && axes.length <= 4 && new Set(axes).size === axes.length &&
-+    [name, ...axes].every((s) => /^[a-z][a-z0-9-]{0,31}$/.test(s)), "axis declaration");
-+  const rows = Array.from({length: 2 ** axes.length}, (_, i) => i).filter((i) => space.legal(i));
-+  need(rows[0] === 0, "control inadmissible");
-+  return rows;
++type Identities = { fork: string; store: string | null; actor: string | null; logical: string | null;
++  physical: string | null; run: string | null; input: string | null; occurrence: string | null };
++type Stage = "start" | "actor" | "input_commit" | "assistant_commit" | "raw_read" | "frame" | "history" | "wait" |
++  "construct" | "connect" | "admission" | "attach" | "final" | "reconnect" | "wait_slot" |
++  "history_slot" | "eff" | "healthy" | "eot" | "cleanup" | "finished";
++type Failure = "exception" | "watchdog" | "guard" | "scope" | "protocol" | "unexpected_repeat" |
++  "reader" | "bound" | "retirement" | "cleanup" | "schedule";
++type Harness = { stage: Stage; firstStage: Stage | null; failure: Failure | null; actorReleased: boolean;
++  ownerClosed: boolean; clientClosed: boolean; readerAttached: boolean; eotReached: boolean;
++  forcedAborts: number; sqlite: number; workers: number };
++const fail = (h: Harness, reason: Failure) => {
++  if (h.failure === null) { h.firstStage = h.stage; h.failure = reason; }
++};
++const exception = (err: unknown): Failure => err instanceof Error && err.message === "watchdog" ? "watchdog" : "exception";
++const fork = seal(["sdk-census-process-v1", process.pid, performance.timeOrigin]);
++async function producer(scopeKeys: Scope, ids: Identities, h: Harness, stage: (s: Stage) => Promise<void>, signal: AbortSignal) {
++  const { sessionKey, sessionId, runId, storePath, env, ack } = scopeKeys;
++  await stage("actor");
++  const scope = { agentId, sessionKey, sessionId, env, storePath };
++  const owner = createMemorySessionActorOwner({ agentId, path: storePath });
++  try {
++    ids.store = hash(owner.identity.handle);
++    const actor = await owner.acquire({ database: owner.identity, sessionKey },
++      { assertCurrent() { signal.throwIfAborted(); }, assertReadable() { signal.throwIfAborted(); } });
++    try {
++      const target = actor.target;
++      requireFact(target.sessionKey === sessionKey && target.database.kind === "memory" &&
++        equal(target.database, owner.identity), "actor");
++      ids.actor = seal([target.database.handle, target.database.incarnation, target.sessionKey]);
++      ids.logical = hash(target.sessionKey);
++      const storage = actor.storage;
++      requireFact(storage, "actor");
++      const authority = { assertCurrent() { signal.throwIfAborted(); }, authorize() { signal.throwIfAborted(); } };
++      const entry = { sessionId, updatedAt: 1, incognito: true };
++      const init = await storage.mutate({ type: "session.metadata.initialize", input: { scope, entry } }, authority);
++      requireFact(init.kind === "committed", "actor");
++      const physical = actor.snapshotEntry(authority)?.entry?.sessionId;
++      requireFact(physical === sessionId, "actor");
++      ids.physical = hash(physical);
++      return await runWithSessionActorStorage({ actor, agentId, path: storePath, authority }, async () => {
++        await stage("input_commit");
++        const key = buildRunUserTurnIdempotencyKey(runId);
++        const input = await appendExpectedSessionTranscriptTurn(scope, {
++          expectedSessionId: sessionId, sessionFile: "synthetic-session.jsonl", config: {},
++          messages: [{ message: { role: "user", content: [{ type: "text", text: command }],
++            timestamp: 1, idempotencyKey: key } }],
++        });
++        const user = input.appendedMessages[0];
++        requireFact(user?.appended && user.messageId, "input_commit");
++        await stage("assistant_commit");
++        const written = await appendInjectedAssistantMessageToTranscript({
++          sessionKey, sessionId, storePath, agentId, message: prepareCommandTranscriptReply(command, directText),
++          idempotencyKey: runId, stopReason: "stop", config: {}, onMessageCommitted: retainCommittedChatReplyMedia,
++        });
++        requireFact(written.ok && written.messageId && written.message && !written.skipped && !written.replayed, "assistant_commit");
++        await stage("raw_read");
++        const events = (await loadSessionTranscriptEvents(scope)).map(rec);
++        const rows = events.filter((e) => e.type === "message");
++        const [u, a] = rows;
++        requireFact(rows.length === 2 && u && a && u.id === user.messageId && a.id === written.messageId &&
++          a.id !== u.id && a.parentId === u.id && rec(u.message).role === "user" && rec(u.message).idempotencyKey === key &&
++          contentText(u.message) === command && rec(a.message).role === "assistant" && rec(a.message).idempotencyKey === runId, "raw_read");
++        const answer = contentText(a.message);
++        requireFact(answer && answer === directText && contentText(written.message) === answer, "raw_bytes");
++        ids.input = hash(user.messageId);
++        ids.occurrence = hash(written.messageId);
++        await stage("frame");
++        const frames: GatewayEvent[] = [];
++        let nodeFrames = 0;
++        const display = projectChatCommandDisplay({
++          ...written.message, __openclaw: { ...rec(written.message.__openclaw), id: written.messageId },
++        }, command, undefined);
++        requireFact(!display.privateDisplay, "frame");
++        broadcastChatTerminal({ context: { agentRunSeq: new Map(),
++          broadcast: (event, payload) => { frames.push(wire({ event, payload })); },
++          nodeSendToSession: () => { nodeFrames++; } }, ...display, terminalEntry: undefined,
++          runId, sessionKey, agentId, state: "final" });
++        const frame = frames[0], fp = rec(frame?.payload);
++        requireFact(frames.length === 1 && frame?.event === "chat" && fp.state === "final" &&
++          fp.runId === runId && fp.sessionKey === sessionKey && fp.seq === 1 &&
++          (rec(rec(fp.message).__openclaw).id === undefined || rec(rec(fp.message).__openclaw).id === a.id) && contentText(fp.message) === answer && nodeFrames === 1, "frame");
++        await stage("history");
++        const maxHistoryBytes = getMaxChatHistoryMessagesBytes();
++        const page = await readChatHistoryRequestPage({ entry, provider: undefined, sessionId, storePath,
++          sessionAgentId: agentId, canonicalKey: sessionKey, max: 200, maxHistoryBytes,
++          responseHistoryBytes: Math.min(512 * 1024, maxHistoryBytes), effectiveMaxChars: resolveEffectiveChatHistoryMaxChars(undefined),
++          messageId: undefined, offset: undefined, encodeResponse: true },
++          { cfg: {}, method: "chat.history", signal, respond: () => { throw new Error("history"); },
++            projectMentions: createChannelMentionProjector({}, null, sessionKey) });
++        requireFact(page, "history");
++        const { messagesBytes: _bytes, responseHistoryBytes: _budget, omission, ...pageFields } = page.responsePage;
++        requireFact(!omission, "history_omitted");
++        const history = wire({ sessionKey, sessionId, ...pageFields });
++        const messages: unknown = history.messages;
++        requireFact(Array.isArray(messages) && messages.length === 2 && history.hasMore !== true, "history_count");
++        const hu = rec(messages[0]), ha = rec(messages[1]), um = rec(hu.__openclaw), am = rec(ha.__openclaw);
++        requireFact(hu.role === "user" && um.id === u.id && um.idempotencyKey === key && ha.role === "assistant" &&
++          am.id === a.id && am.idempotencyKey === runId && am.truncated !== true && contentText(ha) === answer &&
++          (ha.text === undefined || ha.text === answer), "history_identity");
++        await stage("wait");
++        const ctx = { dedupe: new Map() };
++        const session = captureAgentJobSession({ sessionId, sessionKey, agentId, lifecycleGeneration: getAgentEventLifecycleGeneration() });
++        requireFact(session, "wait_owner");
++        setGatewayDedupeEntry({ ...ctx, key: "chat:" + runId, session,
++          entry: { ts: Date.now(), ok: true, payload: { runId, status: "ok" } } });
++        const observed = await prepareExactAgentTurnWait(ctx, { runId, timeoutMs: 0 }).wait();
++        requireFact(equal(observed.session, session), "wait_owner");
++        const wait = wire(observed.result);
++        requireFact(wait.status === "ok" && wait.runId === runId, "wait");
++        ids.run = hash(wait.runId);
++        const receipt = rec(rec(wait).terminalReceipt);
++        const rawMeta = rec(rec(a.message).__openclaw);
++        requireFact((!Object.hasOwn(rawMeta, "runId") || rawMeta.runId === runId) &&
++          am.runId === rawMeta.runId && (!Object.hasOwn(receipt, "runId") || receipt.runId === runId) &&
++          (!Object.hasOwn(receipt, "sessionId") || receipt.sessionId === sessionId), "source_parity");
++        const out = { userAnchor: hash(user.messageId), answerAnchor: hash(written.messageId), linked: true,
++          answerBytes: Buffer.byteLength(answer), answerDigest: hash(answer), rows: rows.length,
++          rawRunPresent: Object.hasOwn(rec(rec(a.message).__openclaw), "runId"),
++          historyRunPresent: Object.hasOwn(am, "runId"), historyRunMatches: am.runId === runId,
++          waitReceiptPresent: Object.hasOwn(wait, "terminalReceipt"), waitReceiptKeyMatches: receipt.assistantTranscriptIdempotencyKey === runId,
++          waitReplyPresent: Object.hasOwn(wait, "terminalReply"), publicFrames: frames.length,
++          frameIdPresent: Object.hasOwn(rec(rec(fp.message).__openclaw), "id"), nodeFrames, frameDigest: seal(frame), historyDigest: seal(history), waitDigest: seal(wait), ackDigest: seal(ack) };
++        return { answer, frame, wait, history, out };
++      });
++    } finally { await actor.release(); h.actorReleased = true; }
++  } finally { owner.close(); h.ownerClosed = true; }
 +}
++type Ledger = Awaited<ReturnType<typeof producer>>;
 +
-+// Read the actual proof, not every supplied root. The identity of the queried
-+// occurrence stays fixed; callbacks, returned values and call counts are not axes.
-+function observe(space: Space, read: Reading, epoch: string, index: number) {
-+  const {trace, bits} = read;
-+  const prefix = epoch + ":";
-+  need(trace.epoch === epoch && trace.goal === prefix + space.name + "-exact", "goal/epoch");
-+  need(trace.firings.every((f) => f.source.startsWith(prefix + "q" + index + "-")), "foreign locator");
-+  const proof = extractObserved(trace);
-+  const terms: Term[] = [];
-+  for (const route of proof.supports) {
-+    need(route.members.includes(prefix + "binding"), "missing shared binding");
-+    let mask = 0;
-+    for (const member of route.members) {
-+      if (member === prefix + "binding") {
-+        continue;
++const slots = ["final", "wait", "history"] as const;
++type Slot = typeof slots[number];
++const bits = (slot: Slot) => 1 << slots.indexOf(slot);
++const omitted = (mask: number) => slots.filter((s) => Boolean(mask & bits(s)));
++type Mark = { tick: number; epoch: number; slot: string; action: string; digest: string };
++type Output = { tick: number; epoch: number; kind: string; origin: string; present: boolean;
++  size: number; digest: string; match: boolean; recovery: string; reason: string; markCount: number };
++async function bounded<T>(job: Promise<T>, limit = 4_000) {
++  let timer: NodeJS.Timeout | undefined;
++  try {
++    return await Promise.race([job, new Promise<never>((_, reject) => {
++      timer = setTimeout(() => reject(new Error("watchdog")), limit); timer.unref();
++    })]);
++  } finally { clearTimeout(timer); }
++}
++type Journal = { marks: Mark[]; outputs: Output[]; missed: Slot[]; ended: boolean; stopped: number; pending: number };
++async function observe(l: Ledger, mask: number, scope: Scope, h: Harness, j: Journal) {
++  const { runId, sessionKey, sendParams, ack } = scope;
++  let tick = 0, epoch = 0, sent = 0, committed = false;
++  const { marks, outputs, missed } = j;
++  const mark = (slot: string, action: string, digest = "") => {
++    if (marks.length < 128) { marks.push({ tick, epoch, slot, action, digest }); }
++    else { fail(h, "bound"); }
++  };
++  const pending = new Map<Slot, { deliver(): void; abort(): void }>();
++  const requestSeen = new Set<string>();
++  const omit = (slot: Slot) => { missed.push(slot); mark(slot, "omit"); };
++  const peer: Peer = {
++    start() { this.hooks!.onHelloOk({}); mark("hello", "delivered"); },
++    async stop() { j.stopped++; },
++    async request(method, params, opts) {
++      if (method === "chat.send") {
++        sent++;
++        if (tick !== 0 || epoch !== 0 || sent !== 1 || !equal(params, sendParams)) {
++          fail(h, "scope"); throw new Error("send_contract");
++        }
++        mark("send", "validated", seal(params)); mark("ack", "delivered", l.out.ackDigest);
++        return wire(ack);
 +      }
-+      const n = space.axes.findIndex((axis, i) => member === prefix + axis + "-" + ((bits >> i) & 1));
-+      need(n >= 0, "unobserved or inconsistent view");
-+      mask |= 1 << n;
++      const slot = method === "agent.wait" ? "wait" : method === "chat.history" ? "history" : undefined;
++      const sig = opts?.signal;
++      const tag = epoch + ":" + slot;
++      const repeat = requestSeen.has(tag);
++      if (!slot || !committed || epoch === 0 || !sig || sig.aborted || (repeat && epoch !== 2) ||
++          !equal(params, slot === "wait" ? { runId, timeoutMs: 0 } : { sessionKey, limit: 200 })) {
++        fail(h, "protocol"); mark("protocol", "invalid"); throw new Error("recovery_contract");
++      }
++      if (repeat) { fail(h, "unexpected_repeat"); mark(slot, "unexpected_repeat"); }
++      requestSeen.add(tag);
++      mark(slot, "requested", seal(params));
++      const response = slot === "wait" ? l.wait : l.history;
++      if (epoch === 2) {
++        mark(slot, "delivered", seal(response)); return wire(response);
++      }
++      return new Promise((resolve, reject) => {
++        const clear = () => { pending.delete(slot); sig.removeEventListener("abort", abort); };
++        const abort = () => { clear(); mark(slot, "aborted"); reject(new Error("retired")); };
++        pending.set(slot, { abort, deliver: () => {
++          clear(); mark(slot, "delivered", seal(response)); resolve(wire(response));
++        } });
++        sig.addEventListener("abort", abort, { once: true });
++      });
++    },
++  };
++  const turn = async (at: number) => { tick = at; await checkpoint(); };
++  const serve = (slot: "wait" | "history") => {
++    const p = pending.get(slot);
++    if (!p) { mark(slot, "not_requested"); return; }
++    if (mask & bits(slot)) { omit(slot); } else { p.deliver(); }
++  };
++  let oc: OpenClaw | undefined;
++  let iterator: AsyncIterator<OpenClawEvent> | undefined, reader: Promise<void> | undefined;
++  const consume = async (it: AsyncIterator<OpenClawEvent>) => {
++    for (;;) {
++      const e = await it.next();
++      if (e.done) { j.ended = true; return; }
++      const event = e.value;
++      if (outputs.length >= 64) { fail(h, "bound"); return; }
++      if (event.runId !== runId) { fail(h, "scope"); }
++      const data = rec(event.data), out = data.outputText, recovery = rec(data.recovery);
++      const present = typeof out === "string";
++      outputs.push({ tick, epoch, kind: event.type === "run.completed" ? "completed" : event.type === "run.failed" ? "failed" :
++          event.type === "run.cancelled" ? "cancelled" : event.type === "run.timed_out" ? "timed_out" : "other",
++        origin: event.raw?.event === "chat" ? "chat" : !event.raw ? "recovery" : "other",
++        present, size: present ? Buffer.byteLength(out) : 0, digest: present ? hash(out) : "",
++        match: present && Buffer.from(out).equals(Buffer.from(l.answer)),
++        recovery: recovery.status === "unavailable" ? "unavailable" : recovery.status === "recovered" ? "recovered" : "none",
++        reason: recovery.reason === "reply-not-found" ? "reply_not_found" : recovery.reason ? "other" : "none",
++        markCount: marks.length });
 +    }
-+    need(mask !== 0, "unobservable view");
-+    terms.push({ mask, values: bits & mask });
-+  }
-+  return {terms, receipt: proof.receipt};
-+}
-+
-+// A learned term stands for one conditional read, not for every program
-+// execution containing these settings. An unseen compatible view stays open.
-+function menuFor(rows: number[], seen: Set<number>, terms: Term[] | null) {
-+  if (terms && !terms.length) {
-+    return [];
-+  }
-+  const unlocked = terms?.reduce((acc, t) => acc | t.mask, 0) ?? 15;
-+  const eligible = rows.filter((bits) => !seen.has(bits) && (bits & ~unlocked) === 0 &&
-+    (!terms || terms.every((t) => ((bits ^ t.values) & t.mask) !== 0)));
-+  return eligible.filter((x) => !eligible.some((y) => x !== y && (x & y) === y));
-+}
-+
-+function rank(menu: number[], tried: Set<number>, seed: string, gained: number) {
-+  const last = [...tried].at(-1) ?? 0;
-+  return menu.map((bits) => {
-+    const delta = last ^ bits;
-+    const fresh = pop(delta) === 1 && (delta & gained) !== 0;
-+    return {bits, fresh, cost: pop(bits), tie: hash([seed, tried.size, bits])};
-+  }).toSorted((a,b) => Number(b.fresh) - Number(a.fresh) || a.cost - b.cost ||
-+    cmp(a.tie,b.tie) || a.bits - b.bits);
-+}
-+
-+export function planViews(space: Space, epoch: string, seed: string, prefix: readonly Reading[]) {
-+  const rows = domain(space);
-+  const seen = new Set<number>();
-+  const terms: Term[] = [];
-+  const receipts = new Set<string>();
-+  let gained = 0;
-+  let observed = 0;
-+  const live = () => rank(menuFor(rows, seen, terms), seen, seed, gained);
-+  let prior: ReturnType<typeof rank> = [];
-+  for (const [index, read] of prefix.entries()) {
-+    const wanted = index === 0 ? 0 : live()[0]?.bits;
-+    need(read.bits === wanted && rows.includes(read.bits) && !seen.has(read.bits), "unexpected view");
-+    const fresh = observe(space, read, epoch, index);
-+    need(!receipts.has(fresh.receipt), "reused proof");
-+    seen.add(read.bits);
-+    receipts.add(fresh.receipt);
-+    // Drop only the newest proof. Never undo the cost of its already executed query.
-+    prior = rank(menuFor(rows, seen, terms), seen, seed, 0);
-+    const previous = observed;
-+    observed = fresh.terms.reduce((all, t) => all | t.mask, previous);
-+    gained = index === 0 ? 0 : observed & ~previous;
-+    terms.push(...fresh.terms);
-+  }
-+  const menu = live();
-+  const open = rows.filter((i) => !seen.has(i));
-+  const frozen = rank(menu.map((m) => m.bits), seen, seed, 0);
-+  const attempts = seen.size ? rank(menuFor(rows, seen, null), seen, seed, 0) : [];
-+  return { menu, withheld: prior, frozen, attempts, open, terms, controlRequired: !seen.size };
-+}
-+
-+export async function runViews(
-+  space: Space, epoch: string, seed: string, budget: number,
-+  evaluate: (bits: number, index: number) => Promise<ProofTrace>,
-+) {
-+  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16, "budget");
-+  const reads: Reading[] = [];
-+  let plan = planViews(space, epoch, seed, reads);
-+  while (reads.length < budget) {
-+    const bits = plan.controlRequired ? 0 : plan.menu[0]?.bits;
-+    if (bits === undefined) {
-+      break;
++  };
++  try {
++    h.stage = "construct";
++    requireFact(!driver.current, "peer_owner");
++    driver.current = peer;
++    oc = new OpenClaw({ transport: new GatewayClientTransport({ role: "operator", caps: ["chat-only-assistant-text"] }) });
++    h.stage = "connect";
++    await bounded(oc.connect());
++    h.stage = "admission";
++    const accepted = await bounded(oc.request("chat.send", { ...sendParams }));
++    requireFact(equal(accepted, ack) && sent === 1, "admission");
++    h.stage = "attach";
++    iterator = oc.runEvents(runId)[Symbol.asyncIterator]();
++    reader = consume(iterator).catch(() => { fail(h, "reader"); });
++    await turn(1); h.readerAttached = true; mark("reader", "attached");
++    committed = true; mark("commit", "exposed", l.out.answerAnchor);
++    h.stage = "final"; tick = 2;
++    if (mask & bits("final")) { omit("final"); }
++    else { peer.hooks!.onEvent(wire(l.frame)); mark("final", "delivered", l.out.frameDigest); }
++    await checkpoint();
++    h.stage = "reconnect"; tick = 3; peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
++    epoch = 1; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
++    h.stage = "wait_slot"; tick = 4; serve("wait"); await checkpoint();
++    h.stage = "history_slot"; tick = 5; serve("history"); await checkpoint();
++    h.stage = "eff"; tick = 6; mark("eff", "boundary"); peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
++    await checkpoint();
++    if (pending.size) { fail(h, "retirement"); }
++    h.stage = "healthy"; tick = 7; epoch = 2; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
++    await turn(8); await turn(9); await turn(10);
++    h.stage = "eot"; h.eotReached = true; mark("eot", "boundary");
++    if (j.ended || pending.size) { fail(h, "retirement"); }
++  } catch (error) { fail(h, exception(error)); }
++  finally {
++    h.stage = "cleanup"; tick = 11;
++    try {
++      const closing = iterator?.return?.();
++      const closed = await bounded(Promise.allSettled([closing, oc?.close(), reader]));
++      h.clientClosed = oc !== undefined && closed[1].status === "fulfilled";
++      if (!closed.every((r) => r.status === "fulfilled")) { fail(h, "cleanup"); }
++    } catch (error) { fail(h, exception(error)); }
++    finally {
++      if (driver.current === peer) { driver.current = undefined; }
++      if (pending.size) {
++        h.forcedAborts = pending.size; fail(h, "retirement");
++        for (const p of [...pending.values()]) { p.abort(); }
++      }
++      j.pending = pending.size;
 +    }
-+    const trace = await evaluate(bits, reads.length);
-+    reads.push({bits, trace: structuredClone(trace)});
-+    plan = planViews(space, epoch, seed, reads);
 +  }
-+  const reason = !plan.open.length ? "views-exhausted" :
-+    reads.length === budget ? "budget" : "no-known-challenge";
-+  return { reads, plan, reason };
 +}
 +
-+export function checkViewRun(
-+  space: Space, epoch: string, seed: string, budget: number, report: Awaited<ReturnType<typeof runViews>>,
-+) {
-+  const plan = planViews(space, epoch, seed, report.reads);
-+  need(Number.isSafeInteger(budget) && budget >= 0 && budget <= 16 && report.reads.length <= budget,
-+    "budget");
-+  const reason = !plan.open.length ? "views-exhausted" :
-+    report.reads.length === budget ? "budget" : "no-known-challenge";
-+  need(isDeepStrictEqual(report.plan, plan) && report.reason === reason &&
-+    (reason !== "no-known-challenge" || (!plan.controlRequired && !plan.menu.length)), "false stop");
++function finish(mask: number, j: Journal, h: Harness, source: Ledger["out"] | null) {
++  const { marks } = j;
++  const outputs = j.outputs.filter((e) => e.tick <= 10);
++  const lateOutputs = j.outputs.filter((e) => e.tick > 10);
++  const actual = [...j.missed].sort();
++  const requests = omitted(mask);
++  const unavailable = requests.filter((s) => marks.some((m) =>
++    m.epoch === 1 && m.slot === s && m.action === "not_requested"));
++  const tickFor = { final: 2, wait: 4, history: 5 };
++  const slotMark = (s: Slot) => marks.filter((m) => m.slot === s && m.tick === tickFor[s] &&
++    m.epoch === (s === "final" ? 0 : 1) && ["delivered", "omit", "not_requested"].includes(m.action));
++  const allServed = slots.every((s) => slotMark(s).length === 1);
++  const allRequested = allServed && equal(actual, [...requests].sort());
++  const balanced = (s: "wait" | "history") => {
++    const calls = marks.filter((m) => m.slot === s && m.epoch === 2 && m.action === "requested");
++    const returns = marks.filter((m) => m.slot === s && m.epoch === 2 && m.action === "delivered");
++    return calls.length === returns.length && calls.every((m, i) => {
++      const r = returns[i];
++      return r && marks.indexOf(r) > marks.indexOf(m) && m.tick >= 7 && r.tick <= 10 &&
++        r.digest === (s === "wait" ? source?.waitDigest : source?.historyDigest);
++    });
++  };
++  const activation = slots.every((s) => {
++    const row = slotMark(s)[0];
++    if (!row) { return false; }
++    const asked = s === "final" || marks.some((m) => m.slot === s && m.epoch === 1 &&
++      m.action === "requested" && marks.indexOf(m) < marks.indexOf(row));
++    const digest = s === "final" ? source?.frameDigest : s === "wait" ? source?.waitDigest : source?.historyDigest;
++    return row.action === (!asked ? "not_requested" : requests.includes(s) ? "omit" : "delivered") &&
++      row.digest === (row.action === "delivered" ? digest : "");
++  });
++  const aborts = marks.filter((m) => m.action === "aborted");
++  const eff = marks.findIndex((m) => m.slot === "eff" && m.action === "boundary" && m.tick === 6);
++  const expectedAborts = actual.filter((s) => s !== "final");
++  const fixed = marks.filter((m) => !slots.some((s) => s === m.slot))
++    .map((m) => [m.tick, m.epoch, m.slot, m.action]);
++  const startupAndBoundaries = equal(fixed, [
++    [0, 0, "hello", "delivered"], [0, 0, "send", "validated"], [0, 0, "ack", "delivered"],
++    [1, 0, "reader", "attached"], [1, 0, "commit", "exposed"], [3, 0, "epoch", "retired"],
++    [3, 1, "hello", "delivered"], [6, 1, "eff", "boundary"], [6, 1, "epoch", "retired"],
++    [7, 2, "hello", "delivered"], [10, 2, "eot", "boundary"],
++  ]) && marks.every((m, i) => i === 0 || m.tick >= (marks[i - 1]?.tick ?? 0));
++  const schedule = startupAndBoundaries && h.eotReached && eff >= 0 && allServed && activation && actual.length <= 2 &&
++    actual.every((s) => requests.includes(s)) && new Set(actual).size === actual.length &&
++    equal(actual, marks.filter((m) => m.action === "omit").map((m) => m.slot).sort()) &&
++    marks.filter((m) => m.action === "omit").every((m) => m.tick < 6) &&
++    equal(aborts.map((m) => m.slot).sort(), expectedAborts) &&
++    aborts.every((m) => m.tick === 6 && m.epoch === 1 && marks.indexOf(m) > eff) &&
++    balanced("wait") && balanced("history");
++  if (source && !schedule) { fail(h, "schedule"); }
++  if (h.sqlite || h.workers) { fail(h, "guard"); }
++  if (!h.actorReleased || !h.ownerClosed || !h.clientClosed || !j.ended || j.stopped !== 1 ||
++      h.forcedAborts || j.pending || lateOutputs.length) { fail(h, "cleanup"); }
++  const clean = h.failure === null && source !== null && h.readerAttached && schedule;
++  if (clean) { h.stage = "finished"; }
++  const terminals = outputs.filter((e) => e.kind !== "other");
++  const completed = outputs.filter((e) => e.kind === "completed");
++  const end = terminals.length === 1 ? completed[0] : undefined;
++  const delivered = (ep: number, s: Slot) => end !== undefined && marks.slice(0, end.markCount).some((m) =>
++    m.epoch === ep && m.slot === s && m.action === "delivered" && m.tick <= end.tick);
++  const carrier = end?.origin === "chat" && end.epoch === 0 && end.tick === 2 && delivered(0, "final") ? ["final"] :
++    end?.origin === "recovery" && (end.epoch === 1 || end.epoch === 2) &&
++      delivered(end.epoch, "wait") && delivered(end.epoch, "history") ?
++      (end.epoch === 1 ? ["wait", "history"] : ["healthy_epoch"]) : [];
++  const outcome = !clean ? "incomplete" : terminals.length === 0 ? "no-terminal" :
++    terminals.length > 1 ? "duplicate-terminal" : !end ? "unexpected-terminal" :
++    carrier.length === 0 ? "unattributed" : end.match ? "exact" : "mismatch";
++  const exact = outcome === "exact";
++  const witness = exact ? carrier : [];
++  const trace = { mask, marks, outputs, actual, allRequested, clean, exact, witness, outcome,
++    completed: completed.length, returned: j.ended, peerStops: j.stopped, pending: j.pending,
++    unavailable, lateOutputs, harness: h };
++  return { ...trace, receipt: seal(trace) };
 +}
++
++async function trial(mask: number) {
++  const ids: Identities = { fork, store: null, actor: null, logical: null, physical: null,
++    run: null, input: null, occurrence: null };
++  const h: Harness = { stage: "start", firstStage: null, failure: null, actorReleased: false,
++    ownerClosed: false, clientClosed: false, readerAttached: false, eotReached: false,
++    forcedAborts: 0, sqlite: 0, workers: 0 };
++  const j: Journal = { marks: [], outputs: [], missed: [], ended: false, stopped: 0, pending: 0 };
++  const disk = () => vi.mocked(DatabaseSync).mock.calls.length;
++  const workers = () => vi.mocked(Worker).mock.calls.length;
++  const initial = [disk(), workers()] as const;
++  let source: Ledger["out"] | null = null;
++  try {
++    const scope = freshScope();
++    const lifetime = new AbortController();
++    let ledger: Ledger;
++    const work = producer(scope, ids, h, async (s) => { lifetime.signal.throwIfAborted(); h.stage = s; }, lifetime.signal);
++    try { ledger = await bounded(work, 20_000); }
++    catch (err) {
++      fail(h, exception(err));
++      lifetime.abort();
++      await bounded(work, 4_000).catch(() => undefined);
++      throw err;
++    } finally { lifetime.abort(); }
++    source = ledger.out;
++    if (disk() !== initial[0] || workers() !== initial[1]) { fail(h, "guard"); }
++    else { await observe(ledger, mask, scope, h, j); }
++  } catch (err) { fail(h, exception(err)); }
++  h.sqlite = disk() - initial[0]; h.workers = workers() - initial[1];
++  const trace = finish(mask, j, h, source);
++  const binding = seal([ids.fork, ids.store, ids.actor, ids.logical, ids.physical, ids.run, ids.input, ids.occurrence,
++    source?.ackDigest ?? null, source?.frameDigest ?? null, source?.waitDigest ?? null, source?.historyDigest ?? null,
++    trace.receipt, source]);
++  return wire({ identities: { ...ids, binding }, source, trace });
++}
++
++it("measures every bounded SDK recovery request on a fresh ledger", { timeout: 300_000, retry: 0 }, async () => {
++  const target = process.env.CC_SDK_REPORT;
++  requireFact(target && isAbsolute(target), "absolute_report_required");
++  const parent = await realpath(dirname(target));
++  requireFact(parent === dirname(target) && relative(await realpath(process.cwd()), parent).startsWith(".." + sep),
++    "private_report_required");
++  const trials: Awaited<ReturnType<typeof trial>>[] = [];
++  const save = async () => {
++    const bytes = Buffer.from(JSON.stringify({ version: 1, trials }) + "\n");
++    requireFact(bytes.length <= 500_000, "report_bound");
++    const tmp = target + "." + randomUUID() + ".next";
++    await writeFile(tmp, bytes, { flag: "wx", mode: 0o600 });
++    try {
++      if (trials.length === 0) { await link(tmp, target); }
++      else { await rename(tmp, target); return; }
++    } finally {
++      await unlink(tmp).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") { throw err; } });
++    }
++  };
++  await save();
++  for (const mask of [0, 1, 2, 3, 4, 5, 6]) {
++    trials.push(await trial(mask));
++    await save();
++  }
++  const ids = trials.flatMap((t) => [t.identities.store, t.identities.actor, t.identities.logical,
++    t.identities.physical, t.identities.run, t.identities.input, t.identities.occurrence]);
++  expect(trials.every((t) => t.trace.clean && t.source !== null &&
++    t.identities.input === t.source.userAnchor && t.identities.occurrence === t.source.answerAnchor),
++    "incomplete measurement or failed teardown").toBe(true);
++  expect(vi.mocked(DatabaseSync).mock.calls.length === 0 && vi.mocked(Worker).mock.calls.length === 0,
++    "memory-only guard was reached").toBe(true);
++  expect(ids.every((v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v)) &&
++    new Set([fork, ...ids]).size === 50, "incomplete physical separation").toBe(true);
++  expect(trials[0]?.trace.exact && equal(trials[0].trace.witness, ["final"]),
++    "healthy live control did not deliver the committed bytes").toBe(true);
++});
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
@@ -287,450 +645,3 @@ index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a4
 +  });
 +  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
 +}
-diff --git a/scripts/qa/chaos-claw/observed-lineage.ts b/scripts/qa/chaos-claw/observed-lineage.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..990d6cfaf6af2a7ec78510c09ad45351a274ce04
---- /dev/null
-+++ b/scripts/qa/chaos-claw/observed-lineage.ts
-@@ -0,0 +1,118 @@
-+import { createHash } from "node:crypto";
-+import { isDeepStrictEqual } from "node:util";
-+import { structuralCuts, type Support } from "./lineage-planner.js";
-+
-+export type Firing = Readonly<{
-+  rule: string;
-+  output: string;
-+  inputs: readonly string[];
-+  source: string;
-+}>;
-+
-+export type ProofTrace = Readonly<{
-+  epoch: string;
-+  goal: string;
-+  roots: readonly string[];
-+  firings: readonly Firing[];
-+}>;
-+
-+class EvidenceGap extends Error {}
-+
-+function requireProof(ok: unknown, reason: string): asserts ok {
-+  if (!ok) {
-+    throw new EvidenceGap(reason);
-+  }
-+}
-+
-+function hash(value: unknown) {
-+  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-+}
-+
-+function unique(values: readonly string[]) {
-+  return new Set(values).size === values.length;
-+}
-+
-+function canonical(rows: readonly string[][]) {
-+  const sets = new Map<string, string[]>();
-+  for (const row of rows) {
-+    const sorted = [...new Set(row)].toSorted();
-+    sets.set(JSON.stringify(sorted), sorted);
-+    requireProof(sets.size <= 24, "proof family overflow");
-+  }
-+  return [...sets.entries()].toSorted(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, row]) => row);
-+}
-+
-+// Each input refers to an occurrence already present at the firing tick.
-+// A later derivation of an input cannot retroactively explain an earlier use.
-+export function extractObserved(trace: ProofTrace) {
-+  const { epoch, roots, firings, goal } = trace;
-+  requireProof(typeof epoch === "string" && /^[a-zA-Z0-9_-]{1,96}$/u.test(epoch), "invalid epoch");
-+  const key = (v: string) =>
-+    typeof v === "string" && v.startsWith(epoch + ":") &&
-+    /^[a-zA-Z0-9_.:-]{1,160}$/u.test(v.slice(epoch.length + 1));
-+  requireProof(key(goal) && !roots.includes(goal), "vacuous or foreign goal");
-+  requireProof(roots.length > 0 && roots.length <= 64 && unique(roots) && roots.every(key), "root census");
-+  requireProof(firings.length > 0 && firings.length <= 128, "firing census");
-+  const facts = new Map<string, string[][]>();
-+  const sources = new Set<string>();
-+  const events: Firing[] = [];
-+  for (const id of roots) {
-+    facts.set(id, [[id]]);
-+  }
-+  for (const { rule, output, inputs, source } of firings) {
-+    requireProof(typeof rule === "string" && /^[a-zA-Z0-9._:-]{1,96}$/u.test(rule), "rule identity");
-+    requireProof(key(source) && !sources.has(source), "missing or reused firing locator");
-+    requireProof(key(output) && !roots.includes(output), "invalid output");
-+    requireProof(inputs.length > 0 && inputs.length <= 32 && unique(inputs) && !inputs.includes(output), "premises");
-+    sources.add(source);
-+    let routes: string[][] = [[]];
-+    for (const input of inputs) {
-+      const parents = facts.get(input);
-+      requireProof(parents, "missing, foreign or future premise");
-+      const product: string[][] = [];
-+      for (const prefix of routes) {
-+        for (const proof of parents) {
-+          product.push([...prefix, ...proof]);
-+        }
-+      }
-+      routes = canonical(product);
-+    }
-+    facts.set(output, canonical([...(facts.get(output) ?? []), ...routes]));
-+    events.push({ rule, output, inputs: [...inputs], source });
-+  }
-+  const proofs = facts.get(goal);
-+  requireProof(proofs, "no witnessed derivation");
-+  const members = [...new Set(proofs.flat())];
-+  requireProof(members.length <= 10, "structural bound");
-+  const receipt = hash([epoch, goal, roots, events]);
-+  const supports: Support[] = proofs.map((row) => ({
-+    fact: goal,
-+    members: row,
-+    receipt: hash([receipt, row]),
-+  }));
-+  return { receipt, supports, structure: structuralCuts(proofs, false) };
-+}
-+
-+export function verifyFreshTrace(first: ProofTrace, replay: ProofTrace) {
-+  if (first.epoch === replay.epoch) {
-+    return false;
-+  }
-+  const shape = (t: ProofTrace) => {
-+    const proof = extractObserved(t);
-+    const local = (key: string) => key.slice(t.epoch.length + 1);
-+    return {
-+      goal: local(t.goal),
-+      roots: t.roots.map(local),
-+      firings: t.firings.map((f) => [f.rule, local(f.output), f.inputs.map(local), local(f.source)]),
-+      routes: proof.supports.map((s) => s.members.map(local)),
-+    };
-+  };
-+  try {
-+    return isDeepStrictEqual(shape(first), shape(replay));
-+  } catch (error) {
-+    if (error instanceof EvidenceGap) {
-+      return false;
-+    }
-+    throw error;
-+  }
-+}
-diff --git a/src/config/sessions/session-accessor.budget-stops.test-support.ts b/src/config/sessions/session-accessor.budget-stops.test-support.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..1972e0ad60976e91435e7588fc6b6370fa826da0
---- /dev/null
-+++ b/src/config/sessions/session-accessor.budget-stops.test-support.ts
-@@ -0,0 +1,301 @@
-+import { randomUUID } from "node:crypto";
-+import path from "node:path";
-+import { isDeepStrictEqual } from "node:util";
-+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-+import { asRecord } from "@openclaw/normalization-core/record-coerce";
-+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
-+import { vi } from "vitest";
-+import { checkViewRun, runViews, type Space } from "../../../scripts/qa/chaos-claw/healthy-views.js";
-+import { extractObserved, type ProofTrace } from "../../../scripts/qa/chaos-claw/observed-lineage.js";
-+import { redactDiagnostic } from "../../../test/vitest/credential-redaction.js";
-+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
-+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-+import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
-+import * as transcript from "./session-accessor.sqlite-read.js";
-+import { readIdempotencyKeyOwner } from "./session-accessor.sqlite-transcript-identity.js";
-+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
-+
-+const seed = "strict-budget-v1";
-+const axes = ["lower", "upper"] as const;
-+const space: Space = { name: "strict-window", axes, legal: (bits) => Number.isInteger(bits) && bits >= 0 && bits < 4 };
-+const domain = Array.from({ length: 2 ** axes.length }, (_, i) => i);
-+const prediction = [0, 1, 2, 3] as const;
-+const eq = isDeepStrictEqual;
-+function need(value: unknown, tag: string): asserts value {
-+  if (!value) { throw new Error(tag); }
-+}
-+const hash = (value: unknown) => sha256Hex(JSON.stringify(value));
-+const blind = (kind: string, value: string) => hash(["budget-physical-v1", kind, value]);
-+type Reader = Parameters<typeof transcript.loadTranscriptEventsFromDatabase>[0];
-+type Census = { seq: number; eid: string; image: string }[];
-+type Origin = {
-+  home: string; ledger: string; logical: string; writes: string[]; addresses: string[]; point: string;
-+  q: number; target: string; census: Census; frozen: string;
-+};
-+type Entry = { epoch: string; index: number; bits: number; tick: number };
-+type Call = Entry & { ledger: string; frozen: string; lo: number; hi: number };
-+type Return = Entry & { call: string; rows: string[]; images: string[] };
-+type Meter = { entered: number; called: number; returned: number; entries: Entry[]; calls: Call[]; returns: Return[] };
-+type Shared = Awaited<ReturnType<typeof runViews>>;
-+type Data = { budget: number; epoch: string; origin: Origin; after: string; meter: Meter; shared: Shared };
-+type Trial = Data & { result: ReturnType<typeof grade>; binding: string };
-+const digestCall = (c: Call) => hash(["budget-call-v1", c.epoch, c.index, c.bits, c.tick, c.ledger, c.frozen, c.lo, c.hi]);
-+const digestReturn = (r: Return) => hash(["budget-return-v1", r.epoch, r.index, r.bits, r.tick, r.call, r.rows, r.images]);
-+const freeze = (ledger: string, rows: Census) => hash(["budget-census-v1", ledger, rows.map((r) => [r.seq, r.eid, r.image])]);
-+const epochOf = (fork: string, b: number, o: Origin) =>
-+  hash(["budget-epoch-v1", fork, b, o.home, o.ledger, o.logical, o.target, o.point, o.q, o.frozen]);
-+function traceFor(epoch: string, q: number, target: string, c: Call, r: Return): ProofTrace {
-+  need(c.epoch === epoch && r.epoch === epoch && c.index === r.index && c.bits === r.bits &&
-+    r.call === digestCall(c), "unbound cursor return");
-+  const lower = c.lo === q ? 1 : c.lo === q - 2 ? 0 : -1;
-+  const upper = c.hi === q ? 1 : c.hi === q + 2 ? 0 : -1;
-+  need(lower >= 0 && upper >= 0 && (lower | (upper << 1)) === c.bits, "unbound cursor operands");
-+  const roots = [epoch + ":binding", epoch + ":lower-" + lower, epoch + ":upper-" + upper];
-+  const goal = epoch + ":" + space.name + "-exact";
-+  const read = hash(["budget-query-v1", epoch, target, q, digestCall(c), digestReturn(r)]);
-+  return { epoch, goal, roots, firings: [{ rule: "cursor-return", output: goal, inputs: [...roots],
-+    source: epoch + ":q" + c.index + "-read-" + read }] };
-+}
-+
-+function grade(o: Origin, epoch: string, meter: Meter) {
-+  const untried: number[] = [], attemptedUnknown: number[] = [];
-+  const known: { bits: number; contains: boolean }[] = [];
-+  for (const bits of domain) {
-+    const entries = meter.entries.filter((e) => e.bits === bits);
-+    if (!entries.length) { untried.push(bits); continue; }
-+    const [e] = entries, calls = meter.calls.filter((c) => c.bits === bits), returns = meter.returns.filter((r) => r.bits === bits);
-+    const [c] = calls, [r] = returns;
-+    const lo = bits & 1 ? o.q : o.q - 2, hi = bits & 2 ? o.q : o.q + 2;
-+    const wanted = o.census.filter((x) => x.seq > lo && x.seq < hi);
-+    if (entries.length !== 1 || calls.length !== 1 || returns.length !== 1 || !e || !c || !r ||
-+      e.epoch !== epoch || c.epoch !== epoch || r.epoch !== epoch || c.index !== e.index || r.index !== c.index ||
-+      c.ledger !== o.ledger || c.frozen !== o.frozen || c.lo !== lo || c.hi !== hi ||
-+      e.tick !== 3 * e.index || c.tick !== e.tick + 1 || r.tick !== c.tick + 1 ||
-+      r.call !== digestCall(c) || !Array.isArray(r.rows) || !eq(r.rows,wanted.map((v) => v.eid)) || !eq(r.images,wanted.map((v) => v.image))) {
-+      attemptedUnknown.push(bits);
-+      continue;
-+    }
-+    known.push({ bits, contains: r.rows.includes(o.target) });
-+  }
-+  const unresolved = [...untried, ...attemptedUnknown].toSorted((a,b) => a-b);
-+  const misses = known.filter((k) => !k.contains).map((k) => k.bits);
-+  const minima = unresolved.length ? null : misses.filter((x) => !misses.some((y) => y !== x && (y & x) === y));
-+  return { known, untried, attemptedUnknown, unresolved, minima };
-+}
-+
-+function bind(t: Data, result: ReturnType<typeof grade>) {
-+  const { meter: m, shared: s } = t;
-+  return hash(["budget-report-v1", t.epoch, t.budget, t.origin.frozen, t.after, t.origin.writes, t.origin.addresses,
-+    m.entered, m.called, m.returned, m.entries.map((e) => [e.epoch,e.index,e.bits,e.tick]),
-+    m.calls.map(digestCall), m.returns.map(digestReturn),
-+    s.reason, s.reads.map((r) => [r.bits,extractObserved(r.trace).receipt]), result.known.map((k) => [k.bits,k.contains]),
-+    result.untried,result.attemptedUnknown,result.unresolved,result.minima]);
-+}
-+
-+function audit(fork: string, t: Trial) {
-+  const {budget: b, epoch, origin: o, meter: m, shared: s} = t;
-+  need(Number.isSafeInteger(b) && b >= 0 && b <= 4 && epochOf(fork,b,o) === epoch, "foreign ledger");
-+  need(o.frozen === freeze(o.ledger,o.census) && o.frozen === t.after && o.census.length >= 3 &&
-+    o.census.every((row,i) => Number.isSafeInteger(row.seq) && (i === 0 || o.census[i-1]!.seq < row.seq)) &&
-+    new Set(o.census.map((x) => x.eid)).size === o.census.length, "unstable census");
-+  need(o.writes.length === 3 && new Set(o.writes).size === 3 && o.addresses.length === 3 &&
-+    new Set(o.addresses).size === 3 && o.point === o.addresses[1] && o.target === o.writes[1] &&
-+    eq(o.census.filter((x) => x.seq > o.q - 2 && x.seq < o.q + 2).map((x) => [x.seq,x.eid]),
-+      o.writes.map((eid,i) => [o.q - 1 + i,eid])), "unbound consecutive events");
-+  need([m.entered,m.called,m.returned,m.entries.length,m.calls.length,m.returns.length,s.reads.length]
-+    .every((count) => count === b), "cutoff cardinality");
-+  const g = grade(o,epoch,m);
-+  need(g.attemptedUnknown.length === 0 && g.known.length === b && eq(g,t.result), "unvalidated return");
-+  for (const [i,reading] of s.reads.entries()) {
-+    const e = m.entries[i], c = m.calls[i], r = m.returns[i];
-+    need(e && c && r && e.index === i && c.index === i && r.index === i &&
-+      e.bits === reading.bits && c.bits === e.bits && r.bits === e.bits &&
-+      eq(reading.trace, traceFor(epoch,o.q,o.target,c,r)), "wrong read evidence");
-+    const proof = extractObserved(reading.trace);
-+    need(proof.supports.length === 1 && eq(proof.supports[0]?.members, reading.trace.roots.toSorted()), "wrong query proof");
-+  }
-+  checkViewRun(space,epoch,seed,b,s);
-+  need(eq(s.reads.map((r) => r.bits),prediction.slice(0,b)) && eq(s.plan.open,g.untried) &&
-+    s.reason === (b === 4 ? "views-exhausted" : "budget") &&
-+    eq(g.minima,b === 4 ? [1,2] : null), "wrong finite stop");
-+  need(bind(t,g) === t.binding, "report binding");
-+}
-+
-+function census(db: Reader, ledger: string) {
-+  return transcript.readTranscriptEventRows(db, ledger).map(({seq,eventJson}) => {
-+    const event = asRecord(JSON.parse(eventJson));
-+    need(typeof event.id === "string" && event.id && Number.isSafeInteger(seq), "missing event identity");
-+    return { seq, eid: blind("event",event.id), image: sha256Hex(stableStringify(event)), event };
-+  });
-+}
-+const withoutPayload = ({seq,eid,image}: Census[number]) => ({seq,eid,image});
-+
-+async function runBudget(fork: string, budget: number): Promise<Trial> {
-+  const m: Meter = { entered: 0, called: 0, returned: 0, entries: [], calls: [], returns: [] };
-+  let restore: (() => void) | undefined;
-+  try {
-+    const data = await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-+      const scope = { agentId: "main", sessionKey: "agent:main:window-" + randomUUID(),
-+        sessionId: randomUUID(), storePath: path.join(state.agentDir("main"),"openclaw-agent.sqlite") };
-+      const options = { agentId: scope.agentId, path: scope.storePath };
-+      function snapshot<T>(read: (db: Reader) => T): T {
-+        const got = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+          need(db.path === scope.storePath, "wrong database");
-+          return read(db);
-+        }, options, { snapshot: true });
-+        need(got.found, "missing database snapshot");
-+        return got.value;
-+      }
-+      await upsertSessionEntryCore(scope,{sessionId:scope.sessionId,updatedAt:1});
-+      const ids: string[] = [], keys: string[] = [];
-+      const text = "An ordinary transcript row.";
-+      for (let i = 0; i < 3; i++) {
-+        const key = randomUUID() + ":user";
-+        const added = await appendTranscriptMessage(scope,{message:{
-+          role:"user",content:text,idempotencyKey:key,timestamp:1,
-+        }});
-+        need(added.appended && added.messageId && !ids.includes(added.messageId), "expected a fresh append");
-+        ids.push(added.messageId);
-+        keys.push(key);
-+      }
-+      const origin: Origin = snapshot((db) => {
-+        const rows = census(db,scope.sessionId);
-+        for (const [i,id] of ids.entries()) {
-+          const matches = rows.filter(({event}) => event.id === id);
-+          const [one] = matches, message = asRecord(one?.event.message);
-+          need(one && matches.length === 1 && one.event.type === "message" && message.role === "user" &&
-+            readMessageIdempotencyKey(message) === keys[i] && message.content === text, "unbound append");
-+        }
-+        const key = keys[1];
-+        need(key, "missing target key");
-+        const point = readIdempotencyKeyOwner(db,scope.sessionId,key);
-+        const target = rows.find((r) => r.event.id === point?.eventId);
-+        need(point && target && target.seq === point.seq && point.eventId === ids[1], "target lookup");
-+        const place = blind("ledger",scope.sessionId), raw = rows.map(withoutPayload);
-+        need(eq(raw.filter((r) => r.seq > point.seq - 2 && r.seq < point.seq + 2).map((r) => [r.seq,r.eid]),
-+          ids.map((id,i) => [point.seq - 1 + i,blind("event",id)])), "nonconsecutive triple");
-+        return { home:blind("store",scope.storePath),ledger:place,logical:blind("logical",scope.sessionKey),
-+          writes:ids.map((id) => blind("event",id)),addresses:keys.map((k) => blind("addr",k)),
-+          point:blind("addr",key), q:point.seq,target:blind("event",point.eventId),census:raw,frozen:freeze(place,raw) };
-+      });
-+      const epoch = epochOf(fork,budget,origin);
-+      let tick = 0;
-+      let active: {e: Entry; db: Reader; frozen: string} | undefined;
-+      const observed = new WeakMap<object,{c:Call;r:Return}>();
-+      const stock = transcript.loadTranscriptEventsFromDatabase;
-+      const spy = vi.spyOn(transcript,"loadTranscriptEventsFromDatabase").mockImplementation((...args) => {
-+        m.called++;
-+        const t = tick++;
-+        const [db,place,opts] = args, lo = opts?.afterEventSeq, hi = opts?.beforeEventSeq;
-+        need(active && m.called <= budget && db === active.db && place === scope.sessionId && opts &&
-+          eq(Object.keys(opts).toSorted(),["afterEventSeq","beforeEventSeq"]) &&
-+          typeof lo === "number" && Number.isSafeInteger(lo) && typeof hi === "number" && Number.isSafeInteger(hi), "unmetered cursor call");
-+        const c: Call = { ...active.e, tick:t, ledger:blind("ledger",place),frozen:active.frozen,lo,hi };
-+        m.calls.push(c);
-+        const rows = stock(...args);
-+        m.returned++;
-+        const rt = tick++;
-+        need(Array.isArray(rows) && !observed.has(rows), "missing stock return");
-+        const r: Return = { epoch,index:c.index,bits:c.bits,tick:rt,call:digestCall(c),rows:rows.map((row) => {
-+          const {id} = asRecord(row);
-+          need(typeof id === "string" && id, "unkeyed return");
-+          return blind("event",id);
-+        }),images:rows.map((row) => sha256Hex(stableStringify(row))) };
-+        m.returns.push(r);
-+        observed.set(rows,{c,r});
-+        return rows;
-+      });
-+      restore = () => spy.mockRestore();
-+      const evaluate = async (bits: number, index: number): Promise<ProofTrace> => {
-+        m.entered++;
-+        const e = { epoch,index,bits,tick:tick++ };
-+        m.entries.push(e);
-+        need(m.entered <= budget && !active && index === m.entered - 1 && space.legal(bits), "unexpected evaluator entry");
-+        return snapshot((db) => {
-+          const current = census(db,scope.sessionId).map(withoutPayload);
-+          need(eq(origin.census,current), "ledger changed before query");
-+          active = {e,db,frozen:freeze(origin.ledger,current)};
-+          try {
-+            const result = transcript.loadTranscriptEventsFromDatabase(db,scope.sessionId,{
-+              afterEventSeq: bits & 1 ? origin.q : origin.q - 2,
-+              beforeEventSeq: bits & 2 ? origin.q : origin.q + 2,
-+            });
-+            const witness = observed.get(result);
-+            need(witness && m.called === m.entered && m.returned === m.called, "no observed stock query");
-+            observed.delete(result);
-+            return traceFor(epoch,origin.q,origin.target,witness.c,witness.r);
-+          } finally {
-+            active = undefined;
-+          }
-+        });
-+      };
-+      const shared = await runViews(space,epoch,seed,budget,evaluate);
-+      const after = snapshot((db) => freeze(origin.ledger,census(db,scope.sessionId).map(withoutPayload)));
-+      return {budget,epoch,origin,after,meter:m,shared};
-+    });
-+    need([m.entered,m.called,m.returned,m.entries.length,m.calls.length,m.returns.length]
-+      .every((count) => count === budget), "post-teardown cutoff");
-+    const result = grade(data.origin,data.epoch,m);
-+    const trial: Trial = {...data,result,binding:bind(data,result)};
-+    audit(fork,trial);
-+    return trial;
-+  } finally {
-+    restore?.();
-+  }
-+}
-+
-+function rejects(f: () => void, tag: string) {
-+  try { f(); } catch (error) { if (error instanceof Error && error.message === tag) { return; } throw error; }
-+  throw new Error("accepted altered evidence");
-+}
-+export async function observeBudgetStops() {
-+  const fork = blind("invocation",randomUUID());
-+  const trials: Trial[] = [];
-+  for (const budget of [0,1,2,3,4]) {
-+    trials.push(await runBudget(fork,budget));
-+  }
-+  const [zero,one,two,,full] = trials;
-+  need(zero && one && two && full && trials.every((t,i) => t.budget === i), "missing budget");
-+  for (const values of [
-+    trials.map((t) => t.origin.home), trials.map((t) => t.origin.logical), trials.map((t) => t.origin.ledger),
-+    trials.flatMap((t) => t.origin.census.map((r) => r.eid)), trials.flatMap((t) => t.origin.addresses),
-+    trials.map((t) => t.epoch), trials.map((t) => t.binding),
-+  ]) {
-+    need(values.every((v) => /^[0-9a-f]{64}$/u.test(v)) && new Set(values).size === values.length, "nonfresh budget");
-+  }
-+  for (const short of trials.slice(0,4)) {
-+    rejects(() => audit(fork,{...short,meter:structuredClone(full.meter)}), "cutoff cardinality");
-+  }
-+  const extra = structuredClone(one);
-+  extra.meter.entered++;
-+  rejects(() => audit(fork,extra), "cutoff cardinality");
-+  const contrary = structuredClone(full);
-+  const last = contrary.meter.returns.at(-1), first = contrary.meter.returns[0];
-+  need(last && first && last.bits === 3 && last.rows.length === 0, "missing actual empty return");
-+  last.rows = [...first.rows]; last.images = [...first.images];
-+  rejects(() => audit(fork,contrary), "unvalidated return");
-+  for (const original of [two,full]) {
-+    const absent = structuredClone(original);
-+    const removed = absent.meter.returns.pop();
-+    need(removed, "missing negative operand");
-+    absent.meter.returned--;
-+    const incomplete = grade(absent.origin,absent.epoch,absent.meter);
-+    need(eq(incomplete.attemptedUnknown,[removed.bits]) && eq(incomplete.untried,original.result.untried) &&
-+      eq(incomplete.unresolved,[removed.bits,...original.result.untried].toSorted((a,b) => a-b)) &&
-+      incomplete.minima === null, "unknown misclassified");
-+    rejects(() => audit(fork,absent), "cutoff cardinality");
-+  }
-+  const mixed = structuredClone(one), foreign = structuredClone(full.meter.returns[0]);
-+  need(foreign && foreign.bits === mixed.meter.entries[0]?.bits, "foreign prefix missing");
-+  mixed.meter.returns[0] = foreign;
-+  rejects(() => audit(fork,mixed), "unvalidated return");
-+  const totals = trials.reduce((a,t) => ({entered:a.entered + t.meter.entered,called:a.called + t.meter.called,
-+    returned:a.returned + t.meter.returned}), {entered:0,called:0,returned:0});
-+  need(totals.entered === 10 && totals.called === 10 && totals.returned === 10, "process cutoff");
-+  const metadata = {budgetStops01:{version:1,fork,pid:blind("process",String(process.pid)),seed,axes:[...axes],trials,totals}};
-+  const copy = structuredClone(metadata), encoded = JSON.stringify(metadata);
-+  need(Buffer.byteLength(encoded) <= 180_000 && eq(metadata,JSON.parse(encoded)), "nonportable evidence");
-+  redactDiagnostic(copy);
-+  need(eq(copy,metadata) && JSON.stringify(copy) === encoded, "incompatible stock redaction");
-+  return metadata;
-+}
-diff --git a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-index c3f74c335fc1cd4f7bb47f1bb4a1c567ad59c3a1..54cdd5f430003939474c615fee187c40ffe29bec 100644
---- a/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-+++ b/src/config/sessions/session-accessor.pending-inputs-consumed.test.ts
-@@ -181,6 +181,11 @@ afterEach(async () => {
-   await close();
- });
-
-+it("stops the shared generator before the next transcript read at every budget", async ({ task }) => {
-+  const { observeBudgetStops } = await import("./session-accessor.budget-stops.test-support.js");
-+  Object.assign(task.meta, await observeBudgetStops());
-+}, 600_000);
-+
- it("retries display-only input after its receipt is retired without accepting changed text", async () => {
-   const runId = "display-only-retry";
-   const source = await stage(runId);
