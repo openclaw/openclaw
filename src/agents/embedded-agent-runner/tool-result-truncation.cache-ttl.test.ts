@@ -542,35 +542,31 @@ describe("cache-TTL tool-result projection", () => {
 });
 
 describe("warm cache-busting tool-result eviction", () => {
-  it("computes TTL-price-aware cacheWrite-to-cacheRead ratios per provider", () => {
-    // OpenAI 30m/12h: no write surcharge (input/cacheRead = 10x regardless of retention)
+  it("computes TTL-price-aware cacheWrite-to-cacheRead ratios per retention tier", () => {
+    // Short retention uses configured cacheWrite (or input when cacheWrite is 0): 10x / 12.5x
     expect(
       resolveCacheWriteToReadRatio({
         cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
         retention: "short",
-        isAnthropicFamily: false,
       }),
     ).toBe(10);
-    expect(
-      resolveCacheWriteToReadRatio({
-        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
-        retention: "long",
-        isAnthropicFamily: false,
-      }),
-    ).toBe(10);
-    // Anthropic 5m vs 1h: 1.25x/0.1x = 12.5x vs 2.0x/0.1x = 20x
     expect(
       resolveCacheWriteToReadRatio({
         cost: { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
         retention: "short",
-        isAnthropicFamily: true,
       }),
     ).toBe(12.5);
+    // Long retention accounts for the 2x extended-cache write tier: 20x
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
+        retention: "long",
+      }),
+    ).toBe(20);
     expect(
       resolveCacheWriteToReadRatio({
         cost: { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
         retention: "long",
-        isAnthropicFamily: true,
       }),
     ).toBe(20);
     // Disabled, undefined, or unpriced routes return undefined

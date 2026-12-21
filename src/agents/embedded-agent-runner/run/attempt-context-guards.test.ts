@@ -49,7 +49,6 @@ vi.mock("../cache-ttl.js", () => ({
   readCacheTtlEntries: () => [],
   isCacheTtlEligibleProvider: hoisted.isCacheTtlEligibleProvider,
   readLastCacheTtlTimestamp: hoisted.readLastCacheTtlTimestamp,
-  usesAnthropicOneHourCacheWriteSurcharge: () => false,
 }));
 
 import { installEmbeddedAttemptContextGuards } from "./attempt-setup.js";

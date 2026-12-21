@@ -51,11 +51,7 @@ import { setSessionToolResultSpill } from "../../sessions/session-tool-result-pr
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
-import {
-  isCacheTtlEligibleProvider,
-  readLastCacheTtlTimestamp,
-  usesAnthropicOneHourCacheWriteSurcharge,
-} from "../cache-ttl.js";
+import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
@@ -324,14 +320,6 @@ export function installEmbeddedAttemptContextGuards(input: {
         cacheWriteToReadRatio: resolveCacheWriteToReadRatio({
           cost: attempt.model.cost,
           retention,
-          isAnthropicFamily: usesAnthropicOneHourCacheWriteSurcharge({
-            provider: attempt.provider,
-            modelId: attempt.modelId,
-            modelApi: attempt.model.api,
-            retention,
-            cacheControlFormat: cacheTtlCompat?.cacheControlFormat,
-            supportsLongCacheRetention: cacheTtlCompat?.supportsLongCacheRetention,
-          }),
         }),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });

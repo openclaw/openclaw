@@ -53,7 +53,6 @@ const WARM_EVICTION_MAX_PAYBACK_TURNS = 6;
 export function resolveCacheWriteToReadRatio(params: {
   cost?: { input?: number; cacheRead?: number; cacheWrite?: number };
   retention?: "none" | "short" | "long";
-  isAnthropicFamily?: boolean;
 }): number | undefined {
   if (params.retention !== "short" && params.retention !== "long") {
     return undefined;
@@ -63,10 +62,8 @@ export function resolveCacheWriteToReadRatio(params: {
   if (!(input > 0 && read > 0)) {
     return undefined;
   }
-  const write =
-    params.isAnthropicFamily && params.retention === "long"
-      ? 2 * input
-      : Math.max(params.cost?.cacheWrite ?? 0, input);
+  const baseWrite = Math.max(params.cost?.cacheWrite ?? 0, input);
+  const write = params.retention === "long" ? Math.max(baseWrite, 2 * input) : baseWrite;
   const ratio = write / read;
   return Number.isFinite(ratio) && ratio > 1 ? ratio : undefined;
 }
