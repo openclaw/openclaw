@@ -9,10 +9,12 @@ import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { refreshPageChat } from "./chat-state-refresh.ts";
-import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
+import { nativeMessage, queued } from "./chat-thread-fixtures.test-support.ts";
+import { renderChatInto, renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
@@ -108,6 +110,37 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     });
   });
 });
+
+it.each([false, true])(
+  "starts a new clock after anonymous work without rendering idle (optimistic: %s)",
+  async (optimistic) => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    const container = createComposerContainer();
+    const elapsed = () => container.querySelector(".chat-working-indicator__elapsed")?.textContent;
+    renderChatInto(container);
+    renderChatInto(container, { runActive: true });
+    await waitForSolid(() => expect(elapsed()).toBe("1s"));
+
+    const runId = "fresh";
+    const start = 2_821_000;
+    clock.mockReturnValue(start + 5_000);
+    if (optimistic) {
+      const send = queued("prompt", "New prompt", start, "sending", {
+        sendRunId: runId,
+        sendAttempts: 1,
+      });
+      renderChatInto(container, { queue: [send], streamStartedAt: 1_000 });
+      await waitForSolid(() => expect(elapsed()).toBe("5s"));
+    }
+    renderChatInto(container, {
+      messages: [nativeMessage("user", "New prompt", start, { runId })],
+      runId,
+      stream: "",
+      streamStartedAt: optimistic ? Date.now() : start,
+    });
+    await waitForSolid(() => expect(elapsed()).toBe("5s"));
+  },
+);
 
 it.each([
   { name: "session only", stream: false, startedAt: undefined, expected: "1m 15s" },

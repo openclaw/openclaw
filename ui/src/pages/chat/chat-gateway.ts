@@ -490,7 +490,7 @@ export function handleChatGatewayEvent(
       setActiveChatRun(state, payload.runId);
       setChatRunOwner(state, payload.runId);
       state.chatRunError = null;
-      state.chatStreamStartedAt ??= Date.now();
+      state.chatStreamStartedAt = Date.now();
     }
   }
 

@@ -778,6 +778,13 @@ describe("buildCachedChatItems working spark", () => {
     expect(
       indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
     ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
+    const withPrompt = (id: string) =>
+      indicatorFor({
+        runId: "second-run",
+        messages: [nativeUser(id, "Prompt", 60_500)],
+      });
+    expect(withPrompt("other")).toMatchObject({ key: admitted.key, startedAt: 60_000 });
+    expect(withPrompt("second-run")).toMatchObject({ key: admitted.key, startedAt: 60_500 });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {

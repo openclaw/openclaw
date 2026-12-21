@@ -3,6 +3,7 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
@@ -51,7 +52,10 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress & { timerRunId?: string }>();
+const workingProgressBySession = new Map<
+  string,
+  WorkingProgress & { timerRunId?: string; admittedAt?: number }
+>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
 
@@ -211,7 +215,7 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
-  session?: { soleActiveRunId?: string; activeRunStartedAt?: number },
+  session?: { soleActiveRunId?: string; activeRunStartedAt?: number; messages?: unknown[] },
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
@@ -243,15 +247,12 @@ export function resolveWorkingProgress(
       ? queuedRunId
       : undefined;
   const explicitRunId = runId ?? submittedRunId ?? segmentRunId ?? toolRunId ?? queuedRunId;
-  const timerRunId = explicitRunId ?? session?.soleActiveRunId;
   const cached = workingProgressBySession.get(sessionKey);
-  const compatibleCached =
-    cached && (!timerRunId || !cached.timerRunId || cached.timerRunId === timerRunId)
-      ? cached
-      : null;
+  const timerRunId = explicitRunId ?? session?.soleActiveRunId ?? cached?.timerRunId;
+  const compatibleCached = !cached?.timerRunId || cached.timerRunId === timerRunId ? cached : null;
   const candidates = [
-    compatibleCached?.startedAt,
-    streamStartedAt,
+    cached?.timerRunId === timerRunId ? cached?.startedAt : undefined,
+    runId || !timerRunId || placementTurnId === queuedProgress?.id ? streamStartedAt : undefined,
     ...visibleSends
       .filter(
         (item) =>
@@ -264,10 +265,10 @@ export function resolveWorkingProgress(
       )
       .map((item) => item.createdAt),
     ...currentSegments
-      .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
+      .filter((segment) => !timerRunId || segment.runId === timerRunId)
       .map((segment) => segment.ts),
     ...toolProgress
-      .filter((message) => !explicitRunId || message?.runId === explicitRunId)
+      .filter((message) => !timerRunId || message?.runId === timerRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
   ].filter((value): value is number => typeof value === "number" && value >= 0);
   const startedAt = Math.min(Date.now(), ...candidates);
@@ -278,13 +279,27 @@ export function resolveWorkingProgress(
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
   const progress = { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
+  let admittedAt = compatibleCached?.admittedAt;
+  if (!timerRunId && idleObservedAt !== undefined) {
+    admittedAt = startedAt;
+  } else if (
+    admittedAt !== undefined &&
+    (queuedProgress ||
+      session?.soleActiveRunId ||
+      session?.messages?.some((message) => userTurnRunId(message) === timerRunId))
+  ) {
+    admittedAt = undefined;
+  }
   setSessionCacheValue(workingProgressBySession, sessionKey, {
     ...progress,
-    timerRunId: timerRunId ?? compatibleCached?.timerRunId,
+    timerRunId,
+    admittedAt,
   });
   const recovered = session?.activeRunStartedAt;
   if (recovered != null && recovered > 0 && timerRunId && timerRunId === session?.soleActiveRunId) {
     progress.startedAt = Math.min(startedAt, recovered);
+  } else if (admittedAt !== undefined) {
+    progress.startedAt = Math.min(startedAt, admittedAt);
   }
   return progress;
 }

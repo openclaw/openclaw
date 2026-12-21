@@ -643,6 +643,15 @@ describe("handleChatGatewayEvent", () => {
     expect(JSON.stringify(state.chatMessages)).not.toContain("leaked companion answer");
   });
 
+  it("starts the stream clock when a delta adopts a run, not on every delta", () => {
+    vi.setSystemTime(60_000);
+    const state = createState({ chatStreamStartedAt: 1_000 });
+    receive(state, "delta", { message: replyText("First") });
+    vi.setSystemTime(65_000);
+    receive(state, "delta", { message: replyText("First reply") });
+    expect(state.chatStreamStartedAt).toBe(60_000);
+  });
+
   it("adopts startup status only for the queued local run before its ACK", () => {
     const state = createState({
       chatQueue: [pendingSend("run-1")],
