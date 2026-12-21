@@ -378,6 +378,7 @@ describe("Picker", () => {
       windowed: () => "",
     });
     p.container.style.width = "420px";
+    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.open();
     const input = p.picker.querySelector<HTMLInputElement>("input")!;
     const viewport = p.picker.querySelector<HTMLElement>(".picker-select__options")!;
@@ -397,12 +398,17 @@ describe("Picker", () => {
     };
     await expectActive("model-750", 751);
     expect(viewport.scrollTop).toBeGreaterThan(0);
-    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.key("ArrowDown");
+    await expectActive("model-752", 753);
+    await p.update({ options: choices.with(0, { ...choices[0]!, label: "Updated" }) });
     await expectActive("model-752", 753);
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
     expect(beyondTarget).not.toHaveBeenCalled();
+    await p.key("ArrowDown");
+    await expectActive("model-752", 753);
+    await p.update({ options: choices.with(752, { ...choices[752]!, disabled: true }) });
+    await expectActive("model-750", 751);
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
