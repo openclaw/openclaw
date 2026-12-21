@@ -186,14 +186,14 @@ struct ChatSessionSnoozeTests {
         statusRow.agentStatus = .init(note: "Compiling", expiresAt: 1_004_000, attention: nil)
         let tomorrowRow = Self.entry(snoozedUntil: (1000 + 100_000) * 1000)
         var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        utc.timeZone = try #require(TimeZone(secondsFromGMT: 0))
         #expect(clock.localPresentationWake(in: [], at: received, calendar: utc) == nil)
         let statusDeadline = try #require(
             clock.localPresentationWake(in: [statusRow, tomorrowRow], at: received, calendar: utc))
         #expect(statusDeadline == received.addingTimeInterval(4))
         let midnight = try #require(
             clock.localPresentationWake(in: [statusRow, tomorrowRow], at: statusDeadline, calendar: utc))
-        #expect(midnight == received.addingTimeInterval(86_400 - 1000))
+        #expect(midnight == received.addingTimeInterval(86400 - 1000))
     }
 
     @Test func `session list decoding preserves snooze facts and omitted fields`() throws {

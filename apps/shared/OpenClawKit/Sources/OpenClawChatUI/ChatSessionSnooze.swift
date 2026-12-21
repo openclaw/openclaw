@@ -68,7 +68,7 @@ public enum OpenClawChatSessionSnooze: Sendable {
                     after: gatewayNow,
                     matching: DateComponents(hour: 0, minute: 0),
                     matchingPolicy: .nextTime)?
-                    .addingTimeInterval(-self.offset)
+                .addingTimeInterval(-self.offset)
                 : nil
             return [statusWake, dayWake].compactMap(\.self).min()
         }
