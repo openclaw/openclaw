@@ -843,7 +843,7 @@ async function withRawChatGptServer(
   }
 }
 
-it("keeps raw ChatGPT redaction and explicit denial without suppressing WS-to-SSE recovery", async () => {
+it("keeps raw ChatGPT redaction, denial, WS-to-SSE recovery and cancellation", async () => {
   await withRawChatGptServer(async ({ baseUrl, http, frames, rejectWebSocket }) => {
     const model = makeProviderModelFixture({
       provider: "custom-chatgpt", api: "openai-chatgpt-responses", id: "fixture-model", baseUrl,
@@ -852,8 +852,9 @@ it("keeps raw ChatGPT redaction and explicit denial without suppressing WS-to-SS
       payload: JSON.parse(JSON.stringify(event.payload).replaceAll("private-marker", "redacted-marker")),
     }));
     installScreeningHook(policy);
-    const invoke = () => completeWithPreparedSimpleCompletionModel({
+    const invoke = (signal?: AbortSignal) => completeWithPreparedSimpleCompletionModel({
       model, auth: rawAuth, cfg: { plugins: { enabled: false } }, context: policyContext,
+      options: { signal },
     });
     expect(await invoke()).toMatchObject({ stopReason: "stop" });
     expect(frames).toHaveLength(1);
@@ -868,6 +869,11 @@ it("keeps raw ChatGPT redaction and explicit denial without suppressing WS-to-SS
     rejectWebSocket();
     policy.mockImplementation((event) => ({ payload: event.payload }));
     expect(await invoke()).toMatchObject({ stopReason: "stop" });
+    expect(http).toHaveLength(1);
+    expect(frames).toHaveLength(1);
+    const controller = new AbortController();
+    policy.mockImplementation(() => { controller.abort(); });
+    expect(await invoke(controller.signal)).toMatchObject({ stopReason: "aborted" });
     expect(http).toHaveLength(1);
     expect(frames).toHaveLength(1);
   });
