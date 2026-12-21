@@ -17,7 +17,6 @@ import { prepareModelPromptProjection } from "../../sessions/user-turn-transcrip
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createRequestBoundaryCompaction } from "../embedded-agent-runner/run/request-boundary-compaction.js";
-import { SYSTEM_PROMPT_UPDATE_HEADER } from "../embedded-agent-runner/session-prompt-update.js";
 import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
@@ -83,7 +82,7 @@ it.each([
     const recent = expectDefined(
       prepareModelPromptProjection(
         makeUserMessage("Recent request", 3),
-        `Recent request\nDocument fact Q7\n\n${SYSTEM_PROMPT_UPDATE_HEADER}\n${"superseded rule".repeat(4000)}`,
+        `Recent request\n${"Document fact Q7".repeat(40)}`,
       ),
       "Expected a document projection",
     );

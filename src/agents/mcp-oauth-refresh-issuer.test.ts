@@ -6,9 +6,10 @@ import {
 } from "../state/openclaw-state-db.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { readMcpOAuthStore } from "./mcp-oauth-store.js";
+import { readMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
+import { readMcpOAuthCredentialsStatus, resolveMcpOAuthAccessToken } from "./mcp-oauth.js";
 import { withMcpOAuthTempHome as withTempHome } from "./mcp-oauth.test-harness.js";
-import { withMcpOAuthProviderForTest } from "./mcp-oauth.test-support.js";
+import { seedMcpOAuthStoreForTest, withMcpOAuthProviderForTest } from "./mcp-oauth.test-support.js";
 
 const SERVER_URL = "https://mcp.example.com/mcp";
 const ORIGINAL_METADATA_URL = "https://mcp.example.com/.well-known/oauth-protected-resource";
@@ -97,18 +98,22 @@ function createOAuthNetwork(
 async function seedAuthorizedStore(
   order?: "discovery-then-tokens" | "tokens-then-discovery",
   expiresIn = 3600,
+  { legacy = false }: { legacy?: boolean } = {},
 ) {
   await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
     const discoveryState = {
       authorizationServerUrl: ORIGINAL_ISSUER,
       resourceMetadataUrl: ORIGINAL_METADATA_URL,
     };
+    // The SDK stamps every credential it saves; legacy rows predate that stamp.
+    const stamp = legacy ? {} : { issuer: ORIGINAL_ISSUER };
     const tokens = {
       ...STORED_TOKENS,
       token_type: "Bearer",
       expires_in: expiresIn,
+      ...stamp,
     };
-    await provider.saveClientInformation?.({ client_id: "stored-client-id" });
+    await provider.saveClientInformation?.({ client_id: "stored-client-id", ...stamp });
     if (order === "discovery-then-tokens") {
       await provider.saveDiscoveryState?.(discoveryState);
       await provider.saveTokens(tokens);
@@ -203,20 +208,18 @@ describe("MCP OAuth refresh issuer binding", () => {
     },
   );
 
-  it("refreshes an upgraded row whose issuer is recoverable from stored discovery", async () => {
+  it("requires sign-in for an upgraded row without an issuer stamp", async () => {
     await withTempHome(async () => {
-      await seedAuthorizedStore("tokens-then-discovery", 0);
-      expect((await readStore()).tokensAuthorizationServerUrl).toBeUndefined();
+      await seedAuthorizedStore("tokens-then-discovery", 0, { legacy: true });
       expect((await readStore()).discoveryState?.authorizationServerUrl).toBe(ORIGINAL_ISSUER);
       const network = originalNetwork();
 
-      const response = await request(network);
+      await expect(request(network)).rejects.toThrow(/requires OAuth authorization/);
 
-      expect(response.status).toBe(200);
-      expect(network.tokenRequests).toHaveLength(1);
-      expect(network.tokenRequests[0]?.url).toBe(`${ORIGINAL_ISSUER}/token`);
-      expect(network.tokenRequests[0]?.body).toContain(`refresh_token=${STORED_REFRESH}`);
-      expect((await readStore()).tokensAuthorizationServerUrl).toBe(ORIGINAL_ISSUER);
+      // Stored discovery can change after issuance, so it cannot vouch for the token.
+      expect(network.tokenRequests).toEqual([]);
+      expect((await readStore()).tokens).toMatchObject(STORED_TOKENS);
+      expect((await readStore()).tokens?.issuer).toBeUndefined();
     }, "openclaw-mcp-oauth-issuer-upgrade-");
   });
 
@@ -287,7 +290,7 @@ describe("MCP OAuth refresh issuer binding", () => {
 
   it("fails closed for a token-only legacy store with no recoverable issuer", async () => {
     await withTempHome(async () => {
-      await seedAuthorizedStore();
+      await seedAuthorizedStore(undefined, 3600, { legacy: true });
       expect((await readStore()).discoveryState).toBeUndefined();
       expect((await readStore()).tokensAuthorizationServerUrl).toBeUndefined();
       const network = createOAuthNetwork();
@@ -298,4 +301,106 @@ describe("MCP OAuth refresh issuer binding", () => {
       expect((await readStore()).tokens).toMatchObject({ refresh_token: STORED_REFRESH });
     }, "openclaw-mcp-oauth-issuer-tokenonly-");
   });
+});
+
+const SIGN_IN = /requires OAuth authorization/;
+// Saved credentials without the SDK's issuer stamp predate issuer binding.
+const UNSTAMPED = [undefined, ""] as const;
+
+function storeWith(issuer: string | undefined, extra: Partial<McpOAuthStore> = {}): McpOAuthStore {
+  const stamp = issuer === undefined ? {} : { issuer };
+  return {
+    clientInformation: { client_id: "stored-client", client_secret: "stored-secret", ...stamp },
+    tokens: {
+      access_token: "stored-access",
+      refresh_token: "stored-refresh",
+      token_type: "Bearer",
+      ...stamp,
+    },
+    tokenExpiresAt: Date.now() + 600_000,
+    discoveryState: { authorizationServerUrl: ORIGINAL_ISSUER },
+    tokensAuthorizationServerUrl: ORIGINAL_ISSUER,
+    ...extra,
+  };
+}
+
+function withHome(run: () => Promise<void>) {
+  return withTempHome(run, "openclaw-mcp-oauth-issuer-required-");
+}
+
+describe("MCP OAuth credentials without an issuer", () => {
+  it.each(UNSTAMPED)("withholds unstamped client information and tokens (%j)", (issuer) =>
+    withHome(async () => {
+      const store = storeWith(issuer);
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, store);
+      await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
+        // Background refresh cannot register a replacement client; only a login can.
+        await expect(provider.clientInformation()).rejects.toThrow(SIGN_IN);
+        expect(await provider.tokens()).toBeUndefined();
+      });
+      await withMcpOAuthProviderForTest(
+        { identity: IDENTITY, allowAuthorizationRedirect: true },
+        async (provider) => {
+          expect(await provider.clientInformation()).toBeUndefined();
+          expect(await provider.tokens()).toBeUndefined();
+        },
+      );
+      expect(await readMcpOAuthStore(IDENTITY.storeKey)).toEqual(store);
+    }),
+  );
+
+  it("reuses stamped client information and tokens", () =>
+    withHome(async () => {
+      const store = storeWith(ORIGINAL_ISSUER);
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, store);
+      await withMcpOAuthProviderForTest({ identity: IDENTITY }, async (provider) => {
+        expect(await provider.clientInformation()).toEqual(store.clientInformation);
+        expect(await provider.tokens()).toEqual(store.tokens);
+      });
+      await expect(resolveMcpOAuthAccessToken({ identity: IDENTITY })).resolves.toBe(
+        "stored-access",
+      );
+      await expect(readMcpOAuthCredentialsStatus(IDENTITY)).resolves.toMatchObject({
+        state: "authorized",
+      });
+    }));
+
+  it.each(UNSTAMPED)("requires sign-in at every token resolver entry point (%j)", (issuer) =>
+    withHome(async () => {
+      const requests: string[] = [];
+      const fetchFn: FetchLike = async (url) => {
+        requests.push(String(url));
+        return new Response(null, { status: 500 });
+      };
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, storeWith(issuer));
+      // The read-only fast path returns before the lease; it must not hand out the bearer.
+      await expect(resolveMcpOAuthAccessToken({ identity: IDENTITY, fetchFn })).rejects.toThrow(
+        SIGN_IN,
+      );
+      await expect(
+        resolveMcpOAuthAccessToken({ identity: IDENTITY, fetchFn, acceptUnknownExpiry: true }),
+      ).rejects.toThrow(SIGN_IN);
+      await expect(
+        resolveMcpOAuthAccessToken({ identity: IDENTITY, fetchFn, allowMissingToken: true }),
+      ).resolves.toBeUndefined();
+      // A challenge for another bearer would otherwise return the stored one from the lease.
+      await expect(
+        resolveMcpOAuthAccessToken({
+          identity: IDENTITY,
+          fetchFn,
+          authorizationChallenge: true,
+          rejectedAccessToken: "other-access",
+        }),
+      ).rejects.toThrow(SIGN_IN);
+
+      // An expired grant must not refresh: no credential-bearing request leaves the process.
+      const expired = storeWith(issuer, { tokenExpiresAt: 0 });
+      seedMcpOAuthStoreForTest(IDENTITY.storeKey, expired);
+      await expect(resolveMcpOAuthAccessToken({ identity: IDENTITY, fetchFn })).rejects.toThrow(
+        SIGN_IN,
+      );
+      expect(requests).toEqual([]);
+      expect((await readMcpOAuthStore(IDENTITY.storeKey)).tokens).toEqual(expired.tokens);
+    }),
+  );
 });

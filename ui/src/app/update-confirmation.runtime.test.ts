@@ -702,7 +702,7 @@ it.each(["close", "retire"] as const)(
       expect(modal.querySelector(".update-run-view")).toBe(report);
       expect(report?.textContent).toContain("Gateway restarting…");
       expect(findButton("Checking status…")).toBe(check);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
 
       if (exit === "close") {
         findButton("Close").click();
@@ -981,7 +981,7 @@ it.each([
       harness.update({ phase: "connecting", client: null });
       await flushMicrotasks();
       expect(findButton("Check status").disabled).toBe(true);
-      expect(modal.textContent).toContain("Reconnect to the Gateway");
+      expect(modal.textContent).toContain("The Gateway is disconnected.");
       if (status === "failed") {
         expect(findButton("Retry update").disabled).toBe(true);
       }

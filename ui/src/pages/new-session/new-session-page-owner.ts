@@ -20,6 +20,7 @@ import { prepareTalkChimes } from "../chat/talk/chimes-gesture.ts";
 import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { showBackgroundSessionCreated } from "./background-session-notice.ts";
 import * as catalog from "./catalog-target.ts";
+import { requestPlaceCatalog } from "./cloud-target.ts";
 import type { NewSessionComposerOptions } from "./composer-options.ts";
 import { ConnectMachineSetupState } from "./connect-machine-dialog.ts";
 import { selectedDraftProjectId } from "./draft-create-params.ts";
@@ -455,6 +456,18 @@ export class NewSessionPageOwner {
       isCatalogTarget,
       draftOwnerKey,
       commandProjectId: selectedDraftProjectId(place),
+      deviceEnvironments: async () => {
+        if (place.requiredPlacement && gateway.client && place.isAdmin()) {
+          return (
+            await requestPlaceCatalog(gateway.client, undefined, {
+              agentId: place.agentId,
+              includeProfiles: false,
+            })
+          ).environments;
+        }
+        await gateway.inventory.read;
+        return gateway.environments ?? [];
+      },
       get message() {
         return submission.message;
       },

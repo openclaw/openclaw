@@ -208,7 +208,7 @@ jobs:
       waitTimeout: 20m
     actions:
       workflow: .github/workflows/crabbox-hydrate.yml
-      job: hydrate
+      job: hydrate-node
       ref: main
     shell: true
     command: |

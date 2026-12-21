@@ -23,7 +23,10 @@ export const REQUEST_REASONS = [
   "empty_response",
 ] as const;
 
-export type RequestFailureId = (typeof REQUEST_REASONS)[number] | (typeof OVERRIDE_CODES)[number];
+export type RequestFailureId =
+  | (typeof REQUEST_REASONS)[number]
+  | (typeof OVERRIDE_CODES)[number]
+  | "connection";
 
 export const FREE_TIER_INLINE_TITLE =
   "You can use this model’s free tier only in the model provider’s own app.";
@@ -39,7 +42,12 @@ export const PROVIDER_MODELS_TITLES = {
 } satisfies Partial<Record<RequestFailureId, string>>;
 const MODELS_TITLES: Partial<Record<RequestFailureId, string>> = PROVIDER_MODELS_TITLES;
 
-export type RequestFailureFacts = { reason?: unknown; status?: number; code?: unknown };
+export type RequestFailureFacts = {
+  reason?: unknown;
+  status?: number;
+  code?: unknown;
+  providerRuntimeFailureKind?: unknown;
+};
 
 export function readStoredRequestFailureId(reason: unknown, code: unknown) {
   return (

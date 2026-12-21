@@ -48,7 +48,11 @@ import {
   toLegacyMcpListResourceTemplatesResult,
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
-import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
+import {
+  createMcpStartupBackoff,
+  McpStartupBackoffError,
+  runInDetachedMcpStartupContext,
+} from "./mcp-startup-backoff.js";
 import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
@@ -211,6 +215,9 @@ function createServerMcpRuntime(
       clearServerFailures();
       return result;
     } catch (error) {
+      if (error instanceof McpStartupBackoffError) {
+        throw error;
+      }
       const {
         lifecycle: { isMcpHttpSessionExpired },
         errors: {
@@ -313,6 +320,18 @@ function createServerMcpRuntime(
       runRequest: (request, signal) =>
         requests.run(session, withSessionMcpCallerAuthority(request), signal),
     });
+
+  const runCatalogRequest = async <T>(request: () => Promise<T>): Promise<T> => {
+    const backoff = startup.getCatalogBackoff();
+    if (backoff) {
+      throw backoff;
+    }
+    try {
+      return await request();
+    } catch (error) {
+      throw (await startup.recordCatalogFailure(error)) ?? error;
+    }
+  };
 
   const loadCatalog = async (
     discoveryContext?: NativeMcpClientContext,
@@ -444,19 +463,22 @@ function createServerMcpRuntime(
               runtime.markUsed();
               return runtime.acquireLease!();
             },
-            runRequest: (signal, request) =>
+            runRequest: (signal, request, method) =>
               runWithSessionMcpRequestSignal(signal, () =>
                 runGuardedServerRequest(createdSession, () =>
                   requests.run(
                     createdSession,
-                    (requestSignal, holdForHumanInput) =>
-                      request(
-                        {
-                          signal: requestSignal,
-                          timeout: createdSession.requestTimeoutMs + MCP_ELICITATION_TIMEOUT_MS,
-                        },
-                        holdForHumanInput,
-                      ),
+                    (requestSignal, holdForHumanInput) => {
+                      const execute = () =>
+                        request(
+                          {
+                            signal: requestSignal,
+                            timeout: createdSession.requestTimeoutMs + MCP_ELICITATION_TIMEOUT_MS,
+                          },
+                          holdForHumanInput,
+                        );
+                      return method === "tools/list" ? runCatalogRequest(execute) : execute();
+                    },
                     signal,
                   ),
                 ),
@@ -492,9 +514,13 @@ function createServerMcpRuntime(
       try {
         failIfDisposed();
         if (!session.connected) {
+          // The connection outlives the requesting run, and its open transport streams keep the
+          // async context they started in, so connect outside the run's work and plugin scopes.
           const connect = (connectingSession: BundleMcpSession) =>
-            initializeWithDiscoveryContext(connectingSession, () =>
-              ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+            runInDetachedMcpStartupContext(() =>
+              initializeWithDiscoveryContext(connectingSession, () =>
+                ensureMcpSessionConnected(connectingSession, resolved.connectionTimeoutMs),
+              ),
             );
           const probe = observeNativeMcpProbe(session.transport);
           try {
@@ -528,18 +554,30 @@ function createServerMcpRuntime(
             probe?.detach();
           }
         }
+        const catalogBackoff = startup.getCatalogBackoff();
+        if (catalogBackoff) {
+          throw catalogBackoff;
+        }
         if (session.client.getProtocolEra() === "modern" && !session.catalogSubscription) {
           const subscribedSession = session;
-          const subscription = session.nativeBridge
-            ? await session.nativeBridge.listenForCatalogChanges(session.requestTimeoutMs)
-            : await listenForMcpCatalogChanges(session.client, session.requestTimeoutMs);
-          session.catalogSubscription = subscription;
-          void subscription?.closed.then(() => {
-            subscribedSession.catalogSubscription = undefined;
-            if (!subscribedSession.retiring && !retiredCatalog) {
-              invalidateCatalog();
-              subscribedSession.nativeBridge?.emit({ kind: "invalidated" });
-            }
+          // The change stream is session-owned like the connection, so it starts detached too.
+          await runInDetachedMcpStartupContext(async () => {
+            const subscription = subscribedSession.nativeBridge
+              ? await subscribedSession.nativeBridge.listenForCatalogChanges(
+                  subscribedSession.requestTimeoutMs,
+                )
+              : await listenForMcpCatalogChanges(
+                  subscribedSession.client,
+                  subscribedSession.requestTimeoutMs,
+                );
+            subscribedSession.catalogSubscription = subscription;
+            void subscription?.closed.then(() => {
+              subscribedSession.catalogSubscription = undefined;
+              if (!subscribedSession.retiring && !retiredCatalog) {
+                invalidateCatalog();
+                subscribedSession.nativeBridge?.emit({ kind: "invalidated" });
+              }
+            });
           });
         }
         startupRetryAfterMs = undefined;
@@ -547,11 +585,13 @@ function createServerMcpRuntime(
         const capabilities = summarizeServerCapabilities(session.client.getServerCapabilities());
         let listedTools: Tool[];
         try {
-          listedTools = await initializeWithDiscoveryContext(session, () =>
-            listAllMcpTools(
-              session!.client,
-              getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
-              lifecycleAbortController.signal,
+          listedTools = await runCatalogRequest(() =>
+            initializeWithDiscoveryContext(session!, () =>
+              listAllMcpTools(
+                session!.client,
+                getCatalogListTimeoutMs(rawServer, resolved.requestTimeoutMs),
+                lifecycleAbortController.signal,
+              ),
             ),
           );
         } catch (error) {
@@ -807,10 +847,12 @@ function createServerMcpRuntime(
       const session = await getActiveSession(requestedServer);
       return toLegacyMcpListToolsResult(
         await runGuardedMcpRequest(session, (signal) =>
-          session.client.request(
-            { method: "tools/list", params: requestParams },
-            mcpListToolsResultSchema,
-            { timeout: session.requestTimeoutMs, signal },
+          runCatalogRequest(() =>
+            session.client.request(
+              { method: "tools/list", params: requestParams },
+              mcpListToolsResultSchema,
+              { timeout: session.requestTimeoutMs, signal },
+            ),
           ),
         ),
       );

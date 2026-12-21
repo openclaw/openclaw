@@ -28,7 +28,8 @@ function buildCodexApprovalInstruction(params: {
     return [
       "Slack QA Codex command approval scenario.",
       `Marker: ${params.token}`,
-      "Use the shell tool exactly once and request approval before running it.",
+      "Invoke the shell tool exactly once with a native approval request for this command.",
+      "Do not ask for approval in chat; the harness will resolve the native tool approval.",
       `Run exactly: printf '${params.token}\\n'`,
       `After the command succeeds, reply exactly ${params.token} and nothing else.`,
     ].join("\n");

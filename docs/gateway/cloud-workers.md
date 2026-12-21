@@ -1,5 +1,5 @@
 ---
-summary: "Dispatch session work to throwaway cloud machines with OpenClaw worker turns or Codex remote execution"
+summary: "Dispatch OpenClaw and Codex session work to throwaway cloud machines while the Gateway runs each turn"
 title: "Cloud Workers"
 sidebarTitle: "Cloud Workers"
 read_when: "You want agent session work to run on ephemeral cloud machines, or you are configuring cloudWorkers profiles."
@@ -60,13 +60,15 @@ Saved settings apply without restarting the Gateway under the default reload pol
 
 ## What runs where
 
-| Concern                            | OpenClaw `worker-turn` mode                          | Codex `remote-exec` mode                                |
-| ---------------------------------- | ---------------------------------------------------- | ------------------------------------------------------- |
-| Agent runtime and turn loop        | Cloud box (`openclaw worker`)                        | Gateway (Codex app-server)                              |
-| Shell commands and workspace files | Cloud box                                            | Cloud node, paired device, or SSH-backed provider       |
-| Model inference and provider auth  | Gateway, proxied by `{provider, model}` reference    | Gateway, including ChatGPT subscription or API-key auth |
-| Transcript and live session state  | Gateway, fed by the worker's replayable event stream | Gateway through the normal local harness path           |
-| Workspace file state               | Changed on the box; reconciled by the Gateway        | Changed remotely; reconciled by the Gateway             |
+Both OpenClaw and Codex sessions use the `remote-exec` execution mode: the turn runs on the Gateway, and only tool operations run on the remote host.
+
+| Concern                            | OpenClaw                                                                             | Codex                                                   |
+| ---------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Agent runtime and turn loop        | Gateway (native runner)                                                              | Gateway (Codex app-server)                              |
+| Shell commands and workspace files | Cloud node or paired device (`node` sandbox), or SSH-backed provider (`ssh` sandbox) | Cloud node, paired device, or SSH-backed provider       |
+| Model inference and provider auth  | Gateway                                                                              | Gateway, including ChatGPT subscription or API-key auth |
+| Transcript and live session state  | Gateway through the normal local runner path                                         | Gateway through the normal local harness path           |
+| Workspace file state               | Changed remotely; reconciled by the Gateway                                          | Changed remotely; reconciled by the Gateway             |
 
 OpenClaw tools for web search, web fetch, memory, and messaging execute on the
 Gateway under the session's prepared policy and live authority. HTTP requests
@@ -78,11 +80,11 @@ route. For an exclusively owned coordinator-backed Linux lease, use
 to keep the configured API key on the host while the application uses a protected
 egress bridge.
 
-The bundled Crabbox cloud provider advertises both `worker-turn` and `remote-exec` through its enrolled node transport, so the same cloud profile is available to both harnesses. Codex can also use an explicitly authorized paired device or a provider that retains an SSH-backed remote-execution carrier. A profile that advertises only one mode remains unavailable to the other runtime.
+A cloud profile is available to OpenClaw and Codex when its provider advertises `remote-exec`. The bundled Crabbox provider advertises it through its enrolled node transport, and SSH-backed providers can advertise it too. Codex can also use an explicitly authorized paired device; OpenClaw can use a paired device that supports sandbox exec. Older OpenClaw sessions recorded as `worker-turn` must be migrated with `openclaw doctor --fix` before their next turn.
 
 After Crabbox setup, the cloud node dials the Gateway's public TLS endpoint over outbound WebSocket. Worker control, Codex remote execution, and workspace transfer use authenticated node or worker channels, not a Gateway-created reverse tunnel or rsync. Crabbox itself may still require SSH reachability while its CLI runs the provider-owned setup command. Outbound internet access and setup reachability follow the selected backend's network policy; configure them in Crabbox.
 
-OpenClaw `worker-turn` sessions can open [portals](/gateway/portals) on node-backed cloud workers, including the bundled Crabbox provider. For each proxied HTTP or WebSocket connection, the enrolled node redeems a single-use ticket over a TLS-pinned WebSocket to the Gateway and connects to the worker's selected loopback port. This preserves the existing **Control UI → Portals** experience, authentication, and live reload without opening inbound worker ports or creating an SSH tunnel. The tool is available only when the node advertises portal-stream support; older node bundles do not receive it. SSH-backed `remote-exec` placements, including Codex sessions, do not run the OpenClaw worker tool loop, so the `portal` tool does not apply there. Update an unsupported node or move the session back to the Gateway with `sessions.move` when a Gateway-hosted portal is needed.
+OpenClaw sessions on a cloud worker or paired device run their tools in the placement sandbox, which doesn't offer the `portal` tool. Move the session back to the Gateway with `sessions.move` when you need a [portal](/gateway/portals).
 
 For a loopback Gateway behind public HTTPS ingress, set `gateway.publicOrigin` to the proxy's bare origin. Cloud node enrollment explicitly asks the shared pairing resolver to prefer public ingress: `plugins.entries.device-pair.config.publicUrl` wins, then `gateway.publicOrigin`, then the existing remote/Tailscale/bind discovery. This preserves cloud enrollment behavior and avoids directing a fresh worker to a private LAN or tailnet address when a public origin is configured. Callers targeting the local Gateway omit the remote URL. HTTP(S) URLs become matching `ws:`/`wss:` pairing endpoints.
 

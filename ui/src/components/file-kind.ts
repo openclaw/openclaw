@@ -1,6 +1,6 @@
 import { shortestSuffixLabels } from "../lib/shortest-suffix-labels.ts";
 
-export type FileKind =
+type FileKind =
   | "skill"
   | "markdown"
   | "component"

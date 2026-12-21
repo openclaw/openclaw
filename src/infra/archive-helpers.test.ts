@@ -30,6 +30,7 @@ describe("archive helpers", () => {
       name: "uses the package directory when present",
       setup: async (root: string) => {
         await fs.mkdir(path.join(root, "package"), { recursive: true });
+        await fs.mkdir(path.join(root, "other"), { recursive: true });
       },
       expected: (root: string) => path.join(root, "package"),
     },

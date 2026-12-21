@@ -1,0 +1,13 @@
+.automation-reset-review {
+  display: grid;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.automation-reset-review ul {
+  margin: var(--space-2) 0;
+  padding-inline-start: var(--space-4);
+  max-height: 12rem;
+  overflow-y: auto;
+}

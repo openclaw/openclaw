@@ -15,7 +15,7 @@ import { SpawnBrokerError } from "./protocol.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const executable = process.execPath;
-async function brokenRuntime(diagnostic: string, mode = 0o700, exit = 134) {
+async function brokenRuntime(diagnostic: string, mode: number, exit = 134) {
   const runtime = path.join(tempDirs.make("openclaw-broker-runtime-"), "node");
   await writeFile(runtime, `#!/bin/sh\necho "${diagnostic}" >&2\nexit ${exit}\n`, { mode });
   return runtime;

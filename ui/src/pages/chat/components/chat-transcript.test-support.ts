@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { resetChatThreadState } from "../chat-thread.ts";
 import { resetThreadPresentation, type ChatThreadProps } from "./chat-thread-interactions.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
@@ -128,6 +128,18 @@ export function mockScrolledRects(height: number): void {
       top -= parent.scrollTop;
     }
     return new DOMRect(0, top, 800, height);
+  });
+}
+
+export function useTranscriptDom(resetView?: () => void): void {
+  beforeEach(installTranscriptDomMocks);
+  if (!resetView) {
+    afterEach(resetTranscriptTestDom);
+    return;
+  }
+  afterEach(() => {
+    resetView();
+    resetTranscriptTestDom();
   });
 }
 

@@ -116,6 +116,7 @@ struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
     let running: Int
+    let queued: Int
     let done: Int
     let failed: Int
     let narrator: String?
@@ -124,6 +125,7 @@ struct OpenClawChatSwarmGroup: Identifiable, Equatable, Sendable {
 
 func buildOpenClawChatSwarmGroups(
     sessions: [OpenClawChatSessionEntry],
+    phaseLimit: Int = maxRenderedSwarmDotsPerPhase,
     matchesParent: (String) -> Bool) -> [OpenClawChatSwarmGroup]
 {
     struct Entry {
@@ -154,13 +156,13 @@ func buildOpenClawChatSwarmGroups(
         }
         let phases = phaseBuckets.map { key, bucket -> OpenClawChatSwarmPhase in
             var visible: [Entry] = []
-            if bucket.entries.count > maxRenderedSwarmDotsPerPhase {
+            if bucket.entries.count > phaseLimit {
                 for status in OpenClawChatSwarmDotStatus.allCases {
                     for entry in bucket.entries where entry.status == status {
                         visible.append(entry)
-                        if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                        if visible.count == phaseLimit { break }
                     }
-                    if visible.count == maxRenderedSwarmDotsPerPhase { break }
+                    if visible.count == phaseLimit { break }
                 }
             } else {
                 visible = bucket.entries
@@ -176,7 +178,7 @@ func buildOpenClawChatSwarmGroups(
                 id: key,
                 title: bucket.title,
                 dots: dots,
-                hidden: max(0, bucket.entries.count - maxRenderedSwarmDotsPerPhase))
+                hidden: max(0, bucket.entries.count - phaseLimit))
         }.sorted { lhs, rhs in
             let leftRank = phaseBuckets[lhs.id]?.rank ?? .max
             let rightRank = phaseBuckets[rhs.id]?.rank ?? .max
@@ -189,6 +191,7 @@ func buildOpenClawChatSwarmGroups(
             id: groupID,
             label: groupID.split(separator: ":").last.map(String.init) ?? groupID,
             running: entries.count { $0.status == .running },
+            queued: entries.count { $0.status == .queued },
             done: entries.count { $0.status == .done },
             failed: entries.count { $0.status == .failed },
             narrator: entries.lazy.compactMap {

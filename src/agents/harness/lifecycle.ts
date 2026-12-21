@@ -255,6 +255,14 @@ function emitAgentHarnessRunCompleted(params: {
       ...agentHarnessDiagnosticBase(harness, attemptParams, trace ?? result.diagnosticTrace),
       durationMs: Date.now() - startedAt,
       outcome,
+      ...(outcome === "error"
+        ? {
+            errorCategory:
+              completion.outcome === "blocked"
+                ? "hook_block"
+                : diagnosticErrorCategory(terminal.promptError),
+          }
+        : {}),
       ...(result.agentHarnessResultClassification
         ? { resultClassification: result.agentHarnessResultClassification }
         : {}),

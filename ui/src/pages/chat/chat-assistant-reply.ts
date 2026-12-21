@@ -93,6 +93,7 @@ export function hasTerminalRunOutcome(message: unknown, runId: string): boolean 
   }
   const phase = resolveAssistantReplyPhase(message);
   return (
+    record?.stopReason !== "toolUse" &&
     !isProviderVoiceTranscript(message) &&
     phase !== "commentary" &&
     metadata?.mirrorOrigin !== "codex-app-server" &&

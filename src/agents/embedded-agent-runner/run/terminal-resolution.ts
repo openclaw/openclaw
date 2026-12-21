@@ -1,8 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { REASONING_DISABLED_ERROR_CODE } from "@openclaw/llm-core/diagnostics";
+import {
+  isProviderRefusalAssistantError,
+  REASONING_DISABLED_ERROR_CODE,
+} from "@openclaw/llm-core/diagnostics";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
 } from "../../../auto-reply/reply-payload.js";
@@ -14,6 +18,10 @@ import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
 import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import {
+  formatProviderRefusalText,
+  withToolSideEffectsNotice,
+} from "../../../shared/assistant-error-format.js";
+import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
@@ -21,7 +29,10 @@ import {
   endsWithSilentReplyLine,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
-import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
+import {
+  readAgentTerminalPayloadSnapshot,
+  withAgentTerminalPayloadSnapshot,
+} from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
@@ -205,12 +216,12 @@ export async function resolveEmbeddedRunTerminal(input: {
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
+    input.prepared.replyDeliveryState !== "missing" ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
         !isRejectedBeforeDispatch(attempt)) ||
-        emptyAssistantReplyIsSilent ||
-        input.prepared.replyDeliveryState !== "missing"));
+        emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed
@@ -442,12 +453,28 @@ async function completeEmbeddedRun(
     classifyGatewayStorageFailure(terminalFailure),
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
+  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const providerRefusalText =
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !notice &&
+    terminalAssistant &&
+    isProviderRefusalAssistantError(terminalAssistant)
+      ? formatProviderRefusalText(terminalAssistant)
+      : undefined;
+  const providerRefusalMessage =
+    providerRefusalText &&
+    (input.replayState.hadPotentialSideEffects ||
+      input.attempt.replayMetadata.hadPotentialSideEffects)
+      ? withToolSideEffectsNotice(providerRefusalText)
+      : providerRefusalText;
   const errorCode = extractErrorCode(terminalFailure) ?? terminalAssistant?.errorCode;
   const providerFailure = (input.payloadsForTerminalPath ?? input.prepared.payloadsWithToolMedia)
     ?.map((p) => (p.isError ? getReplyPayloadMetadata(p)?.providerFailure : undefined))
     .find(Boolean);
   const errorReason =
     storageFailureText ||
+    providerRefusalText ||
     terminalAborted ||
     terminalTimedOut ||
     input.prepared.failureSignal ||
@@ -460,13 +487,13 @@ async function completeEmbeddedRun(
       ? ((isFailoverError(promptError) ? promptError.rateLimitResetAt : undefined) ??
         providerFailure?.rateLimitResetAt)
       : undefined;
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
       ? {
           kind: "incomplete_turn" as const,
           message:
             storageFailureText ??
+            providerRefusalMessage ??
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),
           code: errorCode,
@@ -595,7 +622,7 @@ async function completeEmbeddedRun(
     input.settledTurnFinalizationOutcome === "not-attempted"
       ? input.attempt.agentTerminal
       : undefined;
-  const terminalPayloads = suppressMissingReplyNotice
+  let terminalPayloads = suppressMissingReplyNotice
     ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
     : incompleteText !== undefined
       ? [
@@ -613,6 +640,25 @@ async function completeEmbeddedRun(
           : truncatedPartialReply && input.payloadsForTerminalPath?.length
             ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
             : input.payloadsForTerminalPath;
+  if (
+    providerRefusalMessage &&
+    providerRefusalMessage !== providerRefusalText &&
+    error?.message === providerRefusalMessage
+  ) {
+    terminalPayloads = terminalPayloads?.map((payload) => {
+      if (
+        !payload.isError ||
+        payload.text !== providerRefusalText ||
+        getReplyPayloadMetadata(payload)?.terminalProviderError !== true
+      ) {
+        return payload;
+      }
+      return withAgentTerminalPayloadSnapshot(
+        copyReplyPayloadMetadata(payload, { ...payload, text: providerRefusalMessage }),
+        readAgentTerminalPayloadSnapshot(payload),
+      );
+    });
+  }
   const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
     (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
   );
@@ -678,6 +724,7 @@ async function completeEmbeddedRun(
           ? undefined
           : input.prepared.finalAssistantRawText,
         replayInvalid,
+        ...(input.replayState.hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         livenessState,
         stopReason,
         completion: {

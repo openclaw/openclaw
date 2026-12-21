@@ -149,7 +149,7 @@ export function normalizeResolvedModel(params: {
   };
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
     ...hookParams,
-    context: { ...modelContext },
+    context: { ...modelContext, phase: "configured" },
   }) as Model | undefined;
   const pluginModel = pluginNormalized ?? normalizedInputModel;
   let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({
@@ -205,6 +205,11 @@ export function normalizeResolvedModel(params: {
       : undefined);
   const modelWithToolSearch = {
     ...modelWithProviderTimeout,
+    // Resolve this after transport hooks. A stale reasoning flag must not disable
+    // required thinking in session clamping or the checkpoint request.
+    reasoning:
+      modelWithProviderTimeout.reasoning ||
+      modelWithProviderTimeout.compat?.thinkingRequired === true,
     toolSearchMode,
     ...(providerConfig?.remote ? { remote: true as const } : {}),
   };

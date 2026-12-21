@@ -12,8 +12,10 @@ import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execu
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { FailoverError } from "../../agents/failover-error.js";
+import { appendProviderErrorDetail } from "../../agents/failover/assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
+import type { FailoverReason } from "../../agents/failover/signal.js";
 import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
@@ -40,6 +42,10 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
+import {
+  ERROR_DETAILS_SEPARATOR,
+  isProviderErrorDetailsEnabled,
+} from "../../shared/provider-run-failure-presentation.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -65,7 +71,10 @@ import type {
   AgentTurnInternalResult,
   AgentTurnParams,
 } from "./agent-runner-execution.types.js";
-import { resolveSharedProviderFailureText } from "./agent-runner-failure-audience.js";
+import {
+  isNonDirectConversationContext,
+  resolveSharedProviderFailureText,
+} from "./agent-runner-failure-audience.js";
 import {
   markAgentRunFailureReplyPayload,
   resolveTerminalAgentRunFailurePayload,
@@ -134,6 +143,10 @@ async function executeAgentTurnInternalLoop(
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
   ): void => {
+    if (run.hasSessionModelOverride) {
+      run.modelOverrideSource = "user";
+    }
+    delete run.hasAutoFallbackProvenance;
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;
@@ -377,6 +390,7 @@ async function executeAgentTurnInternalLoop(
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
+    goalUsage: params.goalUsage ?? {},
     deferredLifecycle,
     lifecycleGeneration,
     turnStartedAtMs: Date.now(),
@@ -485,6 +499,7 @@ async function executeAgentTurnInternalLoop(
     if (cycle.kind === "final") {
       return {
         ...cycle,
+        ...fallbackCycleState.goalUsage,
         sessionWriter: fallbackCycleState.sessionWriter,
         resolved: {
           provider: fallbackCycleState.attemptedRuntimeProvider,
@@ -538,6 +553,19 @@ async function executeAgentTurnInternalLoop(
       }
     }
   }
+  const groupChat = isNonDirectConversationContext(params.sessionCtx);
+  const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
+  const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  if (groupChat || !showDetail) {
+    for (const payload of runResult.payloads ?? []) {
+      const failure = getReplyPayloadMetadata(payload)?.providerFailure;
+      const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
+      if (payload.isError && copy && (failure || copy !== payload.text)) {
+        payload.text = withDetail(copy, failure?.rawError, failure?.reason);
+      }
+    }
+  }
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
@@ -568,7 +596,11 @@ async function executeAgentTurnInternalLoop(
       )?.failure;
       runResult.payloads = [
         markAgentRunFailureReplyPayload({
-          text: formattedErrorCandidate,
+          text: withDetail(
+            formattedErrorCandidate,
+            providerFailure?.rawError ?? errorCandidate,
+            candidateReason,
+          ),
           isError: true,
           ...(failure ? { failure } : {}),
         }),
@@ -579,6 +611,9 @@ async function executeAgentTurnInternalLoop(
     ? false
     : (modelPatch.captureFallbackFailure(fallbackAttempts) ?? false);
   await modelPatch.finish(!terminalRunFailed && !patchedModelNeedsRevert);
+  if (terminalRunFailed && runResult.meta.suppressErrorNotice === true) {
+    runResult.payloads = runResult.payloads?.filter((payload) => payload.isError !== true);
+  }
   const terminalFailurePayload = terminalRunFailed
     ? await resolveTerminalAgentRunFailurePayload({
         result: runResult,
@@ -596,11 +631,17 @@ async function executeAgentTurnInternalLoop(
 
   return {
     kind: "settled",
+    ...(cycle.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+    ...(cycle.goalTokens !== undefined ? { goalTokens: cycle.goalTokens } : {}),
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
-    fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
+    fallback: {
+      exhausted: fallbackExhausted,
+      attempts: fallbackAttempts,
+      liveNotice: fallbackCycleState.liveFallbackNotice,
+    },
     autoCompactionCount: compaction.count,
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||
@@ -717,6 +758,8 @@ async function executeAgentTurnOutcome(
       internal.kind === "final"
         ? {
             kind: "rejected",
+            ...(internal.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+            ...(internal.goalTokens !== undefined ? { goalTokens: internal.goalTokens } : {}),
             sessionWriter: internal.sessionWriter,
             payload: internal.payload,
             resolved: internal.resolved,

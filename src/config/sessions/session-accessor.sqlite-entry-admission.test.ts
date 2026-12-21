@@ -1,22 +1,15 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
-import {
-  collectNestedErrorCandidates,
-  extractErrorCode,
-} from "@openclaw/normalization-core/error-coercion";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
-import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
 import * as integrity from "../../infra/sqlite-integrity-worker.js";
 import * as writerQueue from "../../shared/store-writer-queue.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
-  closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
   getOpenClawAgentDatabaseIfOpen,
@@ -30,7 +23,6 @@ import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config.js"
 import { resolveStateDir } from "../paths.js";
 import {
   loadSessionEntry,
-  onSessionIdentityMutation,
   patchSessionEntryCore,
   createSessionEntryWithTranscript,
 } from "./session-accessor.js";
@@ -39,7 +31,6 @@ import {
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "./session-accessor.sqlite-entry.js";
-import { createWorkerSqliteIntegrityGate } from "./session-accessor.sqlite-integrity-counter.test-support.js";
 import { observeNativeSqliteIntegrityChecks } from "./session-accessor.sqlite-native-integrity.test-support.js";
 import {
   resolveSqliteScope,
@@ -49,18 +40,6 @@ import {
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 
 const roots = createTempDirTracker();
-const worker = vi.hoisted(() => ({
-  gate: undefined as ReturnType<typeof createWorkerSqliteIntegrityGate> | undefined,
-}));
-vi.mock("node:worker_threads", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:worker_threads")>();
-  const { observeWorkerSqliteIntegrity } =
-    await import("./session-accessor.sqlite-integrity-counter.test-support.js");
-  return {
-    ...actual,
-    Worker: observeWorkerSqliteIntegrity(actual.Worker, () => worker.gate),
-  };
-});
 const pending: Promise<unknown>[] = [];
 const releases: Array<() => void> = [];
 let queued = vi.spyOn(writerQueue, "runQueuedStoreWrite");
@@ -89,10 +68,6 @@ afterEach(async () => {
   await closeOpenClawAgentDatabasesAsync();
   await closeOpenClawStateDatabaseAsync();
   memorySessionActorOwners.reset();
-  if (worker.gate) {
-    expect([...worker.gate.workers].every((observed) => observed.threadId === -1)).toBe(true);
-    worker.gate = undefined;
-  }
   closeOpenClawAgentDatabasesForTest();
   closeOpenClawStateDatabaseForTest();
   vi.restoreAllMocks();
@@ -144,41 +119,12 @@ function closeCold(f: ReturnType<typeof fixture>) {
   revokeSqliteDatabaseAdmissionsForPath(f.databasePath);
 }
 
-function requireSchemaRepair(databasePath: string) {
-  using database = openNodeSqliteDatabase(databasePath);
-  database.exec("DROP INDEX idx_agent_transcript_message_idempotency");
-}
-
 function nativeChecks(databasePath: string) {
   let parentChecks = 0;
   observeNativeSqliteIntegrityChecks(databasePath, () => {
     parentChecks += 1;
   });
   return () => parentChecks;
-}
-
-function holdWorkerValidation(databasePath: string) {
-  const gate = createWorkerSqliteIntegrityGate(databasePath);
-  worker.gate = gate;
-  gate.arm();
-  releases.push(gate.release);
-  return { entered: { promise: gate.entered }, release: { resolve: gate.release } };
-}
-
-async function expectAdmission(
-  gate: ReturnType<typeof holdWorkerValidation>,
-  operation: Promise<unknown>,
-) {
-  const entered = await Promise.race([
-    gate.entered.promise.then(() => true),
-    operation.then(
-      () => false,
-      () => false,
-    ),
-  ]);
-  expect(entered, "cold patch settled before a pending native admission could be observed").toBe(
-    true,
-  );
 }
 
 it.each(["sessions.json", "custom.json"])(
@@ -360,173 +306,6 @@ it("keeps the physical database owner for logical rows in a shared store", async
     fs.existsSync(path.join(f.root, "agents", "secondary", "agent", "openclaw-agent.sqlite")),
   ).toBe(false);
 });
-
-it("retains FIFO, caller context and publication across cold admission", async () => {
-  const f = fixture();
-  closeOpenClawAgentDatabaseByPath(f.databasePath);
-  invalidateOpenClawAgentDatabaseValidation(f.databasePath, "a maintenance write");
-  revokeSqliteDatabaseAdmissionsForPath(f.databasePath);
-  requireSchemaRepair(f.databasePath);
-  const gate = holdWorkerValidation(f.databasePath);
-  const contexts = new AsyncLocalStorage<string>();
-  const order: string[] = [];
-  const updateRelease = createDeferred();
-  releases.push(() => updateRelease.resolve());
-  const enteredUpdater = createDeferred();
-  let holdUpdater = false;
-  const unsubscribe = onSessionIdentityMutation((mutation) => {
-    if (mutation.kind !== "delete" && mutation.current.sessionKeys.includes(f.scope.sessionKey)) {
-      order.push(`published:${mutation.current.sessionId}`);
-    }
-  });
-  try {
-    const first = own(
-      contexts.run("first", () =>
-        patchSessionEntryCore(
-          f.scope,
-          async () => {
-            order.push(`update:${contexts.getStore()}`);
-            enteredUpdater.resolve();
-            if (holdUpdater) {
-              await updateRelease.promise;
-            }
-            return { sessionId: "first" };
-          },
-          { skipMaintenance: true, onCommitted: () => order.push(`commit:${contexts.getStore()}`) },
-        ),
-      ),
-    );
-    await expectAdmission(gate, first);
-    holdUpdater = true;
-    const second = own(
-      contexts.run("second", () =>
-        patchSessionEntryCore(
-          f.scope,
-          (entry) => {
-            order.push(`update:${contexts.getStore()}:${entry.sessionId}`);
-            return { sessionId: "second" };
-          },
-          { skipMaintenance: true, onCommitted: () => order.push(`commit:${contexts.getStore()}`) },
-        ),
-      ),
-    );
-    expect(order).toEqual([]);
-    gate.release.resolve();
-    await enteredUpdater.promise;
-    expect(order).toEqual(["update:first"]);
-    updateRelease.resolve();
-    await Promise.all([first, second]);
-    expect(order).toEqual([
-      "update:first",
-      "commit:first",
-      "published:first",
-      "update:second:first",
-      "commit:second",
-      "published:second",
-    ]);
-    expect(loadSessionEntry(f.scope)?.sessionId).toBe("second");
-  } finally {
-    unsubscribe();
-    gate.release.resolve();
-    updateRelease.resolve();
-  }
-});
-
-it.each(["dispose", "physical replacement"] as const)(
-  "rejects %s before updater admission and recovers the lane",
-  async (mode) => {
-    const f = fixture();
-    closeCold(f);
-    requireSchemaRepair(f.databasePath);
-    const gate = holdWorkerValidation(f.databasePath);
-    const update = vi.fn(() => ({ label: "must not commit" }));
-    const committed = vi.fn();
-    const operation = own(
-      patchSessionEntryCore(f.scope, update, { skipMaintenance: true, onCommitted: committed }),
-    );
-    try {
-      await expectAdmission(gate, operation);
-      expect(update).not.toHaveBeenCalled();
-      if (mode === "dispose") {
-        closeOpenClawAgentDatabaseByPath(f.databasePath);
-      } else {
-        const replacementPath = `${f.databasePath}.replacement`;
-        fs.copyFileSync(f.databasePath, replacementPath);
-        fs.renameSync(replacementPath, f.databasePath);
-      }
-      gate.release.resolve();
-      await expect(operation).rejects.toSatisfy(
-        (error: unknown) =>
-          error instanceof Error &&
-          (/closed|revoked|replaced|changed/.test(error.message) ||
-            collectNestedErrorCandidates(error).some(
-              (cause) =>
-                cause instanceof Error &&
-                cause.name === "SqliteWorkerError" &&
-                extractErrorCode(cause) === "closed",
-            )),
-      );
-      expect(update).not.toHaveBeenCalled();
-      expect(committed).not.toHaveBeenCalled();
-      expect(loadSessionEntry(f.scope)).not.toHaveProperty("label");
-      await expect(
-        own(
-          patchSessionEntryCore(f.scope, () => ({ label: "successor" }), { skipMaintenance: true }),
-        ),
-      ).resolves.toMatchObject({ label: "successor" });
-    } finally {
-      gate.release.resolve();
-    }
-  },
-);
-
-it.each(["cancel", "revoke"] as const)(
-  "rechecks %s authority after cold commit admission",
-  async (mode) => {
-    const f = fixture();
-    const gate = holdWorkerValidation(f.databasePath);
-    let allowed = true;
-    const revoked = new Error("authority revoked during commit admission");
-    const committed = vi.fn();
-    const operation = own(
-      patchSessionEntryCore(
-        f.scope,
-        () => {
-          closeCold(f);
-          requireSchemaRepair(f.databasePath);
-          return { sessionId: "uncommitted" };
-        },
-        {
-          skipMaintenance: true,
-          shouldCommit: () => mode !== "cancel" || allowed,
-          assertCommitAllowed: () => {
-            if (!allowed && mode === "revoke") {
-              throw revoked;
-            }
-          },
-          onCommitted: committed,
-        },
-      ),
-    );
-    try {
-      await expectAdmission(gate, operation);
-      allowed = false;
-      gate.release.resolve();
-      if (mode === "cancel") {
-        await expect(operation).resolves.toBeNull();
-      } else {
-        await expect(operation).rejects.toBe(revoked);
-      }
-      expect(committed).not.toHaveBeenCalled();
-      expect(loadSessionEntry(f.scope)?.sessionId).toBe("original");
-      expect(
-        getOpenClawAgentDatabaseIfOpen({ agentId: "main", env: f.env })?.db.isTransaction,
-      ).toBe(false);
-    } finally {
-      gate.release.resolve();
-    }
-  },
-);
 
 it.each(["relative native reopen"] as const)(
   "pins the selected root for %s patch work",

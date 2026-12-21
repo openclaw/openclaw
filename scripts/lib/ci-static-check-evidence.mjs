@@ -318,9 +318,10 @@ function isRunnerTelemetry(line, kind) {
         line,
       )) ||
     (kind === "oxlint" &&
-      /^(?:\[oxlint\] shard concurrency \d+ \(cpus=\d+, memGB=\d+\)|\[oxlint(?::[\w:./-]+)?\] (?:starting|still running after \d+s|passed|failed \(exit 1\)|FAILED \(exit 1\)))$/u.test(
+      (/^(?:\[oxlint\] shard concurrency \d+ \(cpus=\d+, memGB=\d+\)|\[oxlint(?::[\w:./-]+)?\] (?:starting|still running after \d+s|passed|failed \(exit 1\)|FAILED \(exit 1\)))$/u.test(
         line,
-      )) ||
+      ) ||
+        /^\[oxlint:timing\] id=[\w:-]{1,160} native_ms=\d+ parity_ms=\d+$/u.test(line))) ||
     /^> openclaw@[\w.+-]+ (?:tsgo(?::[\w:-]+)?|lint(?::[\w:-]+)?) \S+$/u.test(line) ||
     /^> node (?:--import (?:tsx|\.\/scripts\/tsx\.mjs) )?scripts\/run-(?:tsgo|oxlint)[\w.-]*\.[cm]?[jt]s\b[^\r\n]*$/u.test(
       line,

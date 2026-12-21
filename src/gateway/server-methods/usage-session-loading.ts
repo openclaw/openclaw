@@ -13,6 +13,7 @@ import {
   type UsageDailyBucket,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import {
@@ -342,7 +343,7 @@ export async function runWithUsageRequestBudget<T>(
       }
       try {
         const result = await racePromiseWithAbortSignal(
-          () => data.track(load),
+          () => data.track(() => runWithRetainedGatewayRootWork(load)),
           data.signal,
           (signal) => signal.reason,
         );
@@ -365,6 +366,15 @@ export async function runWithUsageRequestBudget<T>(
     if (options.cancelOnReply) {
       data.beginClose();
     }
+    const outerSignal = getAsyncWorkSignal();
+    const cancelOuter = () => {
+      caller.beginClose(outerSignal?.reason);
+      data.beginClose(outerSignal?.reason);
+    };
+    outerSignal?.addEventListener("abort", cancelOuter, { once: true });
+    if (outerSignal?.aborted) {
+      cancelOuter();
+    }
     void trackAsyncWork(() =>
       AsyncWorkScope.runWhenAllIdle(
         () => [data, caller],
@@ -373,6 +383,9 @@ export async function runWithUsageRequestBudget<T>(
           await caller.drain();
         },
       ),
-    ).finally(() => parent.removeEventListener("abort", cancel));
+    ).finally(() => {
+      parent.removeEventListener("abort", cancel);
+      outerSignal?.removeEventListener("abort", cancelOuter);
+    });
   }
 }

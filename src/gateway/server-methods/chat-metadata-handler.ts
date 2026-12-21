@@ -5,6 +5,7 @@ import {
   validateChatMetadataParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/index.js";
+import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
@@ -219,12 +220,16 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
       throw error;
     }
   },
-  (error, { respond }) => {
+  (error, { req, respond }) => {
     if (error instanceof ChatMetadataStartingError) {
       respond(
         false,
         undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true, retryAfterMs: 0 }),
+        errorShape(ErrorCodes.UNAVAILABLE, error.message, {
+          retryable: true,
+          retryAfterMs: 0,
+          details: { ...gatewayStartupUnavailableDetails(), method: req.method },
+        }),
       );
       return;
     }

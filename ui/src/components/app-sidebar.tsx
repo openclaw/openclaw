@@ -62,7 +62,7 @@ export function dismissSidebarTransientMenus(host: HTMLElement): boolean {
   return sidebarOwners.get(host)?.dismissTransientMenus() ?? false;
 }
 
-export function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
+function promoteSidebarCreatedSession(host: HTMLElement, sessionKey: string): void {
   sidebarOwners.get(host)?.promoteCreatedSession(sessionKey);
 }
 
@@ -145,6 +145,7 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
+    () => owner.sessionData.sidebarContinuation?.synchronize(true),
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
@@ -307,7 +308,6 @@ function AppSidebarContent(
       snapshotPending();
       snapshotModel();
       contextual()?.read();
-      narrationState();
       owner.attention.resolve();
       return projection.revision();
     },
@@ -365,6 +365,9 @@ function AppSidebarContent(
           if (current === owner && sidebarPreferenceKeys.has(key)) {
             return Reflect.get(preferences, key);
           }
+          if (current === owner && key === "narration") {
+            narrationState();
+          }
           presentationRevision();
         }
         const value = Reflect.get(current, key, receiver);
@@ -400,13 +403,22 @@ function AppSidebarContent(
       renderDefault={() => <SessionBody />}
     />
   );
-  const content = hostView.renderSidebar(Sessions, scroll, {
-    pending: snapshotPending,
-    saved: () => {
-      prepared();
-      return snapshotProjection.read().saved;
+  const content = hostView.renderSidebar(
+    Sessions,
+    scroll,
+    {
+      pending: snapshotPending,
+      saved: () => {
+        prepared();
+        return snapshotProjection.read().saved;
+      },
     },
-  });
+    <Show when={applicationConfig.read().openclawIdEnabled}>
+      <Loading>
+        <OpenClawIdNotifications />
+      </Loading>
+    </Show>,
+  );
   const subtitleRefresh = createTimeout(() => {
     owner.sessionProjection.invalidate();
     owner.invalidate();
@@ -452,16 +464,7 @@ function AppSidebarContent(
       disconnectSidebarOwner(host);
     };
   });
-  return (
-    <>
-      {content}
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <OpenClawIdNotifications />
-        </Loading>
-      </Show>
-    </>
-  );
+  return content;
 }
 
 export type AppSidebarMethods = {

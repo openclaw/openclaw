@@ -12,6 +12,7 @@ import { paneDomId } from "./chat-composer-dom.ts";
 export type HumanMentionDirectory = {
   client: GatewayBrowserClient;
   ownerKey: string;
+  connectionEpoch?: number;
   params: UsersMentionableParams;
   inviteAccessAvailable?: boolean;
   inviteNew?: boolean;
@@ -141,6 +142,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     return (
       directory?.client === next?.client &&
       directory?.ownerKey === next?.ownerKey &&
+      directory?.connectionEpoch === next?.connectionEpoch &&
       directory?.inviteAccessAvailable === next?.inviteAccessAvailable &&
       directory?.inviteNew === next?.inviteNew &&
       JSON.stringify(directory?.params) === JSON.stringify(next?.params)
@@ -152,10 +154,10 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
       return;
     }
     setState(close);
+    directory = next ? { ...next } : undefined;
     engine?.clear();
     selectedAvatars.clear();
     selectedInviteOptions.clear();
-    directory = next ? { ...next } : undefined;
   }
 
   function cancelSearch() {
@@ -281,6 +283,18 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     );
   }
 
+  function activeId(menu: MentionMenuState, paneId: string) {
+    if (menu.search?.kind !== "ready") {
+      return null;
+    }
+    const users = menu.search.result.users;
+    return users[menu.index]
+      ? paneDomId(paneId, `mention-option-${menu.index}`)
+      : directory?.inviteNew && menu.index === users.length
+        ? paneDomId(paneId, "mention-option-invite")
+        : null;
+  }
+
   function handleKeydown(event: KeyboardEvent, host: HumanMentionMenuHost) {
     let handled = false;
     setState((draft) => {
@@ -300,11 +314,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
         move: (index) => {
           draft.index = index;
           draft.selectedProfileId = users[index]?.profileId;
-          return users[index]
-            ? paneDomId(host.paneId, `mention-option-${index}`)
-            : invites
-              ? paneDomId(host.paneId, "mention-option-invite")
-              : null;
+          return activeId(draft, host.paneId);
         },
         select: () =>
           users[draft.index]
@@ -366,14 +376,7 @@ export function createHumanMentionMenu(onOpenChange?: (nextOpen: boolean) => voi
     dispose,
     handleKeydown,
     canInviteNew: (host: HumanMentionMenuHost) => canInviteNew(state, host),
-    activeId: (paneId: string) =>
-      state.search?.kind !== "ready"
-        ? null
-        : state.search.result.users[state.index]
-          ? paneDomId(paneId, `mention-option-${state.index}`)
-          : directory?.inviteNew && state.index === state.search.result.users.length
-            ? paneDomId(paneId, "mention-option-invite")
-            : null,
+    activeId: (paneId: string) => activeId(state, paneId),
     activeLabel: () =>
       state.search?.kind !== "ready"
         ? ""

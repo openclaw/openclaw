@@ -42,7 +42,7 @@ export async function readMemoryImportPage(params: {
       throw new Error("Incomplete saved memory page.");
     }
     if (params.cursor !== undefined && !metadata.length) {
-      throw new Error("The saved memories changed during the import. Start the import again.");
+      return { lanceDbStatus: "source-changed" as const };
     }
     const entries = [];
     let lastId: string | undefined;

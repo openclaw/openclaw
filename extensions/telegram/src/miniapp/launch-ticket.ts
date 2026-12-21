@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { resolveTelegramMiniAppUrls } from "./url.js";
 
 const LAUNCH_TICKET_TTL_MS = 5 * 60_000;
 const LAUNCH_TICKET_LIMIT = 1000;
@@ -18,6 +20,22 @@ export type TelegramMiniAppLaunchTickets = {
     userId: string;
   }) => boolean | { portalId: string; issuedAtMs: number };
 };
+
+export async function issueTelegramMiniAppUrl(
+  params: LaunchTarget & { cfg: OpenClawConfig; issue: TelegramMiniAppLaunchTickets["issue"] },
+): Promise<string | undefined> {
+  const { cfg, issue, accountId, userId, portalId } = params;
+  const urls = await resolveTelegramMiniAppUrls({ cfg }).catch(() => undefined);
+  if (!urls) {
+    return undefined;
+  }
+  const pageUrl = new URL(portalId === undefined ? "" : "portal", urls.pageUrl);
+  pageUrl.searchParams.set("accountId", accountId);
+  pageUrl.hash = new URLSearchParams({
+    launchTicket: issue({ accountId, userId, portalId }),
+  }).toString();
+  return pageUrl.toString();
+}
 
 export function createTelegramMiniAppLaunchTickets(): TelegramMiniAppLaunchTickets {
   const tickets = new Map<string, LaunchTarget & { issuedAtMs: number }>();

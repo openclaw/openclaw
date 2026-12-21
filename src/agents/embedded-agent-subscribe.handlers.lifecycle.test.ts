@@ -116,13 +116,14 @@ describe("embedded lifecycle", () => {
     {
       raw: "x-api-key: sk-abcdefghijklmnopqrstuvwxyz123456",
       secret: "sk-abcdefghijklmnopqrstuvwxyz123456",
-      error: "LLM request failed.",
+      error: "LLM request failed.\n\nError details: x-api-key: ***",
       observation: { providerRuntimeFailureKind: "unclassified" },
     },
     {
       raw: '{"type":"error","error":{"type":"server_error","message":"Upstream failed synthetic-private-tool-output x-api-key: SECRET_CANARY_69737"}}',
       secret: "SECRET_CANARY_69737",
-      error: "⚠️ The AI service is having trouble. Please try again in a moment.",
+      error:
+        "⚠️ The AI service is having trouble. Please try again in a moment.\n\nError details: Upstream failed synthetic-private-tool-output x-api-key: ***",
       observation: {
         providerErrorType: "server_error",
         providerErrorMessagePreview: "Upstream failed synthetic-private-tool-output x-api-key: ***",
@@ -367,7 +368,7 @@ describe("embedded lifecycle", () => {
         phase: "error",
         error:
           "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "timeout" }),
+        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "connection" }),
         livenessState: "blocked",
       });
     },

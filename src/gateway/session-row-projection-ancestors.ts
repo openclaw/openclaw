@@ -25,6 +25,16 @@ import type { SessionChildLink } from "./session-utils-core.js";
 import { projectGatewaySessionRunState } from "./session-utils-display.js";
 import { reuseSessionRowChildLinks } from "./session-utils-projection.js";
 
+const MAX_LINKED_ANCESTOR_CANDIDATES = 512;
+
+type LinkedRowReadState = {
+  revision: number;
+  membershipRevision: number;
+  dirty: boolean;
+  runLinkRevision: number;
+  relinks: readonly string[];
+};
+
 export function createSessionRowRelationReads(owner: {
   env: NodeJS.ProcessEnv;
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
@@ -36,78 +46,203 @@ export function createSessionRowRelationReads(owner: {
   rows: ReadonlyMap<string, records.Row>;
   byParent: ReadonlyMap<string, Set<string>>;
   dirty: ReadonlySet<string>;
-  pendingLinks: ReadonlySet<string>;
+  storePaths: () => Iterable<string>;
+  matchStoredKey: (storePath: string, key: string) => readonly records.Row[];
+  pendingMetadata: ReadonlySet<string>;
   referenced: (reference: string) => records.Row | undefined;
   readEntry: (row: records.Row) => records.Row["storedEntry"];
   acquireEntry: (row: records.Row, entry: records.Row["storedEntry"]) => records.Row | undefined;
 }) {
+  function* pendingLinkedDescendants(
+    targets: readonly records.Lookup[],
+    context: SessionRowReadView["state"]["rowContext"],
+    activeRelinks: readonly string[],
+    membership: { ready: (storePath: string, key: string) => boolean },
+  ) {
+    let pendingChildren: Map<records.Row, string[]> | undefined;
+    for (const id of activeRelinks) {
+      const row = owner.rows.get(id);
+      const entry = row?.sharingEntry;
+      if (!row || !entry) {
+        continue;
+      }
+      for (const ref of records.readSessionRowParents(
+        row,
+        entry,
+        owner.config(),
+        context,
+        owner.referenced,
+      )) {
+        const parent = owner.referenced(ref);
+        if (parent) {
+          pendingChildren ??= new Map();
+          const children = pendingChildren.get(parent) ?? [];
+          children.push(id);
+          pendingChildren.set(parent, children);
+        }
+      }
+    }
+    const visited = new Set<records.Row>();
+    for (const target of targets) {
+      const row = owner.lookup(target);
+      if (row) {
+        visited.add(row);
+      }
+    }
+    for (const row of visited) {
+      const indexed = records.dependents(row, owner.byParent, owner.referenced);
+      const pending = pendingChildren?.get(row);
+      for (const id of pending ? [...indexed, ...pending] : indexed) {
+        const child = owner.rows.get(id);
+        if (!child || visited.has(child)) {
+          continue;
+        }
+        visited.add(child);
+        const storePath = child.storeTarget.storePath;
+        if (
+          records.hasPendingSessionRowMetadata(child) ||
+          !membership.ready(storePath, child.key)
+        ) {
+          yield { agentId: child.agentId, key: child.key, storePath };
+        }
+      }
+    }
+  }
+
+  function* pendingLinkedAncestors(
+    targets: readonly records.Lookup[],
+    context: SessionRowReadView["state"]["rowContext"],
+    activeRelinks: readonly string[],
+    membershipKeys: readonly [string, ReadonlySet<string>][],
+  ) {
+    const selected = new Set<records.Row>();
+    for (const target of targets) {
+      const row = owner.lookup(target);
+      if (row) {
+        selected.add(row);
+      }
+    }
+    if (!selected.size) {
+      return;
+    }
+
+    const relinks = new Set(activeRelinks);
+    const preparedRelinks = new Map<records.Row, ReadonlySet<string>>();
+    const readRelink = (row: records.Row) => {
+      if (!row.sharingEntry) {
+        return undefined;
+      }
+      let parents = preparedRelinks.get(row);
+      if (!parents) {
+        parents = records.readSessionRowParents(
+          row,
+          row.sharingEntry,
+          owner.config(),
+          context,
+          owner.referenced,
+        );
+        preparedRelinks.set(row, parents);
+      }
+      return parents;
+    };
+    const candidates = new Set<records.Row>();
+    for (const id of owner.pendingMetadata) {
+      const row = owner.rows.get(id);
+      if (row) {
+        candidates.add(row);
+      }
+    }
+    for (const [storePath, keys] of membershipKeys) {
+      for (const key of keys) {
+        for (const row of owner.matchStoredKey(storePath, key)) {
+          candidates.add(row);
+        }
+      }
+    }
+    const reachability = new Map<records.Row, boolean>();
+    const reachesSelection = (candidate: records.Row) => {
+      const known = reachability.get(candidate);
+      if (known !== undefined) {
+        return known;
+      }
+      const visited = new Map<records.Row, records.Row | undefined>([[candidate, undefined]]);
+      for (const row of visited.keys()) {
+        const published = row.parents;
+        const unpublished =
+          relinks.size && relinks.has(records.identity(row)) ? readRelink(row) : undefined;
+        for (const refs of unpublished && unpublished !== published
+          ? [published, unpublished]
+          : [published]) {
+          for (const ref of refs) {
+            const parent = owner.referenced(ref);
+            if (!parent) {
+              continue;
+            }
+            const reachable = reachability.get(parent);
+            if (reachable || selected.has(parent)) {
+              for (let path: records.Row | undefined = row; path; path = visited.get(path)) {
+                reachability.set(path, true);
+              }
+              return true;
+            }
+            if (reachable === undefined && !visited.has(parent)) {
+              visited.set(parent, row);
+            }
+          }
+        }
+      }
+      for (const row of visited.keys()) {
+        reachability.set(row, false);
+      }
+      return false;
+    };
+    for (const row of candidates) {
+      if (!selected.has(row) && reachesSelection(row)) {
+        yield { agentId: row.agentId, key: row.key, storePath: row.storeTarget.storePath };
+      }
+    }
+  }
+
   return {
-    *pendingLinkedRows(
+    pendingLinkedRows(
       this: void,
       targets: readonly records.Lookup[],
       context: SessionRowReadView["state"]["rowContext"],
+      activeRelinks: readonly string[],
+      dirty: boolean,
       membership: {
         readonly needsPreparation: boolean;
         ready: (storePath: string, key: string) => boolean;
+        pendingKeys: (storePath: string) => ReadonlySet<string> | undefined;
       },
     ) {
       if (
         !targets.length ||
-        (!owner.byParent.size && !owner.pendingLinks.size) ||
-        (!owner.dirty.size && !membership.needsPreparation)
+        (!owner.byParent.size && !activeRelinks.length) ||
+        (!dirty && !membership.needsPreparation)
       ) {
-        return;
+        return [];
       }
-      let pendingChildren: Map<records.Row, records.Row[]> | undefined;
-      for (const id of owner.pendingLinks) {
-        const row = owner.dirty.has(id) ? owner.rows.get(id) : undefined;
-        const entry = row?.sharingEntry;
-        if (!row || !entry) {
-          continue;
+      let count = owner.pendingMetadata.size;
+      const membershipKeys: [string, ReadonlySet<string>][] = [];
+      for (const storePath of owner.storePaths()) {
+        const keys = membership.pendingKeys(storePath);
+        if (!keys) {
+          count = Infinity;
+          break;
         }
-        for (const ref of records.readSessionRowParents(
-          row,
-          entry,
-          owner.config(),
-          context,
-          owner.referenced,
-        )) {
-          const parent = owner.referenced(ref);
-          if (parent) {
-            pendingChildren ??= new Map();
-            const children = pendingChildren.get(parent) ?? [];
-            children.push(row);
-            pendingChildren.set(parent, children);
-          }
+        count += keys.size;
+        if (count > MAX_LINKED_ANCESTOR_CANDIDATES) {
+          break;
+        }
+        if (keys.size) {
+          membershipKeys.push([storePath, keys]);
         }
       }
-      const visited = new Set<records.Row>();
-      for (const target of targets) {
-        const row = owner.lookup(target);
-        if (row) {
-          visited.add(row);
-        }
+      if (count > MAX_LINKED_ANCESTOR_CANDIDATES) {
+        return pendingLinkedDescendants(targets, context, activeRelinks, membership);
       }
-      for (const row of visited) {
-        const indexed = Array.from(
-          records.dependents(row, owner.byParent, owner.referenced),
-          (id) => owner.rows.get(id),
-        );
-        const pending = pendingChildren?.get(row);
-        for (const child of pending ? indexed.concat(pending) : indexed) {
-          if (!child || visited.has(child)) {
-            continue;
-          }
-          visited.add(child);
-          const storePath = child.storeTarget.storePath;
-          if (
-            records.hasPendingSessionRowMetadata(child) ||
-            !membership.ready(storePath, child.key)
-          ) {
-            yield { agentId: child.agentId, key: child.key, storePath };
-          }
-        }
-      }
+      return count ? pendingLinkedAncestors(targets, context, activeRelinks, membershipKeys) : [];
     },
     readPreparedSpawnedBy(this: void, query: records.Lookup): string | undefined {
       if (!owner.isReady()) {
@@ -216,6 +351,18 @@ function readSessionRowAncestors<T extends records.Row>(
   const ancestors: T[] = [];
   for (const child of pending) {
     const parents = new Set(child.parents);
+    const sidebarParent = child.sharingEntry?.$sidebarParentKey;
+    if (sidebarParent) {
+      parents.add(
+        records.parentReference(
+          owner.cfg,
+          sidebarParent,
+          child.agentId,
+          child.storeTarget.storePath,
+          owner.referenced,
+        ),
+      );
+    }
     const requesterKeysByAgent = new Map<string, Set<string>>();
     for (const run of owner.context.subagentRunsByChildSessionKey.get(child.key) ?? []) {
       const agentId = run.requesterAgentId ?? child.agentId;
@@ -263,7 +410,11 @@ export function createSessionRowAncestorReads(owner: {
   };
   referenced: (reference: string) => records.Row | undefined;
   lookup: (query: records.Lookup) => records.Row | undefined;
-  pendingLinkedRows: (queries: readonly records.Lookup[]) => Iterable<records.Lookup>;
+  linkedReadState: () => LinkedRowReadState;
+  pendingLinkedRows: (
+    queries: readonly records.Lookup[],
+    state: LinkedRowReadState,
+  ) => Iterable<records.Lookup>;
   prepareExactRows: (
     queries: readonly records.Lookup[],
     fromSelection?: boolean,
@@ -326,6 +477,14 @@ export function createSessionRowAncestorReads(owner: {
       options?: SessionRowPreparationOptions,
     ): Promise<T> {
       const includeLinked = typeof options?.selection === "object" && options.selection.scope;
+      let linkedRead:
+        | {
+            cfg: records.Inputs["cfg"];
+            state: LinkedRowReadState;
+            targets: readonly records.Lookup[];
+            linked: readonly records.Lookup[];
+          }
+        | undefined;
       const selected =
         options?.includeAncestors || includeLinked
           ? (config: records.Inputs["cfg"]) => {
@@ -334,7 +493,37 @@ export function createSessionRowAncestorReads(owner: {
                 const rows = options?.includeAncestors
                   ? [...targets, ...targets.flatMap(readAncestors)]
                   : targets;
-                return includeLinked ? [...rows, ...owner.pendingLinkedRows(rows)] : rows;
+                if (!includeLinked) {
+                  return rows;
+                }
+                const state = owner.linkedReadState();
+                if (
+                  !linkedRead ||
+                  linkedRead.cfg !== config ||
+                  linkedRead.state.revision !== state.revision ||
+                  linkedRead.state.membershipRevision !== state.membershipRevision ||
+                  linkedRead.state.dirty !== state.dirty ||
+                  linkedRead.state.runLinkRevision !== state.runLinkRevision ||
+                  linkedRead.state.relinks.length !== state.relinks.length ||
+                  state.relinks.some((id, index) => id !== linkedRead!.state.relinks[index]) ||
+                  linkedRead.targets.length !== rows.length ||
+                  rows.some(({ agentId, key, storePath }, index) => {
+                    const previous = linkedRead!.targets[index]!;
+                    return (
+                      agentId !== previous.agentId ||
+                      key !== previous.key ||
+                      storePath !== previous.storePath
+                    );
+                  })
+                ) {
+                  linkedRead = {
+                    cfg: config,
+                    state,
+                    targets: rows.map((row) => ({ ...row })),
+                    linked: [...owner.pendingLinkedRows(rows, state)],
+                  };
+                }
+                return linkedRead.linked.length ? [...rows, ...linkedRead.linked] : rows;
               });
             }
           : queries;

@@ -3,6 +3,7 @@ import {
   type CodexScheduledToolProjectionFactory,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { loadNodeExecAvailability } from "openclaw/plugin-sdk/node-selection-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexPluginConfig } from "./config.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 
@@ -43,13 +44,14 @@ export async function createNodeExecAliasDynamicTool(
   node?: string,
   discoverySignal?: AbortSignal,
   availabilityRef?: NodeExecAvailabilityRef,
+  scope?: { config?: CodexRunAttemptParams["config"]; agentId: string },
 ): Promise<OpenClawDynamicTool | undefined> {
   const pinnedNode = node?.trim();
   const availability = await (availabilityRef
     ? (availabilityRef.current ??= loadNodeExecAvailability(discoverySignal))
     : loadNodeExecAvailability(discoverySignal));
   discoverySignal?.throwIfAborted();
-  if (!availability.isAvailable(pinnedNode)) {
+  if (!availability.isAvailable(pinnedNode, scope)) {
     return undefined;
   }
   const pinnedTool = pinExecToolTarget(execTool, {

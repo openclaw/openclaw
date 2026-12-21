@@ -103,6 +103,23 @@ function estimateIdentifierTokenPressure(value: unknown): number {
   return estimateJsonPayloadTokenPressure(value);
 }
 
+const preparedTextPressure = new WeakMap<object, { text: string; tokens: number }>();
+
+export function prepareTextPressure(block: object, text: string, tokens: number): void {
+  preparedTextPressure.set(block, { text, tokens });
+}
+
+export function readPreparedTextPressure(block: object, text: string): number | undefined {
+  const prepared = preparedTextPressure.get(block);
+  if (prepared?.text === text) {
+    return prepared.tokens;
+  }
+  if (prepared) {
+    preparedTextPressure.delete(block);
+  }
+  return undefined;
+}
+
 function estimateContentBlockTokenPressure(
   block: unknown,
   estimateImage: (block: Record<string, unknown>) => number,
@@ -117,7 +134,10 @@ function estimateContentBlockTokenPressure(
   const type = block.type;
   const text = type === "text" ? block.text : type === "thinking" ? block.thinking : undefined;
   if (typeof text === "string") {
-    return CONTENT_BLOCK_OVERHEAD_TOKENS + estimateStringTokenPressure(text);
+    return (
+      CONTENT_BLOCK_OVERHEAD_TOKENS +
+      (readPreparedTextPressure(block, text) ?? estimateStringTokenPressure(text))
+    );
   }
   if (type === "image") {
     return estimateImage(block);
@@ -154,9 +174,13 @@ export function createMessageTokenPressureEstimator(
   const regularContent = contentArray(false);
   const assistantContent = contentArray(true);
 
-  function estimateContentTokenPressure(content: unknown, assistant = false): number {
+  function estimateContentTokenPressure(
+    message: AgentMessage,
+    content: unknown,
+    assistant = false,
+  ): number {
     if (typeof content === "string") {
-      return estimateStringTokenPressure(content);
+      return readPreparedTextPressure(message, content) ?? estimateStringTokenPressure(content);
     }
     if (Array.isArray(content)) {
       return (assistant ? assistantContent : regularContent)(content);
@@ -177,7 +201,7 @@ export function createMessageTokenPressureEstimator(
     if (message.role === "toolResult" || legacy.role === "tool" || legacy.type === "toolResult") {
       const content = message.role === "toolResult" ? message.content : legacy.content;
       const toolName = message.role === "toolResult" ? message.toolName : legacy.toolName;
-      tokens += estimateContentTokenPressure(content);
+      tokens += estimateContentTokenPressure(message, content);
       tokens += estimateIdentifierTokenPressure(toolName ?? legacy.tool_name);
       return tokens;
     }
@@ -197,7 +221,7 @@ export function createMessageTokenPressureEstimator(
     }
 
     if (message.role === "assistant") {
-      tokens += estimateContentTokenPressure(message.content, true);
+      tokens += estimateContentTokenPressure(message, message.content, true);
 
       const toolCalls = legacy.toolCalls ?? legacy.tool_calls;
       if (Array.isArray(toolCalls)) {
@@ -210,7 +234,7 @@ export function createMessageTokenPressureEstimator(
       return tokens;
     }
 
-    tokens += estimateContentTokenPressure(legacy.content);
+    tokens += estimateContentTokenPressure(message, legacy.content);
     return tokens;
   });
 }

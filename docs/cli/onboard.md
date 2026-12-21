@@ -15,20 +15,14 @@ bare `openclaw setup` for system-agent chat. `openclaw setup --baseline` only
 writes the baseline config/workspace.
 
 <CardGroup cols={2}>
-  <Card title="CLI onboarding hub" href="/start/wizard" icon="rocket">
-    Walkthrough of the interactive CLI flow.
-  </Card>
-  <Card title="Onboarding overview" href="/start/onboarding-overview" icon="map">
-    How OpenClaw onboarding fits together.
+  <Card title="Onboarding" href="/start/onboarding" icon="rocket">
+    CLI, macOS app, and Linux app first-run setup.
   </Card>
   <Card title="CLI setup reference" href="/start/wizard-cli-reference" icon="book">
     Outputs, internals, and per-step behavior.
   </Card>
   <Card title="CLI automation" href="/start/wizard-cli-automation" icon="terminal">
     Non-interactive flags and scripted setups.
-  </Card>
-  <Card title="macOS app onboarding" href="/start/onboarding" icon="apple">
-    Onboarding flow for the macOS menu bar app.
   </Card>
 </CardGroup>
 
@@ -97,7 +91,11 @@ should pass credentials through supported onboarding or model-auth commands
 instead of writing `auth-profiles.json` or modifying SQLite directly.
 
 - `--classic`: opens the full step-by-step wizard. It cannot be combined with
-  `--non-interactive`; omit `--classic` for automated setup.
+  `--non-interactive`; omit `--classic` for automated setup. Its provider
+  picker marks the current default model's provider **currently configured**
+  and offers **Keep current config** first. When that provider's sign-in has
+  expired or can no longer renew, it is marked **sign-in expired** and lists
+  its sign-in methods before **Keep current config**.
 - `--agent-name <name>`: names the first agent when no roster exists. Without this flag,
   interactive setup creates the single agent with ID `main` and no display name.
   The first chat introduces it as Molty. Non-interactive onboarding keeps `main`. The id
@@ -114,7 +112,7 @@ instead of writing `auth-profiles.json` or modifying SQLite directly.
   (`--flow import`, `--import-from`, `--import-source`) is rejected. If an agent
   roster already exists the run stops and points at
   `openclaw agents team create`. See
-  [CLI onboarding hub](/start/wizard#choose-one-agent-or-a-team) for the team
+  [Onboarding](/start/onboarding#choose-one-agent-or-a-team) for the team
   prompts, completion checks, and recovery.
 - `--flow quickstart`: opens the classic wizard with minimal prompts, uses
   a generated Gateway secret by default, without asking you to choose token or
@@ -159,7 +157,8 @@ and the picker waits for your next choice. Cancellation stops the attempt withou
 trying another provider.
 
 The provider picker includes installed and installable official providers.
-Choose **More…** for additional provider groups; regions, plans, and auth methods
+Choose **More…** to search every available provider group, including the ones
+on the first screen; regions, plans, and auth methods
 then appear in a second menu. Supported browser or device sign-in and masked
 API-key or token methods use the same live completion path. OpenClaw persists
 only the verified model route and its credential after the test succeeds; a
@@ -191,7 +190,7 @@ tools: Claude Code auto-memory, Codex consolidated memories, and Hermes memory
 files. When it finds any, one page offers to copy them into the agent workspace
 under `memory/imports/` for indexed recall. Nothing is imported without
 confirmation, previously imported files are skipped, and you can always import
-later from the Control UI [Memory import page](/web/control-ui), which offers
+later from the Control UI [Memory import page](/web/control-ui/settings#import-agent-memory), which offers
 the same memory-only scope. (A full [`openclaw migrate`](/cli/migrate) run is
 broader: it can also import config, skills, and credentials.) The classic
 wizard shows the same page after it prepares the workspace.

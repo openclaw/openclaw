@@ -145,6 +145,9 @@ export function createCodexAttemptLifecycleController(
       }
       state.pendingTerminalDynamicToolRelease = undefined;
       independentTerminalRelease = undefined;
+      if (acceptedYield && resources.projectorRef.current) {
+        resources.projectorRef.current.locallyReleasedYieldCallId = acceptedYield.call.callId;
+      }
       acceptedYield = undefined;
       modelResponse = undefined;
       if (authored) {

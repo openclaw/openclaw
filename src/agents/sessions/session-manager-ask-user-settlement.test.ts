@@ -7,6 +7,7 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { AgentHarnessQuestionGatewayCall as GatewayCall } from "../harness/gateway-question-dispatch.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -55,8 +56,7 @@ for (const outcome of ["timeout", "answer"] as const) {
         };
         const tool = createAskUserTool({ sessionKey: target.sessionKey, gatewayCall });
         const pending = tool.execute("ask", args);
-        const rewriteReady = createDeferredCore();
-        const releaseRewrite = createDeferredCore();
+        const rewriteGate = createEnteredGate();
         const withWorker = metadataRuntime.withSessionMetadataWorker;
         const blocker =
           mutation === "own-in-flight"
@@ -68,8 +68,7 @@ for (const outcome of ["timeout", "answer"] as const) {
                     operation({
                       execute: async (command, commandOptions) => {
                         if (command.type === "session.transcript.rewrite") {
-                          rewriteReady.resolve();
-                          await releaseRewrite.promise;
+                          await rewriteGate.hold();
                         }
                         return worker.execute(command, commandOptions);
                       },
@@ -97,7 +96,7 @@ for (const outcome of ["timeout", "answer"] as const) {
             .commit(new Map([[callId, rewrittenId]]))
             .catch((error: unknown) => error);
           if (mutation === "own-in-flight") {
-            await rewriteReady.promise;
+            await rewriteGate.entered;
           } else {
             expect(await commit).toBeUndefined();
           }
@@ -124,7 +123,7 @@ for (const outcome of ["timeout", "answer"] as const) {
             isError: false,
             timestamp: 3,
           }).catch((error: unknown) => error);
-          releaseRewrite.resolve();
+          rewriteGate.release();
           expect(await commit).toBeUndefined();
           const settled = await settlement;
           const events = await loadTranscriptEvents(target);
@@ -140,7 +139,7 @@ for (const outcome of ["timeout", "answer"] as const) {
             expect(manager.getPersistedEntries()).toEqual(events);
           }
         } finally {
-          releaseRewrite.resolve();
+          rewriteGate.release();
           questions.close();
           await Promise.allSettled([pending, commit, settlement]);
           blocker?.mockRestore();

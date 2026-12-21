@@ -25,6 +25,7 @@ import type { PersonalGitHubPublicationRow } from "./github-personal-publication
 import { readGitHubPublicationWorktreeOwner } from "./github-publication-availability.js";
 import {
   GitHubPublicationRecoveryPendingError,
+  GitHubPublicationUnconfirmedError,
   GitHubPublicationRequesterUnavailableError,
   rejectGitHubPublicationSelection,
   resolveGitHubPublicationFailure,
@@ -319,6 +320,9 @@ export function createPersonalGitHubPublicationCoordinator(
         }),
       );
     } catch (error) {
+      if (error instanceof GitHubPublicationUnconfirmedError) {
+        return projectGitHubPublicationResult(await execution.interrupt());
+      }
       if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
         try {
           await execution.interrupt();

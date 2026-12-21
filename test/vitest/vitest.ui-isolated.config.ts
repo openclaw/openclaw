@@ -1,12 +1,12 @@
 import type { ViteUserConfig } from "vitest/config";
 import { controlUiLocaleModulesPlugin } from "../../ui/config/control-ui-locales.ts";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
-import { uiIsolatedTestFiles } from "./vitest.ui-isolated-paths.mjs";
+import { getUiIsolatedTestFiles } from "./vitest.ui-isolated-paths.mjs";
 
 export function createUiIsolatedVitestConfig(
   env?: Record<string, string | undefined>,
 ): ViteUserConfig {
-  const config = createScopedVitestConfig(uiIsolatedTestFiles, {
+  const config = createScopedVitestConfig(getUiIsolatedTestFiles(), {
     environment: "jsdom",
     env,
     intersectIncludeFile: true,

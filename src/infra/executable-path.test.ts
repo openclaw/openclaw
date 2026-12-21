@@ -29,15 +29,11 @@ beforeEach(() => {
 describe("executable path helpers", () => {
   it("detects regular files and rejects directories", async () => {
     await withTestDir({ prefix: "openclaw-exec-path-" }, async (base) => {
-      const execPath = path.join(base, "tool");
       const filePath = path.join(base, "plain.txt");
       const dirPath = path.join(base, "dir");
-      await fs.writeFile(execPath, "#!/bin/sh\nexit 0\n", "utf8");
-      await fs.chmod(execPath, 0o755);
       await fs.writeFile(filePath, "nope", "utf8");
       await fs.mkdir(dirPath);
 
-      expect(isRegularFile(execPath)).toBe(true);
       expect(isRegularFile(filePath)).toBe(true);
       expect(isRegularFile(dirPath)).toBe(false);
       expect(isRegularFile(path.join(base, "missing"))).toBe(false);

@@ -336,6 +336,7 @@ describe("Picker", () => {
   );
 
   it("starts revealing a windowed selection before animation frames resume", async () => {
+    await import("./select-picker-window.tsx");
     const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
     try {
       const p = await mount({
@@ -367,7 +368,9 @@ describe("Picker", () => {
         index === 750
           ? "A long description that wraps at the fixed picker width and must remain inside the viewport"
           : undefined,
-      disabled: index === 751,
+      get disabled() {
+        return index === 751;
+      },
     }));
     const p = await mount({
       options: choices,
@@ -375,6 +378,7 @@ describe("Picker", () => {
       windowed: () => "",
     });
     p.container.style.width = "420px";
+    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.open();
     const input = p.picker.querySelector<HTMLInputElement>("input")!;
     const viewport = p.picker.querySelector<HTMLElement>(".picker-select__options")!;
@@ -396,7 +400,14 @@ describe("Picker", () => {
     expect(viewport.scrollTop).toBeGreaterThan(0);
     await p.key("ArrowDown");
     await expectActive("model-752", 753);
+    await p.update({ options: choices.with(0, { ...choices[0]!, label: "Updated" }) });
+    await expectActive("model-752", 753);
     await p.key("ArrowUp");
+    await expectActive("model-750", 751);
+    expect(beyondTarget).not.toHaveBeenCalled();
+    await p.key("ArrowDown");
+    await expectActive("model-752", 753);
+    await p.update({ options: choices.with(752, { ...choices[752]!, disabled: true }) });
     await expectActive("model-750", 751);
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
@@ -405,15 +416,32 @@ describe("Picker", () => {
       );
       flush();
     };
+    using offscreen = vi.spyOn(choices[500]!, "disabled", "get");
     await listKey("End");
     await expectActive("model-999", 1000);
     await listKey("Home");
     await expectActive("model-0", 1);
+    expect(offscreen).not.toHaveBeenCalled();
     viewport.focus();
     await listKey("z");
     expect(document.activeElement).toBe(input);
     await expectActive("model-0", 1);
     expect(p.params.onChange).not.toHaveBeenCalled();
+    await p.update({
+      options: [
+        { value: "first", label: "First", disabled: true },
+        ...choices,
+        { value: "last", label: "Last", disabled: true },
+      ],
+    });
+    await listKey("End");
+    await expectActive("model-999", 1001, 1002);
+    await listKey("Home");
+    await expectActive("model-0", 2, 1002);
+    await p.key("ArrowUp");
+    await expectActive("model-999", 1001, 1002);
+    await p.key("ArrowDown");
+    await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
     expect(p.rows()).toHaveLength(1);
@@ -582,6 +610,31 @@ describe("Picker", () => {
     },
   );
 
+  it("commits a windowed keyboard choice without checking unrelated disabled states", async () => {
+    const choices = Array.from({ length: 256 }, (_, index) => ({
+      value: `model-${index}`,
+      label: `Model ${index}`,
+      get disabled() {
+        return index === 201;
+      },
+    }));
+    const p = await mount({ options: choices, value: "model-200", windowed: () => "" });
+    await p.open();
+    const input = p.picker.querySelector("input")!;
+    await p.key("ArrowDown");
+    await waitForSolid(() => {
+      const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
+      expect(active?.dataset.value).toBe("model-202");
+    });
+    using offscreen = vi.spyOn(choices[100]!, "disabled", "get");
+    await p.key("Enter");
+    await waitForSolid(() =>
+      expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("model-202"),
+    );
+    expect(p.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(offscreen).not.toHaveBeenCalled();
+  });
+
   it("commits an enabled visible choice once and skips disabled keyboard rows", async () => {
     const p = await mount();
     await p.open();
@@ -720,6 +773,28 @@ describe("Picker", () => {
     } finally {
       cleanupSolid();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps optional badges after the copy and before the selection controls", async () => {
+    const p = await mount({
+      value: "voice",
+      options: [
+        { value: "voice", label: "Voice", description: "Ready", badgeText: "Local" },
+        { value: "", label: "Default" },
+      ],
+    });
+    expect(p.trigger.getAttribute("aria-label")).toBe("Model: Voice · Local");
+    await p.open();
+    const [voice, plain] = p.rows();
+    const labelLeft = (row: HTMLElement) =>
+      row.querySelector(".picker-select__label")!.getBoundingClientRect().left;
+    expect(labelLeft(voice!)).toBe(labelLeft(plain!));
+    expect(plain!.querySelector(".picker-select__badge")).toBeNull();
+    for (const row of [voice!, p.trigger]) {
+      const badge = row.querySelector(".picker-select__copy + .picker-select__badge");
+      expect(badge?.textContent).toBe("Local");
+      expect(badge?.nextElementSibling).toBe(row.lastElementChild);
     }
   });
 

@@ -6,7 +6,11 @@ import { resolveUserPath, shortenHomePath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { isReservedSystemAgentId, SYSTEM_AGENT_ID } from "./agent-id.js";
 import { SYSTEM_AGENT_AUDIT_STORE_LABEL } from "./audit.js";
-import { redactSystemAgentConfig, resolveSystemAgentConfigSchema } from "./config-redaction.js";
+import {
+  redactSystemAgentConfig,
+  redactSystemAgentConfigPath,
+  resolveSystemAgentConfigSchema,
+} from "./config-redaction.js";
 import {
   CONFIG_GET_OUTPUT_MAX_CHARS,
   CONFIG_SCHEMA_CHILDREN_MAX,
@@ -159,6 +163,7 @@ export async function executeSystemAgentOperation(
       return { applied: false };
     }
     case "config-get": {
+      const displayPath = redactSystemAgentConfigPath(operation.path);
       const snapshot = await readConfigFileSnapshotLazy();
       if (!snapshot.exists) {
         runtime.log(`Config missing: ${shortenHomePath(snapshot.path)}`);
@@ -171,15 +176,15 @@ export async function executeSystemAgentOperation(
       );
       if (!lookup.found) {
         runtime.log(
-          `${operation.path}: not set. Use \`config schema ${operation.path}\` to see what is allowed.`,
+          `${displayPath}: not set. Use \`config schema ${displayPath}\` to see what is allowed.`,
         );
         return { applied: false };
       }
       const rendered = JSON.stringify(lookup.value, null, 2) ?? "null";
       runtime.log(
         rendered.length > CONFIG_GET_OUTPUT_MAX_CHARS
-          ? `${operation.path} = ${truncateUtf16Safe(rendered, CONFIG_GET_OUTPUT_MAX_CHARS)}\n… (truncated)`
-          : `${operation.path} = ${rendered}`,
+          ? `${displayPath} = ${truncateUtf16Safe(rendered, CONFIG_GET_OUTPUT_MAX_CHARS)}\n… (truncated)`
+          : `${displayPath} = ${rendered}`,
       );
       return { applied: false };
     }
@@ -187,9 +192,12 @@ export async function executeSystemAgentOperation(
       const { lookupConfigSchema } = await import("../config/schema.js");
       const response = resolveSystemAgentConfigSchema();
       const path = operation.path ?? ".";
+      const displayPath = path === "." ? path : redactSystemAgentConfigPath(path);
       const result = lookupConfigSchema(response, path);
       if (!result) {
-        runtime.log(`No config schema at "${path}". Try \`config schema .\` for the root keys.`);
+        runtime.log(
+          `No config schema at "${displayPath}". Try \`config schema .\` for the root keys.`,
+        );
         return { applied: false };
       }
       const schema = result.schema as {
@@ -207,10 +215,10 @@ export async function executeSystemAgentOperation(
         ]
           .filter(Boolean)
           .join(", ");
-        return `  - ${child.path} (${bits})`;
+        return `  - ${redactSystemAgentConfigPath(child.path)} (${bits})`;
       });
       const output = [
-        `Schema for ${result.path === "" ? "." : result.path}:`,
+        `Schema for ${result.path === "" || result.path === "." ? "." : redactSystemAgentConfigPath(result.path)}:`,
         schema.type
           ? `type: ${Array.isArray(schema.type) ? schema.type.join("|") : schema.type}`
           : undefined,

@@ -44,16 +44,13 @@ describe("formatCompactTokenCount", () => {
     expect(formatCompactTokenCount(tokens, options)).toBe(expected);
   });
 
-  it.each([[1_000_000_000, "1B"]] as const)(
-    "selects the billion unit from the unrounded count %s",
-    (tokens, expected) => {
-      expect(
-        formatCompactTokenCount(tokens, {
-          maxUnit: "billion",
-          millionsSuffix: "M",
-          trimTrailingZero: true,
-        }),
-      ).toBe(expected);
-    },
-  );
+  it("selects the billion unit from the unrounded count 1000000000", () => {
+    expect(
+      formatCompactTokenCount(1_000_000_000, {
+        maxUnit: "billion",
+        millionsSuffix: "M",
+        trimTrailingZero: true,
+      }),
+    ).toBe("1B");
+  });
 });

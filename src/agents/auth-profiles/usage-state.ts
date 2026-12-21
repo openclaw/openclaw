@@ -96,6 +96,7 @@ export function resetAuthProfileFailureState(
   return {
     ...existing,
     errorCount: 0,
+    signInRejected: undefined,
     ...clearedWindows,
     ...(isBlockScopedToDifferentModel(existing, successfulModel)
       ? {
@@ -440,6 +441,14 @@ function resolveRateLimitAccountResets(
   return earliest && latest && latest.at - earliest.at >= 60_000 ? { earliest, latest } : undefined;
 }
 
+export function hasPermanentSignInFailure(stats?: ProfileUsageStats): boolean {
+  return (
+    stats?.signInRejected === true ||
+    stats?.disabledReason === "auth_permanent" ||
+    stats?.cooldownReason === "auth_permanent"
+  );
+}
+
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
   const usageStats = store.usageStats;
   if (!usageStats) {
@@ -466,6 +475,9 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
     }
     for (const fields of expiryWindows) {
       if (expired(stats[fields[0]])) {
+        if (hasPermanentSignInFailure(stats)) {
+          stats.signInRejected = true;
+        }
         for (const field of fields) {
           stats[field] = undefined;
         }

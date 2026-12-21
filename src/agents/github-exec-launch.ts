@@ -8,6 +8,7 @@ import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url
 import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { GITHUB_PUBLIC_HOST, resolveConfiguredGitHubHost } from "./github-host.js";
+import { buildGitHubHeadlessBusGuard } from "./github-session-bus.js";
 
 const log = createSubsystemLogger("agents/github-exec");
 type NativeRedirectStage = "native-roots" | "native-layout" | "native-startup-import";
@@ -141,16 +142,7 @@ export function buildGitHubExecLaunchArgv(
   }
   const resolverDir = quoteCliArg(fileURLToPath(new URL(".", workerUrl)));
   const enterResolverDir = `cd ${resolverDir} 2>/dev/null || { printf '%s\\n' 'GitHub Identity launcher is unavailable. Restart OpenClaw, then retry.' >&2; exit 1; }`;
-  const runtimeDir = `/run/user/${process.getuid?.()}`;
-  const headlessBus =
-    process.platform === "linux"
-      ? [
-          'if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]',
-          `&& [ ! -e ${quoteCliArg(`${runtimeDir}/bus`)} ] && [ ! -e ${quoteCliArg(`${runtimeDir}/dbus-session`)} ]`,
-          `&& [ ! -e "\${XDG_RUNTIME_DIR:-${runtimeDir}}/bus" ] && [ ! -e "\${XDG_RUNTIME_DIR:-${runtimeDir}}/dbus-session" ];`,
-          "then export DBUS_SESSION_BUS_ADDRESS=disabled:; fi;",
-        ].join(" ")
-      : "";
+  const headlessBus = buildGitHubHeadlessBusGuard();
   const bashEnv = options?.bashEnv
     ? `[ -n "\${BASH_ENV:-}" ] || export BASH_ENV=${quoteCliArg(options.bashEnv)}; `
     : "";

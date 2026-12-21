@@ -141,19 +141,19 @@ To help group policies resolve context, you can optionally set:
 
 ## Responses
 
-| Status | Meaning                                                                                        |
-| ------ | ---------------------------------------------------------------------------------------------- |
-| `200`  | `{ ok: true, result }`                                                                         |
-| `400`  | `{ ok: false, error: { type, message } }` (invalid request or tool input error)                |
-| `401`  | Unauthorized                                                                                   |
-| `403`  | `{ ok: false, error: { type, message, requiresApproval? } }` (tool call blocked by policy)     |
-| `404`  | Tool not available (not found or not allowlisted)                                              |
-| `405`  | Method not allowed                                                                             |
-| `408`  | Request body read timed out                                                                    |
-| `413`  | Request body exceeded the max payload size                                                     |
-| `429`  | Auth rate-limited (`Retry-After` set)                                                          |
-| `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message) |
-| `503`  | Tool policies are starting. The tool did not run; retry after the `Retry-After` delay.         |
+| Status | Meaning                                                                                                                                                                                                                        |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `200`  | `{ ok: true, result }`                                                                                                                                                                                                         |
+| `400`  | `{ ok: false, error: { type, message } }` (invalid request or tool input error)                                                                                                                                                |
+| `401`  | Unauthorized                                                                                                                                                                                                                   |
+| `403`  | `{ ok: false, error: { type, message, requiresApproval? } }` (tool call blocked by policy)                                                                                                                                     |
+| `404`  | Tool not available (not found or not allowlisted)                                                                                                                                                                              |
+| `405`  | Method not allowed                                                                                                                                                                                                             |
+| `408`  | Request body read timed out                                                                                                                                                                                                    |
+| `413`  | Request body exceeded the max payload size                                                                                                                                                                                     |
+| `429`  | Auth rate-limited (`Retry-After` set)                                                                                                                                                                                          |
+| `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message)                                                                                                                                 |
+| `503`  | Tool policies are starting, or the tool's plugin was reloaded before the tool started. The tool did not run; retry after the `Retry-After` delay. A failure after the tool started stays `500` and carries no retry guarantee. |
 
 ## Example
 

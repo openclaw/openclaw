@@ -56,12 +56,15 @@ export const CLI_DEFAULT_OPERATOR_SCOPES: OperatorScope[] = [
   TALK_SECRETS_SCOPE,
 ];
 
-export function resolveAgentRuntimeCronScope(method: string): typeof CRON_SCOPE | undefined {
+export function resolveAgentRuntimeCronScope(
+  method: string,
+): typeof CRON_SCOPE | typeof WRITE_SCOPE | undefined {
   switch (method) {
+    case "cron.run":
+      return WRITE_SCOPE;
     case "cron.add":
     case "cron.update":
     case "cron.remove":
-    case "cron.run":
     case "cron.get":
     case "cron.list":
     case "cron.runs":

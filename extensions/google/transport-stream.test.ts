@@ -538,14 +538,14 @@ describe("google transport stream", () => {
       },
     },
     {
-      name: "Gemini 3 automatic thinking",
+      name: "Gemini 3 legacy adaptive degrades to MEDIUM",
       id: "gemini-3.1-pro-preview",
       reasoning: "adaptive",
       maxTokens: 64,
       cap: 8192,
       expected: {
         maxOutputTokens: 64,
-        thinkingConfig: { includeThoughts: true },
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" },
       },
     },
     {
@@ -593,6 +593,77 @@ describe("google transport stream", () => {
         );
         const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
         expect(payload.generationConfig ?? {}).toEqual(expected);
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "opted-in xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      name: "opted-in max clamps to xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "max",
+      expected: "XHIGH",
+    },
+    {
+      name: "explicit null xhigh floor",
+      id: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+    {
+      name: "unmapped xhigh floor",
+      id: "gemini-4-argon",
+      thinkingLevelMap: undefined,
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+  ] as const)(
+    "serializes $name through the managed transport",
+    async ({ id, thinkingLevelMap, reasoning, expected }) => {
+      for (const api of ["google-generative-ai", "google-vertex"] as const) {
+        mockGoogleTextResponse();
+        const streamFn =
+          api === "google-vertex"
+            ? createGoogleVertexTransportStreamFn()
+            : createGoogleGenerativeAiTransportStreamFn();
+        const model = {
+          ...buildGeminiModel({
+            id,
+            ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          }),
+          api,
+          provider: api === "google-vertex" ? "google-vertex" : "google",
+        };
+        const stream = await streamFn(
+          model,
+          { messages: [{ role: "user", content: "Reply with ok.", timestamp: 0 }] },
+          {
+            apiKey: "test-key",
+            reasoning,
+            project: "test-project",
+            location: "us-central1",
+          } as Parameters<typeof streamFn>[2],
+        );
+        const result = await stream.result();
+        expect(result.stopReason).toBe("stop");
+        const call = requireMockCall(
+          guardedFetchMock,
+          guardedFetchMock.mock.calls.length - 1,
+          "Google request",
+        );
+        const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
+        expect(
+          (payload.generationConfig as { thinkingConfig?: unknown } | undefined)?.thinkingConfig,
+        ).toEqual({ includeThoughts: true, thinkingLevel: expected });
       }
     },
   );
@@ -1213,6 +1284,37 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each(["google", "google-vertex"])(
+    "does not report a cache miss when %s omits the measurement",
+    async (provider) => {
+      guardedFetchMock.mockResolvedValueOnce(
+        buildSseResponse([
+          {
+            candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 3 },
+          },
+        ]),
+      );
+      if (provider === "google-vertex") {
+        vi.stubEnv("GOOGLE_CLOUD_PROJECT", "vertex-project");
+        vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+        await useGoogleAuthLibraryCredentials("cache-report", "ya29.vertex-token");
+      }
+      const result =
+        provider === "google-vertex"
+          ? await runGoogleVertexStreamResult({ fetch: guardedFetchMock })
+          : await runGeminiStreamResult({ options: { apiKey: "gemini-api-key" } });
+      expect(result.stopReason).toBe("stop");
+      expect(result.usage).toMatchObject({
+        input: 10,
+        output: 3,
+        cacheRead: 0,
+        cacheTelemetry: { state: "unavailable" },
+        contextUsage: { state: "available", promptTokens: 10, totalTokens: 13 },
+      });
+    },
+  );
+
   it.each([
     {
       name: "includes billed tool-result prompt tokens in input accounting",
@@ -1254,6 +1356,7 @@ describe("google transport stream", () => {
       input: expectedInput,
       output: 4,
       cacheRead: 2,
+      cacheTelemetry: { state: "available" },
       totalTokens: expectedTotal,
       cost: { input: expectedInput / 1_000_000 },
     });

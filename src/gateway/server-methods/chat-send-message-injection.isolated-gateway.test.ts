@@ -6,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
@@ -43,6 +44,7 @@ import {
   writeSessionStore,
 } from "../test-helpers.js";
 import { installConnectedControlUiServerSuite } from "../test-with-server.js";
+import * as chatSendDiagnostics from "./chat-send-diagnostics.js";
 
 installGatewayTestHooks({ scope: "suite" });
 installQueueRuntimeErrorSilencer();
@@ -97,8 +99,8 @@ afterEach(async () => {
   await settled;
 });
 
-async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: string }) {
-  const { sessionKey = SESSION_KEY } = params;
+async function seedActiveTurn(params: { sourceTurnId?: string }) {
+  const sessionKey = SESSION_KEY;
   const sessionId = "session-steer";
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");
@@ -184,7 +186,7 @@ describe("ordinary steering isolated-gateway proof", () => {
     });
     expect(older.mailbox.owner.active).toBe(liveOperation);
     const commit = createDeferred();
-    const injected = createDeferred();
+    const commitsEntered = createDeferred();
     type PhaseEvent = Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>;
     const reported = createDeferred<PhaseEvent>();
     const phases: PhaseEvent[] = [];
@@ -207,12 +209,34 @@ describe("ordinary steering isolated-gateway proof", () => {
     const now = vi.spyOn(performance, "now").mockImplementation(() => realNow() + clock);
     const runIds = ["ordered-steer-first", "ordered-steer-second"];
     const messages = ["First synthetic steering input.", "Second synthetic steering input."];
+    const startDiagnostics = chatSendDiagnostics.startChatSendDiagnostics;
+    let enteredCommits = 0;
+    const observeDiagnostics = vi
+      .spyOn(chatSendDiagnostics, "startChatSendDiagnostics")
+      .mockImplementation((log) => {
+        const diagnostics = startDiagnostics(log);
+        const startScope = diagnostics.scope;
+        diagnostics.scope = (phase) => {
+          const scope = startScope(phase);
+          if (scope && phase === "detail.run_admission.steer_settlement.active_run_accept") {
+            const mark = scope.mark.bind(scope);
+            scope.mark = (next) => {
+              mark(next);
+              if (
+                next === "detail.run_admission.steer_settlement.active_run_commit" &&
+                ++enteredCommits === runIds.length
+              ) {
+                commitsEntered.resolve();
+              }
+            };
+          }
+          return scope;
+        };
+        return diagnostics;
+      });
     queueMessage.mockImplementation(async (_text, options, assertCurrent) => {
       assertCurrent();
       options?.onQueueAccepted?.(true);
-      if (queueMessage.mock.calls.length === 2) {
-        injected.resolve();
-      }
       await commit.promise;
       assertCurrent();
       await options?.userTurnTranscriptRecorder?.persistApproved();
@@ -240,7 +264,7 @@ describe("ordinary steering isolated-gateway proof", () => {
         total: 2,
       });
       retireSessionControllerInput(older);
-      await withinTest(injected.promise, signal);
+      await withinTest(commitsEntered.promise, signal);
       expect(queueMessage.mock.calls.map(([text]) => text)).toEqual(messages);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       clock = 120_001;
@@ -259,10 +283,20 @@ describe("ordinary steering isolated-gateway proof", () => {
           event.details?.runId === report.details?.runId,
       );
       expect(settlement).toMatchObject({ details: { stage: "steer" } });
+      const settlementChild = (name: string) =>
+        phases.find(
+          (event) =>
+            event.name === `chat.send.detail.run_admission.steer_settlement.${name}` &&
+            event.details?.runId === report.details?.runId,
+        );
+      expect(settlementChild("active_run_accept")).toMatchObject({ details: { stage: "steer" } });
+      expect(settlementChild("active_run_accept")?.durationMs).toBeLessThan(clock);
+      expect(settlementChild("active_run_commit")?.durationMs).toBeGreaterThanOrEqual(clock);
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     } finally {
       retireSessionControllerInput(older);
       commit.resolve();
+      observeDiagnostics.mockRestore();
       now.mockRestore();
       stop();
       setDiagnosticsEnabledForProcess(previousDiagnostics);
@@ -284,8 +318,7 @@ it(
     const replyText = "Accepted prompt completed after its read acknowledgement";
     mockGetReplyFromConfigOnce(async () => ({ text: replyText }));
 
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const markerQueued = createDeferred();
     const entries = await import("../../config/sessions/session-accessor.sqlite-entry.js");
     const read = entries.loadSessionEntryForAdmission;
@@ -293,8 +326,7 @@ it(
       .spyOn(entries, "loadSessionEntryForAdmission")
       .mockImplementationOnce(async (...args) => {
         const result = await read(...args);
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return result;
       });
     const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
@@ -324,10 +356,10 @@ it(
         idempotencyKey: runId,
       });
       expect(accepted).toMatchObject({ ok: true, payload: { status: "started", runId } });
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       patch = rpcReq(ws, "sessions.patch", { key: sessionKey, unread: false });
       await withinTest(markerQueued.promise, signal);
-      resume.resolve();
+      gate.release();
       expect(await withinTest(patch, signal)).toMatchObject({ ok: true });
       expect((await withinTest(final, signal)).payload).toMatchObject({
         message: { content: [{ text: expect.stringContaining(replyText) }] },
@@ -352,7 +384,7 @@ it(
         }),
       ).toMatchObject({ total: 0 });
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([patch, final]);
       readSpy.mockRestore();
       mutationSpy.mockRestore();

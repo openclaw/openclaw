@@ -1,5 +1,10 @@
 import type { HistoryUsage } from "@openclaw/llm-core";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import {
+  getOpenClawSystemUpdateKind,
+  isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
+} from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import {
   buildSessionContext,
@@ -200,6 +205,28 @@ type PreparationSource<T, M> = {
   observe?: (entry: T, message: M) => void;
 };
 
+// Keep the entry and its index for cut points and storage accounting, even
+// when replay removes the entire instruction.
+function beforePromptBoundary(entry: SessionTreeEntry): SessionTreeEntry {
+  if (getOpenClawSystemUpdateKind(entry) !== "prompt-update") {
+    if (entry.type !== "custom_message") {
+      return entry;
+    }
+    const retained = retireRuntimeContextPromptUpdate(entry);
+    if (retained) {
+      return retained;
+    }
+  }
+  return {
+    type: "custom",
+    id: entry.id,
+    parentId: entry.parentId,
+    timestamp: entry.timestamp,
+    customType: "openclaw.runtime-context",
+    data: undefined,
+  };
+}
+
 export function prepareCompactionEntries(
   pathEntries: SessionTreeEntry[],
   settings: CompactionSettings,
@@ -208,7 +235,12 @@ export function prepareCompactionEntries(
   onMessageProjection?: CompactionMessageProjection,
   estimateMessageTokens = estimateTokens,
 ): Result<CompactionPreparation | undefined, CompactionError> {
-  const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
+  const boundary = pathEntries.findLastIndex(isSystemPromptUpdateBoundary);
+  const replay =
+    boundary > 0
+      ? pathEntries.map((entry, i) => (i < boundary ? beforePromptBoundary(entry) : entry))
+      : pathEntries;
+  const result = prepareCompactionSource(replay, settings, requestState, constraints, {
     message: getMessageFromEntryForCompaction,
     resetKept: selectResetKeptEntries,
     context: (entries) => buildSessionContext(entries).messages,
@@ -253,6 +285,7 @@ export type CompactionPreparationEntryFact = SessionContextEntryFact &
   PreparationEntry & {
     sourceIndex: number;
     cut: CompactionCutEntryFact;
+    beforeBoundary?: CompactionPreparationEntryFact;
     message?: CompactionPreparationMessageFact;
     contextMessage?: CompactionPreparationMessageFact;
     previousSummary?: string;
@@ -283,8 +316,19 @@ export function collectCompactionPreparationEntryFact(
     };
   };
   const messageFact = message ? collect(message) : undefined;
+  // The SQLite reader learns the active branch only after collecting row facts.
+  const retained = beforePromptBoundary(entry);
   return {
     ...context,
+    ...(retained !== entry
+      ? {
+          beforeBoundary: collectCompactionPreparationEntryFact(
+            retained,
+            sourceIndex,
+            estimateMessageTokens,
+          ),
+        }
+      : {}),
     sourceIndex,
     cut: collectCompactionCutEntryFact(entry, message),
     message: messageFact,
@@ -314,7 +358,14 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
   constraints?: PreparationConstraints,
   estimateEntryTokens: (entry: T) => number = (entry) => entry.message?.tokens ?? 0,
 ): Result<CompactionFactPreparation | undefined, CompactionError> {
-  const result = prepareCompactionSource(entries, settings, requestState, constraints, {
+  const boundary = entries.findLastIndex((entry) => entry.promptBoundary);
+  const replay =
+    boundary > 0
+      ? entries.map((entry, i) =>
+          i < boundary && entry.beforeBoundary ? { ...entry, ...entry.beforeBoundary } : entry,
+        )
+      : entries;
+  const result = prepareCompactionSource(replay, settings, requestState, constraints, {
     message: (entry) => entry.message,
     resetKept: selectResetKeptContextEntryFacts,
     context: (path) =>
@@ -506,7 +557,11 @@ function prepareCompactionSource<
   );
 
   const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
-  if (cutPoint.firstKeptEntryIndex === boundaryEnd) {
+  const emptyTailEntryId =
+    cutPoint.firstKeptEntryIndex === boundaryEnd && !constraints?.requestBoundary?.preserve
+      ? constraints?.storedHistory?.emptyTailEntryId
+      : undefined;
+  if (cutPoint.firstKeptEntryIndex === boundaryEnd && !emptyTailEntryId) {
     return err(
       new CompactionError(
         "summarization_failed",
@@ -515,7 +570,8 @@ function prepareCompactionSource<
     );
   }
   const firstKeptEntry = effectiveEntries[cutPoint.firstKeptEntryIndex];
-  if (!firstKeptEntry?.id) {
+  const firstKeptEntryId = firstKeptEntry?.id ?? emptyTailEntryId;
+  if (!firstKeptEntryId) {
     return err(
       new CompactionError(
         "invalid_session",
@@ -523,12 +579,16 @@ function prepareCompactionSource<
       ),
     );
   }
-  const firstKeptEntryId = firstKeptEntry.id;
 
-  const historyEnd = cutPoint.isSplitTurn ? cutPoint.turnStartIndex : cutPoint.firstKeptEntryIndex;
+  const historyEnd = constraints?.storedHistory
+    ? boundaryEnd
+    : cutPoint.isSplitTurn
+      ? cutPoint.turnStartIndex
+      : cutPoint.firstKeptEntryIndex;
   const messagesToSummarize: M[] = [...resetPreludeMessages];
   const turnPrefixMessages: M[] = [];
-  for (let i = boundaryStart; i < cutPoint.firstKeptEntryIndex; i++) {
+  const summarizeEnd = constraints?.storedHistory ? boundaryEnd : cutPoint.firstKeptEntryIndex;
+  for (let i = boundaryStart; i < summarizeEnd; i++) {
     const entry = effectiveEntries.at(i);
     const msg = entry ? source.message(entry) : undefined;
     if (msg && entry) {

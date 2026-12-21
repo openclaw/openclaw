@@ -43,7 +43,6 @@ describe("createOverlayHandlers", () => {
     const upperOverlay = closingHandle();
     const host = {
       showOverlay: vi.fn(),
-      hideOverlay: vi.fn(),
       hasOverlay: () => openCount > 0,
       setFocus: vi.fn(),
     };

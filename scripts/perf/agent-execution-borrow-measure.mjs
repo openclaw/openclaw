@@ -6,6 +6,7 @@ import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -133,12 +134,7 @@ try {
   }
   global.gc();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   const cpu = process.cpuUsage();
   const thread = process.threadCpuUsage();
@@ -152,9 +148,7 @@ try {
   let bytes;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    bytes = sum(profile.head) / iterations;
+    bytes = sumSampledHeapBytes(profile.head) / iterations;
     inspector.disconnect();
   }
   console.log(
