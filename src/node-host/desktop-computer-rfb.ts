@@ -219,7 +219,6 @@ class ComputerRfbStream extends Duplex {
   private keys = new Set<number>();
   private key: { symbol: number; modifiers: string[]; layout: boolean } | undefined;
   private clipboardText: string | undefined;
-  private readonly platform = process.platform;
   private pointer: { button: number; x: number; y: number } | undefined;
   private buttons = 0;
   private readonly controller = new AbortController();
@@ -449,13 +448,7 @@ class ComputerRfbStream extends Duplex {
       }
       this.key = {
         symbol,
-        modifiers: [
-          ...new Set(
-            [...this.keys].map((key) =>
-              this.platform === "darwin" && key === 0xffe9 ? "meta" : MODIFIERS.get(key)!,
-            ),
-          ),
-        ],
+        modifiers: [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))],
         layout: this.keys.has(0xff7e) || this.keys.has(0xfe03),
       };
       return;

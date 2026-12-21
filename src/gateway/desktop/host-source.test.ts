@@ -536,6 +536,63 @@ describe("provider-owned Gateway desktop", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it.each(["active", "lingering"] as const)(
+    "replaces the native registry owner before selecting VNC from %s observation",
+    async (phase) => {
+      vi.useFakeTimers();
+      const registry = createDesktopSessionRegistry();
+      cleanups.push(() => registry.stopAll());
+      const probe = unreachable().mockResolvedValue({
+        kind: "unreachable",
+        connectionRefused: true,
+      });
+      const close = vi.fn(async () => {});
+      const openComputer = vi.fn(async () => ({ snapshot: vi.fn(), act: vi.fn(), close }));
+      const service = createHostDesktopService({
+        getConfig: () => ({ enabled: true }),
+        registry,
+        openComputer,
+      });
+      const requester = { connId: "native-to-vnc", isCurrent: () => true };
+      const first = await service.observe({ control: false, requester });
+      expect(first).toMatchObject({ auth: "none", preauthenticated: true });
+      const closeObserver = vi.fn();
+      const observer = registry.attachObserver("host", {
+        control: false,
+        ownerEpoch: 0,
+        close: closeObserver,
+      });
+      expect(observer).toBeDefined();
+      if (phase === "lingering") {
+        observer?.release();
+        expect(await releaseDesktopObserverToken(first.wsPath, requester)).toBe(true);
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      const port = await listenRfb({ securityTypes: [2] });
+      probe.mockRestore();
+      const realProbe = rfbProbe.probeRfbServer;
+      const replacementProbe = vi
+        .spyOn(rfbProbe, "probeRfbServer")
+        .mockImplementation((request) => realProbe({ ...request, port }));
+      const second = await service.observe({ control: false, requester });
+      expect(second).toMatchObject({ auth: "vnc-password", control: false });
+      expect(second).not.toHaveProperty("preauthenticated");
+      expect(openComputer).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+      expect(closeObserver).toHaveBeenCalledTimes(phase === "active" ? 1 : 0);
+      expect(await releaseDesktopObserverToken(first.wsPath, requester)).toBe(false);
+      const currentObserver = registry.attachObserver("host", {
+        control: false,
+        ownerEpoch: 1,
+        close: vi.fn(),
+      });
+      expect(currentObserver).toBeDefined();
+      currentObserver?.release();
+      expect(await releaseDesktopObserverToken(second.wsPath, requester)).toBe(true);
+      expect(replacementProbe).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("keeps an existing implicit VNC server ahead of a configured native provider", async () => {
     const registry = createDesktopSessionRegistry();
     cleanups.push(() => registry.stopAll());

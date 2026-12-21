@@ -509,6 +509,7 @@ export function createDesktopPanel(
         credentials,
         viewOnly: !pending.observed.control,
         canResize: pending.observed.canResize,
+        nativeInput: pending.observed.auth === "none" && pending.observed.preauthenticated === true,
         platform: environments.find((e) => e.id === pending.environmentId)?.platform,
         onClipboardChange: notify,
         sizingMode,
