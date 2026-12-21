@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as runtimeConfig from "../config/config.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { expectText as expectGuidance } from "../test-utils/text-assertions.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
@@ -15,6 +16,7 @@ import {
 import { createAgentsWaitTool } from "./tools/agents-wait-tool.js";
 import { createHostedConversationTools } from "./tools/conversation-tools.js";
 import { createNodesTool } from "./tools/nodes-tool.js";
+import { createSessionsSendTool } from "./tools/sessions-send-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 
@@ -64,6 +66,77 @@ it.each([false, true])(
       ["conversations_list", "conversations_send"],
       ["conversations_turn"],
     );
+  },
+);
+
+it.each([undefined, "queue", "steer", "steer-first"] as const)(
+  "describes waiting peer sends for agent coordination %s",
+  (agentCoordination) => {
+    const tools = applyToolAvailabilityDescriptions(
+      createHostedConversationTools(undefined, "main", { messages: { agentCoordination } }),
+    );
+    const { description } = expectDefined(
+      tools.find(({ name }) => name === "sessions_send"),
+      "session send tool",
+    );
+    const separateTurn = "Ordinary peer sends start a separate turn.";
+    const explicitFollowup =
+      "mode:followup always starts a separate turn and preserves its independent reply";
+    if (agentCoordination === "steer" || agentCoordination === "steer-first") {
+      expectGuidance(
+        description,
+        [
+          "Omit mode for routine coordination",
+          "even with timeoutSeconds above 0",
+          "returns admission without waiting for a reply",
+        ],
+        [separateTurn],
+      );
+    } else {
+      expectGuidance(description, [separateTurn], ["Omit mode for routine coordination"]);
+    }
+    if (agentCoordination === "steer-first") {
+      expectGuidance(
+        description,
+        ["Even mode:followup may join a compatible peer turn"],
+        [explicitFollowup],
+      );
+    } else {
+      expectGuidance(description, [explicitFollowup]);
+    }
+    expectGuidance(description, [
+      "mode:notify queues ephemeral context",
+      "mode:steer injects guidance into an active supported run and never starts idle work",
+      "mode:resume requires a paused native child task and rejects watch:true",
+      "Thread chats rejected",
+      "conversations_send",
+    ]);
+  },
+);
+
+it.each(["queue", "steer", "steer-first"] as const)(
+  "describes placed sends using Gateway coordination %s",
+  (agentCoordination) => {
+    using _ = vi.spyOn(runtimeConfig, "getRuntimeConfig").mockReturnValue({
+      messages: { agentCoordination },
+    });
+    const { description, parameters } = createSessionsSendTool({ workerPlacement: true });
+    const separateTurn = "Ordinary peer sends start a separate turn";
+    if (agentCoordination === "queue") {
+      expectGuidance(description, [separateTurn]);
+    } else {
+      expectGuidance(
+        description,
+        ["even with timeoutSeconds above 0", "returns admission without waiting for a reply"],
+        [separateTurn],
+      );
+    }
+    expectGuidance(
+      description,
+      ["Cross-tree and stale-incarnation targets are denied"],
+      ["mode:followup"],
+    );
+    expect(parameters.properties).not.toHaveProperty("mode");
   },
 );
 

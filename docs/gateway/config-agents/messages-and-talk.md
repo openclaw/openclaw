@@ -102,7 +102,14 @@ refusal uses the existing delivery path. Accepted or unconfirmed steering is
 not sent again as a separate turn. Native completions keep their existing
 routing: compatible results can already join the active parent, while private
 completions and wakeups for yielded parents retain their own delivery paths.
-The setting also leaves explicit `sessions_send` modes unchanged.
+The `steer` setting leaves explicit `sessions_send` modes unchanged.
+
+Set `messages.agentCoordination: "steer-first"` to also try active delivery
+for ordinary peer messages that explicitly request `mode: "followup"`.
+A joined turn has no separate reply even if a timeout was supplied. Check
+`targetDisposition` before waiting. This does not promote revisions, self-sends,
+cron targets, ACP targets or restricted senders. Passive notices and task resumes
+keep their own semantics.
 See [Sending cross-session messages](/concepts/session-tool#sending-cross-session-messages).
 
 ### Inbound debounce

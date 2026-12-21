@@ -80,7 +80,7 @@ export const MessagesSchema = z
       .optional(),
     groupChat: GroupChatSchema,
     queue: QueueSchema,
-    agentCoordination: z.enum(["queue", "steer"]).optional(),
+    agentCoordination: z.enum(["queue", "steer", "steer-first"]).optional(),
     inbound: InboundDebounceSchema,
     ackReaction: z.string().optional(),
     ackReactionScope: z

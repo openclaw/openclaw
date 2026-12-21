@@ -105,61 +105,89 @@ afterEach(() => {
   embeddedRunsTesting.resetActiveEmbeddedRuns();
 });
 
-it.each(["queue", "explicit followup", "idle", "unavailable", "unconfirmed"] as const)(
-  "keeps peer coordination delivery custody with %s",
-  async (scenario) => {
-    const targetKey = "agent:leasing-ops:dashboard:active-target";
-    const { scope, testConfig } = await steeringFixture(targetKey);
-    await upsertSessionEntryCore(
-      { agentId: "re-portal", sessionKey: requesterKey, storePath: scope.storePath },
-      { sessionId: "requester-session", updatedAt: 1 },
-    );
-    const cfg: OpenClawConfig = {
-      ...testConfig,
-      messages: { agentCoordination: scenario === "queue" ? "queue" : "steer" },
-    };
-    const queue =
-      scenario === "idle"
-        ? undefined
-        : await activeRun(targetKey, {
-            config: cfg,
-            requesterSessionKey: requesterKey,
-            streaming: scenario !== "unavailable",
-          });
-    if (scenario === "unconfirmed") {
-      queue?.mockImplementationOnce(async (_text, options) => {
-        options?.onQueueAccepted?.(true);
-        throw new MessageInjectionAcceptedUnconfirmedError();
-      });
+it.each([
+  "queue",
+  "explicit followup",
+  "steer positive wait",
+  "steer-first followup",
+  "steer-first restricted",
+  "steer-first unconfirmed",
+  "idle",
+  "unavailable",
+  "unconfirmed",
+] as const)("keeps peer coordination delivery custody with %s", async (scenario) => {
+  const targetKey = "agent:leasing-ops:dashboard:active-target";
+  const { scope, testConfig } = await steeringFixture(targetKey);
+  const steerFirst = scenario.startsWith("steer-first");
+  const restricted = scenario === "steer-first restricted";
+  const unconfirmed = scenario.endsWith("unconfirmed");
+  if (restricted) {
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      permissionMode: "full",
+    });
+  }
+  await upsertSessionEntryCore(
+    { agentId: "re-portal", sessionKey: requesterKey, storePath: scope.storePath },
+    {
+      sessionId: "requester-session",
+      updatedAt: 1,
+      ...(restricted ? { permissionMode: "read-only" as const } : {}),
+    },
+  );
+  const cfg: OpenClawConfig = {
+    ...testConfig,
+    messages: {
+      agentCoordination: steerFirst ? "steer-first" : scenario === "queue" ? "queue" : "steer",
+    },
+  };
+  const queue =
+    scenario === "idle"
+      ? undefined
+      : await activeRun(targetKey, {
+          config: cfg,
+          requesterSessionKey: requesterKey,
+          streaming: scenario !== "unavailable",
+        });
+  if (unconfirmed) {
+    queue?.mockImplementationOnce(async (_text, options) => {
+      options?.onQueueAccepted?.(true);
+      throw new MessageInjectionAcceptedUnconfirmedError();
+    });
+  }
+  callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+    method === "agent" ? { status: "accepted", runId: "queued-peer-run" } : {},
+  );
+  const result = await withGatewayToolCallerIdentity(
+    createSessionsSendTestCaller(requesterKey),
+    () =>
+      sendTool(cfg).execute("peer-custody", {
+        sessionKey: targetKey,
+        message: "agent coordination update",
+        timeoutSeconds:
+          scenario === "steer positive wait" || scenario === "steer-first followup" ? 1 : 0,
+        ...(scenario === "explicit followup" || steerFirst ? { mode: "followup" } : {}),
+      }),
+  );
+  const newTurns = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+  if (unconfirmed) {
+    expect(result.details).toMatchObject({ status: "error", sentBeforeError: true });
+    expect(queue).toHaveBeenCalledOnce();
+    expect(newTurns).toHaveLength(0);
+  } else if (scenario === "steer positive wait" || scenario === "steer-first followup") {
+    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+    expect(queue).toHaveBeenCalledOnce();
+    expect(newTurns).toHaveLength(0);
+  } else {
+    expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    if (queue) {
+      expect(queue).not.toHaveBeenCalled();
     }
-    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
-      method === "agent" ? { status: "accepted", runId: "queued-peer-run" } : {},
-    );
-    const result = await withGatewayToolCallerIdentity(
-      createSessionsSendTestCaller(requesterKey),
-      () =>
-        sendTool(cfg).execute("peer-custody", {
-          sessionKey: targetKey,
-          message: "agent coordination update",
-          timeoutSeconds: 0,
-          ...(scenario === "explicit followup" ? { mode: "followup" } : {}),
-        }),
-    );
-    const newTurns = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
-    if (scenario === "unconfirmed") {
-      expect(result.details).toMatchObject({ status: "error", sentBeforeError: true });
-      expect(queue).toHaveBeenCalledOnce();
-      expect(newTurns).toHaveLength(0);
-    } else {
-      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
-      if (queue) {
-        expect(queue).not.toHaveBeenCalled();
-      }
-      expect(newTurns).toHaveLength(1);
-      expect(newTurns[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
-    }
-  },
-);
+    expect(newTurns).toHaveLength(1);
+    expect(newTurns[0]?.[0].params).toMatchObject({ sessionKey: targetKey });
+  }
+});
 
 it.each(["missing", "different", "different account"] as const)(
   "explicit sessions_send steering refuses %s requester identity without starting other work",
