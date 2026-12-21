@@ -47,9 +47,6 @@
       globalThis.__zod_globalConfig.jitless = true;
 
       (function () {
-        var bootPresentation;
-        var bootPresentationAsset;
-        /* control-ui-theme-presentation */
         function activateBootStyles(event) {
           var link = event.target;
           if (link.id !== "openclaw-boot-styles") return;
@@ -59,8 +56,8 @@
         }
         document.addEventListener("load", activateBootStyles, true);
         document.addEventListener("error", activateBootStyles, true);
-        var bootBase =
-          document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
+        var root = document.documentElement;
+        var bootBase = root.getAttribute("data-openclaw-control-ui-base-path") || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
@@ -74,14 +71,14 @@
                     !new URLSearchParams(location.search).has("catalog")
                   ? "chat"
                   : "other";
-        document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
-        document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
+        root.setAttribute("data-openclaw-boot-route", bootRoute);
+        root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
         var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
         var nativeIOS =
           nativeHost &&
           nativeHost.platform === "ios" &&
           (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
-        if (nativeIOS) document.documentElement.classList.add("openclaw-native-ios");
+        if (nativeIOS) root.classList.add("openclaw-native-ios");
         var THEMES = {
           claw: 1,
           knot: 1,
@@ -95,352 +92,93 @@
           rose: 1,
           miami: 1,
         };
-        var MODES = { system: 1, light: 1, dark: 1 };
-        var root = document.documentElement;
-        var reader = root.hasAttribute("data-openclaw-public-reader");
-        function scope(value) {
-          value = value.trim();
-          if (!value) return "default";
-          try {
-            var url = new URL(value, location.href);
-            var pathname =
-              url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "") || url.pathname;
-            return url.protocol + "//" + url.host + pathname;
-          } catch (e) {
-            return value;
-          }
-        }
-        var bootScope =
-          (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
-        var settingsKey = "openclaw.control.settings.v1:" + bootScope;
-        var cacheStyle;
-        var cancelBootPalette;
-        var cacheRecord;
-        var cacheComputed = false;
-        var cacheAccentOverride;
-        function colors(values) {
-          var result = {};
-          if (!values || typeof values !== "object" || Array.isArray(values)) return result;
-          Object.keys(values).forEach(function (key) {
-            var value = values[key];
-            if (
-              /^--[a-z][a-z0-9-]{0,63}$/.test(key) &&
-              !/^--(?:font(?:-|$)|mono$)/.test(key) &&
-              typeof value === "string" &&
-              value.length <= 240 &&
-              !/[\x00-\x1f\x7f{};<>`\\]/.test(value) &&
-              !/url\(|image|expression|\/\*|\*\//i.test(value) &&
-              !/^(inherit|initial|unset|revert|revert-layer)$/i.test(value) &&
-              CSS.supports("color", value)
-            ) {
-              result[key] = value;
-            }
-          });
-          return result;
-        }
-        function readPalette(key, theme) {
-          var raw = localStorage.getItem(key + ":palette");
-          if (!raw || new Blob([raw]).size > 65536) return;
-          var saved = JSON.parse(raw);
-          if (
-            saved.theme !== theme ||
-            (saved.accentOverride !== undefined &&
-              saved.accentOverride !== null &&
-              (typeof saved.accentOverride !== "string" ||
-                !/^#[0-9a-f]{6}$/.test(saved.accentOverride))) ||
-            (saved.fixedMode !== undefined &&
-              saved.fixedMode !== "light" &&
-              saved.fixedMode !== "dark")
-          )
-            return;
-          return { raw: raw, saved: saved };
-        }
-        window.__OPENCLAW_THEME_CACHE__ = {
-          readAccent: function (key, theme) {
-            if (nativeIOS) return;
-            try {
-              return readPalette(key, theme)?.saved.accentOverride;
-            } catch (e) {}
-          },
-          clear: function () {
-            cancelBootPalette?.();
-            cancelBootPalette = undefined;
-            cacheStyle?.remove();
-            cacheStyle = undefined;
-            cacheComputed = false;
-            cacheAccentOverride = undefined;
-          },
-          forget: function (key, theme) {
-            this.clear();
-            try {
-              if (
-                cacheRecord?.key === key &&
-                cacheRecord.theme === theme &&
-                localStorage.getItem(key + ":palette") === cacheRecord.raw
-              ) {
-                localStorage.removeItem(key + ":palette");
-              }
-            } catch (e) {}
-          },
-          apply: function (key, theme, mode, includeComputed, accentPreference) {
-            this.clear();
-            try {
-              var entry = readPalette(key, theme);
-              if (!entry) return;
-              var raw = entry.raw;
-              var saved = entry.saved;
-              mode = saved.fixedMode || mode;
-              if (mode === "system") {
-                mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-              }
-              if (mode !== "light" && mode !== "dark") return;
-              cacheRecord = { key: key, theme: theme, raw: raw };
-              cacheAccentOverride = saved.accentOverride;
-              var requestedAccent =
-                accentPreference === "theme"
-                  ? null
-                  : typeof accentPreference === "string" &&
-                      /^#?[0-9a-f]{6}$/i.test(accentPreference.trim())
-                    ? "#" + accentPreference.trim().replace(/^#/, "").toLowerCase()
-                    : undefined;
-              var palette = colors(saved[mode]);
-              var useComputed =
-                includeComputed !== false &&
-                saved.resolvedMode === mode &&
-                (requestedAccent === undefined ||
-                  saved.accentOverride === undefined ||
-                  requestedAccent === saved.accentOverride);
-              if (useComputed) Object.assign(palette, colors(saved.colors));
-              if (!palette["--bg"] || !palette["--text"]) return;
-              cacheComputed = useComputed;
-              cacheStyle = document.createElement("style");
-              cacheStyle.id = "openclaw-cached-palette";
-              cacheStyle.textContent =
-                ":root:root{" +
-                Object.keys(palette)
-                  .map(function (name) {
-                    return name + ":" + palette[name] + ";";
-                  })
-                  .join("") +
-                "background:var(--bg);color:var(--text);color-scheme:" +
-                mode +
-                ";}";
-              document.head.appendChild(cacheStyle);
-              var family = THEMES[theme] ? (theme === "knot" ? "openknot" : theme) : "custom";
-              root.dataset.themeId = theme;
-              root.dataset.theme =
-                theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-              root.dataset.themeMode = root.dataset.themeResolved = mode;
-              return mode;
-            } catch (e) {}
-          },
-          save: function (key, theme, mode, palette, fixedMode, accentOverride, expectedRaw) {
-            try {
-              if (
-                expectedRaw !== undefined &&
-                localStorage.getItem(key + ":palette") !== expectedRaw
-              )
-                return;
-              var saved = {
-                theme: theme,
-                fixedMode: fixedMode,
-                accentOverride: accentOverride,
-                resolvedMode: mode,
-              };
-              ["light", "dark"].forEach(function (name) {
-                var tokens = {};
-                Object.keys(palette?.[name] || {}).forEach(function (token) {
-                  tokens["--" + token] = palette[name][token];
-                });
-                saved[name] = colors(tokens);
-              });
-              var computed = getComputedStyle(root);
-              var selected = {};
-              ["--bg", "--text"].forEach(function (property) {
-                selected[property] = computed.getPropertyValue(property).trim();
-              });
-              for (var i = 0; i < computed.length; i++) {
-                var property = computed[i];
-                if (property.startsWith("--")) {
-                  selected[property] = computed.getPropertyValue(property).trim();
-                }
-              }
-              saved.colors = colors(selected);
-              if (!saved.colors["--bg"] || !saved.colors["--text"]) return;
-              var raw = JSON.stringify(saved);
-              if (new Blob([raw]).size <= 65536) {
-                localStorage.setItem(key + ":palette", raw);
-                cacheRecord = { key: key, theme: theme, raw: raw };
-                return raw;
-              }
-            } catch (e) {}
-          },
+        var LEGACY = {
+          dark: "claw:dark",
+          light: "claw:light",
+          openknot: "knot:dark",
+          fieldmanual: "dash:dark",
+          clawdash: "dash:light",
+          system: "claw:system",
         };
-        var s;
+        var reader = root.hasAttribute("data-openclaw-public-reader");
+        var s, settingsKey;
         try {
-          var remote = root.getAttribute("data-openclaw-remote-ingress") === "true";
-          var pageBound = remote || /^\/(?:approve|ask)(?:\/|$)/.test(bootPath);
-          var devGateway = !remote && document.querySelector('meta[name="openclaw-dev-gateway"]');
-          var defaultGateway = devGateway
-            ? devGateway.content ||
-              (location.protocol === "https:" ? "wss:" : "ws:") +
-                "//" +
-                location.hostname +
-                ":18789"
-            : bootScope;
-          var nativeAuth =
-            !remote &&
-            (window.__OPENCLAW_NATIVE_CONTROL_AUTH__ ?? {
-              gatewayUrl: new URLSearchParams(location.hash.slice(1)).get("nativeControlAuth"),
-            });
+          var bootScope =
+            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+          var remote = root.dataset.openclawRemoteIngress === "true";
           var nativeGateway =
-            typeof nativeAuth?.gatewayUrl === "string" && nativeAuth.gatewayUrl.trim();
-          var selectedGateway =
+            !remote &&
+            (window.__OPENCLAW_NATIVE_CONTROL_AUTH__?.gatewayUrl ||
+              new URLSearchParams(location.hash.slice(1)).get("nativeControlAuth"));
+          var selected =
             nativeGateway ||
-            (pageBound || devGateway?.content
-              ? defaultGateway
-              : localStorage.getItem("openclaw.control.currentGateway.v1:" + scope(bootScope)));
-          function readSettings(target) {
-            settingsKey = "openclaw.control.settings.v1:" + scope(target);
-            try {
-              var value = JSON.parse(localStorage.getItem(settingsKey) || "null");
-              return value && (!value.gatewayUrl || scope(value.gatewayUrl) === scope(target))
-                ? value
-                : null;
-            } catch (e) {
-              return null;
-            }
+            (!remote &&
+              !/^\/(approve|ask)(\/|$)/.test(bootPath) &&
+              localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope));
+          function readSettings(scope) {
+            settingsKey = "openclaw.control.settings.v1:" + scope;
+            return JSON.parse(localStorage.getItem(settingsKey));
           }
-          s = readSettings(selectedGateway || defaultGateway);
-          if (!s && !nativeGateway && !pageBound && !devGateway?.content)
-            s = readSettings(defaultGateway);
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s && !nativeGateway) s = readSettings(bootScope);
           if (
-            !reader &&
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
           ) {
-            document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
+            root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
             function expireWarmFrame() {
-              if (document.documentElement.getAttribute("data-openclaw-warm-frame") !== "holding")
-                return;
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
               if (performance.now() >= warmDeadline)
-                document.documentElement.setAttribute("data-openclaw-warm-frame", "fallback");
+                root.setAttribute("data-openclaw-warm-frame", "fallback");
               else requestAnimationFrame(expireWarmFrame);
             }
             requestAnimationFrame(expireWarmFrame);
           }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
-            document.documentElement.style.setProperty(
-              "--openclaw-boot-nav-width",
-              s.navWidth + "px",
-            );
+            root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
           if (s && s.chatSendShortcut === "modifier-enter") {
-            document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
+            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
-        } catch (e) {}
-        if (reader && !nativeIOS && !s) return;
+        } catch (e) {
+          if (!nativeIOS) return;
+        }
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var theme = t === "custom" || THEMES[t] ? t : "claw";
-          var mode = MODES[m] ? m : "system";
-          var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
-          if (media) mode = media.matches ? "light" : "dark";
+          if (reader && !s && !nativeIOS) return;
+          var t = nativeIOS ? "claw" : s?.theme;
+          var m = nativeIOS ? "system" : s?.themeMode;
+          var legacy = LEGACY[t]?.split(":");
+          var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
+          var mode = m || legacy?.[1];
+          if (mode !== "light" && mode !== "dark") {
+            mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          }
           var family = theme === "knot" ? "openknot" : theme;
-          if ((THEMES[theme] && theme !== "claw") || nativeIOS) {
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var paletteName = nativeIOS ? "native-ios" : theme;
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
+          root.dataset.theme = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
+          root.dataset.themeMode = root.dataset.themeResolved = mode;
+          var custom = t === "custom" || t?.includes("/");
+          if (custom || theme !== "claw" || nativeIOS) {
+            var palette = document.createElement(custom ? "script" : "link");
             palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + paletteName;
             palette.onerror = function () {
               palette.remove();
             };
-            palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
-            document.head.insertBefore(
-              palette,
-              document.getElementById("openclaw-theme-base-tokens"),
-            );
-          }
-          function applyMode(nextMode) {
-            cancelBootPalette?.();
-            cancelBootPalette = undefined;
-            bootPresentation?.clearControlUiThemeColors();
-            if (bootPresentation && t === "custom") {
-              var imported = bootPresentation.parseImportedCustomTheme(s?.customTheme);
-              theme = family = imported ? "custom" : "claw";
-              bootPresentation.syncCustomThemeStyleTag(imported);
+            if (custom) {
+              palette.themeKey = settingsKey;
+              /* control-ui-theme-presentation */
+            } else {
+              var buildId = root.dataset.openclawControlUiBuildId;
+              var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
+              var paletteName = nativeIOS ? "native-ios" : theme;
+              palette.rel = "stylesheet";
+              palette.id = "openclaw-theme-palette-" + paletteName;
+              palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
             }
-            if (!nativeIOS) root.setAttribute("data-theme-id", theme);
-            var resolved =
-              theme === "claw" ? nextMode : family + (nextMode === "light" ? "-light" : "");
-            root.setAttribute("data-theme", resolved);
-            root.setAttribute("data-theme-mode", nextMode);
-            root.setAttribute("data-theme-resolved", nextMode);
-            if (!nativeIOS) {
-              window.__OPENCLAW_THEME_CACHE__.apply(
-                settingsKey,
-                t || "claw",
-                nextMode,
-                true,
-                s?.accent,
-              );
-              if (bootPresentation && !cacheComputed && (!palette?.isConnected || palette.sheet)) {
-                bootPresentation.applyControlUiAccent(
-                  s?.accent === "theme"
-                    ? undefined
-                    : (s?.accent ?? cacheAccentOverride ?? undefined),
-                );
-                bootPresentation.syncControlUiThemeLinks();
-              }
-            }
-            if (!cacheComputed && !bootPresentation && bootPresentationAsset) {
-              var script = document.createElement("script");
-              script.src = bootBase + "/" + bootPresentationAsset[0];
-              script.integrity = bootPresentationAsset[1];
-              script.crossOrigin = "anonymous";
-              script.setAttribute("blocking", "render");
-              script.onload = function () {
-                bootPresentation = window.__OPENCLAW_BOOT_PRESENTATION__;
-                var tokens = document.createElement("style");
-                tokens.id = "openclaw-theme-base-tokens";
-                tokens.textContent = bootPresentation.baseTokens;
-                document.head.appendChild(tokens);
-                applyMode(nextMode);
-              };
-              cancelBootPalette = function () {
-                script.onload = null;
-                script.remove();
-              };
-              document.head.appendChild(script);
-              return;
-            }
-            if (bootPresentation) root.style.backgroundColor = "var(--bg)";
-            if (palette?.isConnected && !palette.sheet) {
-              var finishPalette = function () {
-                applyMode(nextMode);
-              };
-              palette.addEventListener("load", finishPalette);
-              palette.addEventListener("error", finishPalette);
-              cancelBootPalette = function () {
-                palette.removeEventListener("load", finishPalette);
-                palette.removeEventListener("error", finishPalette);
-              };
-            }
-          }
-          applyMode(mode);
-          if (reader && media) {
-            media.onchange = function () {
-              applyMode(media.matches ? "light" : "dark");
-            };
+            document.head.appendChild(palette);
           }
         } catch (e) {}
       })();

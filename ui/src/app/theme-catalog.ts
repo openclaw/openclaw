@@ -12,6 +12,7 @@ import {
 import { formatUiError } from "../lib/format-error.ts";
 import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { settingsKeyForGateway } from "./settings.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import type { ThemeName } from "./theme.ts";
 
@@ -248,14 +249,30 @@ export function createThemeCatalog(
   }
 
   return {
-    isUnavailable(id: ThemeName) {
-      return (
-        gateway.connection.gatewayUrl === ownerScope &&
-        id.includes("/") &&
-        snapshot.error === null &&
+    select(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return null;
+      }
+      const theme = this.theme(id);
+      if (!id.includes("/")) {
+        return theme;
+      }
+      const unavailable =
+        !snapshot.error &&
         snapshot.themes.length > 0 &&
-        !snapshot.themes.some((theme) => theme.id === id)
-      );
+        !snapshot.themes.some((entry) => entry.id === id);
+      try {
+        const key = settingsKeyForGateway(ownerScope) + ":palette";
+        if (theme) {
+          const raw = JSON.stringify({ theme: id, fixedMode: theme.mode, ...theme.palette });
+          if (new Blob([raw]).size <= 65536) localStorage.setItem(key, raw);
+        } else if (unavailable && JSON.parse(localStorage.getItem(key) ?? "null")?.theme === id) {
+          localStorage.removeItem(key);
+        }
+      } catch {
+        // A full or unavailable store must not prevent applying the live theme.
+      }
+      return unavailable ? null : theme;
     },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
       if (gateway.connection.gatewayUrl !== ownerScope) {

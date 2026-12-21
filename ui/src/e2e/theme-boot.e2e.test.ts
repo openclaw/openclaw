@@ -2,27 +2,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import {
-  BUILTIN_THEMES,
-  type ThemeDescriptor,
-} from "../../../packages/gateway-protocol/src/theme.ts";
-import {
-  buildPublicSessionContentSecurityPolicy,
-  renderPublicSessionDocument,
-} from "../../../src/gateway/control-ui-public-session-render.js";
-import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.js";
-import { createDeferred } from "../../../test/helpers/promise.js";
-import {
-  createThemeDefinitionFixture,
-  createThemePaletteFixture,
-} from "../../../test/helpers/theme-fixture.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import {
-  controlUiBundledGatewayUrl,
-  controlUiBundledSettingsStorageKey,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
+import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
@@ -36,13 +18,6 @@ const configResponse = (config: object, hash: string) => ({
   raw: JSON.stringify(config),
   hash,
 });
-async function readThemeScript() {
-  const index = await fetch(suite.server.baseUrl).then((response) => response.text());
-  const script = index.match(/<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u)?.[1];
-  expect(script).toBeDefined();
-  return script;
-}
-
 const scenario = {
   presenceUsers: [{ id: profileId, name: "Theme Reader", self: true }],
   historyMessages: [{ role: "assistant", content: "Theme continuity is ready." }],
@@ -159,11 +134,13 @@ async function checkStartup({
   mode,
   saved,
   width,
+  custom = false,
 }: {
   system: "light" | "dark";
   mode: "light" | "dark" | "system";
   saved: boolean;
   width: number;
+  custom?: boolean;
 }) {
   let releaseAppScripts = () => {};
   await suite.withPage(
@@ -173,7 +150,7 @@ async function checkStartup({
       viewport: { width, height: 900 },
     },
     async ({ page }) => {
-      const theme = saved ? "rose" : "claw";
+      const theme = custom ? "custom" : saved ? "rose" : "claw";
       const resolvedMode = mode === "system" ? system : mode;
       const config = saved ? { ui: { prefs: { theme: "absolutely", themeMode: system } } } : {};
       const profileResponse = {
@@ -206,7 +183,11 @@ async function checkStartup({
           [
             [
               `openclaw.control.settings.v1:${gatewayUrl}`,
-              JSON.stringify({ gatewayUrl, ...prefs }),
+              JSON.stringify({
+                gatewayUrl,
+                ...prefs,
+                customTheme: custom ? createImportedCustomThemeFixture() : undefined,
+              }),
             ],
             [
               `openclaw.control.serverPrefs.v1:${gatewayUrl}:profile:${profileId}`,
@@ -218,7 +199,6 @@ async function checkStartup({
       await page.addInitScript({ content: themeFrameObserver });
       const expectedAppearance = appearance(theme, resolvedMode);
       let appScriptsReady = Promise.resolve();
-      let presentationRequests = 0;
       const appAssets = new URL("assets/", suite.server.baseUrl);
       await page.route(
         (url) =>
@@ -227,7 +207,7 @@ async function checkStartup({
           url.pathname.endsWith(".js"),
         async (route) => {
           if (new URL(route.request().url()).pathname.includes("/theme-presentation-")) {
-            presentationRequests++;
+            expect(custom).toBe(true);
           } else if (route.request().resourceType() === "script") {
             await appScriptsReady;
           }
@@ -235,7 +215,6 @@ async function checkStartup({
         },
       );
       for (const reload of [false, true]) {
-        presentationRequests = 0;
         appScriptsReady = new Promise<void>((resolve) => {
           releaseAppScripts = resolve;
         });
@@ -279,9 +258,6 @@ async function checkStartup({
           ).toEqual([]);
         }
         await assertThemeFrames(page, expectedAppearance);
-        if (reload && saved) {
-          expect(presentationRequests).toBe(0);
-        }
       }
     },
     async () => releaseAppScripts(),
@@ -289,357 +265,9 @@ async function checkStartup({
 }
 
 suite.define(() => {
-  it("preserves reader defaults across system modes and readable themed text buttons", async () => {
-    const themeScript = await readThemeScript();
-    await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
-      await page.route("**/anonymous-theme-reader*", (route) => {
-        const script = new URL(route.request().url()).searchParams.has("baseline")
-          ? undefined
-          : themeScript;
-        return route.fulfill({
-          contentType: "text/html",
-          headers: {
-            "Content-Security-Policy": buildPublicSessionContentSecurityPolicy(script),
-          },
-          body: renderPublicSessionDocument({
-            title: "Shared conversation",
-            messages: [],
-            truncated: false,
-            isLatest: false,
-            latestUrl: "/anonymous-theme-reader",
-            cardUrl: new URL("share/card.png", suite.server.baseUrl).href,
-            assetBasePath: "",
-            themeScript: script,
-          }),
-        });
-      });
-      const colors = () =>
-        page.locator(".reader").evaluate((reader) => {
-          const style = getComputedStyle(reader);
-          const primaryStyle = getComputedStyle(reader.querySelector(".button.primary")!);
-          return {
-            background: getComputedStyle(document.body).backgroundColor,
-            text: style.color,
-            accent: style.getPropertyValue("--accent").trim(),
-            buttonBackground: primaryStyle.backgroundColor,
-            buttonText: primaryStyle.color,
-          };
-        });
-      await page.goto(`${suite.server.baseUrl}anonymous-theme-reader?baseline`);
-      const light = await colors();
-      await page.emulateMedia({ colorScheme: "dark" });
-      const dark = await colors();
-      expect(dark.background).not.toBe(light.background);
-      await page.goto(`${suite.server.baseUrl}anonymous-theme-reader`);
-      expect(await colors()).toEqual(dark);
-      await page.emulateMedia({ colorScheme: "light" });
-      await expect.poll(colors).toEqual(light);
-      await page.evaluate(
-        (key) =>
-          localStorage.setItem(
-            key,
-            JSON.stringify({ theme: "absolutely", themeMode: "dark", accent: "theme" }),
-          ),
-        controlUiBundledSettingsStorageKey(suite.server.baseUrl),
-      );
-      await page.reload();
-      const button = await page.evaluate(resolveRenderedColors, {
-        background: (await colors()).buttonBackground,
-        text: (await colors()).buttonText,
-      });
-      const luminances = [button.background!, button.text!]
-        .map(({ red, green, blue, alpha }) => {
-          expect(alpha).toBe(1);
-          const linear = [red, green, blue].map((channel) => {
-            const value = channel / 255;
-            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-          });
-          return linear[0]! * 0.2126 + linear[1]! * 0.7152 + linear[2]! * 0.0722;
-        })
-        .toSorted((a, b) => a - b);
-      expect((luminances[1]! + 0.05) / (luminances[0]! + 0.05)).toBeGreaterThanOrEqual(4.5);
-      const importedTheme = createImportedCustomThemeFixture();
-      await page.evaluate(
-        ({ key, customTheme }) => {
-          localStorage.setItem(
-            key,
-            JSON.stringify({ theme: "custom", themeMode: "light", customTheme }),
-          );
-          localStorage.removeItem(key + ":palette");
-        },
-        {
-          key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
-          customTheme: {
-            sourceUrl: "https://example.test/theme.json",
-            themeId: "ink",
-            label: "Ink",
-            importedAt: "2026-01-01T00:00:00Z",
-            light: {
-              ...importedTheme.light,
-              bg: "#ffeecc",
-              "bg-content": "#ffeecc",
-              text: "#112233",
-              "text-strong": "#112233",
-            },
-            dark: importedTheme.dark,
-          },
-        },
-      );
-      await page.reload();
-      expect(await page.locator("html").getAttribute("data-theme")).toBe("custom-light");
-      const imported = await page.evaluate(resolveRenderedColors, {
-        actual: (await colors()).background,
-        expected: "#ffeecc",
-      });
-      expect(imported.actual).toEqual(imported.expected);
-    });
+  it("paints a saved import before the app loads and on reload", async () => {
+    await checkStartup({ system: "light", mode: "system", saved: true, width: 1280, custom: true });
   });
-
-  it("uses the native palette for the canonical loading canvas", async () => {
-    const themeScript = await readThemeScript();
-    await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
-      await page.addInitScript(() => {
-        Object.assign(window, {
-          __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
-        });
-      });
-      await page.route("**/native-theme-reader", (route) =>
-        route.fulfill({
-          status: 404,
-          contentType: "text/html",
-          body: renderPublicSessionDocument({
-            title: "Conversation unavailable",
-            messages: [],
-            truncated: false,
-            latestUrl: "/native-theme-reader",
-            cardUrl: new URL("share/card.png", suite.server.baseUrl).href,
-            entryUrl: buildControlUiSessionEntryUrl("/chat/main/~key/native-theme-reader", ""),
-            assetBasePath: "",
-            unavailable: true,
-            themeScript,
-          }),
-        }),
-      );
-      await page.goto(`${suite.server.baseUrl}native-theme-reader`);
-      const canvas = await page
-        .locator("[data-public-unavailable]")
-        .evaluate((element) => getComputedStyle(element).backgroundColor);
-      const native = await page.evaluate(() =>
-        getComputedStyle(document.documentElement).getPropertyValue("--bg-content").trim(),
-      );
-      const colors = await page.evaluate(resolveRenderedColors, { canvas, native });
-      expect(colors.native?.alpha).toBe(1);
-      expect(colors.canvas).toEqual(colors.native);
-    });
-  });
-
-  it.each(
-    ["rose", "user/mode-fixture"].flatMap((theme) =>
-      (["light", "dark"] as const).map((mode) => ({ theme, mode })),
-    ),
-  )(
-    "restores $theme in the first canonical frame of a never-applied $mode mode",
-    async ({ theme, mode }) => {
-      const writerMode = mode === "light" ? "dark" : "light";
-      const definition = createThemeDefinitionFixture({
-        light: createThemePaletteFixture({ background: "#f5f1ed", foreground: "#201f23" }),
-      });
-      const descriptor: ThemeDescriptor = {
-        id: "user/mode-fixture",
-        name: definition.name,
-        description: definition.description,
-        source: "user",
-        modes: ["light", "dark"],
-      };
-      const catalog = {
-        themes: [...BUILTIN_THEMES, descriptor],
-        theme: descriptor,
-        definition,
-        current: {
-          id: descriptor.id,
-          mode: "system",
-          scope: "profile",
-          overrides: { id: descriptor.id },
-        },
-      };
-      const tokens = [
-        "--bg",
-        "--bg-content",
-        "--bg-muted",
-        "--bg-elevated",
-        "--panel",
-        "--text",
-        "--accent",
-        "--accent-foreground",
-        "--primary",
-        "--primary-foreground",
-        "--ring",
-        "--link",
-        "--link-on-tint",
-      ];
-      const install = async (page: Page) => {
-        await installMockGateway(page, {
-          ...scenario,
-          methodResponses: {
-            "config.get": configResponse(
-              { ui: { prefs: { theme, themeMode: "system" } } },
-              "system-mode",
-            ),
-            "users.prefs.get": {
-              status: "ok",
-              entries: { "ui.theme": theme, "ui.themeMode": "system" },
-            },
-            "themes.list": catalog,
-            "themes.get": catalog,
-          },
-        });
-        await page.route("**/control-ui-config.json", (route) =>
-          route.fulfill({
-            contentType: "application/json",
-            body: JSON.stringify({ basePath: "/", seamColor: "#00ff00" }),
-          }),
-        );
-      };
-      const themeScript = await readThemeScript();
-      await suite.withPage(
-        { ...browserOptions, colorScheme: writerMode },
-        async ({ context, page }) => {
-          await install(page);
-          await page.goto(suite.server.baseUrl + "chat");
-          await ready(page);
-          const key = controlUiBundledSettingsStorageKey(suite.server.baseUrl) + ":palette";
-          await page.waitForFunction(
-            ({ key: storageKey, theme: expectedTheme, writerMode: expectedMode }) => {
-              const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-              return (
-                saved?.theme === expectedTheme &&
-                saved.resolvedMode === expectedMode &&
-                saved.accentOverride === "#00ff00"
-              );
-            },
-            { key, theme, writerMode },
-          );
-          const raw = await page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
-          await page.close();
-          const reader = await context.newPage();
-          await reader.emulateMedia({ colorScheme: mode });
-          const paletteGate = createDeferred();
-          const presentationGate = createDeferred();
-          const presentationUrl = /\/assets\/theme-presentation-[^/]+\.js$/u;
-          const requestedPresentation = reader.waitForRequest(presentationUrl);
-          await reader.route(presentationUrl, async (route) => {
-            await presentationGate.promise;
-            await route.continue();
-          });
-          const paletteUrl = /\/themes\/rose\.css(?:\?|$)/u;
-          const requestedPalette = theme === "rose" ? reader.waitForRequest(paletteUrl) : undefined;
-          await reader.route(paletteUrl, async (route) => {
-            await paletteGate.promise;
-            await route.continue();
-          });
-          await reader.addInitScript((names) => {
-            const frames: Array<Record<string, string>> = [];
-            Reflect.set(window, "canonicalPaletteFrames", frames);
-            const sample = () => {
-              const canvas = document.querySelector("[data-entry-pending]");
-              if (canvas && document.body) {
-                const style = getComputedStyle(document.documentElement);
-                frames.push({
-                  ...Object.fromEntries(
-                    names.map((name) => [name, style.getPropertyValue(name).trim()]),
-                  ),
-                  canvas: getComputedStyle(canvas).backgroundColor,
-                  html: style.backgroundColor,
-                  body: getComputedStyle(document.body).backgroundColor,
-                });
-              }
-              requestAnimationFrame(sample);
-            };
-            requestAnimationFrame(sample);
-          }, tokens);
-          const readerPath = "/chat/main/~key/theme-mode-proof";
-          const entryUrl = buildControlUiSessionEntryUrl(readerPath, "");
-          const probeUrl = new URL(entryUrl + "&probe=1", suite.server.baseUrl).href;
-          const gate = createDeferred();
-          await reader.route(probeUrl, async (route) => {
-            await gate.promise;
-            await route.fulfill({ status: 401 });
-          });
-          await reader.route("**" + readerPath, (route) =>
-            route.fulfill({
-              status: 404,
-              contentType: "text/html",
-              headers: {
-                "Content-Security-Policy": buildPublicSessionContentSecurityPolicy(themeScript),
-              },
-              body: renderPublicSessionDocument({
-                title: "Conversation unavailable",
-                messages: [],
-                truncated: false,
-                latestUrl: readerPath,
-                cardUrl: new URL("share/card.png", suite.server.baseUrl).href,
-                entryUrl,
-                assetBasePath: "",
-                unavailable: true,
-                themeScript,
-              }),
-            }),
-          );
-          let frames: Array<Record<string, string>>;
-          try {
-            await reader.goto(new URL(readerPath, suite.server.baseUrl).href, {
-              waitUntil: "commit",
-            });
-            await Promise.all([requestedPalette, requestedPresentation]);
-            paletteGate.resolve();
-            presentationGate.resolve();
-            await reader.locator("[data-entry-pending]").waitFor({ state: "visible" });
-            await reader.waitForFunction(
-              () => Reflect.get(window, "canonicalPaletteFrames")?.length >= 2,
-            );
-            frames = await reader.evaluate(() => Reflect.get(window, "canonicalPaletteFrames"));
-            expect(
-              await reader.evaluate((storageKey) => localStorage.getItem(storageKey), key),
-            ).toBe(raw);
-          } finally {
-            paletteGate.resolve();
-            presentationGate.resolve();
-            gate.resolve();
-            await reader.unrouteAll({ behavior: "wait" });
-          }
-          await install(reader);
-          await reader.goto(suite.server.baseUrl + "chat");
-          await ready(reader);
-          await reader.waitForFunction(
-            ({ theme: expectedTheme, mode: expectedMode }) => {
-              const root = document.documentElement;
-              return (
-                root.dataset.themeId === expectedTheme && root.dataset.themeMode === expectedMode
-              );
-            },
-            { theme, mode },
-          );
-          const live = await reader.evaluate((names) => {
-            const style = getComputedStyle(document.documentElement);
-            return Object.fromEntries(
-              names.map((name) => [name, style.getPropertyValue(name).trim()]),
-            );
-          }, tokens);
-          const expected = await reader.evaluate(resolveRenderedColors, live);
-          expect(frames.length).toBeGreaterThan(0);
-          for (const frame of frames) {
-            expect(await reader.evaluate(resolveRenderedColors, frame)).toEqual({
-              ...expected,
-              canvas: expected["--bg-content"],
-              html: expected["--bg"],
-              body: expected["--bg"],
-            });
-          }
-          await reader.close();
-        },
-      );
-    },
-  );
 
   it("recovers the saved theme after an initial preference read failure without reconnecting", async () => {
     await suite.withPage(

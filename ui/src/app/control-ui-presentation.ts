@@ -66,15 +66,6 @@ export const controlUiParticipantPalette = {
 let operatorSeamColor: string | undefined;
 let operatorSeamRoot: HTMLElement | undefined;
 let userAccentOverride: string | undefined;
-let resolvedAccentOverride: string | null = null;
-const appliedColorListeners = createChangeListeners();
-
-export const controlUiAppliedColors = {
-  get accentOverride() {
-    return resolvedAccentOverride;
-  },
-  subscribe: appliedColorListeners.subscribe,
-};
 const systemChromeRevisions = new WeakMap<
   HTMLElement,
   {
@@ -165,19 +156,6 @@ export function syncControlUiSystemChrome(
     }
     return;
   }
-  const { computedStyle, canvas, nextParticipantKey, participantColors } =
-    syncControlUiThemeLinks();
-  if (participantColors && nextParticipantKey !== participantPaletteKey) {
-    participantPaletteKey = nextParticipantKey;
-    participantPaletteValue = prepareParticipantPalette(participantColors);
-    participantPaletteListeners.publish();
-  }
-  publishBackground(resolveThemeColor(computedStyle, "--bg"), canvas);
-  appliedColorListeners.publish();
-}
-
-export function syncControlUiThemeLinks() {
-  const root = document.documentElement;
   root.style.removeProperty("--link");
   root.style.removeProperty("--link-on-tint");
   const computedStyle = getComputedStyle(root);
@@ -189,11 +167,18 @@ export function syncControlUiThemeLinks() {
       ? { l: 0.34, c: 0.07 }
       : undefined;
   const nextParticipantKey = JSON.stringify([canvas, accent, mode, viewerTone]);
-  const participantColors =
-    /^#[\da-f]{6}$/iu.test(canvas) && /^#[\da-f]{6}$/iu.test(accent)
-      ? ({ mode, background: hexToOklch(canvas), accent: hexToOklch(accent), viewerTone } as const)
-      : undefined;
-  if (participantColors) {
+  if (/^#[\da-f]{6}$/iu.test(canvas) && /^#[\da-f]{6}$/iu.test(accent)) {
+    const participantColors = {
+      mode,
+      background: hexToOklch(canvas),
+      accent: hexToOklch(accent),
+      viewerTone,
+    } as const;
+    if (nextParticipantKey !== participantPaletteKey) {
+      participantPaletteKey = nextParticipantKey;
+      participantPaletteValue = prepareParticipantPalette(participantColors);
+      participantPaletteListeners.publish();
+    }
     const custom =
       root.style.getPropertyValue("--accent") !== "" ||
       root.dataset.theme === "custom" ||
@@ -227,7 +212,7 @@ export function syncControlUiThemeLinks() {
       themeLinksValue = undefined;
     }
   }
-  return { computedStyle, canvas, nextParticipantKey, participantColors };
+  publishBackground(resolveThemeColor(computedStyle, "--bg"), canvas);
 }
 
 export function applyControlUiAccent(userAccent?: string): void {
@@ -236,8 +221,7 @@ export function applyControlUiAccent(userAccent?: string): void {
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);
   const hex = accent?.trim().replace(/^#/, "");
-  const color = hex && /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex.toLowerCase()}` : null;
-  resolvedAccentOverride = color;
+  const color = hex && /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex}` : null;
   for (const property of ACCENT_CSS_VARIABLES) {
     root.style.removeProperty(property);
   }
@@ -319,13 +303,5 @@ export function applyControlUiOperatorSeamColor(seamColor?: string): boolean {
   operatorSeamRoot = root;
   operatorSeamColor = seamColor;
   applyControlUiAccent(userAccentOverride);
-  syncControlUiSystemChrome(true);
   return true;
-}
-
-export function clearControlUiThemeColors(): void {
-  const root = document.documentElement;
-  for (const property of [...ACCENT_CSS_VARIABLES, "--link", "--link-on-tint"]) {
-    root.style.removeProperty(property);
-  }
 }

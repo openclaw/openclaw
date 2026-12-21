@@ -742,20 +742,6 @@
   --chat-composer-surface: var(--popover);
   --panel: var(--bg);
   --panel-hover: color-mix(in srgb, var(--text) 8%, var(--bg-content));
-}
-
-:root:where(
-  [data-theme="light"],
-  [data-theme="openknot-light"],
-  [data-theme="dash-light"],
-  [data-theme="tide-light"],
-  [data-theme="beacon-light"],
-  [data-theme="phosphor-light"],
-  [data-theme="crt-light"],
-  [data-theme="manuscript-light"],
-  [data-theme="rose-light"],
-  [data-theme="miami-light"]
-) {
   --inline-code-bg: color-mix(in srgb, var(--text) 5%, transparent);
 }
 

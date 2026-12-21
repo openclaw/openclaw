@@ -85,7 +85,6 @@ import {
   loadSettings,
   patchSettings,
   resolveGatewayCredentialsForUrlEdit,
-  settingsKeyForGateway,
 } from "./settings.ts";
 import { createSidebarAttentionStore } from "./sidebar-attention-store.ts";
 import { createStartupLifecycle, type StartupStep } from "./startup-lifecycle.ts";
@@ -205,13 +204,6 @@ export function bootstrapApplication(
   const config = createApplicationConfigCapability({
     resourceBasePath,
     getAuth: getGatewayAuth,
-    initialSeamColor:
-      settings.accent === undefined
-        ? window["__OPENCLAW_THEME_CACHE__"]?.readAccent(
-            settingsKeyForGateway(settings.gatewayUrl),
-            settings.theme,
-          )
-        : undefined,
   });
   const documentPreferences = isDocumentGateway() ? config.preferences : undefined;
   if (documentPreferences) {

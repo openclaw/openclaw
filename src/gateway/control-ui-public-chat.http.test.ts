@@ -118,7 +118,7 @@ describe("canonical anonymous HTTP entry", () => {
         .readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8")
         .replace(
           "/* control-ui-theme-presentation */",
-          `bootPresentationAsset = ["assets/theme-presentation-fixture.js", "${integrity}"];`,
+          `palette.src = bootBase + "/assets/theme-presentation-fixture.js"; palette.integrity = "${integrity}";`,
         );
       const script = index.match(/<script\b[^>]*id="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/)?.[1];
       expect(script).toBeTruthy();
@@ -152,34 +152,22 @@ describe("canonical anonymous HTTP entry", () => {
           window.matchMedia = (media) => createMediaQueryList(media, true);
           Reflect.set(window, "AbortSignal", AbortSignal);
           Reflect.set(window, "fetch", probe);
-          Reflect.set(window, "CSS", {
-            supports(_property: string, value: string) {
-              const style = window.document.createElement("span").style;
-              style.color = value;
-              return Boolean(style.color);
-            },
-          });
           const settingsStorageKey = "openclaw.control.settings.v1:wss://example.test/control";
           window.localStorage.setItem(
             settingsStorageKey,
             JSON.stringify({ theme: "user/ink", themeMode: "light" }),
           );
-          window.localStorage.setItem(
-            settingsStorageKey + ":palette",
-            JSON.stringify({
-              theme: "user/ink",
-              resolvedMode: "light",
-              colors: { "--bg": "#ffeecc", "--text": "#112233" },
-            }),
-          );
         },
       });
       try {
         expect(probe).toHaveBeenCalledTimes(1);
-        expect(page.window.document.documentElement.dataset.theme).toBe("custom-light");
-        expect(
-          page.window.document.getElementById("openclaw-cached-palette")?.textContent,
-        ).toContain("--bg:#ffeecc;");
+        const asset = page.window.document.querySelector<HTMLScriptElement>(
+          'script[blocking="render"]',
+        );
+        expect(asset?.src).toBe(
+          "https://example.test/control/assets/theme-presentation-fixture.js",
+        );
+        expect(asset?.integrity).toBe(integrity);
         expect(page.window.document.querySelector("main")?.hasAttribute("data-entry-pending")).toBe(
           status === 404,
         );

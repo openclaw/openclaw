@@ -69,6 +69,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     link.id = id;
     link.rel = "stylesheet";
     link.href = inferControlUiPublicAssetPath(`themes/${palette}.css`);
-    document.head.insertBefore(link, document.getElementById("openclaw-theme-base-tokens"));
+    document.head.append(link);
   }
 }

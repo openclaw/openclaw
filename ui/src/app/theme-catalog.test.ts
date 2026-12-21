@@ -1,6 +1,3 @@
-import { readFile } from "node:fs/promises";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -22,16 +19,13 @@ import {
 import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
-import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
 import {
   createGatewayEvent,
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings, saveSettings, settingsKeyForGateway } from "./settings.ts";
+import { loadSettings, patchSettings, settingsKeyForGateway } from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
 
 const descriptor: ThemeDescriptor = {
   id: "space-pack/xenovessel",
@@ -85,7 +79,7 @@ function builtinCatalog(themes: readonly ThemeDescriptor[] = [descriptor]): Them
   };
 }
 
-beforeEach(async (testContext) => {
+beforeEach((testContext) => {
   stubImageDecodeFailure();
   const existingFontLinks = new Set(document.querySelectorAll('link[id^="openclaw-typeface-"]'));
   testContext.onTestFinished(() => {
@@ -98,28 +92,8 @@ beforeEach(async (testContext) => {
   localStorage.clear();
   sessionStorage.clear();
   patchSettings({ theme: descriptor.id, themeMode: "light" });
-  if (!globalThis.CSS?.supports) {
-    vi.stubGlobal("CSS", {
-      ...globalThis.CSS,
-      supports(_property: string, value?: string) {
-        const style = document.createElement("span").style;
-        style.color = value ?? "";
-        return Boolean(style.color);
-      },
-    });
-  }
-  const html = await readFile(path.resolve(here, "../../index.html"), "utf8");
-  const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/u)?.[1];
-  window.eval(expectDefined(script, "inline boot script"));
-  const stylesheet = document.createElement("link");
-  stylesheet.id = "openclaw-boot-styles";
-  document.head.append(stylesheet);
-  stylesheet.dispatchEvent(new Event("load"));
-  stylesheet.remove();
 });
 afterEach(() => {
-  window["__OPENCLAW_THEME_CACHE__"]?.clear();
-  delete window["__OPENCLAW_THEME_CACHE__"];
   localStorage.clear();
   document.getElementById("openclaw-custom-theme")?.remove();
   document.documentElement.removeAttribute("style");
@@ -176,7 +150,6 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
   document.head.append(favicon);
   initializeControlUiDocumentHead();
   const applicationTheme = createApplicationTheme(loadSettings(), gateway);
-  expect(document.documentElement.dataset.themeId).toBe("claw");
   gateway.start();
   let response = catalog();
   current().request.mockImplementation(async (method) => {
@@ -205,8 +178,7 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     expect(JSON.parse(localStorage.getItem(cacheKey) ?? "null")).toMatchObject({
       theme: descriptor.id,
       fixedMode: "dark",
-      dark: { "--bg": "#111122" },
-      colors: { "--bg": "#111122" },
+      dark: { bg: "#111122" },
     });
     expect(applicationTheme.branding.mascot).toBe("claw");
 
@@ -297,7 +269,6 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     expect(applicationTheme.settings.theme).toBe(descriptor.id);
     expect(applicationTheme.catalog?.unavailableId).toBe(descriptor.id);
     expect(localStorage.getItem(cacheKey)).toBeNull();
-    expect(document.getElementById("openclaw-cached-palette")).toBeNull();
     expect(applicationTheme.branding.mascot).toBe("claw");
     expect(document.documentElement.dataset.themeMascot).toBe("claw");
     expect(document.documentElement.dataset.themeAvatarHat).toBeUndefined();
@@ -307,39 +278,8 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     response = catalog();
     current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 3 }));
     await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
-    expect(localStorage.getItem(cacheKey)).not.toBeNull();
-    response = builtinCatalog([]);
-    current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 4 }));
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
-    expect(applicationTheme.settings.theme).toBe(descriptor.id);
-    expect(applicationTheme.catalog?.unavailableId).toBeUndefined();
-    expect(localStorage.getItem(cacheKey)).toBeNull();
-    response = catalog();
-    current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 5 }));
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
     expect(clients).toHaveLength(1);
     expect(current().stopped).toBe(0);
-    const origin = applicationTheme.settings.gatewayUrl;
-    const original = localStorage.getItem(cacheKey);
-    const destination = "wss://destination.example.test";
-    const destinationKey = settingsKeyForGateway(destination) + ":palette";
-    saveSettings({ ...loadSettings(), gatewayUrl: destination });
-    const colors = { "--bg": "#331144", "--text": "#eeeeee" };
-    const destinationPalette = JSON.stringify({
-      theme: descriptor.id,
-      fixedMode: "dark",
-      resolvedMode: "dark",
-      light: colors,
-      dark: colors,
-      colors,
-    });
-    localStorage.setItem(destinationKey, destinationPalette);
-    gateway.connect({ gatewayUrl: destination });
-    expect(getComputedStyle(document.documentElement).getPropertyValue("--bg")).toBe("#331144");
-    expect(current().request).not.toHaveBeenCalled();
-    expect(localStorage.getItem(destinationKey)).toBe(destinationPalette);
-    expect(localStorage.getItem(cacheKey)).toBe(original);
-    gateway.connect({ gatewayUrl: origin });
   } finally {
     applicationTheme.dispose();
     gateway.stop();
@@ -348,84 +288,46 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
   }
 });
 
-it.each([false, true])(
-  "retries a failed selected palette only after an explicit catalog retry (cached: %s)",
-  async (cached) => {
-    const { gateway, current } = createGatewayStoreTestStore();
-    const cacheKey = settingsKeyForGateway(loadSettings().gatewayUrl) + ":palette";
-    const colors = { "--bg": "#221133", "--text": "#eeeeee" };
-    const stored = JSON.stringify({
-      theme: descriptor.id,
-      fixedMode: "dark",
-      resolvedMode: "dark",
-      light: colors,
-      dark: colors,
-      colors,
-    });
-    if (cached) {
-      localStorage.setItem(cacheKey, stored);
+it("retries a failed selected palette only after an explicit catalog retry", async () => {
+  const { gateway, current } = createGatewayStoreTestStore();
+  const applicationTheme = createApplicationTheme(loadSettings(), gateway);
+  gateway.start();
+  let paletteReads = 0;
+  current().request.mockImplementation(async (method) => {
+    if (method === "themes.list") {
+      return builtinCatalog();
     }
-    const applicationTheme = createApplicationTheme(loadSettings(), gateway);
-    gateway.start();
-    let paletteReads = 0;
-    const profile = createDeferred<UsersSelfResult>();
-    let response = Promise.resolve(builtinCatalog());
-    current().request.mockImplementation(async (method) => {
-      if (method === "users.self") {
-        return profile.promise;
+    if (method === "themes.get") {
+      paletteReads += 1;
+      if (paletteReads === 1) {
+        throw new Error("Theme palette temporarily unavailable");
       }
-      if (method === "themes.list") {
-        return response;
-      }
-      if (method === "themes.get") {
-        paletteReads += 1;
-        if (paletteReads === 1) {
-          throw new Error("Theme palette temporarily unavailable");
-        }
-        return catalog();
-      }
-      throw new Error(`Unexpected request ${method}`);
-    });
-    current().testOptions.onHello?.({
-      ...GATEWAY_STORE_TEST_HELLO,
-      auth: { role: "operator", scopes: ["operator.read"] },
-      features: { methods: ["users.self"], events: [] },
-    });
-    try {
-      await vi.waitFor(() =>
-        expect(applicationTheme.catalog?.error).toBe("Theme palette temporarily unavailable"),
-      );
-      expect(document.documentElement.dataset.themeId).toBe(cached ? descriptor.id : "claw");
-      patchSettings({ textScale: 110 });
-      expect(applicationTheme.resolvedMode).toBe(cached ? "dark" : "light");
-      expect(localStorage.getItem(cacheKey)).toBe(cached ? stored : null);
-      expect(paletteReads).toBe(1);
+      return catalog();
+    }
+    throw new Error(`Unexpected request ${method}`);
+  });
+  current().testOptions.onHello?.({ ...GATEWAY_STORE_TEST_HELLO });
+  try {
+    await vi.waitFor(() =>
+      expect(applicationTheme.catalog?.error).toBe("Theme palette temporarily unavailable"),
+    );
+    expect(document.documentElement.dataset.themeId).toBe("claw");
+    patchSettings({ textScale: 110 });
+    expect(applicationTheme.resolvedMode).toBe("light");
+    expect(paletteReads).toBe(1);
 
-      expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
-      await vi.waitFor(() =>
-        expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
-          "--bg: #111122;",
-        ),
-      );
-      expect(document.documentElement.dataset.themeId).toBe(descriptor.id);
-      expect(applicationTheme.catalog?.error).toBeNull();
-      expect(paletteReads).toBe(2);
-      const applied = localStorage.getItem(cacheKey);
-      const revalidation = createDeferred<ThemesListResult>();
-      response = revalidation.promise;
-      const self = gateway.loadSelfProfile();
-      profile.resolve(selfProfile("viewer"));
-      expect((await self)?.id).toBe("viewer");
-      revalidation.reject(new Error("Catalog revalidation temporarily unavailable"));
-      await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
-      expect(getComputedStyle(document.documentElement).getPropertyValue("--bg")).toBe("#111122");
-      expect(localStorage.getItem(cacheKey)).toBe(applied);
-    } finally {
-      applicationTheme.dispose();
-      gateway.stop();
-    }
-  },
-);
+    expectDefined(applicationTheme.retryCatalog, "theme catalog retry")();
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
+    expect(applicationTheme.catalog?.error).toBeNull();
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #111122;",
+    );
+    expect(paletteReads).toBe(2);
+  } finally {
+    applicationTheme.dispose();
+    gateway.stop();
+  }
+});
 
 it("reports an unavailable preview without replacing the newly selected palette", async () => {
   const replacement: ThemeDescriptor = {
@@ -741,90 +643,5 @@ it("preserves startup palette validation errors until Settings can localize them
   } finally {
     applicationTheme.dispose();
     gateway.stop();
-  }
-});
-
-it("keeps saved built-in colors when its stylesheet fails", () => {
-  patchSettings({ theme: "rose", themeMode: "dark" });
-  const settings = loadSettings();
-  const settingsKey = settingsKeyForGateway(settings.gatewayUrl);
-  const stored = JSON.stringify({
-    theme: "rose",
-    resolvedMode: "dark",
-    colors: { "--bg": "#221133", "--text": "#eeeeee" },
-  });
-  localStorage.setItem(settingsKey + ":palette", stored);
-  expectDefined(window["__OPENCLAW_THEME_CACHE__"], "inline theme cache").apply(
-    settingsKey,
-    "rose",
-    "dark",
-  );
-  const { gateway } = createGatewayStoreTestStore({ settings });
-  const applicationTheme = createApplicationTheme(settings, gateway);
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  try {
-    expectDefined(
-      document.getElementById("openclaw-theme-palette-rose"),
-      "palette stylesheet",
-    ).dispatchEvent(new Event("error"));
-    expect(getComputedStyle(document.documentElement).getPropertyValue("--bg")).toBe("#221133");
-    expect(document.getElementById("openclaw-cached-palette")).not.toBeNull();
-    expect(localStorage.getItem(settingsKey + ":palette")).toBe(stored);
-    expect(error).toHaveBeenCalledOnce();
-    expect(error).toHaveBeenCalledWith(expect.stringContaining("Theme palette failed to load"));
-  } finally {
-    applicationTheme.dispose();
-    gateway.stop();
-    document.getElementById("openclaw-theme-palette-rose")?.remove();
-    error.mockRestore();
-  }
-});
-
-it("captures effective accent provenance after projection without overwriting a newer record", () => {
-  patchSettings({ theme: "claw", themeMode: "dark", accent: undefined });
-  const root = document.documentElement;
-  root.style.setProperty("--bg", "#101020");
-  root.style.setProperty("--bg-content", "#101020");
-  root.style.setProperty("--text", "#eeeeff");
-  applyControlUiOperatorSeamColor("#123456");
-  const { gateway } = createGatewayStoreTestStore();
-  const applicationTheme = createApplicationTheme(loadSettings(), gateway);
-  const key = settingsKeyForGateway(applicationTheme.settings.gatewayUrl) + ":palette";
-  const read = () => JSON.parse(localStorage.getItem(key) ?? "null");
-  try {
-    expect(read()).toMatchObject({
-      accentOverride: "#123456",
-      colors: { "--accent": "#123456" },
-    });
-    applyControlUiOperatorSeamColor("#00ff00");
-    expect(read()).toMatchObject({
-      accentOverride: "#00ff00",
-      colors: { "--accent": "#00ff00" },
-    });
-    patchSettings({ accent: "#fbbf24" });
-    applyControlUiOperatorSeamColor("#abcdef");
-    expect(read()).toMatchObject({
-      accentOverride: "#fbbf24",
-      colors: { "--accent": "#fbbf24" },
-    });
-    patchSettings({ accent: "theme" });
-    applyControlUiOperatorSeamColor("#654321");
-    expect(read().accentOverride).toBeNull();
-    patchSettings({ accent: undefined });
-    expect(read()).toMatchObject({
-      accentOverride: "#654321",
-      colors: { "--accent": "#654321" },
-    });
-    const newer = JSON.stringify({
-      ...read(),
-      accentOverride: "#aabbcc",
-      colors: { ...read().colors, "--accent": "#aabbcc" },
-    });
-    localStorage.setItem(key, newer);
-    applyControlUiOperatorSeamColor("#112233");
-    expect(localStorage.getItem(key)).toBe(newer);
-  } finally {
-    applicationTheme.dispose();
-    applyControlUiOperatorSeamColor(undefined);
   }
 });
