@@ -209,10 +209,16 @@ export function Menu(props: BranchProps): JSX.Element {
       return false;
     },
   });
-  const registeredElements = (): HTMLElement[] =>
-    [...new Set([...binding.items(false), ...(props.controls?.elements ?? [])])].filter((element) =>
+  const registeredElements = (): HTMLElement[] => {
+    const items = binding.items(false);
+    const controls = props.controls?.elements;
+    if (!controls?.size) {
+      return items;
+    }
+    return [...new Set([...items, ...controls])].filter((element) =>
       overlay.surface.contains(element),
     );
+  };
   const formControls = (): HTMLElement[] =>
     registeredElements()
       .filter(

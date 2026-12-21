@@ -644,6 +644,14 @@ function coldKey(target: Element, value: string) {
   return event;
 }
 
+it("skips containment checks for owned rows", () => {
+  const { handle, panel } = mountColdMenu();
+  expect(handle.open()).toBe(true);
+  using contains = vi.spyOn(panel, "contains");
+  expect(findMenuSearch(panel)).toBeUndefined();
+  expect(contains).not.toHaveBeenCalledWith(item("Gamma"));
+});
+
 it("skips search row scans for modifiers and ArrowDown from a cold menu row", () => {
   const { handle } = mountColdMenu();
   expect(handle.open()).toBe(true);
