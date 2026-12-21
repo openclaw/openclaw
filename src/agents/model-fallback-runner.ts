@@ -124,7 +124,7 @@ async function runWithModelFallbackInternal<T>(
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
   using stickyFallback = plan.stickyFallback;
-  stickyFallback?.consume();
+  stickyFallback?.logAttempt();
   await params.prepareCandidateChain?.(plan.candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
   const authRuntime =

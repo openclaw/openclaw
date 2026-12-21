@@ -63,6 +63,24 @@ function stickyDeadline(entry: StickyEntry) {
   return Math.min(entry.lastUsedAtMs + IDLE_WINDOW_MS, entry.stuckAtMs + HARD_CAP_MS);
 }
 
+function rememberFallback(sessionId: string, sessionKey: string | undefined, entry: StickyEntry) {
+  stickyFallbacks.set(sessionId, entry);
+  pruneMapToMaxSize(stickyFallbacks, MAX_STICKY_SESSIONS);
+  if (entry.cause === "rate_limit" && sessionKey) {
+    entry.expiry = runOutsideAsyncWorkScope(() =>
+      setTimeout(
+        () => {
+          if (stickyFallbacks.get(sessionId) === entry) {
+            stickyFallbacks.delete(sessionId);
+            publishRouteChange(sessionKey);
+          }
+        },
+        stickyDeadline(entry) - Date.now() + 1,
+      ).unref(),
+    );
+  }
+}
+
 export function planStickySessionFallback(
   params: {
     sessionId?: string;
@@ -110,12 +128,11 @@ export function planStickySessionFallback(
       ...candidates.slice(stickyIndex + 1),
     ];
   }
+  let replacement: StickyEntry | undefined;
   return {
     candidates: orderedCandidates,
     attempts: skippedAttempt ? [skippedAttempt] : [],
-    consume() {
-      clearTimeout(entry?.expiry);
-      stickyFallbacks.delete(sessionId);
+    logAttempt() {
       if (stickyCandidate && entry) {
         log.info(
           `Session ${sessionId}: trying sticky ${entry.cause} fallback ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
@@ -123,7 +140,21 @@ export function planStickySessionFallback(
       }
     },
     [Symbol.dispose]() {
-      if (routeKey(stickyCandidate) !== routeKey(stickyFallbacks.get(sessionId)?.fallback)) {
+      const current = stickyFallbacks.get(sessionId);
+      if (current && current !== entry) {
+        return;
+      }
+      if (current) {
+        clearTimeout(current.expiry);
+        stickyFallbacks.delete(sessionId);
+      }
+      if (replacement?.cause === "rate_limit" && Date.now() > stickyDeadline(replacement)) {
+        replacement = undefined;
+      }
+      if (replacement) {
+        rememberFallback(sessionId, params.sessionKey, replacement);
+      }
+      if (routeKey(current && stickyCandidate) !== routeKey(replacement?.fallback)) {
         publishRouteChange(params.sessionKey);
       }
     },
@@ -148,8 +179,7 @@ export function planStickySessionFallback(
         return;
       }
       const usedAtMs = Date.now();
-      clearTimeout(stickyFallbacks.get(sessionId)?.expiry);
-      const next: StickyEntry = {
+      replacement = {
         cause,
         requested: { provider: requested.provider, model: requested.model },
         fallback: {
@@ -162,22 +192,6 @@ export function planStickySessionFallback(
         stuckAtMs: reuseSticky && entry ? entry.stuckAtMs : usedAtMs,
         lastUsedAtMs: usedAtMs,
       };
-      const sessionKey = params.sessionKey;
-      if (cause === "rate_limit" && sessionKey) {
-        next.expiry = runOutsideAsyncWorkScope(() =>
-          setTimeout(
-            () => {
-              if (stickyFallbacks.get(sessionId) === next) {
-                publishRouteChange(sessionKey);
-              }
-            },
-            stickyDeadline(next) - usedAtMs + 1,
-          ).unref(),
-        );
-      }
-      stickyFallbacks.delete(sessionId);
-      stickyFallbacks.set(sessionId, next);
-      pruneMapToMaxSize(stickyFallbacks, MAX_STICKY_SESSIONS);
     },
   };
 }
