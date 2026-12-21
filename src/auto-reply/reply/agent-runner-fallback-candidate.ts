@@ -1,6 +1,6 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -143,10 +143,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     });
   const explicitCli =
     trigger === "user" &&
-    (effectiveRun.modelOverrideSource === "user" ||
-      speedEntry?.agentRuntimeOverrideSource === "user" ||
-      params.liveModelSwitchRuntimeEntry !== undefined) &&
-    resolveRunEntryCliRuntime({
+    isExplicitCliSelection({
+      modelOverrideSource: effectiveRun.modelOverrideSource,
+      runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
+        ? "user"
+        : speedEntry?.agentRuntimeOverrideSource,
       config: runtimeConfig,
       provider: effectiveRun.provider,
       model: effectiveRun.model,
@@ -154,7 +155,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       authProfileId: effectiveRun.authProfileId,
       sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
       pinnedHarnessId,
-    }).useCliExecution;
+    });
   const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       goalUsage: params.state.goalUsage,

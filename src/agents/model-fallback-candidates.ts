@@ -301,7 +301,7 @@ function resolveFallbackCandidateModelProviderCacheParts(cfg: OpenClawConfig | u
   }));
 }
 
-function resolveFallbackCandidatesUncached(
+export function resolveFallbackCandidatesUncached(
   params: ModelCandidateChainParams,
 ): ModelFallbackCandidate[] {
   const primary = params.cfg

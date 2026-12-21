@@ -255,6 +255,7 @@ export async function maybeResolveNativeSlashCommandFastReply(params: {
       reply: markCommandReplyForDelivery(
         await buildStatusReply({
           ...commandScope(),
+          ctx: params.ctx,
           command,
           sessionEntry: targetSessionEntry,
           parentSessionKey: targetSessionEntry?.parentSessionKey ?? params.ctx.ParentSessionKey,

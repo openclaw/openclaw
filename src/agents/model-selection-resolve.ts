@@ -1,6 +1,3 @@
-import { resolveAgentModelFallbackValues } from "../config/model-input.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentModelFallbacksOverride } from "./agent-scope.js";
 import { type ModelRef, normalizeProviderId } from "./model-ref-shared.js";
 import {
   buildModelAliasIndex,
@@ -44,18 +41,7 @@ export function resolveModelAliasFromPair(
     : null;
 }
 
-export function resolveConfiguredModelFallbacks(params: {
-  cfg: OpenClawConfig;
-  agentId?: string;
-}): string[] {
-  if (params.agentId) {
-    const override = resolveAgentModelFallbacksOverride(params.cfg, params.agentId);
-    if (override !== undefined) {
-      return override;
-    }
-  }
-  return resolveAgentModelFallbackValues(params.cfg.agents?.defaults?.model);
-}
+export { resolveConfiguredModelFallbacks } from "./model-selection-config.js";
 
 export function resolveAllowedModelRefCore(
   params: Omit<Parameters<typeof getModelRefStatus>[0], "ref"> & { raw: string },
