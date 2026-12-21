@@ -336,11 +336,16 @@ export const finalizeResumedAnnounceGiveUp = async (
     clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
     const timer = setTimeout(() => {
       void runWithSubagentCleanupWorkAdmission(() =>
-        finalizeResumedAnnounceGiveUp(context, {
-          ...giveUpParams,
-          entry,
-          stateContext,
-          historyRetry: true,
+        context.runBackgroundWork(entry, async () => {
+          if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled) {
+            return;
+          }
+          await finalizeResumedAnnounceGiveUp(context, {
+            ...giveUpParams,
+            entry,
+            stateContext,
+            historyRetry: true,
+          });
         }),
       )
         .catch((error: unknown) => {
