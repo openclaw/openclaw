@@ -1,3 +1,4 @@
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -97,7 +98,7 @@ async function discoverRealtimeTalkDevices(
   try {
     const [entries, { resolveRealtimeTalkDevices }] = await Promise.all([
       devices.enumerateDevices(),
-      import("./capture.ts"),
+      retryControlUiImport(() => import("./capture.ts")),
     ]);
     return resolveRealtimeTalkDevices(devices, entries, kind, requestPermission);
   } catch (error) {

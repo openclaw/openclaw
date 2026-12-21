@@ -1279,6 +1279,18 @@ suite.define(() => {
       expect(await gateway.getRequests("talk.session.create")).toHaveLength(1);
     }));
 
+  it("lists microphones after an interrupted picker download without reloading", () =>
+    suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const capture = controlUiE2eBuiltModuleRequest("ui/src/pages/chat/talk/capture.ts");
+      await page.route(capture, (route) => route.abort("failed"), { times: 1 });
+      await openDictation(page);
+      await button(page, "Dictation", true).hover();
+      const origin = await page.evaluate(() => performance.timeOrigin);
+      await button(page, "Microphone input", true).click();
+      await page.getByText("USB Audio Interface", { exact: true }).waitFor();
+      expect(await page.evaluate(() => performance.timeOrigin)).toBe(origin);
+    }));
+
   it("gates unavailable voice capabilities in the microphone picker", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

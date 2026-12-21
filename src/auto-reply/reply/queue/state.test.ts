@@ -13,6 +13,7 @@ import { bindPreparedModelRuntimeAuth } from "../../../agents/prepared-model-run
 import { makeProviderModelFixture } from "../../../agents/test-helpers/provider-model-fixture.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
+import { applySessionModelSelection } from "../../../plugin-sdk/model-session-runtime.js";
 import {
   submitSessionControllerInput,
   retireSessionControllerInput,
@@ -141,11 +142,31 @@ it("binds a switched queued recording to the selected account and endpoint", asy
       __openclaw: { media, chatSendRuntime: { recordingRevision: "previous" } },
     },
   });
-  addSources(queue, {
-    ...makeSource(makeRun({ config })),
-    media,
-    userTurnTranscriptRecorder: recorder,
+  const run = makeRun({ config });
+  addSources(queue, { ...makeSource(run), media, userTurnTranscriptRecorder: recorder });
+  const sessionEntry = { sessionId: run.sessionId, updatedAt: 1 };
+  const selection = await applySessionModelSelection({
+    cfg: config,
+    agentId: "main",
+    sessionKey: QUEUE_KEY,
+    sessionEntry,
+    sessionStore: { [QUEUE_KEY]: sessionEntry },
+    defaultProvider: run.provider,
+    defaultModel: run.model,
+    modelCatalog: catalog.entries,
+    thinkingCatalog: catalog.entries,
+    request: { provider, model: modelId, isDefault: false, runtime: { kind: "unchanged" } },
+    markLiveSwitchPending: true,
   });
+  expect(selection).toMatchObject({ status: "applied", changed: true });
+  expect(run).toMatchObject({ provider, model: modelId });
+  const attempt = { provider, modelId, model, authProfileId };
+  const unchanged = expectDefined(
+    readUnsentRecording(recorder),
+    "recording after plugin selection",
+  );
+  expect(await recordingMatchesAttempt(unchanged, attempt, "main")).toBe(false);
+
   refresh(queue, {
     explicitModelSelection: true,
     nextProvider: provider,
@@ -154,7 +175,6 @@ it("binds a switched queued recording to the selected account and endpoint", asy
     nextThinking: { agentRuntime: "openclaw", catalog: catalog.entries },
   });
   const recording = expectDefined(readUnsentRecording(recorder), "queued recording");
-  const attempt = { provider, modelId, model, authProfileId };
   expect(await recordingMatchesAttempt(recording, attempt, "main")).toBe(true);
   expect(
     await recordingMatchesAttempt(
