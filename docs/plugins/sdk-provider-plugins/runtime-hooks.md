@@ -181,19 +181,6 @@ directly or through a Promise.
 Google-family transports can use `buildGoogleSimpleThinking` and `buildGoogleGenerationConfig` from
 `openclaw/plugin-sdk/provider-transport-runtime`. Pass the caller's original `maxTokens` once, before serializing.
 
-When rebuilding options, use `inheritModelRequestBodyState(source, target)` from that same SDK entrypoint.
-It returns the target and shares the source request state unless the target already owns state.
-`getModelRequestPolicyGuard(options)` returns only the optional synchronous preparation callback.
-Use it for same-request post-hook preparation or serialization, preserving its return value:
-
-```ts
-const guard = getModelRequestPolicyGuard(options);
-const body = guard ? guard(encodeRequest) : encodeRequest();
-```
-
-Without a guard, run preparation normally once. Do not wrap authentication, async work, network requests,
-or provider responses with this callback.
-
 Transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
 `openclaw/plugin-sdk/llm` once per tool call, and pass the accumulated length to it before `parseStreamingJson`. Keep
 emitting every raw delta and validate the complete arguments at the end.

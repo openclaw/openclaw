@@ -10,10 +10,7 @@ import {
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
-import {
-  getModelRequestPolicyGuard,
-  withModelRequestBodyBytes,
-} from "../transports/model-request-body.js";
+import { withModelRequestBodyBytes } from "../transports/model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "../transports/session-affinity.js";
 import { streamFragmentError } from "../transports/transport-utils.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
@@ -238,7 +235,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         claudeCodeVersion,
         context: requestContext,
         options: requestOptions,
-        request: async (body, headers, encodeBody) => {
+        request: async (body, headers) => {
           const response = await client.messages
             .create(body, {
               ...(requestOptions?.signal ? { signal: requestOptions.signal } : {}),
@@ -246,12 +243,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
                 ? { timeout: requestOptions.timeoutMs }
                 : {}),
               maxRetries: 0,
-              ...(getModelRequestPolicyGuard(requestOptions)
-                ? {
-                    body: encodeBody(),
-                    headers: { "content-type": "application/json", ...headers },
-                  }
-                : { headers }),
+              headers,
             })
             .asResponse();
           return {

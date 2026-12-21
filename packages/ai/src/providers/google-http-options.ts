@@ -2,10 +2,6 @@ import { type HttpOptions, ResourceScope } from "@google/genai";
 import { omitNullRequestHeaders, type ModelRequestHeaders } from "@openclaw/llm-core";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { buildManagedModelFetch } from "../transports/host-policy.js";
-import {
-  getModelRequestPolicyGuard,
-  prepareFinalModelRequestJson,
-} from "../transports/model-request-body.js";
 import { mergeTransportHeaders } from "../transports/transport-stream-shared.js";
 import type { Model } from "../types.js";
 
@@ -13,21 +9,11 @@ export function buildGoogleHttpOptions(
   model: Model<"google-generative-ai" | "google-vertex">,
   optionsHeaders: ModelRequestHeaders | undefined,
   profile: "generative-ai" | "vertex",
-  options?: object,
 ): HttpOptions | undefined {
   const httpOptions: HttpOptions = {};
   const fetcher = buildManagedModelFetch(model);
   if (fetcher) {
-    const finalJson = getModelRequestPolicyGuard(options)
-      ? prepareFinalModelRequestJson(options)
-      : undefined;
-    httpOptions.fetch = finalJson
-      ? async (input, init) =>
-          fetcher(input, {
-            ...init,
-            body: typeof init?.body === "string" ? await finalJson(init.body) : init?.body,
-          })
-      : fetcher;
+    httpOptions.fetch = fetcher;
   }
   if (profile === "vertex") {
     const baseUrl = model.baseUrl.trim();

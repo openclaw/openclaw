@@ -10,6 +10,7 @@ import {
   type TransientProviderRetryConfig,
 } from "../provider-runtime/operation-retry.js";
 import { collectProviderApiKeys, isApiKeyRateLimitError } from "./live-auth-keys.js";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
 
 type ApiKeyRetryParams = {
   apiKey: string;
@@ -56,6 +57,9 @@ export async function executeWithApiKeyRotation<T>(
         return await params.execute(apiKey);
       } catch (error) {
         transientRetry?.signal?.throwIfAborted();
+        if (isRecordedModelFallbackStop(error)) {
+          throw error;
+        }
         lastError = error;
         const message = formatErrorMessage(error);
         const retry = { apiKey, error, attempt, apiKeyIndex, message };

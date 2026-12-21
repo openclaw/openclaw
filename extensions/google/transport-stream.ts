@@ -26,7 +26,6 @@ import {
   projectGoogleMessages,
   createGoogleVideoPlaceholder,
   GOOGLE_VIDEO_SLOT_OMISSION,
-  getModelRequestPolicyGuard,
   materializeGoogleVideoSlots,
   prepareFinalModelRequestJson,
   type GoogleVideoSlots,
@@ -364,12 +363,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     const wireJson = serializeGoogleRequest(params.request, params.videoSlots);
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
-      const guard = getModelRequestPolicyGuard(params.options);
-      if (guard) {
-        guard(() => assertGoogleRequestSize(body.byteLength));
-      } else {
-        assertGoogleRequestSize(body.byteLength);
-      }
+      assertGoogleRequestSize(body.byteLength);
     }
     signal?.throwIfAborted();
     const response = await params.guardedFetch(params.url, {

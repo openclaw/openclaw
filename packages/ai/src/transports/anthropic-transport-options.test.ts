@@ -1,7 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
-import { modelRequestBodyState } from "./model-request-body.js";
 
 const model = (id: string): Model<"anthropic-messages"> => ({
   id,
@@ -14,15 +13,6 @@ const model = (id: string): Model<"anthropic-messages"> => ({
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 1_000_000,
   maxTokens: 128_000,
-});
-
-it("inherits the same request-body state without enabling generic encoding", () => {
-  const options = {};
-  const state = modelRequestBodyState(options);
-  state.runPolicyValidation = (prepare) => prepare();
-  const resolved = resolveAnthropicTransportOptions(model("claude-sonnet-4-6"), options);
-  expect(modelRequestBodyState(resolved)).toBe(state);
-  expect(state.enabled).toBeUndefined();
 });
 
 it.each([

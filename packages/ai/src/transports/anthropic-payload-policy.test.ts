@@ -1,16 +1,8 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import type { AnthropicOptions } from "../provider-options.js";
 import {
-  anthropicEvents,
   anthropicModel,
-  context as requestContext,
-  createAnthropicResponse,
   registerParityHostLifecycle,
 } from "../provider-transport-parity.test-support.js";
-import { streamAnthropic } from "../providers/anthropic.js";
 import * as unicode from "../utils/sanitize-unicode.js";
 import {
   prepareSystemPrompt,
@@ -23,176 +15,10 @@ import {
   resolveAnthropicPayloadPolicy,
   resolveAnthropicEphemeralCacheControl,
 } from "./anthropic-payload-policy.js";
-import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
-import { modelRequestBodyState } from "./model-request-body.js";
 
 const model = { provider: "anthropic", api: "anthropic-messages", contextWindow: 200_000 };
 
 registerParityHostLifecycle();
-
-it.each([
-  ["provider", "cyclic metadata"],
-  ["provider", "invalid messages"],
-  ["provider", "provider rejection"],
-  ["transport", "cyclic metadata"],
-  ["transport", "invalid messages"],
-  ["transport", "provider rejection"],
-] as const)("guards %s post-hook preparation for %s", async (implementation, failure) => {
-  const requests: Request[] = [];
-  configureAiTransportHost({
-    ...getAiTransportHost(),
-    buildModelFetch: () => async (input, init) => {
-      requests.push(new Request(input, init));
-      if (failure === "provider rejection") {
-        return Response.json(
-          {
-            type: "error",
-            error: { type: "overloaded_error", message: "fixture provider unavailable" },
-          },
-          { status: 503 },
-        );
-      }
-      return createAnthropicResponse(anthropicEvents);
-    },
-  });
-  const options: AnthropicOptions = {
-    apiKey: "synthetic-policy-key",
-    onPayload: (payload) => {
-      if (!isRecord(payload)) {
-        throw new Error("expected Anthropic request object");
-      }
-      if (failure === "invalid messages") {
-        payload.messages = null;
-      } else if (failure === "cyclic metadata") {
-        payload.metadata = { child: payload };
-      }
-    },
-  };
-  const failures: unknown[] = [];
-  modelRequestBodyState(options).runPolicyValidation = <T>(prepare: () => T): T => {
-    try {
-      return prepare();
-    } catch (error) {
-      failures.push(error);
-      throw error;
-    }
-  };
-  const stream =
-    implementation === "provider"
-      ? streamAnthropic(anthropicModel, requestContext, options)
-      : await createAnthropicMessagesTransportStreamFn()(anthropicModel, requestContext, options);
-  const result = await stream.result();
-  expect(result.stopReason).toBe("error");
-  if (failure === "provider rejection") {
-    expect(result.errorMessage).toContain("fixture provider unavailable");
-    expect(failures).toHaveLength(0);
-    expect(requests).toHaveLength(1);
-  } else {
-    expect(result.errorMessage).toMatch(failure === "invalid messages" ? /null/i : /circular/i);
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toBeInstanceOf(TypeError);
-    expect(requests).toHaveLength(0);
-  }
-});
-
-it.each([
-  [false, false],
-  [false, true],
-  [true, false],
-  [true, true],
-] as const)(
-  "preserves SDK JSON projection and client headers (supplied=%s, screened=%s)",
-  async (suppliedClient, screened) => {
-    const requests: Request[] = [];
-    const fetchFixture: typeof fetch = async (input, init) => {
-      requests.push(new Request(input, init));
-      return createAnthropicResponse(anthropicEvents);
-    };
-    configureAiTransportHost({
-      ...getAiTransportHost(),
-      buildModelFetch: () => fetchFixture,
-    });
-    const client = suppliedClient
-      ? new Anthropic({
-          apiKey: "synthetic-supplied-key",
-          baseURL: "https://supplied.example.test",
-          dangerouslyAllowBrowser: true,
-          maxRetries: 0,
-          fetch: fetchFixture,
-          defaultHeaders: {
-            "x-profile-owner": "supplied",
-            "content-type": "application/x-supplied-default",
-            "anthropic-user-profile-id": "client-default",
-            "anthropic-workspace-id": "client-workspace-default",
-          },
-        })
-      : undefined;
-    const create = client && vi.spyOn(client.messages, "create");
-    let serializations = 0;
-    const options: AnthropicOptions = {
-      apiKey: "synthetic-policy-key",
-      ...(client ? { client } : {}),
-      headers: {
-        "x-profile-owner": "option",
-        "content-type": "application/x-option-default",
-        "anthropic-user-profile-id": "option-default",
-        "anthropic-workspace-id": "option-workspace-default",
-      },
-      onPayload: (payload) => {
-        if (!isRecord(payload)) {
-          throw new Error("expected Anthropic request object");
-        }
-        payload.user_profile_id = "payload-profile";
-        payload.workspace_id = "payload-workspace";
-        payload.metadata = {
-          toJSON() {
-            serializations++;
-            if (serializations > 1) {
-              throw new Error("metadata must only be serialized once");
-            }
-            return { user_id: "sdk-owner" };
-          },
-        };
-      },
-    };
-    if (screened) {
-      modelRequestBodyState(options).runPolicyValidation = (prepare) => prepare();
-    }
-    const result = await streamAnthropic(
-      { ...anthropicModel, baseUrl: "https://anthropic.example.test" },
-      requestContext,
-      options,
-    ).result();
-    expect(result.stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    expect(serializations).toBe(1);
-    const request = requests[0] ?? expect.fail("expected Anthropic SDK request");
-    expect(new URL(request.url).origin).toBe(
-      suppliedClient ? "https://supplied.example.test" : "https://anthropic.example.test",
-    );
-    expect(request.headers.get("anthropic-user-profile-id")).toBe("payload-profile");
-    expect(request.headers.get("anthropic-workspace-id")).toBe("payload-workspace");
-    expect(request.headers.get("x-profile-owner")).toBe(suppliedClient ? "supplied" : "option");
-    expect(request.headers.get("content-type")).toBe("application/json");
-    const wireBody = await request.text();
-    const body: unknown = JSON.parse(wireBody);
-    expect(body).not.toHaveProperty("user_profile_id");
-    expect(body).not.toHaveProperty("workspace_id");
-    expect(body).toHaveProperty("metadata", { user_id: "sdk-owner" });
-    if (create) {
-      expect(create).toHaveBeenCalledOnce();
-      expect(create.mock.calls[0]?.[0]).toMatchObject({
-        user_profile_id: "payload-profile",
-        workspace_id: "payload-workspace",
-      });
-      if (screened) {
-        expect(create.mock.calls[0]?.[1]?.body).toBe(wireBody);
-      } else {
-        expect(create.mock.calls[0]?.[1]).not.toHaveProperty("body");
-      }
-    }
-  },
-);
 
 it.each([false, true, undefined])(
   "respects temperature support after payload replacement (%s)",

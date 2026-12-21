@@ -8,7 +8,6 @@ import {
   type ContentBlockStopEvent,
   ConversationRole,
   ConverseStreamCommand,
-  type ConverseStreamCommandInput,
   type ConverseStreamMetadataEvent,
   ImageFormat,
   type Message,
@@ -71,7 +70,6 @@ import {
   createEmptyTransportUsage,
   failTransportStream,
   finalizeTerminalToolCallArguments,
-  getModelRequestPolicyGuard,
   notifyProviderHttpMetadata,
   sortPromptCacheToolsByName,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
@@ -393,53 +391,7 @@ function streamBedrock(
       const nextCommandInput = await applyProviderPayloadHook(options, commandInput, model);
       commandInput = nextCommandInput as typeof commandInput;
       sentMessages = commandInput.messages?.length ?? 0;
-      let command = new ConverseStreamCommand(commandInput);
-      const policyGuard = getModelRequestPolicyGuard(options);
-      if (policyGuard) {
-        const config = client.config;
-        const prepared = policyGuard(() => {
-          const operation = command.schema;
-          const inputSchemaRef = Array.isArray(operation) ? operation[4] : undefined;
-          const codec = config.protocol?.getPayloadCodec();
-          if (inputSchemaRef === undefined || !codec) {
-            throw new Error("Bedrock SDK request serialization metadata is unavailable");
-          }
-          const inputSchema =
-            typeof inputSchemaRef === "function" ? inputSchemaRef() : inputSchemaRef;
-          const serializer = codec.createSerializer();
-          serializer.setSerdeContext(config);
-          serializer.write(inputSchema, command.input);
-          const encoded = serializer.flush();
-          const deserializer = codec.createDeserializer();
-          deserializer.setSerdeContext(config);
-          return { inputSchema, encoded, deserializer };
-        });
-        const normalizedInput = await applyProviderPayloadHook(
-          {
-            signal: options.signal,
-            onPayload: () => prepared.deserializer.read(prepared.inputSchema, prepared.encoded),
-          },
-          undefined,
-          model,
-        ).catch((error: unknown) => {
-          options.signal?.throwIfAborted();
-          return policyGuard(() => {
-            throw error;
-          });
-        });
-        policyGuard(() => {
-          if (
-            typeof normalizedInput !== "object" ||
-            normalizedInput === null ||
-            Array.isArray(normalizedInput) ||
-            !("modelId" in normalizedInput) ||
-            normalizedInput.modelId !== model.id
-          ) {
-            throw new Error("Bedrock SDK normalization did not return the selected command input");
-          }
-        });
-        command = new ConverseStreamCommand(normalizedInput as ConverseStreamCommandInput);
-      }
+      const command = new ConverseStreamCommand(commandInput);
 
       const response = await client.send(command, { abortSignal: options.signal });
       const responseIterator = response.stream![Symbol.asyncIterator]();

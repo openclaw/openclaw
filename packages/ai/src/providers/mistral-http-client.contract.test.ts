@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
-import { modelRequestBodyState } from "../transports/model-request-body.js";
 import { streamMistral } from "./mistral.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 import { publishRuntimeToolInputSchema } from "./tool-schema-json-projection.js";
@@ -138,54 +137,6 @@ describe("Mistral HTTPClient contract", () => {
       published && !hook ? 0 : 1,
     );
   });
-
-  it.each([false, true])(
-    "preserves SDK DTO transforms without a background guard (foreground policy=%s)",
-    async (foregroundPolicy) => {
-      const requests = captureRequest(
-        sse(
-          `data: ${JSON.stringify({
-            id: "dto-response",
-            model: model.id,
-            choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
-          })}\n\n`,
-        ),
-      );
-      const serialize = vi.fn(() => ({ bytes: new Uint8Array([1, 2, 3]) }));
-      const options: NonNullable<Parameters<typeof streamMistral>[2]> = {
-        apiKey: "fixture-key",
-        maxTokens: 7,
-        headers: { "x-retained": "fixture" },
-        onPayload: vi.fn((payload) => {
-          assert(isRecord(payload));
-          expect(payload).toHaveProperty("maxTokens", 7);
-          expect(payload).not.toHaveProperty("max_tokens");
-          return { ...payload, maxTokens: 17, metadata: { toJSON: serialize } };
-        }),
-      };
-      const encode = vi.fn(async () => {
-        throw new Error("foreground DTO must remain SDK-encoded");
-      });
-      if (foregroundPolicy) {
-        const state = modelRequestBodyState(options);
-        state.hasFinalPolicy = true;
-        state.encode = encode;
-      }
-      const result = await streamMistral(model, { messages: [] }, options).result();
-      expect(result).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "ok" }] });
-      expect(options.onPayload).toHaveBeenCalledOnce();
-      expect(encode).not.toHaveBeenCalled();
-      expect(serialize).toHaveBeenCalledOnce();
-      expect(requests).toHaveLength(1);
-      expect(requests[0]?.method).toBe("POST");
-      expect(requests[0]?.url).toBe("https://mistral.invalid/v1/chat/completions");
-      expect(requests[0]?.headers.get("x-retained")).toBe("fixture");
-      expect(await requests[0]?.json()).toMatchObject({
-        max_tokens: 17,
-        metadata: { bytes: "AQID" },
-      });
-    },
-  );
 
   it("omits a deleted model header from the outbound request", async () => {
     const headerModel = {

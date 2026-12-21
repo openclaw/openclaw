@@ -479,7 +479,6 @@ describe("Anthropic immutable request bytes", () => {
     messages: Context["messages"],
     hook?: AnthropicOptions["onPayload"],
     admitPlainData = true,
-    screened = false,
   ) {
     let wire = "";
     let encodedBody: RequestInit["body"];
@@ -508,9 +507,6 @@ describe("Anthropic immutable request bytes", () => {
         return replacement;
       },
     };
-    if (screened) {
-      modelRequestBodyState(options).runPolicyValidation = (prepare) => prepare();
-    }
     let reportedBytes = 0;
     modelRequestBodyState(options).onBytes = (bytes) => {
       reportedBytes = bytes;
@@ -696,13 +692,12 @@ describe("Anthropic immutable request bytes", () => {
   });
 
   it.each([
-    ["nested edit", false],
-    ["replacement", false],
-    ["opaque JSON", false],
-    ["envelope accessor", false],
-    ["messages accessor", false],
-    ["opaque JSON", true],
-  ] as const)("fully serializes a hook's %s once (screened=%s)", async (kind, screened) => {
+    "nested edit",
+    "replacement",
+    "opaque JSON",
+    "envelope accessor",
+    "messages accessor",
+  ] as const)("fully serializes a hook's %s without retaining edited bytes", async (kind) => {
     const messages = appendToolTurn([{ role: "user", content: "Original", timestamp: 0 }], 1);
     messages.forEach(freezeJsonSnapshot);
     const original = await send(messages);
@@ -759,7 +754,7 @@ describe("Anthropic immutable request bytes", () => {
       call.input.query = "Edited query";
       return undefined;
     };
-    const edited = await send(messages, edit, true, screened);
+    const edited = await send(messages, edit);
     expect(typeof edited.encodedBody).toBe("string");
     const decoded: unknown = JSON.parse(edited.wire);
     if (kind === "envelope accessor" || kind === "messages accessor") {

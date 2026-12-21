@@ -46,7 +46,6 @@ import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
-import { getModelRequestPolicyGuard } from "./model-request-body.js";
 import {
   coerceTransportToolCallArguments,
   failTransportStream,
@@ -136,33 +135,17 @@ export async function runAnthropicStreamLifecycle(params: {
       if (prewarm) {
         assertAnthropicPrewarmable(body);
       }
-      const runPolicyValidation = getModelRequestPolicyGuard(prepared.options);
-      const prepareWireBody = () => {
-        const requestBody: MessageCreateParams = prewarm
-          ? { ...body, max_tokens: 0, stream: false }
-          : { ...body, stream: true };
-        const messageCount = requestBody.messages.length;
-        if (!retry.speed) {
-          delete requestBody.speed;
-        }
-        let encodeBody = () => serializeAnthropicRequestBody(requestBody, messageSources);
-        if (profile === "transport") {
-          const encodedBody = encodeBody();
-          encodeBody = () => encodedBody;
-        } else if (runPolicyValidation) {
-          const sdkBody = { ...requestBody };
-          delete sdkBody.user_profile_id;
-          delete sdkBody.workspace_id;
-          const encodedBody = JSON.stringify(sdkBody);
-          encodeBody = () => encodedBody;
-        }
-        return { body: requestBody, messageCount, encodeBody };
-      };
-      const wire = runPolicyValidation ? runPolicyValidation(prepareWireBody) : prepareWireBody();
-      const wireBody = wire.body;
-      sentMessages = wire.messageCount;
+      const wireBody: MessageCreateParams = prewarm
+        ? { ...body, max_tokens: 0, stream: false }
+        : { ...body, stream: true };
+      sentMessages = wireBody.messages.length;
+      if (!retry.speed) {
+        delete wireBody.speed;
+      }
       try {
-        const { response, events } = await prepared.request(wireBody, headers, wire.encodeBody);
+        const { response, events } = await prepared.request(wireBody, headers, () =>
+          serializeAnthropicRequestBody(wireBody, messageSources),
+        );
         await notifyProviderHttpResponse({ options: prepared.options, response, model });
         await prepared.checkResponse?.(response);
         return {

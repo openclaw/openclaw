@@ -17,10 +17,6 @@ import { calculateCost, clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import {
-  getModelRequestPolicyGuard,
-  prepareFinalModelRequestJson,
-} from "../transports/model-request-body.js";
-import {
   awaitProviderLifecycleCallback,
   assignTransportErrorDetails,
   finalizeTerminalToolCallArguments,
@@ -99,27 +95,12 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
     try {
       const apiKey = requireApiKey(model.provider, options?.apiKey);
 
-      const finalJson = getModelRequestPolicyGuard(options)
-        ? prepareFinalModelRequestJson(options)
-        : undefined;
       const boundedFetcher = createBoundedMistralFetcher(
         getAiTransportHost().buildModelFetch(model) ?? fetch,
       );
       let mistralResponse: Response | undefined;
       let reportedResponse: Response | undefined;
       const httpClient = new HTTPClient({ fetcher: boundedFetcher });
-      if (finalJson) {
-        httpClient.addHook("beforeRequest", async (request) => {
-          request.signal.throwIfAborted();
-          const body = await finalJson(await request.clone().text());
-          request.signal.throwIfAborted();
-          const headers = new Headers(request.headers);
-          if (headers.has("content-length")) {
-            headers.set("content-length", String(body.byteLength));
-          }
-          return new Request(request, { method: request.method, body, headers });
-        });
-      }
       httpClient.addHook("response", async (response) => {
         mistralResponse = response;
         if (!response.ok) {
