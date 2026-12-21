@@ -137,7 +137,7 @@ openclaw mcp unset context7
 | Both        | `--parallel`                        | Mark the server as safe for concurrent tool calls.                                                 |
 | Both (HTTP) | `--ssl-verify <boolean>`            | Set HTTPS certificate verification to `true` or `false`. Keep verification enabled for normal use. |
 | Both (HTTP) | `--oauth-redirect-url <url>`        | Set the OAuth callback URL.                                                                        |
-| Both (HTTP) | `--oauth-client-metadata-url <url>` | Set the URL of the OAuth client ID metadata document.                                              |
+| Both (HTTP) | `--oauth-client-metadata-url <url>` | Set the [client metadata URL](/cli/mcp/transports#control-ui-callback-relay) for OAuth.            |
 | `configure` | `--enable`                          | Re-enable the server by removing its `enabled` override.                                           |
 | `configure` | `--no-parallel`                     | Remove the concurrent tool-call marker rather than setting it to `false`.                          |
 | `configure` | `--clear-auth`                      | Remove the saved HTTP auth mode and OAuth settings.                                                |
