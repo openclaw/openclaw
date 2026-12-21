@@ -19,6 +19,16 @@ describe("resolveRetryAfterMs", () => {
   it.each([
     ["2026-11-29T17:55Z", "session limit · resets 12:10am (Asia/Dhaka)", "2026-11-29T18:10Z"],
     ["2026-11-29T17:55Z", "limit · resets 12pm (UTC)", "2026-11-30T12:00Z"],
+    [
+      "2026-11-29T17:55Z",
+      "individual usage limit · your session limit resets 3:45pm (America/New_York)",
+      "2026-11-29T20:45Z",
+    ],
+    [
+      "2026-03-09T03:00Z",
+      "session limit · resets 2:30am (America/New_York)",
+      "2026-03-09T06:30Z",
+    ],
     ["2026-11-29T17:55Z", "weekly limit · resets Mon 12:00am (Asia/Dhaka)", "2026-11-29T18:00Z"],
     ["2026-11-30T01:00Z", "weekly limit · resets Mon 12:00am (UTC)", "2026-12-07T00:00Z"],
     [
