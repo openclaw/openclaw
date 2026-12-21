@@ -3,6 +3,7 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readConfigFileSnapshot, resetConfigRuntimeState } from "../../config/io.js";
+import type { AgentEntryConfig } from "../../config/types.agents.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RuntimeEnv } from "../../runtime.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
@@ -353,7 +354,14 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each<{
+    label: string;
+    agentEntry: AgentEntryConfig;
+    model?: { primary: string };
+    profile?: string;
+    expectsHint: boolean;
+    expectsCommand?: string;
+  }>([
     {
       label: "no model",
       agentEntry: {},
@@ -378,7 +386,7 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
       expectsHint: true,
       expectsCommand: "openclaw --profile lab models set <provider/model>",
     },
-  ] as const)(
+  ])(
     "human completion states whether AI is connected ($label)",
     async ({ agentEntry, model, profile, expectsHint, expectsCommand }) =>
       withEnvAsync({ OPENCLAW_PROFILE: profile }, () =>
