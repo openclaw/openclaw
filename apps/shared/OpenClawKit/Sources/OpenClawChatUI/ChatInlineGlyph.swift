@@ -19,8 +19,7 @@ enum ChatInlineGlyph {
         for name: String,
         font: Font,
         environment: EnvironmentValues,
-        favicon: CGImage? = nil,
-        ink: Color? = nil) -> Text
+        favicon: CGImage? = nil) -> Text
     {
         // An image exactly one cap tall, with its bottom at the baseline, fits inside the line.
         let side: CGFloat = if #available(iOS 26, *) {
@@ -47,8 +46,7 @@ enum ChatInlineGlyph {
         } else {
             return Text(Image(systemName: "link")).foregroundStyle(.tint)
         }
-        let glyph = Text(Image(uiImage: image))
-        return ink.map { glyph.foregroundColor($0) } ?? glyph.foregroundStyle(.tint)
+        return Text(Image(uiImage: image)).foregroundStyle(.tint)
     }
 
     /// A person's initials on their identity color, a little taller than a capital and centered on the

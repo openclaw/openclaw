@@ -1,3 +1,4 @@
+import CoreImage
 import SwiftUI
 import Testing
 import UIKit
@@ -119,6 +120,39 @@ struct ChatTranscriptTypographyTests {
         #expect(first.color == Color(.sRGB, red: 171.0 / 255, green: 18.0 / 255, blue: 239.0 / 255))
         #expect(first.size > 0)
         #expect(String(styled.characters) == String(source.characters))
+    }
+
+    @Test func `transcript links use accent ink`() throws {
+        let context = CIContext()
+        for target in [
+            "/chat?session=agent%3Amain%3Amain",
+            "docs/guide.md",
+            "https://github.com/openclaw/openclaw/pull/42",
+            "https://example.org",
+        ] {
+            let view = ChatMarkdownRenderer(
+                text: "[Review](\(target))", context: .assistant, variant: .standard,
+                typography: .response, textColor: OpenClawChatTheme.assistantText)
+                .chatMarkdownFileLinks()
+                .environment(\.openClawChatSessionLinkAvailable) { url in
+                    OpenClawChatSessionLink.parse(url, context: nil).map { _ in true }
+                }
+            for scheme in [ColorScheme.light, .dark] {
+                let renderer = ImageRenderer(content: view.environment(\.colorScheme, scheme))
+                let image = try #require(renderer.cgImage)
+                let input = CIImage(cgImage: image)
+                let label = input.extent.divided(atDistance: input.extent.midX, from: .maxXEdge).slice.integral
+                let rowBytes = Int(label.width) * 4
+                var pixels = [UInt8](repeating: 0, count: rowBytes * image.height)
+                context.render(
+                    input, toBitmap: &pixels, rowBytes: rowBytes, bounds: label,
+                    format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+                let accented = stride(from: 0, to: pixels.count, by: 4).contains { offset in
+                    Int(pixels[offset]) - Int(pixels[offset + 1]) > 100
+                }
+                #expect(accented, "\(target) in \(scheme)")
+            }
+        }
     }
 
     @Test func `answer prose pads code for its fill and marks struck text and links`() throws {

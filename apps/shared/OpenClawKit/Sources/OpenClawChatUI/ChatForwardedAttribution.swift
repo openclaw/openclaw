@@ -61,6 +61,7 @@ extension OpenClawChatViewModel {
 }
 
 struct ChatForwardedAttributionLine: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawForwardedSession) private var open
     @Environment(\.openClawForwardedSessionAccess) private var access
@@ -88,6 +89,7 @@ struct ChatForwardedAttributionLine: View {
             let format = canOpen || pending ? String(localized: "From %@") : String(localized: "Forwarded from %@")
             let title = self.source.name.map { String(format: format, $0) }
                 ?? String(localized: "Forwarded message")
+            let ink = canOpen ? OpenClawChatTheme.messageLink(in: self.colorScheme) : OpenClawChatTheme.placeholder
             let label = HStack(spacing: 5) {
                 Image(systemName: self.source.isAutomation ? "clock" : "arrowshape.turn.up.right")
                     .font(OpenClawChatTypography.footnoteSemiBold)
@@ -104,7 +106,7 @@ struct ChatForwardedAttributionLine: View {
                         .accessibilityHidden(true)
                 }
             }
-            .foregroundStyle(OpenClawChatTheme.placeholder)
+            .foregroundStyle(ink)
             Group {
                 if canOpen, let link = source.link, let open {
                     Button { open(link) } label: {
@@ -142,7 +144,6 @@ struct ChatForwardedAttributionLine: View {
         var text = AttributedString(title)
         if let range = text.range(of: name, options: .backwards) {
             text[range].font = OpenClawChatTypography.footnoteSemiBold
-            text[range].foregroundColor = OpenClawChatTheme.muted
         }
         return Text(text)
     }

@@ -222,11 +222,9 @@ public enum OpenClawChatTheme {
     }
 
     #if os(iOS)
-    /// Quiet link ink for prose on the canvas and on the tinted user bubble; not a control tint.
-    static var messageLink: Color {
-        self.adaptiveColor(
-            light: UIColor(red: 131 / 255.0, green: 72 / 255.0, blue: 68 / 255.0, alpha: 1),
-            dark: UIColor(red: 215 / 255.0, green: 160 / 255.0, blue: 156 / 255.0, alpha: 1))
+    static func messageLink(in scheme: ColorScheme, onTint: Bool = false) -> Color {
+        let accent = scheme == .dark ? self.desktopAccent(in: scheme) : self.accent
+        return onTint ? accent.mix(with: self.assistantText, by: 0.2, in: .device) : accent
     }
 
     static var resourceAccentSurface: Color {

@@ -725,14 +725,10 @@ enum ChatMarkdownInlineChips {
                         font: font,
                         environment: environment)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
-                    text = text + prefix + slice.fontWeight(.semibold)
+                    var mention = AttributedString(attributed[range])
+                    mention.link = nil
+                    text = text + prefix + Text(mention).fontWeight(.semibold)
                     continue
-                }
-                let githubInk: Color? = if fileLabels != nil, kind == .pullRequest || kind == .issue {
-                    environment.colorScheme == .dark ? OpenClawChatTheme.desktopAccent(in: .dark) : OpenClawChatTheme
-                        .accent
-                } else {
-                    nil
                 }
                 let session = fileLabels != nil && kind == nil
                     ? environment.openClawChatSessionLinkAvailable?(link) : nil
@@ -751,14 +747,15 @@ enum ChatMarkdownInlineChips {
                 if let session {
                     hasChip = true
                     prefix = Text(Image(systemName: session ? "bubble.left" : "lock"))
-                        .font(OpenClawChatTypography.caption2) + Text(verbatim: "\u{00A0}")
-                    var label = AttributedString(attributed[range])
-                    label.underlineStyle = nil
+                        .font(OpenClawChatTypography.caption2)
+                        .foregroundStyle(session ? AnyShapeStyle(.tint) : AnyShapeStyle(OpenClawChatTheme.muted))
+                        + Text(verbatim: "\u{00A0}")
                     if !session {
+                        var label = AttributedString(attributed[range])
+                        label.underlineStyle = nil
                         label.foregroundColor = OpenClawChatTheme.muted
-                        prefix = prefix.foregroundColor(OpenClawChatTheme.muted)
+                        slice = Text(label)
                     }
-                    slice = Text(label)
                 } else if let asset {
                     hasChip = true
                     let intent = attributed[range].runs.first?.inlinePresentationIntent
@@ -767,14 +764,13 @@ enum ChatMarkdownInlineChips {
                         for: asset,
                         font: linkedFont,
                         environment: environment,
-                        favicon: asset == "link" ? favicon(link) : nil,
-                        ink: githubInk)
+                        favicon: asset == "link" ? favicon(link) : nil)
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
                 if fileLabels != nil, kind != nil || session == true {
-                    let label = self.resourceLabel(in: attributed, range: range, githubInk: githubInk)
+                    let label = self.resourceLabel(in: attributed, range: range, kind: kind)
                     slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).fontWeight(.medium))
-                        .customAttribute(ChatInlineResourceMark(link: link, isGitHub: githubInk != nil))
+                        .customAttribute(ChatInlineResourceMark(link: link))
                     prefix = Text(verbatim: "")
                 }
                 #else
@@ -804,14 +800,11 @@ enum ChatMarkdownInlineChips {
     private static func resourceLabel(
         in attributed: AttributedString,
         range: Range<AttributedString.Index>,
-        githubInk: Color?) -> AttributedString
+        kind: ChatInlineChipKind?) -> AttributedString
     {
         var label = AttributedString(attributed[range])
-        if let githubInk {
-            if let slash = label.characters.firstIndex(of: "/") {
-                label = AttributedString(label[label.characters.index(after: slash)...])
-            }
-            label.foregroundColor = githubInk
+        if kind == .pullRequest || kind == .issue, let slash = label.characters.firstIndex(of: "/") {
+            label = AttributedString(label[label.characters.index(after: slash)...])
         }
         label.underlineStyle = nil
         let followsPunctuation = range.upperBound < attributed.endIndex &&

@@ -75,6 +75,7 @@ enum ChatReplyAttribution {
 
 /// The reply line itself, when the row has one. With its original loaded, tapping it shows that message.
 struct ChatReplyAttributionLine: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     let line: ChatReplyLine?
     let showsAssistantAvatar: Bool
@@ -85,7 +86,7 @@ struct ChatReplyAttributionLine: View {
         if let line {
             Group {
                 if let target = line.targetID, let open {
-                    Button { open(target) } label: { self.label(line) }
+                    Button { open(target) } label: { self.label(line, isLink: true) }
                         .buttonStyle(.plain)
                         .accessibilityHint(Text("Shows the original message"))
                 } else {
@@ -100,11 +101,16 @@ struct ChatReplyAttributionLine: View {
         }
     }
 
-    private func label(_ line: ChatReplyLine) -> some View {
-        HStack(spacing: 5) {
+    private func label(_ line: ChatReplyLine, isLink: Bool = false) -> some View {
+        #if os(iOS)
+        let accent = isLink ? OpenClawChatTheme.messageLink(in: self.colorScheme) : nil
+        #else
+        let accent: Color? = nil
+        #endif
+        return HStack(spacing: 5) {
             Image(systemName: "arrow.turn.up.left")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(OpenClawChatTheme.muted)
+                .foregroundStyle(accent ?? OpenClawChatTheme.muted)
             Text(verbatim: String(line.name.prefix(1)).uppercased())
                 .font(OpenClawChatTypography.avatar(size: 9))
                 .foregroundStyle(.white)
@@ -112,7 +118,7 @@ struct ChatReplyAttributionLine: View {
                 .background(Circle().fill(OpenClawChatTheme.muted))
             Text(verbatim: line.name)
                 .font(OpenClawChatTypography.footnoteSemiBold)
-                .foregroundStyle(.primary)
+                .foregroundStyle(accent ?? .primary)
                 .lineLimit(1)
                 .truncationMode(.tail)
         }

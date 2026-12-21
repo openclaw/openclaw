@@ -321,7 +321,7 @@ struct ChatMarkdownRenderer: View {
             self.proseText(prose, index: index, fileLabels: fileLabels, font: font)
                 .font(font)
                 .foregroundStyle(self.textColor)
-                .tint(self.proseLinkColor)
+                .tint(self.linkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.proseLineSpacing)
                 #if os(iOS)
@@ -333,7 +333,7 @@ struct ChatMarkdownRenderer: View {
             self.proseText(prose, index: index, fileLabels: fileLabels, font: font, headingLevel: level)
                 .font(font)
                 .foregroundStyle(self.textColor)
-                .tint(self.proseLinkColor)
+                .tint(self.linkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.headingLineSpacing)
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
@@ -352,7 +352,7 @@ struct ChatMarkdownRenderer: View {
         case let .table(table):
             #if os(iOS)
             if self.fileLinksEnabled {
-                self.tableView(table).tint(self.linkColor)
+                self.tableView(table).tint(OpenClawChatTheme.messageLink(in: self.colorScheme, onTint: true))
             } else {
                 self.tableView(table)
             }
@@ -490,17 +490,11 @@ struct ChatMarkdownRenderer: View {
         return self.inheritedFileLabels ?? ChatMarkdownInlineChips.shortestFileLabels(snapshot.filePaths)
     }
 
-    /// Answer links read in the text's own ink; an underline or the chip's symbol marks them.
-    private var proseLinkColor: Color {
-        #if os(iOS)
-        if self.fileLinksEnabled, self.context == .assistant { return self.textColor }
-        #endif
-        return self.linkColor
-    }
-
     private var linkColor: Color {
         #if os(iOS)
-        if self.fileLinksEnabled { return OpenClawChatTheme.messageLink }
+        if self.fileLinksEnabled {
+            return OpenClawChatTheme.messageLink(in: self.colorScheme, onTint: self.context == .user)
+        }
         #endif
         return self.context == .user ? self.textColor : OpenClawChatTheme.accent
     }
@@ -1311,7 +1305,6 @@ struct ChatInlineCodeMark: TextAttribute {
 
 struct ChatInlineResourceMark: TextAttribute, Equatable {
     let link: URL
-    let isGitHub: Bool
 }
 
 struct ChatInlineCodeRenderer: TextRenderer {
@@ -1323,13 +1316,13 @@ struct ChatInlineCodeRenderer: TextRenderer {
             for run in line {
                 let next = run[ChatInlineResourceMark.self]
                 if let mark, mark != next {
-                    Self.fillResource(bounds, mark: mark, in: &context)
+                    Self.fillResource(bounds, in: &context)
                     bounds = .null
                 }
                 mark = next
                 if next != nil { bounds = bounds.union(run.typographicBounds.rect) }
             }
-            if let mark { Self.fillResource(bounds, mark: mark, in: &context) }
+            if mark != nil { Self.fillResource(bounds, in: &context) }
             Self.drawText(line, in: &context)
         }
     }
@@ -1358,7 +1351,6 @@ struct ChatInlineCodeRenderer: TextRenderer {
 
     private static func fillResource(
         _ bounds: CGRect,
-        mark: ChatInlineResourceMark,
         in context: inout GraphicsContext)
     {
         context.fill(
@@ -1366,7 +1358,7 @@ struct ChatInlineCodeRenderer: TextRenderer {
                 roundedRect: bounds.union(bounds.offsetBy(dx: -2, dy: 0)),
                 cornerRadius: OpenClawChatTypography.Reading.inlineCodeRadius,
                 style: .continuous),
-            with: .color(mark.isGitHub ? OpenClawChatTheme.resourceAccentSurface : OpenClawChatTheme.assistantBubble))
+            with: .color(OpenClawChatTheme.resourceAccentSurface))
     }
 
     static func fillCode(
