@@ -215,9 +215,13 @@ export function Menu(props: BranchProps): JSX.Element {
     if (!controls?.size) {
       return items;
     }
-    return [...new Set([...items, ...controls])].filter((element) =>
-      overlay.surface.contains(element),
-    );
+    const elements = new Set(items);
+    for (const control of controls) {
+      if (overlay.surface.contains(control)) {
+        elements.add(control);
+      }
+    }
+    return [...elements];
   };
   const formControls = (): HTMLElement[] =>
     registeredElements()
