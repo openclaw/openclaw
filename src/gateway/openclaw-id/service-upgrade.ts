@@ -20,24 +20,10 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   if (!record.authority || !record.discovery.owner_account_id) {
     return [];
   }
-  const rows = formerPeople(record).members.filter(
-    (row) => row.accountId !== record.discovery.owner_account_id,
+  const { members: former } = await formerPeople(record, owner.memberProfiles);
+  const members = former.flatMap(({ accountId, label, role }) =>
+    role && accountId !== record.discovery.owner_account_id ? [{ accountId, label, role }] : [],
   );
-  if (!rows.length) {
-    return [];
-  }
-  const profiles = await owner.memberProfiles(rows.map((row) => row.accountId));
-  const members = rows.flatMap((row) => {
-    const profile = profiles[row.accountId];
-    if (!profile?.effectiveRole && record.member_profile_roles?.[row.accountId]) {
-      return [];
-    }
-    return {
-      accountId: row.accountId,
-      label: profile?.displayName || row.label,
-      role: profile?.effectiveRole ?? row.role,
-    };
-  });
   const allowed = new Set<string>();
   for (const role of new Set(members.map((row) => row.role))) {
     try {
@@ -327,7 +313,9 @@ export async function advanceUpgrade(
       {
         ...record,
         upgrade: { ...stage, state },
-        ...(state === "retiring" ? { formerPeople: formerPeople(record) } : {}),
+        ...(state === "retiring"
+          ? { formerPeople: await formerPeople(record, owner.memberProfiles) }
+          : {}),
       },
       guard,
     );

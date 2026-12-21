@@ -26,6 +26,10 @@ const node = `iroh:${"a7".repeat(32)}` as const;
 const member = `iroh:${"b8".repeat(32)}` as const;
 const orphan = `iroh:${"c9".repeat(32)}` as const;
 
+const readProfiles = async () => ({
+  alex: { id: "alex", displayName: null, email: null, effectiveRole: "reader" },
+});
+
 async function fixture() {
   const claw = await linkedClaw();
   const record = structuredClone(claw.authority.current()!);
@@ -93,9 +97,9 @@ function removalEffects() {
 
 it("retains only reconnect labels, member IDs and roles, and outstanding invite counts", async () => {
   const { record } = await fixture();
-  expect(formerPeople(record)).toEqual({
+  expect(await formerPeople(record, readProfiles)).toEqual({
     ownerDevices: [{ label: "phone" }],
-    members: [{ accountId: "alex", label: "Alex", role: "operator" }],
+    members: [{ accountId: "alex", label: "Alex", role: "reader" }],
     nodes: [{ name: "Laptop" }],
     pendingInvites: 2,
   });
@@ -112,13 +116,13 @@ it("omits the peerless local Control UI certificate even with a remote device's 
   const { record } = await fixture();
   const [local] = Object.values(record.authority!.owner_devices);
   local!.cert.body.peer_keys = [];
-  expect(formerPeople(record).ownerDevices).toEqual([]);
+  expect((await formerPeople(record, readProfiles)).ownerDevices).toEqual([]);
   expect(await upgradeImpact(record, undefined)).toMatchObject({ ownerDevices: 0 });
 });
 
 it("projects current grants and enrollments without carrying keys or counting a device twice", async () => {
   const { record } = await fixture();
-  const snapshot = formerPeople(record);
+  const snapshot = await formerPeople(record, readProfiles);
   snapshot.ownerDevices.push({ label: "tablet" }, { label: "tablet" });
   snapshot.nodes.push({ name: "Laptop" });
   const before = structuredClone(snapshot);
@@ -162,7 +166,7 @@ it("projects current grants and enrollments without carrying keys or counting a 
       { label: "tablet", state: "reconnected" },
       { label: "tablet", state: "waiting" },
     ],
-    members: [{ accountId: "alex", label: "Alex", role: "operator", state: "not_invited" }],
+    members: [{ accountId: "alex", label: "Alex", role: "reader", state: "not_invited" }],
     nodes: [
       { name: "Laptop", state: "paired" },
       { name: "Laptop", state: "waiting" },

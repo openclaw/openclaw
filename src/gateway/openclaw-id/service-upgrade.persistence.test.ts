@@ -401,9 +401,9 @@ for (const scenario of [
       let request: unknown;
       let persisted: unknown;
       let handover: object = {};
-      const clearRole = async (accountId: string) => {
+      const setRole = async (accountId: string, role: string | null) => {
         const profile = (await readOpenClawIdLinkedProfile(accountId))!;
-        await setCanonicalUserProfileRole(profile.profileId, null);
+        await setCanonicalUserProfileRole(profile.profileId, role);
       };
       const member = scenario === "reinvite" ? await createBrowserDevice(nativeMlDsa87) : undefined;
       let head: DeliveryHead | undefined;
@@ -449,7 +449,7 @@ for (const scenario of [
           handover = stage.change.request.predecessor;
           posts.push(init?.body);
           if (member) {
-            await clearRole("blair");
+            await setRole("blair", null);
           }
           if (initial && ["lost", "retry", "expired", "conflict"].includes(scenario)) {
             throw new Error("lost response");
@@ -580,7 +580,7 @@ for (const scenario of [
         return;
       }
       if (scenario === "reinvite" || scenario === "omit") {
-        await clearRole("casey");
+        await setRole("casey", null);
         expect((await rpc({}, "openclawId.status"))[1].upgrade.members).toEqual(
           expectedMembers.slice(0, 2),
         );
@@ -590,6 +590,9 @@ for (const scenario of [
           expect(failure.details.code).toBe("upgrade_members_changed");
         }
         expect(network).not.toHaveBeenCalled();
+        if (!member) {
+          await setRole("blair", "reader");
+        }
         const [ok, , error] = await rpc({
           ...commit,
           ...(member ? { reinvite: { accountIds: ["blair", "alex"] } } : {}),
@@ -607,10 +610,10 @@ for (const scenario of [
           }),
           expect.objectContaining({
             accountId: "blair",
-            role: "writer",
+            role: member ? null : "reader",
             state: member ? "invited" : "not_invited",
           }),
-          expect.objectContaining({ accountId: "casey", state: "not_invited" }),
+          expect.objectContaining({ accountId: "casey", role: null, state: "not_invited" }),
         ]);
         const saved = (await readStoredClaw())!.client_trust!;
         expect(saved.subjects).toHaveLength(member ? 3 : 1);

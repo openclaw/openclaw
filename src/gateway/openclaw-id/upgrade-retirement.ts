@@ -5,11 +5,12 @@ import type {
 import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { isPendingExpired } from "./invite-expiry.js";
+import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import type { OpenClawIdEffects } from "./service.js";
 
 export type FormerPeople = {
   ownerDevices: { label: string }[];
-  members: { accountId: string; label: string; role: MemberRole }[];
+  members: { accountId: string; label: string; role: MemberRole | null }[];
   nodes: { name: string }[];
   pendingInvites: number;
 };
@@ -38,8 +39,13 @@ function remoteOwners(state: AuthorityState) {
   return Object.values(state.owner_devices).filter(({ cert }) => cert.body.peer_keys.length > 0);
 }
 
-export function formerPeople(record: StoredClaw): FormerPeople {
+export async function formerPeople(
+  record: StoredClaw,
+  readProfiles: OpenClawIdMemberProfiles["read"],
+): Promise<FormerPeople> {
   const state = predecessor(record);
+  const accountIds = Object.keys(state.members);
+  const profiles = accountIds.length ? await readProfiles(accountIds) : undefined;
   const labels = new Map<string, string>();
   for (const [id, invite] of Object.entries(state.invites)) {
     const report = record.invite_reports?.[id];
@@ -54,10 +60,10 @@ export function formerPeople(record: StoredClaw): FormerPeople {
     ownerDevices: remoteOwners(state).map(({ cert }) => ({
       label: cert.body.label,
     })),
-    members: Object.entries(state.members).map(([accountId, { role }]) => ({
+    members: accountIds.map((accountId) => ({
       accountId,
-      label: labels.get(accountId) || accountId,
-      role,
+      label: profiles?.[accountId]?.displayName || labels.get(accountId) || accountId,
+      role: profiles?.[accountId]?.effectiveRole ?? null,
     })),
     nodes: Object.values(state.nodes).map(({ description, label }) => ({
       name: description.display_name || label,
