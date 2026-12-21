@@ -19,7 +19,10 @@ import {
   FIRST_REPLY_TIMEOUT_MS,
   isLongOperationRequest,
 } from "../../../packages/gateway-protocol/src/long-operation-receipts.ts";
-import { CONTROL_UI_OPERATOR_SCOPES } from "../../../src/gateway/control-ui-bootstrap-contract.js";
+import {
+  CONTROL_UI_OPERATOR_SCOPES,
+  CONTROL_UI_ROLE_REFRESH_CAP,
+} from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -95,6 +98,7 @@ export class GatewayBrowserClient {
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
   #inboundSilenceProbe: SilenceProbe | null = null;
   #deviceTokenRetry: "pending" | "spent" | undefined;
+  #roleRefreshScopes?: string[];
   readonly #remoteIngress = isRemoteControlUiIngress();
   #localConnectError: GatewayRequestError | null = null;
   // Close/stop advances this generation before another socket can make stale hello work look active.
@@ -142,7 +146,10 @@ export class GatewayBrowserClient {
         }
         this.#localConnectError = null;
         this.#recovery = { ...this.#recovery, generation: context.generation, resolved: false };
+        const roleRefreshScopes = this.#roleRefreshScopes;
+        this.#roleRefreshScopes = undefined;
         const plan = await buildBrowserGatewayConnectPlan({
+          roleRefreshScopes,
           opts: this.#opts,
           ...context,
           remoteIngress: this.#remoteIngress,
@@ -204,7 +211,7 @@ export class GatewayBrowserClient {
       onClose: (context, decision) => {
         this.#retireConnection(context.generation + 1);
         const error = decision.pendingError;
-        if (decision.notify) {
+        if (decision.notify && !this.#roleRefreshScopes) {
           const info = {
             code: context.code,
             reason: context.reason,
@@ -291,13 +298,18 @@ export class GatewayBrowserClient {
     if (client.#remoteIngress) {
       return undefined;
     }
+    const href = globalThis.location?.href;
     const pending = Promise.withResolvers<void>();
     client.#pendingOwner = pending;
     client.start();
     return {
       client,
       adopt(options: GatewayBrowserClientOptions): GatewayBrowserClient | null {
-        if (client.#pendingOwner !== pending || options.url !== url) {
+        if (
+          client.#pendingOwner !== pending ||
+          options.url !== url ||
+          globalThis.location?.href !== href
+        ) {
           client.stop();
           return null;
         }
@@ -328,6 +340,7 @@ export class GatewayBrowserClient {
     this.#reachabilityProbe = null;
     this.#client.stop();
     this.cancelScopeUpgrade();
+    this.#roleRefreshScopes = undefined;
     this.#deviceTokenRetry = undefined;
   }
 
@@ -399,6 +412,10 @@ export class GatewayBrowserClient {
 
   get offlineRecoveryRetired(): boolean {
     return this.#offlineStorageRetired;
+  }
+
+  inheritFeatureCatalog(previous: GatewayBrowserClient) {
+    this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
   }
 
   get offlineRecoveryScope(): string | undefined {
@@ -675,6 +692,21 @@ export class GatewayBrowserClient {
       })
     ) {
       this.#deviceTokenRetry = "pending";
+    }
+    if (
+      connectErrorCode === ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE &&
+      error?.retryable &&
+      plan.params.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP) &&
+      isRecord(error.details) &&
+      Array.isArray(error.details.approvedScopes) &&
+      error.details.approvedScopes.every((scope) => typeof scope === "string")
+    ) {
+      this.#roleRefreshScopes = error.details.approvedScopes;
+      return {
+        closeCode: CONNECT_FAILED_CLOSE_CODE,
+        closeReason: "operator role changed",
+        reconnectDelayMs: 0,
+      };
     }
     if (
       plan.selectedAuth.usingStoredDeviceToken &&

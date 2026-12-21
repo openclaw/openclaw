@@ -235,7 +235,7 @@ export function createEventLoadProducer(
       unread: true,
       lastMessagePreview: text,
       ...(displayed ? { lastAssistantMessage: { text, timestamp: ts } } : {}),
-      ...(publishStatus ? { agentStatus: { note: text, expiresAt: ts + 60_000 } } : {}),
+      ...(publishStatus ? { agentStatus: { note: text, expiresAt: Date.now() + 60_000 } } : {}),
     };
     gateway.setSessionRow(row);
     const envelope = {
@@ -383,7 +383,7 @@ export function createEventLoadProducer(
       updatedAt: ts,
       snapshotAt: ts,
       lastMessagePreview: text,
-      ...(result ? { agentStatus: { note: text, expiresAt: ts + 60_000 } } : {}),
+      ...(result ? { agentStatus: { note: text, expiresAt: Date.now() + 60_000 } } : {}),
     };
     gateway.setSessionRow(row);
     const envelope = {

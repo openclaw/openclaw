@@ -48,10 +48,10 @@ export {
 export {
   gatewayKeyId,
   prepareClawBinding,
-  sameGeneration,
   type BindingRequest,
   type ClawBinding,
 } from "./v2/binding.js";
+export { sameGeneration } from "./v2/generation.js";
 export * from "./v2/grant-snapshot.js";
 export {
   signGrantPublication,
@@ -64,3 +64,5 @@ export * from "./v2/discovery-projection.js";
 export * from "./v2/reset.js";
 export * from "./v2/channel.js";
 export * from "./v2/registration-lease.js";
+export * from "./v2/join.js";
+export * from "./v2/succession.js";

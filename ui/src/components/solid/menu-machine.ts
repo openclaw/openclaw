@@ -39,7 +39,7 @@ export function createMenuControls(): MenuControls {
 export type MenuBinding = {
   isOpen(): boolean;
   itemRef(): (element: HTMLElement) => void;
-  items(ordered?: boolean): HTMLElement[];
+  items(ordered?: boolean, value?: string): HTMLElement[];
   highlightedValue(): string | null;
   highlightedValueNow(): string | null;
   setHighlightedValue(value: string | null): void;
@@ -68,9 +68,12 @@ export function useMenuMachine(
   options: MenuNavigationOptions = {},
 ): MenuBinding {
   const { elements: itemNodes, ref: itemRef } = createMenuControls();
-  const items = (ordered = true) => {
+  const items = (ordered = true, value?: string) => {
     const connected = [...itemNodes].filter(
-      (item) => item.isConnected && ownsMenuTarget(overlay, item, options.surface),
+      (item) =>
+        (value === undefined || item.getAttribute("data-value") === value) &&
+        item.isConnected &&
+        ownsMenuTarget(overlay, item, options.surface),
     );
     return ordered ? connected.toSorted(compareMenuElements) : connected;
   };

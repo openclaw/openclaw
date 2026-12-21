@@ -57,6 +57,7 @@ import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
   isManagedTailscaleServeRequest,
+  isOpenClawIdBrowserChannelRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -113,7 +114,6 @@ export function createGatewayHttpRequestHandler(
 ): GatewayHttpRequestHandler {
   const {
     clients,
-    controlUiBasePath,
     controlUiRoot,
     handleHooksRequest,
     handlePluginRequest,
@@ -127,9 +127,20 @@ export function createGatewayHttpRequestHandler(
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
-  const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
-  const pluginAssetRoot = controlUiPluginAssetRoot(controlUiRouteBasePath);
-  const publicSessionRoute = createControlUiSessionRoutes(opts);
+  const uiMount = (options: typeof opts) => {
+    const { controlUiBasePath } = options;
+    const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
+    return {
+      options,
+      controlUiRouteBasePath,
+      pluginAssetRoot: controlUiPluginAssetRoot(controlUiRouteBasePath),
+      publicSessionRoute: createControlUiSessionRoutes(options),
+    };
+  };
+  const configuredUi = uiMount(opts);
+  const tunnelUi = configuredUi.controlUiRouteBasePath
+    ? uiMount({ ...opts, controlUiBasePath: "" })
+    : undefined;
   const handleServerRequest = (
     req: IncomingMessage,
     res: ServerResponse,
@@ -153,6 +164,9 @@ export function createGatewayHttpRequestHandler(
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ): Promise<"failed" | undefined> {
+    const { options, controlUiRouteBasePath, pluginAssetRoot, publicSessionRoute } =
+      tunnelUi && isOpenClawIdBrowserChannelRequest(req) ? tunnelUi : configuredUi;
+    const { controlUiBasePath } = options;
     const remoteIngress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(remoteIngress);
     if (getWebhookLegacyListener(req)) {
@@ -239,7 +253,7 @@ export function createGatewayHttpRequestHandler(
         (!remoteIngress || remoteRoute === "document")
       ) {
         const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
-        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, opts)) {
+        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, options)) {
           return undefined;
         }
       }
@@ -745,5 +759,10 @@ export function createGatewayHttpRequestHandler(
     }
   }
 
-  return Object.assign(handleServerRequest, { dispose: () => publicSessionRoute.dispose() });
+  return Object.assign(handleServerRequest, {
+    dispose() {
+      configuredUi.publicSessionRoute.dispose();
+      tunnelUi?.publicSessionRoute.dispose();
+    },
+  });
 }

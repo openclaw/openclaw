@@ -319,6 +319,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return createPluginSystemRuntime({
             state,
             record,
+            interactionOwner: channelRuntime.resolveInteractionOwner(record),
             system: getRuntimeProperty(),
             currentRegistry,
             assertRuntimeCurrent,

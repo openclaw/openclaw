@@ -27,8 +27,8 @@ function fixture(
   update(value);
   return { container, update, onPatch };
 }
-const input = (root: ParentNode, label = "input") =>
-  expectElement(root.querySelector<HTMLInputElement>("input"), label);
+const input = (root: ParentNode) =>
+  expectElement(root.querySelector<HTMLInputElement>("input"), "input");
 const textarea = (root: ParentNode) =>
   expectElement(root.querySelector<HTMLTextAreaElement>("textarea"), "JSON input");
 const findText = (root: ParentNode, selector: string, text: string) =>

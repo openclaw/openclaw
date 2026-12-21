@@ -163,7 +163,11 @@ export function prepareMessageGroupFrame(
       : isPeerGroup && group.sender
         ? resolveIdentityHue(group.sender)
         : null;
-  const sendStatus = readPendingSendStatus(group.messages.at(-1)?.message);
+  const pendingSend = readPendingSendStatus(group.messages.at(-1)?.message);
+  const waitingForPlacement =
+    opts.queuedMessageAction?.id === pendingSend?.id &&
+    opts.queuedMessageAction?.waitingForPlacement;
+  const sendStatus = pendingSend?.state === "sending" && !waitingForPlacement ? null : pendingSend;
 
   const inlineUserAvatar =
     normalizedRole === "user" &&

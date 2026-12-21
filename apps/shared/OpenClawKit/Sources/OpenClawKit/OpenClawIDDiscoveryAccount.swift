@@ -196,12 +196,13 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         return (parsed, root["cursor"] as? String)
     }
 
-    private func call(
+    func call(
         _ method: String,
         _ path: String,
         body: Data? = nil,
-        bearer: String,
-        device: OpenClawIDNodeIdentity? = nil) async throws -> Data
+        bearer: String?,
+        device: OpenClawIDNodeIdentity? = nil,
+        expectedStatus: Int? = nil) async throws -> Data
     {
         guard let url = URL(string: path, relativeTo: self.origin)?.absoluteURL else {
             throw OpenClawIDNodeEnrollmentError.invalidLink
@@ -210,7 +211,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization") }
         if let device {
             try request.setValue(
                 OpenClawIDNodeEnrollmentClient.discoverySignature(
@@ -220,7 +221,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         try Task.checkCancellation()
         let response = try await self.http.send(request)
         try Task.checkCancellation()
-        guard (200...299).contains(response.status) else {
+        guard (200...299).contains(response.status), expectedStatus == nil || expectedStatus == response.status else {
             throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
         }
         return response.body

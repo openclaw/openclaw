@@ -3,8 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as cleanupTimeout from "../plugins/host-hook-cleanup-timeout.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
@@ -36,7 +37,7 @@ installInstanceBindingConfigIo();
 it("stays ready and serves metadata throughout an admitted call drain", async (ctx) => {
   const { signal } = ctx;
   const fixture = await prepareInstanceBindingFixture(tempDirs.make("openclaw-drain-readers-"));
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   fixture.coordinator.heldCall = { entered: entered.resolve, completion: release.promise };
   const config = JSON.parse(await fs.readFile(fixture.configPath, "utf8"));
@@ -107,7 +108,7 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
     assert(record);
     const instance = getPluginInstance(record);
     assert(instance);
-    const draining = createDeferredCore();
+    const draining = createTestCheckpoint();
     const within = settlement.settlesWithin;
     const withCleanupDeadline = cleanupTimeout.withPluginHostCleanupTimeout;
     drainObservations.push(
@@ -132,14 +133,11 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
         ),
     );
     held = rpcReq(connected, "instanceBinding.hold", {}, 120_000);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        held.then((result) => {
-          expect(result.ok, JSON.stringify(result)).toBe(true);
-        }),
-        "held plugin call settled before entering its handler",
-      ),
+    await entered.waitBefore(
+      held.then((result) => {
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+      }),
+      "held plugin call settled before entering its handler",
       signal,
     );
     let reloadSettled = false;
@@ -152,16 +150,11 @@ it("stays ready and serves metadata throughout an admitted call drain", async (c
       reloadSettled = true;
       return result;
     });
-    await withinTest(
-      awaitGateBeforeSettlement(
-        draining.promise,
-        reloading.then((result) => {
-          throw new Error(
-            `plugins.reload settled before entering drain: ${JSON.stringify(result)}`,
-          );
-        }),
-        "plugin reload settled before entering drain",
-      ),
+    await draining.waitBefore(
+      reloading.then((result) => {
+        throw new Error(`plugins.reload settled before entering drain: ${JSON.stringify(result)}`);
+      }),
+      "plugin reload settled before entering drain",
       signal,
     );
     expect(await readReloadStatus()).toMatchObject({

@@ -15,6 +15,7 @@ import {
   weakControl,
 } from "../../../gateway/session-collection.test-support.js";
 import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
+import { openNodeSqliteDatabase } from "../../../infra/node-sqlite.js";
 import * as snapshotSource from "../../../infra/sqlite-snapshot-source.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
@@ -26,6 +27,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-context-binding.js";
 import * as gatewayAdmission from "../../../process/gateway-work-admission.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import * as sessionStateNotices from "../../../sessions/session-state-notices.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { clearOpenClawDatabaseQuarantine } from "../../../state/openclaw-quarantine-store.js";
@@ -728,8 +730,24 @@ it("installs captured raw postimages and runtime custody before notifying every 
   }
 });
 
+it("leaves the native writer free while initial registry admission waits", async () => {
+  await register(entry("admission-lock"));
+  using writer = probe.writerLock(openOpenClawStateDatabase().path);
+  const admission = probe.admission(operationAdmission, (request, grant, admit) => {
+    writer.observe(request.stage);
+    admit(request, grant);
+  });
+  try {
+    await change("admission-lock", { label: "admitted mutation" });
+    expect(writer.observed).toEqual(["transaction:free", "commit:held"]);
+    expect(stored("admission-lock")?.label).toBe("admitted mutation");
+  } finally {
+    admission.mockRestore();
+  }
+});
+
 it.each(["accepted", "revoked"] as const)(
-  "rechecks authority once after a busy registry BEGIN when the commit is %s",
+  "takes the first grant once before a busy registry BEGIN when the commit is %s",
   (result) => {
     seed(entry("pending"));
     const database = openOpenClawStateDatabase();
@@ -755,13 +773,29 @@ it.each(["accepted", "revoked"] as const)(
             throw new Error("Registry writes use their own admission");
           },
           write: (operation, options) => {
+            expect(stages).toEqual(["transaction"]);
             timeouts.push(options?.busyTimeoutMs);
-            if (timeouts.length === 1) {
-              throw busy;
+            const attempt = () =>
+              operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+                runOpenClawStateWriteTransaction(
+                  operation,
+                  { database },
+                  {
+                    ...options,
+                    busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+                  },
+                ),
+              );
+            if (timeouts.length > 1) {
+              return attempt();
             }
-            return operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
-              runOpenClawStateWriteTransaction(operation, { database }, options),
-            );
+            using blocker = openNodeSqliteDatabase(database.path);
+            blocker.exec("BEGIN IMMEDIATE");
+            try {
+              return attempt();
+            } finally {
+              blocker.exec("ROLLBACK");
+            }
           },
         },
       );
@@ -842,6 +876,48 @@ it("keeps an acknowledged row and notifies readers when its custody callback fai
     stop();
   }
 });
+
+it.each(["projection", "persistence"] as const)(
+  "dispatches a committed collector event when a %s observer fails",
+  async (phase) => {
+    await register(
+      entry("collector-observer", {
+        collect: true,
+        swarmRequesterSessionKey: "global",
+        requesterAgentId: "ops",
+        groupId: "collector-group",
+        execution: { status: "queued" },
+      }),
+    );
+    const observed = vi.fn();
+    const stopEvents = onSessionLifecycleEvent(observed);
+    let failed = false;
+    const stopObserver = subscribeSubagentRunChanges(phase, () => {
+      if (!failed) {
+        failed = true;
+        throw new Error("collector observer failed");
+      }
+    });
+    try {
+      await change("collector-observer", {
+        execution: { status: "running", startedAt: 2 },
+      });
+      expect(stored("collector-observer")?.execution.status).toBe("running");
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "global",
+        agentId: "ops",
+        reason: "swarm",
+        scope: "runtime",
+      });
+      await restore();
+      await change("collector-observer", { label: "same lifecycle" });
+      expect(observed).toHaveBeenCalledOnce();
+    } finally {
+      stopObserver();
+      stopEvents();
+    }
+  },
+);
 
 it.each(["before ACK", "inside failing callback"] as const)(
   "keeps an old-source commit from notifying a replacement database (%s)",

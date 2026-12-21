@@ -12,12 +12,14 @@ import { hydrateChatHistory } from "./chat-history-hydration.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { historySessionId } from "./chat-history-snapshot.ts";
 import {
+  acceptsHistoryResult,
   chatHistoryRequests,
   getChatHistoryLoadState,
   matchesChatHistoryTarget,
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
+import { pendingReconnectPaint } from "./chat-reconnect-reply.ts";
 import type { ChatRunStartupPhase } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
@@ -30,6 +32,47 @@ type LoadChatHistoryOptions = {
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
+
+export async function refreshChatHistoryAfterRetry(
+  state: ChatHistoryHost,
+  sessionId: string,
+  runId: string,
+  ownsRetry: () => boolean,
+): Promise<void> {
+  const { client, sessions, connectionEpoch, sessionKey } = state;
+  if (!client) {
+    return;
+  }
+  const requests = chatHistoryRequests(state);
+  const opening = getChatHistoryLoadState(state);
+  const ownership = {
+    version: requests.historyVersion,
+    client,
+    sessions,
+    connectionEpoch,
+    sessionKey,
+    agentId: isUiSelectedGlobalSessionKey(state, sessionKey)
+      ? resolveUiSelectedSessionAgentId(state)
+      : undefined,
+  };
+  if (
+    opening.phase === "in-flight" &&
+    opening.startup &&
+    !opening.refresh &&
+    !requests.windowReset?.isCurrent()
+  ) {
+    await opening.request;
+  }
+  const paint = pendingReconnectPaint(state, runId);
+  if (
+    (!paint || (await paint)) &&
+    acceptsHistoryResult(state, ownership) &&
+    state.currentSessionId === sessionId &&
+    ownsRetry()
+  ) {
+    await loadChatHistory(state, { fresh: true });
+  }
+}
 
 export async function loadChatHistory(
   state: ChatHistoryHost,
@@ -65,13 +108,14 @@ export async function loadChatHistory(
   const historyKey = (
     cursor: string | undefined,
     history: ReturnType<typeof readChatHistoryState>,
+    runIds = inputRunIds,
   ) =>
     JSON.stringify([
       connectionEpoch,
       method,
       sessionKey,
       requestAgentId,
-      inputRunIds,
+      runIds,
       cursor,
       history?.stateRevision,
     ]);

@@ -58,7 +58,6 @@ async function setup(encoding = "UTF-8") {
   return {
     options,
     storePath,
-    database,
     db: database.db,
     write: <T>(operation: () => T) => runOpenClawAgentWriteTransaction(operation, options),
   };
@@ -339,6 +338,81 @@ it("rejects a reopened run's SQL cursor before the first log has retired the old
   expect.soft((await listTrajectoryArchiveRuns(options)).runs).toEqual([]);
   expect.soft(await readTrajectoryArchiveRun({ ...options, cursor: 1 })).toBeNull();
   expect((await call("ack", { agentId: "main", cursor: 1 }))?.[0]).toBe(false);
+});
+
+it("falls back when a registered successor reopens and rejects its stale cursor", async () => {
+  const { options, storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now() - delay - 10_000;
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "first", "session.ended", at),
+    event("a", "third", "session.ended", at + 2_000),
+  ]);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "b" }, [
+    event("b", "second", "session.ended", at + 1_000),
+  ]);
+  const agentId = "main";
+  expect(await call("status", { agentId })).toMatchObject([true, { registeredThrough: 3 }]);
+  const late = event("b", "second", "session.started", Date.now());
+  const append = logs.trajectoryLogQueue.enqueue(logs.trajectoryLogPath(options.path, "b"), () =>
+    appendTrajectoryLog(
+      options,
+      {
+        sessionId: "b",
+        maxRuntimeBytes: 65_536,
+        events: [{ ...late, line: JSON.stringify(late) }],
+      },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {},
+    ),
+  );
+  const stale = call("ack", { agentId, cursor: 2 });
+  await append;
+  expect((await stale)?.[0]).toBe(false);
+  const current = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(current);
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 1, oldestUnacknowledgedAgeMs: current - (at + 2_000) },
+  ]);
+  expect(await call("ack", { agentId, cursor: 3 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 3, oldestUnacknowledgedAgeMs: null },
+  ]);
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 3, oldestUnacknowledgedAgeMs: null },
+  ]);
+});
+
+it("rechecks the oldest pending run on a replay behind the watermark", async () => {
+  const { storePath } = await setup();
+  const { call } = archiveGateway(storePath);
+  const at = Date.now();
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(at);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "a" }, [
+    event("a", "one", "session.ended", at - delay - 3_000),
+    event("a", "two", "session.ended", at - delay - 2_000),
+  ]);
+  appendSqliteTrajectoryRuntimeEvents({ storePath, sessionId: "b" }, [
+    event("b", "three", "session.ended", at - delay - 1_000),
+  ]);
+  const agentId = "main";
+  expect(await call("status", { agentId })).toMatchObject([true, { registeredThrough: 3 }]);
+  using visits = vi.spyOn(logs, "visitTrajectoryLog");
+  expect(await call("ack", { agentId, cursor: 1 })).toMatchObject([
+    true,
+    { acknowledgedThrough: 1, oldestUnacknowledgedAgeMs: delay + 2_000 },
+  ]);
+  expect(visits).toHaveBeenCalledTimes(1);
+  for (const cursor of [2, 1]) {
+    expect(await call("ack", { agentId, cursor })).toMatchObject([
+      true,
+      { acknowledgedThrough: 2, oldestUnacknowledgedAgeMs: delay + 1_000 },
+    ]);
+  }
 });
 
 it("rechecks the imported digest without encoding a second copy of the trajectory", async () => {
