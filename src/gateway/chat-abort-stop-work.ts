@@ -16,7 +16,6 @@ import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
-  type OperatorStartedWorkSelector,
   type SessionWriteStartFacts,
 } from "../infra/exec-request-context.js";
 import type { GatewayAccessGrantTerminationResult } from "../plugins/gateway-access-policy.types.js";
@@ -42,7 +41,7 @@ import {
 } from "./chat-abort-lifecycle-internal.js";
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { createChatAbortSignalReason } from "./chat-abort.js";
-import { sameScheduleLineage, type RootLineage } from "./openclaw-id/schedule-lineage.js";
+import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
 import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
@@ -51,6 +50,7 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import {
   stopWorkerProcessesStartedBy,
+  type AccessLossSelector,
   type RunningWorkerProcess,
 } from "./worker-environments/stop-requester-processes.js";
 
@@ -68,8 +68,6 @@ type ScheduledWorkSelector = {
   scheduledJobs: readonly { id: string }[];
   reason: string;
 };
-
-export type AccessLossSelector = OperatorStartedWorkSelector | { openclawIdLineage: RootLineage };
 
 type OperatorStopParams = AccessLossSelector & {
   session?: ChatRef & { sessionId: string };
