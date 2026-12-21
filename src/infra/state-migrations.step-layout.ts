@@ -1,5 +1,17 @@
 import type { LegacyStateMigrationStep } from "./state-migrations.types.js";
 
+export const legacyStateMigrationPreludeLayout = [
+  ["session-entry-state-preparation", "doctor"],
+  ["media-persistence", "doctor"],
+  ["session-entry-state", "doctor"],
+  ["cold-navigation", "doctor"],
+  ["transcript-directives", "doctor-run"],
+  ["worker-placement-execution-mode", "doctor"],
+  ["profile-workspace", "doctor-mode"],
+  ["plugin-migration-preparation", "doctor-mode"],
+  ["orphan-session-keys", "doctor-mode"],
+] as const;
+
 export const legacyStateMigrationStepLayout = [
   ["device-auth", "shared", "all"],
   ["device-identity", "shared", "all"],
