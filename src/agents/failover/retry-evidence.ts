@@ -113,7 +113,7 @@ function maxDefined(...values: Array<number | undefined>): number | undefined {
 }
 
 const CLAUDE_LIMIT_RESET_RE =
-  /\byou['’]ve hit your (?:(?:[\w-]+ )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?:session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
+  /\byou['’]ve hit your (?:(?:(?<kind>[\w-]+) )?limit ·|individual usage limit · (?:ask your admin for a higher limit · )?your (?<plan>session|weekly|5-hour|opus|sonnet|fable) limit) resets (?:(?<weekday>sun|mon|tue|wed|thu|fri|sat) |(?<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) (?<day>\d{1,2})(?:st|nd|rd|th)?,? (?:at )?)?(?<hour>1[0-2]|0?[1-9])(?::(?<minute>[0-5]\d))? ?(?<period>am|pm)(?: \((?<zone>[a-z][\w+/-]*)\))?(?=[.,;!\r\n]|$)/i;
 const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
 const WEEKDAYS = "sun mon tue wed thu fri sat".split(" ");
 const DAY_MS = 86_400_000;
@@ -150,6 +150,8 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
       new Date(midnight + daysAhead * DAY_MS).toISOString().slice(0, 10),
     );
   }
+  const kind = (parts.kind ?? parts.plan)?.toLowerCase();
+  const maxDelay = kind === "session" || kind === "5-hour" ? 5 * 60 * 60_000 : 35 * DAY_MS;
   for (const day of days) {
     const wallTime = day + clock;
     for (const fold of ["earlier", "later"] as const) {
@@ -162,7 +164,7 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
       }
       const delay = Date.parse(reset.iso) - nowMs;
       if (delay > 0) {
-        return delay <= 35 * DAY_MS ? delay / 1000 : undefined;
+        return delay <= maxDelay ? delay / 1000 : undefined;
       }
     }
   }

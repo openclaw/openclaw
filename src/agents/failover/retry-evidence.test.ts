@@ -24,11 +24,7 @@ describe("resolveRetryAfterMs", () => {
       "individual usage limit · your session limit resets 3:45pm (America/New_York)",
       "2026-11-29T20:45Z",
     ],
-    [
-      "2026-03-09T03:00Z",
-      "session limit · resets 2:30am (America/New_York)",
-      "2026-03-09T06:30Z",
-    ],
+    ["2026-03-09T03:00Z", "session limit · resets 2:30am (America/New_York)", "2026-03-09T06:30Z"],
     ["2026-11-29T17:55Z", "weekly limit · resets Mon 12:00am (Asia/Dhaka)", "2026-11-29T18:00Z"],
     ["2026-11-30T01:00Z", "weekly limit · resets Mon 12:00am (UTC)", "2026-12-07T00:00Z"],
     [
@@ -42,6 +38,15 @@ describe("resolveRetryAfterMs", () => {
   ])("uses the next Claude Code reset from %s: %s", (start, notice, end) => {
     const now = Date.parse(start);
     expect(resolveRetryAfterMs(`You've hit your ${notice}`, now)).toBe(Date.parse(end) - now);
+  });
+
+  it.each([
+    "5-hour limit · resets 4pm",
+    "session limit · resets 9:02pm",
+    "individual usage limit · your session limit resets 4pm",
+  ])("ignores resets outside the five-hour window: %s", (notice) => {
+    const now = Date.parse("2026-11-29T16:01Z");
+    expect(resolveRetryAfterMs(`You've hit your ${notice} (UTC)`, now)).toBeUndefined();
   });
 
   it.each<[string, number | undefined, unknown?]>([
