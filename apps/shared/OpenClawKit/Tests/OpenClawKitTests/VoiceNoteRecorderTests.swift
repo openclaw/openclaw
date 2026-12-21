@@ -453,4 +453,46 @@ final class VoiceNoteRecorderTests: XCTestCase {
 
         XCTAssertFalse(button.isRecordingEnabled)
     }
+
+    @MainActor
+    func testRecordingTracksCaptureLevelWithoutSmoothingLag() async throws {
+        let capture = FakeVoiceNoteAudioCapture()
+        capture.meterLevel = 0.8
+        let recorder = OpenClawVoiceNoteRecorder(
+            capture: capture,
+            timerIntervalNanoseconds: 2_000_000)
+        defer { recorder.cancel() }
+
+        let started = await recorder.start()
+        XCTAssertTrue(started)
+
+        for _ in 0..<200 where recorder.level == 0 {
+            try await Task.sleep(nanoseconds: 3_000_000)
+        }
+        XCTAssertEqual(recorder.level, 0.8, accuracy: 0.0001)
+
+        capture.meterLevel = 0
+        for _ in 0..<200 where recorder.level > 0 {
+            try await Task.sleep(nanoseconds: 3_000_000)
+        }
+        XCTAssertEqual(recorder.level, 0, accuracy: 0.0001)
+    }
+
+    func testAudioCaptureNormalizedLevelMapsSpeechRangeAndClamps() {
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: -160), 0, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: -48), 0, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: -29), 0.5, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: -10), 1, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: 0), 1, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: .nan), 0, accuracy: 0.0001)
+        XCTAssertEqual(OpenClawVoiceNoteAudioCapture.normalizedLevel(decibels: -.infinity), 0, accuracy: 0.0001)
+    }
+
+    @MainActor
+    func testRecordingRowSpeechActiveThreshold() {
+        XCTAssertFalse(OpenClawVoiceNoteRecordingRow.isSpeechActive(level: 0))
+        XCTAssertFalse(OpenClawVoiceNoteRecordingRow.isSpeechActive(level: 0.25))
+        XCTAssertTrue(OpenClawVoiceNoteRecordingRow.isSpeechActive(level: 0.26))
+        XCTAssertTrue(OpenClawVoiceNoteRecordingRow.isSpeechActive(level: 0.8))
+    }
 }

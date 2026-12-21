@@ -50,6 +50,10 @@ struct OpenClawVoiceNoteRecordingRow: View {
     let recorder: OpenClawVoiceNoteRecorder
     var embedded = false
 
+    static func isSpeechActive(level: Double) -> Bool {
+        level > 0.25
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             Circle()
@@ -58,7 +62,9 @@ struct OpenClawVoiceNoteRecordingRow: View {
 
             // Live capture wave replaces a static "Recording" label; the level is
             // real recorder metering, so silence reads flat and speech moves.
-            TalkWaveformView(phase: .listening(level: self.recorder.level, speechActive: false))
+            TalkWaveformView(phase: .listening(
+                level: self.recorder.level,
+                speechActive: Self.isSpeechActive(level: self.recorder.level)))
                 .frame(maxWidth: .infinity, minHeight: 26, maxHeight: 26)
                 .accessibilityLabel("Recording")
 

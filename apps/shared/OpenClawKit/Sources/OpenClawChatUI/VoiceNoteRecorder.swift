@@ -87,7 +87,7 @@ public final class OpenClawVoiceNoteRecorder {
     public init(
         capture: any VoiceNoteAudioCapture,
         durationLimit: TimeInterval = OpenClawVoiceNoteRecorder.maximumDurationSeconds,
-        timerIntervalNanoseconds: UInt64 = 100_000_000,
+        timerIntervalNanoseconds: UInt64 = 33_000_000,
         now: @escaping () -> Date = Date.init)
     {
         self.capture = capture
@@ -248,8 +248,7 @@ public final class OpenClawVoiceNoteRecorder {
                 guard case let .recording(startedAt, _) = self.state else { return }
                 self.elapsedSeconds = max(0, self.now().timeIntervalSince(startedAt))
                 if let captureLevel = self.capture.currentLevel() {
-                    // Light smoothing keeps the 10 Hz meter poll from stepping visibly.
-                    self.level = (self.level * 0.55) + (captureLevel * 0.45)
+                    self.level = captureLevel
                 }
                 if self.elapsedSeconds >= self.durationLimit {
                     self.finish()
@@ -319,7 +318,7 @@ public final class OpenClawVoiceNoteAudioCapture: NSObject, VoiceNoteAudioCaptur
         do {
             #if os(iOS)
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: [.allowBluetoothHFP])
+            try session.setCategory(.record, mode: .default, options: [.allowBluetoothHFP])
             try session.setActive(true)
             self.ownsAudioSession = true
             #endif
@@ -360,10 +359,15 @@ public final class OpenClawVoiceNoteAudioCapture: NSObject, VoiceNoteAudioCaptur
         self.deactivateAudioSession()
     }
 
+    public nonisolated static func normalizedLevel(decibels: Double) -> Double {
+        guard decibels.isFinite else { return 0 }
+        return max(0, min(1, (decibels + 48) / 38))
+    }
+
     public func currentLevel() -> Double? {
         guard let recorder, recorder.isRecording else { return nil }
         recorder.updateMeters()
-        return TalkAudioLevel.normalized(decibels: Double(recorder.averagePower(forChannel: 0)))
+        return Self.normalizedLevel(decibels: Double(recorder.averagePower(forChannel: 0)))
     }
 
     public nonisolated func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: (any Error)?) {
