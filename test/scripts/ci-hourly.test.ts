@@ -177,6 +177,7 @@ describe("hourly main CI admission", () => {
     );
     const baseSha = "a".repeat(40);
     const command =
+      "rm() { :; }\n" +
       'node() { if [[ "$1" == "-e" ]]; then command node "$@"; else echo "$* ${OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS}"; fi; }\n' +
       'pnpm() { echo "$*"; [[ "${OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS:-}" != 1 ]]; }\n' +
       check.run;
@@ -186,10 +187,19 @@ describe("hourly main CI admission", () => {
         ["--import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance 1", "ui:build"],
         1,
       ],
-      ["pull_request", [`ui:check-performance:base ${baseSha}`], 0],
+      [
+        "pull_request",
+        [`ui:check-performance:base ${baseSha} --export-base-dist .artifacts/control-ui-base-dist`],
+        0,
+      ],
     ] as const) {
       const result = runWorkflowShellScript(command, {
-        env: { ...process.env, GITHUB_EVENT_NAME: event, CHECKOUT_BASE_SHA: baseSha },
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: event,
+          CHECKOUT_BASE_SHA: baseSha,
+          INTERACTION_BUDGET_RUN: event === "pull_request" ? "true" : "false",
+        },
       });
       expect(result.stdout.trim().split("\n"), event).toEqual(calls);
       expect(result.status, event).toBe(status);

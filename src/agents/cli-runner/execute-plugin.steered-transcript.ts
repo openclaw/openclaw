@@ -30,6 +30,7 @@ export function createSteeredCliMessageInjection(params: {
     params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
+    submittedUserTurns?: PreparedCliRunContext["submittedUserTurns"];
   };
   onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
@@ -109,6 +110,9 @@ export function createSteeredCliMessageInjection(params: {
               readPromptContext();
               submit();
               submitted = true;
+              if (recorder) {
+                params.context.submittedUserTurns?.push(recorder);
+              }
               params.onInputSubmitted?.(
                 options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
               );

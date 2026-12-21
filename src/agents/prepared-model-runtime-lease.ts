@@ -17,7 +17,10 @@ import {
   capturePreparedModelRuntimeCatalog,
   withPreparedModelRuntimePolicyConfig,
 } from "./prepared-model-runtime.capture.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimeCatalogSupersededError,
+} from "./prepared-model-runtime.errors.js";
 import {
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
@@ -172,7 +175,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       // pinned to it yet. Admitted generations (explicit or inherited scope) never leave.
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        provenance !== "run" ||
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
         (!selectedPluginGeneration &&
           (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
@@ -181,6 +186,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
       assertAdmission();
       // Discarding a stale selection does not use up the fresh admission's own retry.
       if (attempt === (selectedPluginGeneration ? 2 : 1)) {
+        if (provenance === "ephemeral") {
+          throw error;
+        }
         throw new PreparedModelRuntimePublicationSupersededError(
           "Model runtime changed during both preparation attempts; retry the request",
           { cause: error },

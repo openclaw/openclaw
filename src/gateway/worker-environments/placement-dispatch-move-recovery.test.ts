@@ -20,6 +20,7 @@ import type { createWorkerPlacementDispatchService } from "./placement-dispatch.
 import { makeClaimInput } from "./placement-lifecycle.test-support.js";
 import { projectWorkerPlacementMove } from "./placement-projector.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
+import { placementSource } from "./placement-suite.test-support.js";
 import * as support from "./service.test-support.js";
 import { workerWorkspaceResultRef } from "./workspace-result-staging.js";
 
@@ -46,11 +47,7 @@ describe("worker Gateway move recovery", () => {
     await expect(
       harness.service.move({
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       }),
     ).rejects.toThrow("workspace conflict");
@@ -108,11 +105,7 @@ describe("worker Gateway move recovery", () => {
       active,
       request: {
         ...REQUEST,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" as const },
         abandonSource: true as const,
       },
@@ -203,11 +196,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (begun.placement.state !== "draining") {
@@ -311,11 +300,7 @@ describe("worker Gateway move recovery", () => {
           : undefined;
       await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       if (claim) {
@@ -403,11 +388,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target: { kind: "gateway" },
       });
       const reconciling = await placements.startReconcile({
@@ -532,11 +513,7 @@ describe("worker Gateway move recovery", () => {
       }
       const begun = await placements.beginPlacementMove({
         sessionId: active.sessionId,
-        source: {
-          generation: active.generation,
-          environmentId: active.environmentId,
-          ownerEpoch: active.activeOwnerEpoch,
-        },
+        source: placementSource(active),
         target,
       });
       await support.reopenWorkerEnvironmentStore();

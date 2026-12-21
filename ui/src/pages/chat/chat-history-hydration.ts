@@ -1,5 +1,10 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
+  claimControlUiAppOpen,
+  claimControlUiSessionSwitch,
+  classifyControlUiErrorOutcome,
+} from "../../app/interaction-timing.ts";
+import {
   isVisibleChatHistoryMessage,
   visibleChatHistoryMessages,
 } from "../../lib/chat/message-visibility.ts";
@@ -67,6 +72,7 @@ import {
 import {
   prunePersistedAssistantStreamSegments,
   prunePersistedToolStreamMessages,
+  reconcileNativeToolPreambles,
 } from "./stream-segment-pruning.ts";
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
@@ -102,6 +108,7 @@ export async function hydrateChatHistory(
   const read = new AbortController();
   requests.historyRead = read;
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
+  const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
   const recoveryScope = client.recoveryScope;
   let inputRunIds = requestedRunIds;
   const isCurrent = () =>
@@ -204,6 +211,7 @@ export async function hydrateChatHistory(
               message: requests.subscriptionError,
               retryable: requests.historyLoad.phase === "failed" && requests.historyLoad.retryable,
             });
+            switchTiming?.finish("error");
           }
           return undefined;
         }
@@ -389,6 +397,12 @@ export async function hydrateChatHistory(
       state.chatQueueModeOverride = response.sessionInfo?.queueMode;
       state.chatEffectiveQueueMode = response.sessionInfo?.effectiveQueueMode;
     };
+    if (previousSessionId && nextSessionId && previousSessionId !== nextSessionId) {
+      const retained = state.toolStreamOrder.filter(
+        (id) => state.toolStreamById.get(id)?.retainedAfterSend,
+      );
+      prunePersistedToolStreamMessages(state, new Set(retained));
+    }
     if (isHistoryCursor(response)) {
       if (!response.sessionInfo) {
         throw new Error("chat history delta omitted uncached session metadata");
@@ -412,6 +426,7 @@ export async function hydrateChatHistory(
       applyInputs();
       applyRun(historyProjection.runs, !state.chatRunId || state.chatRunId === previousRunId);
       commitSnapshot();
+      switchTiming?.finish("ok");
       return {
         messages: state.chatMessages,
         deltaCursor: response.deltaCursor,
@@ -529,6 +544,9 @@ export async function hydrateChatHistory(
           materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
         );
       pruneKeyed();
+      if (retainsTranscriptIdentity && state.chatRunId) {
+        reconcileNativeToolPreambles(state, state.chatRunId);
+      }
       const parts = visibleAssistantStreamParts(state, streamReconciliation);
       const historyReplacedStream =
         !res.inFlightRun &&
@@ -536,7 +554,8 @@ export async function hydrateChatHistory(
       const liveToolIds = state.toolStreamOrder ?? [];
       if (
         state.chatRunId &&
-        (parts.length > 0 || liveToolIds.length > 0) &&
+        (parts.length > 0 ||
+          liveToolIds.some((id) => state.toolStreamById.get(id)?.runId === state.chatRunId)) &&
         !isChatRunRecoveryStatus(state.chatRunStartup)
       ) {
         reconcileChatRunStartup(state, { state: "activity", runId: state.chatRunId });
@@ -577,10 +596,12 @@ export async function hydrateChatHistory(
     }
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
+    switchTiming?.finish("ok");
 
     return res;
   } catch (err) {
     if (!isCurrent()) {
+      switchTiming?.cancel();
       return undefined;
     }
     const missingReadScope = isMissingOperatorReadScopeError(err);
@@ -598,6 +619,7 @@ export async function hydrateChatHistory(
       await loadOwnCancelledInputs(state, ownsFailure);
     }
     if (!ownsFailure()) {
+      switchTiming?.cancel();
       return undefined;
     }
     setChatHistoryLoad(state, {
@@ -612,7 +634,14 @@ export async function hydrateChatHistory(
         isRetryableChatReadError(err, method) ||
         (err instanceof GatewayRequestError && err.retryable),
     });
+    const outcome = classifyControlUiErrorOutcome(err);
+    if (outcome) {
+      switchTiming?.finish(outcome);
+    } else {
+      switchTiming?.cancel();
+    }
   } finally {
+    switchTiming?.cancel();
     if (requests.historyRead === read) {
       delete requests.historyRead;
     }

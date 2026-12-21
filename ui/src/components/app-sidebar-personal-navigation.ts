@@ -560,14 +560,21 @@ export function personalSidebarZone(
   return zone;
 }
 
+// A pure function of the node, so one entry per node serves every caller; reused tree
+// nodes keep their unpinned copies, and only rebuilt nodes are copied again.
+const unpinnedSessionRows = new WeakMap<SidebarRecentSession, SidebarRecentSession>();
+
 export function projectUnpinnedSessionRows(
   rows: readonly SidebarRecentSession[],
 ): SidebarRecentSession[] {
-  return rows.map((row) => ({
-    ...row,
-    pinned: false,
-    children: projectUnpinnedSessionRows(row.children),
-  }));
+  return rows.map((row) => {
+    let unpinned = unpinnedSessionRows.get(row);
+    if (!unpinned) {
+      unpinned = { ...row, pinned: false, children: projectUnpinnedSessionRows(row.children) };
+      unpinnedSessionRows.set(row, unpinned);
+    }
+    return unpinned;
+  });
 }
 
 export function personalSidebarOwnerFilterId(

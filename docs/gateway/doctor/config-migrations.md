@@ -414,6 +414,10 @@ Until Doctor runs, `openclaw gateway run` and a local `openclaw message send` sk
 
 Doctor also removes `plugins.load.paths` entries that alias a bundled plugin, keeping independent `--link` paths. It moves Telegram SQLite update-offset versions 1 and 2 to version 3 after a verified backup. Other [Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
 
+### Google removed `adaptive` thinking migration
+
+Automatic config repair, `openclaw update`, and `openclaw doctor --fix` migrate saved `adaptive` (or `auto`) thinking settings on non-2.5 Google models (`google`, `google-vertex`, `google-gemini-cli`) to the fixed level they previously ran (`high` on the official AI Studio `google-interactions` route; on Vertex, Gemini CLI, and explicit `google-generative-ai` or custom-`baseUrl` routes, `high` for Neon, Hydrogen, Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`, and Gemma 4, `minimal` for Gemini 3.1/3.5 Flash-Lite and `gemini-flash-lite-latest`, and `medium` for Carbon, Argon, and Gemini 3.5-3.8 Flash). When `agents.defaults.thinkingDefault` is `"adaptive"`, Doctor pins per-model `params.thinking` on affected Google models without overwriting shared defaults so `adaptive` remains intact for Gemini 2.5 and non-Google providers such as Claude. Persisted sessions whose selected model resolves to an affected Google model are migrated on `openclaw update` and `openclaw doctor --fix`.
+
 ### Session settings
 
 Global and project `settings.json` files with retired settings are refused. Doctor does not rewrite them; OpenClaw `2026.9.7` keeps the former readers. Back up the file, then replace:

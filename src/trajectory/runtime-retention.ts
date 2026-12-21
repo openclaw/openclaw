@@ -187,6 +187,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
               invalidate: () => invalidateTrajectoryRuntimeWindowFacts(identity),
             }
           : undefined,
+        retained,
       );
       deleted = result.deleted;
       deletedBytes = result.deletedBytes;

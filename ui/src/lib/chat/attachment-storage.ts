@@ -15,7 +15,7 @@ export function usesTemporaryWebKitStorage(): boolean {
   );
 }
 
-export function attachmentSize({ blob }: StoredAttachment): number {
+export function attachmentSize({ blob }: Pick<StoredAttachment, "blob">): number {
   return blob instanceof Blob ? blob.size : blob.byteLength;
 }
 
