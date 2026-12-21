@@ -984,6 +984,12 @@ describe("durable pre-reply run failure", () => {
     },
     { name: "suppressed failure", data: { suppressErrorNotice: true }, display: false },
     {
+      name: "restart interruption",
+      data: { phase: "end", aborted: true, stopReason: "restart", error: undefined },
+      content:
+        "A restart interrupted the background request. Check for changes before trying again.",
+    },
+    {
       name: "timeout",
       data: { phase: "end", aborted: true, stopReason: "timeout", error: undefined },
       content: renderAssistantRequestFailureCopy({ reason: "timeout" }),

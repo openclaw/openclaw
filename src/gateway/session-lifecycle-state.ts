@@ -301,7 +301,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   let failedRun = effects?.failedRun;
   if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
     const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
-    failedRun = projectLifecycleFailure(params.event, background.runId, status, terminal);
+    failedRun =
+      terminal?.reason === "cancelled" && terminal.stopReason === "restart"
+        ? {
+            runId: background.runId,
+            error: terminal.error,
+            notice:
+              "A restart interrupted the background request. Check for changes before trying again.",
+            summaryAsTitle: true,
+            suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
+          }
+        : projectLifecycleFailure(params.event, background.runId, status, terminal);
   }
   if (entry && failedRun && params.recordFailureNotice !== false) {
     const receipt = {

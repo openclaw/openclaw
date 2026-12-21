@@ -499,9 +499,9 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ### Run in background
 
-When available, choose **Run in background** above the composer to keep chatting while the agent works. The answer appears in this chat, ready for follow-up questions.
+Choose **Run in background** above the composer to keep chatting. The answer returns here for follow-up questions.
 
-Reloading shows ongoing requests. Choose **Stop** beside the request you want to cancel. To stop an independent shell command, open **Processes**.
+**Stop** beside a request cancels only that request, even after reload. With no foreground reply, `/stop` can stop all your requests in this chat. Use **Processes** for independent commands.
 
 ### Follow-ups while the agent is working
 
