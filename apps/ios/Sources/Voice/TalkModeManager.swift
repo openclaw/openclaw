@@ -137,8 +137,13 @@ final class TalkModeManager {
     private(set) var cameraVideoTrack: RTCVideoTrack?
     private var cameraRequestGeneration = 0
 
+    private var hasConfiguredCameraRoute: Bool {
+        self.runtimeRoute == .realtimeWebRTC && self.realtimeProvider == "openai" &&
+            self.realtimeModelId == "gpt-live-1.2"
+    }
+
     var canShareCamera: Bool {
-        self.isEnabled && !self.isStarting && self.runtimeRoute == .realtimeWebRTC && self.realtimeSession != nil
+        self.isEnabled && !self.isStarting && self.hasConfiguredCameraRoute && self.realtimeSession != nil
     }
 
     func toggleCameraSharing() async {
@@ -198,22 +203,26 @@ final class TalkModeManager {
             guard self.cameraRequestGeneration == generation, self.realtimeSession === session else { return }
             self.cameraVideoTrack = session.cameraVideoTrack
             self.isCameraSharing = true
-        } catch is CancellationError {
-            return
         } catch {
-            guard self.cameraRequestGeneration == generation else { return }
-            self.realtimeSession?.stopCamera()
-            self.cameraVideoTrack = nil
-            self.isCameraSharing = false
-            self.cameraError = error.localizedDescription
+            self.finishFailedCameraRequest(error, generation: generation)
         }
+    }
+
+    func finishFailedCameraRequest(_ error: Error, generation: Int) {
+        guard self.cameraRequestGeneration == generation else { return }
+        self.realtimeSession?.stopCamera()
+        self.cameraVideoTrack = nil
+        self.isCameraSharing = false
+        if !(error is CancellationError) { self.cameraError = error.localizedDescription }
     }
 
     func prepareCameraSession() async throws {
         let attemptID = self.startAttemptID
-        guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
+        guard self.hasConfiguredCameraRoute,
+              self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
               let original = self.realtimeSession, let gateway,
               let route = await gateway.currentRoute(),
+              self.hasConfiguredCameraRoute,
               self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
               self.realtimeSession === original
         else { throw CancellationError() }
@@ -2566,8 +2575,8 @@ final class TalkModeManager {
         self.audioSessionIsActive = true
         do {
             try await session.start(
-                provider: videoEnabled ? "openai" : self.realtimeProvider,
-                model: videoEnabled ? "gpt-live-1.2" : self.realtimeModelId,
+                provider: self.realtimeProvider,
+                model: self.realtimeModelId,
                 voice: voiceChange?.voice ?? self.realtimeVoiceSelection?.selectedVoice ?? self.realtimeVoiceId,
                 supportsVoiceSelection: supportsVoiceSelection,
                 voiceChangeID: voiceChange?.changeid,
@@ -4999,6 +5008,13 @@ extension TalkModeManager {
         _ termination: RealtimeTalkRelayTermination = .remoteClose(reason: "completed"))
     {
         self.handleRealtimeRelayTermination(termination)
+    }
+
+    func _test_prepareCameraSharing(track: RTCVideoTrack) -> Int {
+        self.cameraRequestGeneration += 1
+        self.cameraVideoTrack = track
+        self.isCameraSharing = true
+        return self.cameraRequestGeneration
     }
 
     func _test_prepareEnabledRealtimeSessionForClose(

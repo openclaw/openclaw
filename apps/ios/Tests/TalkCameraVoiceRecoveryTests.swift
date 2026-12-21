@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import Testing
+@preconcurrency import WebRTC
 import XCTest
 @testable import OpenClaw
 
@@ -58,7 +59,7 @@ struct TalkCameraVoiceRecoveryTests {
             }
             await #expect(throws: (any Error).self) { try await manager.prepareCameraSession() }
             let requestedModels = await requests.snapshot()
-            #expect(requestedModels == (failure == "close" ? ["gpt-realtime-2"] : ["gpt-live-1.2", "gpt-realtime-2"]))
+            #expect(requestedModels == (failure == "close" ? ["gpt-live-1.2"] : ["gpt-live-1.2", "gpt-live-1.2"]))
             #expect(manager.isEnabled)
             #expect(manager.nativeSpeechActive)
             #expect(manager.isListening)
@@ -146,17 +147,64 @@ struct TalkCameraVoiceRecoveryTests {
         }
     }
 
+    @Test func `camera cannot replace a configured audio model`() async throws {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let gateway = GatewayNodeSession()
+        let route = try await connectTalkCleanupTestGateway(gateway)
+        manager.attachGateway(gateway)
+        var config = Self.config
+        var talk = try #require(config["talk"] as? [String: Any])
+        var realtime = try #require(talk["realtime"] as? [String: Any])
+        realtime["model"] = "gpt-realtime-2"
+        talk["realtime"] = realtime
+        config["talk"] = talk
+        manager._test_applyLoadedTalkConfig(Self.parse(config))
+        manager._test_prepareLiveRealtimeVoiceSession(
+            gateway: gateway,
+            route: route,
+            voiceSessionId: "voice-original",
+            prefetchedVoiceSessionId: "voice-original")
+        manager._test_prepareEnabledRealtimeSessionForClose()
+        var closed = false
+        manager._test_setRealtimeVoiceSessionCloseRequest { _, _ in closed = true }
+        #expect(!manager.canShareCamera)
+        await #expect(throws: CancellationError.self) { try await manager.prepareCameraSession() }
+        #expect(!closed)
+        #expect(manager._test_activeRealtimeVoiceSessionId() == "voice-original")
+        manager.stop()
+        await gateway.disconnect()
+    }
+
+    @Test(arguments: [true, false], ["cancelled", "failed"])
+    func `unsuccessful lens switch clears only the current camera presentation`(current: Bool, failure: String) {
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "test-camera-presentation")
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let generation = manager._test_prepareCameraSharing(track: track)
+        if !current { _ = manager._test_prepareCameraSharing(track: track) }
+        let error: any Error = failure == "cancelled" ? CancellationError() : NSError(domain: "SyntheticFlip", code: 1)
+        manager.finishFailedCameraRequest(error, generation: generation)
+        #expect(manager.isCameraSharing == !current)
+        #expect((manager.cameraVideoTrack != nil) == !current)
+        #expect((manager.cameraError != nil) == (current && failure == "failed"))
+        manager.stop()
+    }
+
     private static let config: [String: Any] = [
         "talk": [
             "resolved": ["provider": "openai", "config": ["voice": "marin"]],
             "realtime": [
                 "mode": "realtime", "provider": "openai", "transport": "webrtc", "brain": "agent-consult",
-                "model": "gpt-realtime-2", "providers": ["openai": ["voice": "marin"]],
+                "model": "gpt-live-1.2", "providers": ["openai": ["voice": "marin"]],
             ],
         ],
     ]
 
     private static var parsedConfig: TalkModeGatewayConfigState {
+        self.parse(self.config)
+    }
+
+    private static func parse(_ config: [String: Any]) -> TalkModeGatewayConfigState {
         TalkModeGatewayConfigParser.parse(
             config: config,
             defaultProvider: "elevenlabs",

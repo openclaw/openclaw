@@ -61,7 +61,8 @@ struct TalkRealtimeOfferClientTests {
             try await TalkRealtimeOfferClient.exchange(
                 "v=0\r\n", session: Self.session(offerURL: "/realtime/offer"), gateway: gateway, route: route)
         }
-        #expect(server.requests.allSatisfy(\.isWebSocket))
+        let onlyWebSocketRequests = server.requests.allSatisfy(\.isWebSocket)
+        #expect(onlyWebSocketRequests)
     }
 
     private static func connect(

@@ -188,6 +188,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private var peerConnection: RTCPeerConnection?
     private var localAudioTrack: RTCAudioTrack?
     private var camera: TalkRealtimeCamera?
+    private(set) var cameraSharingReported = false
     private var isMicrophoneMuted = false
     private var isChimeInputGated = false
     private var dataChannel: RTCDataChannel?
@@ -271,6 +272,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
         self.stopped = false
+        self.cameraSharingReported = false
         self.peerReady = false
         self.liveCaptionBuffer.reset()
         self.resetTranscriptOrder()
@@ -372,6 +374,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.toolBuffers.removeAll()
         self.camera?.stop()
         self.camera = nil
+        self.cameraSharingReported = false
         self.dataChannel?.close()
         self.dataChannel = nil
         self.peerConnection?.close()
@@ -400,17 +403,23 @@ final class TalkRealtimeWebRTCSession: NSObject {
         guard let camera, !self.stopped else { throw CancellationError() }
         try await self.waitUntilReady()
         try self.checkNotStopped()
-        try await camera.start(front: front, isCurrent: isCurrent)
-        self.reportCameraSharing(true)
+        do {
+            try await camera.start(front: front, isCurrent: isCurrent)
+            self.reportCameraSharing(true)
+        } catch {
+            self.stopCamera()
+            throw error
+        }
     }
 
     func stopCamera() {
-        let wasSharing = self.camera?.track.isEnabled == true
         self.camera?.stop()
-        if wasSharing { self.reportCameraSharing(false) }
+        self.reportCameraSharing(false)
     }
 
     private func reportCameraSharing(_ sharing: Bool) {
+        guard self.cameraSharingReported != sharing else { return }
+        self.cameraSharingReported = sharing
         let content = if sharing {
             "The caller is sharing the camera. Use new frames to describe the current view. "
                 + "Don’t announce this change."
@@ -495,6 +504,10 @@ final class TalkRealtimeWebRTCSession: NSObject {
     }
 
     #if DEBUG
+    func _test_reportCameraSharing(_ sharing: Bool) {
+        self.reportCameraSharing(sharing)
+    }
+
     func _test_reportTranscriptPersistenceFailure(entryId: String, error: Error) {
         self.reportTranscriptPersistenceFailure(entryId: entryId, error: error)
     }

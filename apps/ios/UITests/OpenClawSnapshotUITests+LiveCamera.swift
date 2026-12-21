@@ -109,6 +109,9 @@ extension OpenClawSnapshotUITests {
             environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1",
             "Requires an isolated TLS Gateway and an explicit real-app call-layout run")
         try XCTSkipUnless(
+            environment["SIMULATOR_UDID"] != nil || environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1",
+            "Physical layout tests require the explicit live-camera capture opt-in")
+        try XCTSkipUnless(
             environment["OPENCLAW_IOS_LIVE_SETUP_CODE"]?.isEmpty == false,
             "Provide a fresh isolated-Gateway setup code through the test runner environment")
         let permissionMonitor = self
@@ -128,6 +131,7 @@ extension OpenClawSnapshotUITests {
         self.acceptLiveCameraPermissionIfPresented()
         let entry = app.buttons["talk-camera-toggle"].firstMatch
         XCTAssertTrue(entry.wait(for: \.isEnabled, toEqual: true, timeout: 45))
+        self.attachLiveCameraScreen(app, named: "live-call-layout-connected-chat")
         entry.tap()
         self.acceptLiveCameraPermissionIfPresented()
         let call = app.otherElements["talk-video-call"].firstMatch

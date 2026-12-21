@@ -1,10 +1,31 @@
 import Foundation
+import OpenClawKit
 import Testing
 @preconcurrency import WebRTC
 @testable import OpenClaw
 
 @MainActor
 struct TalkRealtimeCameraTests {
+    @Test func `stopping a failed lens switch clears previously reported sharing without a live track`() {
+        let manager = TalkModeManager(allowSimulatorCapture: true)
+        let session = TalkRealtimeWebRTCSession(
+            gateway: GatewayNodeSession(),
+            sessionKey: "main",
+            transcriptStore: TalkRealtimeTranscriptStore(),
+            delegate: manager)
+        session.stopCamera()
+        #expect(!session.cameraSharingReported)
+        session._test_reportCameraSharing(true)
+        #expect(session.cameraSharingReported)
+        #expect(session.cameraVideoTrack == nil)
+        session.stopCamera()
+        #expect(!session.cameraSharingReported)
+        session.stopCamera()
+        #expect(!session.cameraSharingReported)
+        session.stop()
+        manager.stop()
+    }
+
     @Test func `video offer negotiates H264 before camera capture starts`() async throws {
         RTCInitializeSSL()
         let factory = RTCPeerConnectionFactory(
