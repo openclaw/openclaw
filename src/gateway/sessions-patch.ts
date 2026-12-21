@@ -15,6 +15,7 @@ import {
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
 import { prepareAuthProfileProvider } from "../agents/auth-profiles/store-runtime.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import {
   requiresAgentHarnessPluginSelection,
   resolveAgentHarnessOwnerPluginIds,
@@ -69,7 +70,10 @@ import {
 } from "../routing/session-key.js";
 import { applyModelOverrideWithAuthProfileCompatibility } from "../sessions/auth-profile-preservation.js";
 import type { ChatRef } from "../sessions/chat-ref.js";
-import { applyModelOverrideToSessionEntry } from "../sessions/model-overrides.js";
+import {
+  applyModelOverrideToSessionEntry,
+  isModelSelectionLocked,
+} from "../sessions/model-overrides.js";
 import { normalizeSendPolicy } from "../sessions/send-policy.js";
 import {
   isSessionAgentAttentionIconId,
@@ -93,6 +97,7 @@ import {
   isSessionStatusModelPatchOrigin,
 } from "./session-model-patch-origin.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
+import { resolveSessionChannelModelRef } from "./session-utils-model-selection.js";
 import { validateSessionPatchAdmission } from "./sessions-patch-admission.js";
 import { applySessionContextWindowPatch } from "./sessions-patch-context-window.js";
 import { applySessionsPatchDisplayMetadata } from "./sessions-patch-display-metadata.js";
@@ -515,7 +520,19 @@ function* projectSessionPatchSteps(
     }
     const raw = patch.model;
     let selection: (ModelRef & { profile?: string; isDefault: boolean }) | undefined;
-    const clearedToDefault = raw === null ? getResolvedDefault() : undefined;
+    const selectionDefaultForChannel = getResolvedDefault();
+    const channelDefault =
+      !isModelSelectionLocked(next) && cfg.channels?.modelByChannel
+        ? resolveSessionChannelModelRef({
+            cfg,
+            agentId: sessionAgentId,
+            entry: next,
+            sessionKey: storeKey,
+            defaultProvider: selectionDefaultForChannel?.provider ?? DEFAULT_PROVIDER,
+          })
+        : undefined;
+    const clearedToDefault =
+      raw === null ? (channelDefault ?? selectionDefaultForChannel) : undefined;
     if (clearedToDefault) {
       selection = { ...clearedToDefault, isDefault: true };
     } else if (raw === null) {
@@ -547,6 +564,7 @@ function* projectSessionPatchSteps(
         defaultProvider:
           (statusModelPatch && next.providerOverride?.trim()) || selectionDefault?.provider,
         defaultModel: selectionDefault?.model,
+        effectiveDefault: channelDefault,
         subagentModelHint,
         preparedModelSelection: params.preparedModelSelection,
       });

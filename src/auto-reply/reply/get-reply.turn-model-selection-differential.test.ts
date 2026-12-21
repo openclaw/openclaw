@@ -2,7 +2,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as profileSelection from "../../agents/model-profile-selection.js";
-import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+} from "../../config/sessions/session-accessor.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -324,4 +327,160 @@ describe("event turn with its producing run's model", () => {
     };
     await expect(observe(child, wake)).resolves.toMatchObject(turn.TURN_MODEL_DEFAULT_REF);
   });
+});
+
+it("keeps explicit agent-default selection across turns and reload under a channel wildcard, while /model default clears back to the wildcard", async () => {
+  const { buildModelAliasIndex } = await import("../../agents/model-selection.js");
+  const { createModelVisibilityPolicy } = await import("../../agents/model-visibility-policy.js");
+  const { applyModelOverrideToSessionEntry } = await import("../../sessions/model-overrides.js");
+  const { resolveModelSelectionFromDirective } =
+    await import("./directive-handling.model-selection.js");
+  const { parseInlineSessionDirectives } = await import("./directive-handling.parse.js");
+
+  const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+  const sessionKey = "agent:main:discord:channel:wildcard-room";
+  const defaultLabel = turn.turnModelRefLabel(turn.TURN_MODEL_DEFAULT_REF);
+  const wildcardLabel = turn.turnModelRefLabel(turn.TURN_MODEL_CHANNEL_REF);
+  const cfg = markCompleteReplyConfig({
+    session: { store: storePath },
+    agents: {
+      defaults: {
+        model: { primary: defaultLabel },
+        models: {
+          [defaultLabel]: { alias: "primary-alias" },
+          [wildcardLabel]: {},
+        },
+        modelPolicy: { allow: ["*/*"] },
+        workspace: state.workspaceDir,
+      },
+    },
+    channels: {
+      modelByChannel: {
+        discord: { "*": wildcardLabel },
+      },
+    },
+  });
+  const aliasIndex = buildModelAliasIndex({
+    cfg,
+    defaultProvider: turn.TURN_MODEL_DEFAULT_REF.provider,
+  });
+  const modelPolicy = createModelVisibilityPolicy({
+    cfg,
+    agentId: "main",
+    catalog: [],
+    defaultProvider: turn.TURN_MODEL_DEFAULT_REF.provider,
+    defaultModel: turn.TURN_MODEL_DEFAULT_REF,
+  });
+  const discordCtx = {
+    Provider: "discord",
+    Surface: "discord",
+    OriginatingChannel: "discord",
+    ChatType: "channel",
+    SenderId: "user-1",
+  };
+
+  for (const directiveRaw of [defaultLabel, "primary-alias"]) {
+    const entry = turn.createTurnModelEntry({
+      chatType: "channel",
+      groupId: "wildcard-room",
+    });
+    const resolved = await resolveModelSelectionFromDirective({
+      directives: parseInlineSessionDirectives(`/model ${directiveRaw}`),
+      cfg,
+      agentDir: state.workspaceDir,
+      defaultProvider: turn.TURN_MODEL_DEFAULT_REF.provider,
+      defaultModel: turn.TURN_MODEL_DEFAULT_REF.model,
+      primaryProvider: turn.TURN_MODEL_CHANNEL_REF.provider,
+      primaryModel: turn.TURN_MODEL_CHANNEL_REF.model,
+      aliasIndex,
+      allowedModelKeys: modelPolicy.allowedKeys,
+      modelPolicy,
+      agentId: "main",
+    });
+    const selection = expectDefined(resolved.modelSelection, `selection for ${directiveRaw}`);
+    expect(selection).toMatchObject({
+      ...turn.TURN_MODEL_DEFAULT_REF,
+      isDefault: false,
+    });
+    applyModelOverrideToSessionEntry({
+      entry,
+      selection,
+      explicitDefaultSelection: selection.isDefault,
+    });
+    replaceSessionEntrySync({ storePath, sessionKey }, entry);
+
+    const reloadedAfterSelect = expectDefined(
+      loadSessionEntry({ storePath, sessionKey }),
+      "reloaded session after explicit agent-default selection",
+    );
+    expect(reloadedAfterSelect).toMatchObject({
+      providerOverride: turn.TURN_MODEL_DEFAULT_REF.provider,
+      modelOverride: turn.TURN_MODEL_DEFAULT_REF.model,
+      modelOverrideSource: "user",
+    });
+    await expect(
+      observeReplySelection(
+        {
+          name: `next turn after /model ${directiveRaw}`,
+          ctx: discordCtx,
+          child: reloadedAfterSelect,
+          modelByChannel: { discord: { "*": wildcardLabel } },
+        },
+        sessionKey,
+      ),
+    ).resolves.toEqual(turn.turnModelVerdict(turn.TURN_MODEL_DEFAULT_REF));
+  }
+
+  // Explicit /model default clears the override so the next turn reverts to the Discord wildcard.
+  const current = expectDefined(
+    loadSessionEntry({ storePath, sessionKey }),
+    "session before reset",
+  );
+  const resetResolved = await resolveModelSelectionFromDirective({
+    directives: parseInlineSessionDirectives("/model default"),
+    cfg,
+    agentDir: state.workspaceDir,
+    defaultProvider: turn.TURN_MODEL_DEFAULT_REF.provider,
+    defaultModel: turn.TURN_MODEL_DEFAULT_REF.model,
+    primaryProvider: turn.TURN_MODEL_CHANNEL_REF.provider,
+    primaryModel: turn.TURN_MODEL_CHANNEL_REF.model,
+    aliasIndex,
+    allowedModelKeys: modelPolicy.allowedKeys,
+    modelPolicy,
+    agentId: "main",
+  });
+  const resetSelection = expectDefined(
+    resetResolved.modelSelection,
+    "selection for /model default",
+  );
+  expect(resetSelection).toMatchObject({
+    ...turn.TURN_MODEL_CHANNEL_REF,
+    isDefault: true,
+    resetToDefault: true,
+  });
+  applyModelOverrideToSessionEntry({
+    entry: current,
+    selection: resetSelection,
+    explicitDefaultSelection: resetSelection.isDefault,
+  });
+  replaceSessionEntrySync({ storePath, sessionKey }, current);
+
+  const reloadedAfterReset = expectDefined(
+    loadSessionEntry({ storePath, sessionKey }),
+    "reloaded session after /model default reset",
+  );
+  expect(reloadedAfterReset.providerOverride).toBeUndefined();
+  expect(reloadedAfterReset.modelOverride).toBeUndefined();
+  expect(reloadedAfterReset.modelOverrideSource).toBe("default");
+  await expect(
+    observeReplySelection(
+      {
+        name: "next turn after /model default reset under wildcard",
+        ctx: discordCtx,
+        child: reloadedAfterReset,
+        modelByChannel: { discord: { "*": wildcardLabel } },
+      },
+      sessionKey,
+    ),
+  ).resolves.toEqual(turn.turnModelVerdict(turn.TURN_MODEL_CHANNEL_REF));
 });

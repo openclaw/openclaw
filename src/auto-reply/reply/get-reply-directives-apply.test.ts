@@ -384,4 +384,145 @@ describe("applyInlineDirectiveOverrides", () => {
     expect(mocks.applyModelSelection).not.toHaveBeenCalled();
     expect(mocks.handleDirective).not.toHaveBeenCalled();
   });
+
+  it("forwards channel primary override so /model <agent-default> is non-default and /model default resets to channel primary", async () => {
+    const { buildModelAliasIndex } = await import("../../agents/model-selection.js");
+    const { createModelVisibilityPolicy } = await import("../../agents/model-visibility-policy.js");
+    mocks.applyModelSelection.mockResolvedValue({
+      status: "applied",
+      provider: "openai",
+      model: "gpt-5.5",
+      effectiveModelRef: "openai/gpt-5.5",
+      agentRuntime: "openclaw",
+      changed: true,
+      contextTokens: 200_000,
+    });
+
+    const cfg = {
+      agents: {
+        defaults: {
+          model: { primary: "openai/gpt-5.5" },
+          models: {
+            "openai/gpt-5.5": { alias: "sol" },
+            "google/gemini-channel": {},
+          },
+        },
+      },
+      channels: {
+        modelByChannel: {
+          discord: { "*": "google/gemini-channel" },
+        },
+      },
+    };
+    const allowedModels = [
+      { provider: "openai", id: "gpt-5.5", name: "GPT-5.5" },
+      { provider: "google", id: "gemini-channel", name: "Gemini Channel" },
+    ];
+    const aliasIndex = buildModelAliasIndex({ cfg, defaultProvider: "openai" });
+    const modelPolicy = createModelVisibilityPolicy({
+      cfg,
+      agentId: "main",
+      catalog: allowedModels,
+      defaultProvider: "openai",
+      defaultModel: { provider: "openai", model: "gpt-5.5" },
+    });
+    const sessionKey = "agent:main:discord:channel:general";
+    const sessionEntry = { sessionId: "discord-1", updatedAt: 1 };
+
+    for (const raw of ["openai/gpt-5.5", "sol"]) {
+      mocks.applyModelSelection.mockClear();
+      const result = await applyInlineDirectiveOverrides(
+        directiveParams(`/model ${raw}`, {
+          cfg,
+          sessionKey,
+          sessionEntry,
+          sessionStore: { [sessionKey]: sessionEntry },
+          defaultProvider: "openai",
+          defaultModel: "gpt-5.5",
+          primaryProvider: "google",
+          primaryModel: "gemini-channel",
+          aliasIndex,
+          provider: "google",
+          model: "gemini-channel",
+          effectiveModelDirective: raw,
+          modelState: {
+            ...createModelSelectionStateFixture({
+              agentCfg: cfg.agents.defaults,
+              provider: "google",
+              model: "gemini-channel",
+              allowedModelCatalog: allowedModels,
+              allowedModelKeys: modelPolicy.allowedKeys,
+            }),
+            modelPolicy,
+          },
+        }),
+      );
+      expect(result.kind).toBe("reply");
+      expect(mocks.applyModelSelection).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultProvider: "openai",
+          defaultModel: "gpt-5.5",
+          primaryProvider: "google",
+          primaryModel: "gemini-channel",
+          request: expect.objectContaining({
+            provider: "openai",
+            model: "gpt-5.5",
+            isDefault: false,
+          }),
+        }),
+        "command",
+      );
+    }
+
+    mocks.applyModelSelection.mockClear();
+    mocks.applyModelSelection.mockResolvedValue({
+      status: "applied",
+      provider: "google",
+      model: "gemini-channel",
+      effectiveModelRef: "google/gemini-channel",
+      agentRuntime: "openclaw",
+      changed: true,
+      contextTokens: 200_000,
+    });
+    const resetResult = await applyInlineDirectiveOverrides(
+      directiveParams("/model default", {
+        cfg,
+        sessionKey,
+        sessionEntry,
+        sessionStore: { [sessionKey]: sessionEntry },
+        defaultProvider: "openai",
+        defaultModel: "gpt-5.5",
+        primaryProvider: "google",
+        primaryModel: "gemini-channel",
+        aliasIndex,
+        provider: "openai",
+        model: "gpt-5.5",
+        effectiveModelDirective: "default",
+        modelState: {
+          ...createModelSelectionStateFixture({
+            agentCfg: cfg.agents.defaults,
+            provider: "openai",
+            model: "gpt-5.5",
+            allowedModelCatalog: allowedModels,
+            allowedModelKeys: modelPolicy.allowedKeys,
+          }),
+          modelPolicy,
+        },
+      }),
+    );
+    expect(resetResult.kind).toBe("reply");
+    expect(mocks.applyModelSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        primaryProvider: "google",
+        primaryModel: "gemini-channel",
+        request: expect.objectContaining({
+          provider: "google",
+          model: "gemini-channel",
+          isDefault: true,
+          resetToDefault: true,
+        }),
+      }),
+      "command",
+    );
+  });
 });

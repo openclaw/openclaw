@@ -39,6 +39,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
+import { resolveSessionChannelModelRef } from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import { resolveDevicePlacementRuntimeSwitchError } from "../gateway/worker-environments/device-placement-eligibility.js";
 import {
@@ -77,6 +78,8 @@ export type ApplySessionModelSelectionParams = {
   allowCreate?: boolean;
   defaultProvider: string;
   defaultModel: string | undefined;
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   currentProvider?: string;
   currentModel?: string;
   modelPolicy?: Omit<ModelVisibilityPolicy, "catalog">;
@@ -174,12 +177,38 @@ export async function applySessionModelSelectionInternal(
         : undefined,
       agentId: params.agentId,
     });
+  const channelDefault =
+    params.primaryProvider === undefined &&
+    params.primaryModel === undefined &&
+    params.cfg.channels?.modelByChannel
+      ? resolveSessionChannelModelRef({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          entry: startingEntry,
+          sessionKey: params.sessionKey,
+          defaultProvider: params.defaultProvider,
+        })
+      : undefined;
+  const explicitChannelPrimary =
+    params.primaryProvider !== undefined || params.primaryModel !== undefined
+      ? params.primaryModel !== undefined
+        ? {
+            provider: params.primaryProvider ?? params.defaultProvider,
+            model: params.primaryModel,
+          }
+        : undefined
+      : channelDefault;
+  const effectiveDefaultProvider = explicitChannelPrimary?.provider ?? params.defaultProvider;
+  const effectiveDefaultModel =
+    explicitChannelPrimary !== undefined ? explicitChannelPrimary.model : params.defaultModel;
   const selectedRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
         policy: operatorAuthority?.modelPolicy,
-        model: resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId }),
+        model:
+          explicitChannelPrimary ??
+          resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId }),
         allows: policy.allows,
       })
     : params.request;
@@ -210,8 +239,8 @@ export async function applySessionModelSelectionInternal(
     model: selectedRef.model,
     isDefault:
       resetToDefault ||
-      (params.defaultModel !== undefined &&
-        normalizedModelKey === modelKey(params.defaultProvider, params.defaultModel)),
+      (effectiveDefaultModel !== undefined &&
+        normalizedModelKey === modelKey(effectiveDefaultProvider, effectiveDefaultModel)),
   };
   if (!resetToDefault && !policy.allows(request)) {
     return rejectNotAllowed(request.provider, request.model);

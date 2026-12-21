@@ -43,6 +43,8 @@ export function resolveModelDirectiveSelection(params: {
   raw: string;
   defaultProvider: string;
   defaultModel: string | undefined;
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
@@ -63,6 +65,11 @@ export function resolveModelDirectiveSelection(params: {
       agentId: params.agentId,
     });
 
+  const effectiveDefaultProvider = params.primaryProvider ?? defaultProvider;
+  const effectiveDefaultModel =
+    params.primaryProvider !== undefined || params.primaryModel !== undefined
+      ? params.primaryModel
+      : defaultModel;
   const rawTrimmed = raw.trim();
   const allows = (ref: ModelRef) =>
     policy.allows(ref) && (params.operatorModelPolicy?.allows(ref) ?? true);
@@ -73,7 +80,7 @@ export function resolveModelDirectiveSelection(params: {
   ): ModelDirectiveSelection => ({
     provider,
     model,
-    isDefault: provider === defaultProvider && model === defaultModel,
+    isDefault: provider === effectiveDefaultProvider && model === effectiveDefaultModel,
     ...(alias ? { alias } : undefined),
   });
 
@@ -178,7 +185,8 @@ export function resolveModelDirectiveSelection(params: {
         }
 
         const isDefault =
-          provider === normalizeProviderId(defaultProvider) && model === defaultModel;
+          provider === normalizeProviderId(effectiveDefaultProvider) &&
+          model === effectiveDefaultModel;
         if (isDefault) {
           score += 20;
         }

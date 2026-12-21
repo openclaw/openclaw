@@ -176,6 +176,7 @@ export function resolveSessionPatchModelSelection(params: {
   raw: string;
   defaultProvider?: string;
   defaultModel: string | undefined;
+  effectiveDefault?: ModelRef;
   subagentModelHint?: string;
   preparedModelSelection?: ModelRef;
 }):
@@ -185,8 +186,9 @@ export function resolveSessionPatchModelSelection(params: {
   const defaultProvider = params.defaultProvider ?? DEFAULT_PROVIDER;
   const { model: modelWithoutProfile, profile } = splitTrailingAuthProfile(params.raw);
   const configuredDefault = resolveDefaultModelForAgent({ cfg, agentId });
+  const effectiveDefault = params.effectiveDefault ?? configuredDefault;
   const isDefault = (ref: ModelRef) =>
-    ref.provider === configuredDefault?.provider && ref.model === configuredDefault.model;
+    ref.provider === effectiveDefault?.provider && ref.model === effectiveDefault.model;
   const policy = {
     cfg,
     agentId,

@@ -144,3 +144,61 @@ it("rejects a configured fallback that the explicit policy does not allow", () =
   expect(result.selection).toBeUndefined();
   expect(result.error).toContain('Model "external/sensitive" is not allowed.');
 });
+
+it("marks selecting the agent default as non-default when a channel primary override differs", () => {
+  const cfg = config({
+    model: "openai/safe",
+    models: {
+      "openai/safe": { alias: "sol" },
+      "google/channel-model": {},
+    },
+  });
+  const base = { cfg, defaultProvider: "openai", defaultModel: "safe" };
+  const policy = createModelVisibilityPolicy({ ...base, catalog: [] });
+  const aliasIndex = buildModelAliasIndex(base);
+
+  for (const raw of ["openai/safe", "sol"]) {
+    const selected = resolveModelDirectiveSelection({
+      ...base,
+      raw,
+      primaryProvider: "google",
+      primaryModel: "channel-model",
+      aliasIndex,
+      allowedModelKeys: policy.allowedKeys,
+      modelPolicy: policy,
+    });
+    expect(selected.selection).toMatchObject({
+      provider: "openai",
+      model: "safe",
+      isDefault: false,
+    });
+  }
+
+  const channelSelected = resolveModelDirectiveSelection({
+    ...base,
+    raw: "google/channel-model",
+    primaryProvider: "google",
+    primaryModel: "channel-model",
+    aliasIndex,
+    allowedModelKeys: policy.allowedKeys,
+    modelPolicy: policy,
+  });
+  expect(channelSelected.selection).toMatchObject({
+    provider: "google",
+    model: "channel-model",
+    isDefault: true,
+  });
+
+  const withoutChannel = resolveModelDirectiveSelection({
+    ...base,
+    raw: "openai/safe",
+    aliasIndex,
+    allowedModelKeys: policy.allowedKeys,
+    modelPolicy: policy,
+  });
+  expect(withoutChannel.selection).toMatchObject({
+    provider: "openai",
+    model: "safe",
+    isDefault: true,
+  });
+});

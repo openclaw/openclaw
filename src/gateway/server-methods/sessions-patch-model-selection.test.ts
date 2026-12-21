@@ -747,3 +747,66 @@ it.each([
       }
     }),
 );
+
+it("persists patching to the global default when channels.modelByChannel wildcard differs, and clears on model=null", () =>
+  withState(async () => {
+    const discordKey = "agent:main:discord:channel:wildcard-patch";
+    const discordScope = { agentId: "main", sessionKey: discordKey };
+    const wildcardCfg: OpenClawConfig = {
+      ...cfg,
+      channels: {
+        modelByChannel: {
+          discord: { "*": "fixture/y" },
+        },
+      },
+    };
+    await upsertSessionEntryCore(discordScope, {
+      sessionId: "discord-wildcard-patch",
+      updatedAt: 1,
+      chatType: "channel",
+      groupId: "wildcard-patch",
+    });
+
+    const patchDiscord = async (patch: Record<string, unknown>) => {
+      const params = { key: discordKey, ...patch };
+      const context = {
+        ...createSessionMutationTestContext(wildcardCfg),
+        loadGatewayModelCatalogSnapshot: async () =>
+          createSessionMutationCatalog(
+            wildcardCfg,
+            { agentDir: () => "/fixture/agent", workspaceDir: "/fixture/workspace" },
+            catalog,
+          ),
+        getSessionEventSubscriberConnIds: () => new Set(),
+        dedupe: new Map(),
+      } satisfies GatewayRequestContext;
+      const { responses, running } = startSessionMutationRequest("sessions.patch", params, {
+        req: { type: "req", id: "discord-wildcard-patch", method: "sessions.patch", params },
+        client: null,
+        context,
+      });
+      await running;
+      expect(responses).toHaveLength(1);
+      return expectDefined(responses[0], "patch response");
+    };
+
+    const [okSet] = await patchDiscord({ model: "fixture/configured" });
+    expect(okSet).toBe(true);
+    const afterSet = expectDefined(loadSessionEntry(discordScope), "persisted discord session");
+    expect(afterSet).toMatchObject({
+      providerOverride: "fixture",
+      modelOverride: "configured",
+      modelOverrideSource: "user",
+    });
+    expect(resolveSessionModelRef(wildcardCfg, afterSet, "main")).toEqual({
+      provider: "fixture",
+      model: "configured",
+    });
+
+    const [okClear] = await patchDiscord({ model: null });
+    expect(okClear).toBe(true);
+    const afterClear = expectDefined(loadSessionEntry(discordScope), "cleared discord session");
+    expect(afterClear.providerOverride).toBeUndefined();
+    expect(afterClear.modelOverride).toBeUndefined();
+    expect(afterClear.modelOverrideSource).toBe("default");
+  }));

@@ -71,6 +71,8 @@ export async function resolveModelSelectionFromDirective(params: {
   agentDir: string;
   defaultProvider: string;
   defaultModel: string | undefined;
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
@@ -92,6 +94,11 @@ export async function resolveModelSelectionFromDirective(params: {
     return {};
   }
 
+  const effectiveDefaultProvider = params.primaryProvider ?? params.defaultProvider;
+  const effectiveDefaultModel =
+    params.primaryProvider !== undefined || params.primaryModel !== undefined
+      ? params.primaryModel
+      : params.defaultModel;
   const raw = params.directives.rawModelDirective.trim();
   if (/^default$/i.test(raw)) {
     const policy =
@@ -107,8 +114,8 @@ export async function resolveModelSelectionFromDirective(params: {
       cfg: params.cfg,
       agentId: params.agentId,
       policy: params.operatorAuthority?.modelPolicy,
-      model: params.defaultModel
-        ? { provider: params.defaultProvider, model: params.defaultModel }
+      model: effectiveDefaultModel
+        ? { provider: effectiveDefaultProvider, model: effectiveDefaultModel }
         : undefined,
       allows: policy.allows,
     });
@@ -141,6 +148,8 @@ export async function resolveModelSelectionFromDirective(params: {
       raw: directive,
       defaultProvider: params.defaultProvider,
       defaultModel: params.defaultModel,
+      primaryProvider: params.primaryProvider,
+      primaryModel: params.primaryModel,
       aliasIndex: params.aliasIndex,
       allowedModelKeys: params.allowedModelKeys,
       modelPolicy: params.modelPolicy,

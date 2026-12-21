@@ -174,6 +174,8 @@ export async function handleDirectiveOnly(
     agentDir,
     defaultProvider,
     defaultModel,
+    primaryProvider: params.primaryProvider,
+    primaryModel: params.primaryModel,
     aliasIndex,
     allowedModelKeys,
     agentId: activeAgentId,

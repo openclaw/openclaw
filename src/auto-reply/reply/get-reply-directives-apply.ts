@@ -85,6 +85,8 @@ export async function applyInlineDirectiveOverrides(params: {
   elevatedFailures: Array<{ gate: string; key: string }>;
   defaultProvider: string;
   defaultModel: string | undefined;
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   aliasIndex: HandleDirectiveOnlyParams["aliasIndex"];
   provider: string;
   model: string | undefined;
@@ -114,6 +116,8 @@ export async function applyInlineDirectiveOverrides(params: {
     command,
     defaultProvider,
     defaultModel,
+    primaryProvider,
+    primaryModel,
     aliasIndex,
     modelState,
     initialModelLabel,
@@ -205,6 +209,8 @@ export async function applyInlineDirectiveOverrides(params: {
       agentDir,
       defaultProvider,
       defaultModel,
+      primaryProvider,
+      primaryModel,
       aliasIndex,
       modelPolicy: modelState.modelPolicy,
       operatorAuthority: modelState.operatorAuthority,
@@ -353,6 +359,8 @@ export async function applyInlineDirectiveOverrides(params: {
             sessionStore,
             defaultProvider,
             defaultModel,
+            primaryProvider,
+            primaryModel,
             currentProvider: provider,
             currentModel: model,
             modelPolicy: modelState.modelPolicy,

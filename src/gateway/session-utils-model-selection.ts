@@ -19,6 +19,7 @@ import { resolveSessionParentSessionKey } from "../channels/plugins/session-conv
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
 import {
   resolveStoredModelOverrideCore,
   type StoredModelOverride,
@@ -30,28 +31,34 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-function resolveSessionChannelModelRef(
+export function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
     entry: SessionEntry | undefined;
+    sessionKey?: string;
     defaultProvider: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ) {
   const { cfg, entry } = params;
-  if (!cfg.channels?.modelByChannel || !entry || isModelSelectionLocked(entry)) {
+  if (!cfg.channels?.modelByChannel || isModelSelectionLocked(entry)) {
     return undefined;
   }
   const origin = sessionDeliveryOrigin(entry);
+  const parsedKey = params.sessionKey ? parseRawSessionConversationRef(params.sessionKey) : null;
+  const channel = sessionDeliveryChannel(entry) ?? parsedKey?.channel;
+  if (!channel) {
+    return undefined;
+  }
   const channelModel = resolveChannelModelOverride({
     cfg,
-    channel: sessionDeliveryChannel(entry),
-    groupId: entry.groupId,
-    groupChatType: entry.chatType,
-    groupChannel: entry.groupChannel,
-    groupSubject: entry.subject,
-    parentSessionKey: entry.parentSessionKey,
+    channel,
+    groupId: entry?.groupId ?? parsedKey?.rawId,
+    groupChatType: entry?.chatType ?? parsedKey?.kind,
+    groupChannel: entry?.groupChannel,
+    groupSubject: entry?.subject,
+    parentSessionKey: entry?.parentSessionKey,
     directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
   });
   return channelModel

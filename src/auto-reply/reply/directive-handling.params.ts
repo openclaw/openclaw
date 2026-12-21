@@ -24,6 +24,8 @@ export type HandleDirectiveOnlyParams = {
   elevatedFailures?: Array<{ gate: string; key: string }>;
   defaultProvider: string;
   defaultModel: string | undefined;
+  primaryProvider?: string;
+  primaryModel?: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;

@@ -459,3 +459,67 @@ it("keeps idempotent model acknowledgement facts without duplicate effects", asy
   expect(result).not.toHaveProperty("thinkingRemap");
   expect(sessionEntry.thinkingLevel).toBe("adaptive");
 });
+
+it("persists an explicit agent-default selection over a differing channel wildcard and clears on resetToDefault", async () => {
+  const sessionKey = "agent:main:discord:channel:wildcard-select";
+  const cfg: OpenClawConfig = {
+    agents: {
+      defaults: {
+        model: { primary: "anthropic/claude-opus-4-6" },
+      },
+    },
+    channels: {
+      modelByChannel: {
+        discord: { "*": "openai/gpt-4o" },
+      },
+    },
+  };
+  const target = await persistedSession(
+    createEntry({ chatType: "channel", groupId: "wildcard-select" }),
+    sessionKey,
+  );
+
+  const selected = await select({
+    ...target,
+    cfg,
+    defaultProvider: "anthropic",
+    defaultModel: "claude-opus-4-6",
+    primaryProvider: "openai",
+    primaryModel: "gpt-4o",
+    currentProvider: "openai",
+    currentModel: "gpt-4o",
+    request: createRequest("anthropic", "claude-opus-4-6", { isDefault: false }),
+  });
+  expect(selected).toMatchObject({
+    status: "applied",
+    provider: "anthropic",
+    model: "claude-opus-4-6",
+  });
+  expect(loadSessionEntryReadOnly(target)).toMatchObject({
+    providerOverride: "anthropic",
+    modelOverride: "claude-opus-4-6",
+    modelOverrideSource: "user",
+  });
+
+  const reset = await select({
+    ...target,
+    cfg,
+    sessionEntry: loadSessionEntryReadOnly(target) ?? target.sessionEntry,
+    defaultProvider: "anthropic",
+    defaultModel: "claude-opus-4-6",
+    primaryProvider: "openai",
+    primaryModel: "gpt-4o",
+    currentProvider: "anthropic",
+    currentModel: "claude-opus-4-6",
+    request: createRequest("openai", "gpt-4o", { isDefault: true, resetToDefault: true }),
+  });
+  expect(reset).toMatchObject({
+    status: "applied",
+    provider: "openai",
+    model: "gpt-4o",
+  });
+  const afterReset = loadSessionEntryReadOnly(target);
+  expect(afterReset?.providerOverride).toBeUndefined();
+  expect(afterReset?.modelOverride).toBeUndefined();
+  expect(afterReset?.modelOverrideSource).toBe("default");
+});
