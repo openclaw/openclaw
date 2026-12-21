@@ -415,12 +415,12 @@ describe("worker turn launcher local placement", () => {
       });
       const runLocal = vi.fn(localResult);
       await expect(localProvider.executeTurn(claim, fx.turn(), runLocal)).rejects.toThrow(
-        "needs a cloud worker",
+        "Dispatch this repository session to a compatible paired device or a cloud worker",
       );
       {
         using sql = scopedObservation(observeHostDataSql());
         await expect(localProvider.executeLocalTurn(claim, runLocal)).rejects.toThrow(
-          "needs a cloud worker",
+          "update the node host and reconnect",
         );
         expect(
           sql.queries.filter((query) =>
