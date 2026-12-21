@@ -600,7 +600,9 @@ it.each([false, true])(
       expect(payload.acknowledgement).toContain("You'll get a message here");
       expect(payload.message).toBeUndefined();
     } else {
-      expect(payload.acknowledgement).toMatch(/couldn’t confirm.+openclaw update status/u);
+      expect(payload.acknowledgement).toMatch(
+        /couldn’t confirm.+openclaw update status.+on the Gateway host/u,
+      );
       expect(payload.acknowledgement).not.toContain("You'll get a message here");
       expect(payload.message).toContain("Do not wait for a completion notice");
     }
@@ -649,7 +651,7 @@ it("binds the scheduled update without a return address when the notice lookup f
   expect(payload).toMatchObject({
     ackDelivered: false,
     ackQueued: false,
-    acknowledgement: expect.stringContaining("openclaw update status"),
+    acknowledgement: expect.stringContaining("`openclaw update status` on the Gateway host"),
   });
   expect(run.steps).toContainEqual(
     expect.objectContaining({
@@ -724,7 +726,7 @@ it("reports skipped completion notices when an owner updates from a Discord guil
     ackDelivered: false,
     ackQueued: false,
     acknowledgement: expect.stringMatching(
-      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+      /Automatic completion notices.+Settings → Updates.+openclaw update status.+on the Gateway host/u,
     ),
   });
   expect.soft(result.details).toMatchObject({

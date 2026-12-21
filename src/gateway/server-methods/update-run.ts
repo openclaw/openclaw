@@ -190,7 +190,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
       ? { noticeInApp: true }
       : !ack.owned
         ? {
-            acknowledgement: `⬆️ Updating OpenClaw… ${unavailable} Open Settings → Updates in the OpenClaw app or run \`openclaw update status\` in your terminal.`,
+            acknowledgement: `⬆️ Updating OpenClaw… ${unavailable} Open Settings → Updates in the OpenClaw app or run \`openclaw update status\` on the Gateway host.`,
             message:
               "Reply with the update acknowledgement. Do not wait for a completion notice, run shell commands, or restart anything.",
           }
