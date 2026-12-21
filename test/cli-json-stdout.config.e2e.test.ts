@@ -353,15 +353,19 @@ it("gives a manual recovery path for malformed config", async () => {
           inheritEnvironment: false,
         },
       );
-    await fs.writeFile(configPath, '{gateway: {mode: "local"}');
+    await fs.writeFile(`${configPath}.last-good`, '{gateway: {mode: "local", port: 19783}}');
+    await fs.writeFile(configPath, '{gateway: {mode: "local" port: 19783}}');
     const failed = validate();
     expect(failed.status, failed.stderr).toBe(1);
-    expect(JSON.parse(failed.stdout)).toMatchObject({
+    const result = JSON.parse(failed.stdout);
+    expect(result).toMatchObject({
       valid: false,
       repairHint: expect.stringMatching(/edit.*config file/i),
       issues: [{ path: "<root>", message: expect.stringContaining("JSON5") }],
     });
-    await fs.appendFile(configPath, "}");
+    expect(result.repairHint).toContain(".last-good");
+    expect(result.repairHint).not.toContain("doctor --fix");
+    await fs.copyFile(`${configPath}.last-good`, configPath);
     const corrected = validate();
     expect(corrected.status, corrected.stderr).toBe(0);
     expect(JSON.parse(corrected.stdout)).toMatchObject({ valid: true });

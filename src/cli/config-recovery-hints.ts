@@ -3,6 +3,18 @@ import { isPluginPackagingRuntimeOutputInvalidConfigSnapshot } from "../config/r
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { formatCliCommand } from "./command-format.js";
 
+export function formatConfigSourceRepairHint(): string {
+  return [
+    "Edit the config file or check for .last-good and .bak backups beside it.",
+    "If a backup has the settings you want, save the broken file separately, then copy the backup over it.",
+    `Run \`${formatCliCommand("openclaw config validate")}\` to check the result.`,
+  ].join(" ");
+}
+
+export function formatUnparseableConfigNextSteps(): string {
+  return `${formatConfigSourceRepairHint()} To start over, move the config file aside and run ${formatCliCommand("openclaw onboard")}.`;
+}
+
 export function formatInvalidConfigRepairHint(
   snapshot: Pick<
     ConfigFileSnapshot,
@@ -14,7 +26,7 @@ export function formatInvalidConfigRepairHint(
     return "Resolve the read error shown above, then retry.";
   }
   if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
-    return `Edit the config file to correct the reported error, then rerun \`${formatCliCommand("openclaw config validate")}\`. To try automatic recovery first, run \`${formatCliCommand("openclaw doctor --fix")}\`.`;
+    return formatConfigSourceRepairHint();
   }
   return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
     ? formatPluginPackagingRuntimeOutputRecoveryHint()

@@ -1,17 +1,20 @@
 import { note } from "../../packages/terminal-core/src/note.js";
 import { hasFlag } from "../cli/argv.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import {
+  formatConfigSourceRepairHint,
+  formatUnparseableConfigNextSteps,
+} from "../cli/config-recovery-hints.js";
 import { isDoctorMachineOutput } from "../cli/doctor-output-mode.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatInvalidConfigDetails } from "../config/io.invalid-config.js";
+import { findJsonRootSuffix } from "../config/io.recovery.js";
 import type { ConfigFileSnapshot } from "../config/types.js";
 import { withConfigWriteLock } from "../config/write-lock.js";
 import { showDoctorIntro, showDoctorOutro } from "../flows/doctor-health-startup.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { defaultRuntime, writeRuntimeJson } from "../runtime.js";
-import {
-  formatUnparseableConfigNextSteps,
-  prepareDoctorConfigRecovery,
-} from "./doctor-config-preflight-legacy-config.js";
+import { prepareDoctorConfigRecovery } from "./doctor-config-preflight-legacy-config.js";
 import { formatDoctorLintFailure } from "./doctor-lint-output.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 
@@ -66,22 +69,25 @@ export function reportDoctorUnresolvedEngine(
 ): void {
   const unparseable = snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
   const recoveryFailed = unparseable && !error && requestsConfigRecovery(argv);
-  const message = recoveryFailed
-    ? "unknown: config could not be parsed or repaired; fix config, then rerun"
-    : unparseable
-      ? "unknown: config could not be parsed; fix config (or run `openclaw doctor --fix`), then rerun"
-      : "unknown: database target could not be resolved; fix database settings or credentials, then rerun";
+  const message = unparseable
+    ? "Unknown. Fix the config file, then run Doctor again."
+    : "unknown: database target could not be resolved; fix database settings or credentials, then rerun";
   const sections = ["Shared state", "Agent state", "Sessions", "Credentials", "Cron"];
   const details = sanitizeDoctorNote(
     [formatInvalidConfigDetails(snapshot.issues), error ? formatErrorMessage(error) : ""]
       .filter(Boolean)
       .join("\n"),
   );
-  const nextStep = recoveryFailed
-    ? `Doctor cannot repair this file automatically; it remains unchanged. ${formatUnparseableConfigNextSteps()}`
-    : unparseable
-      ? "Run `openclaw config validate` to inspect the parse error."
-      : "Fix database settings or supply the referenced credentials, then rerun `openclaw doctor`.";
+  let nextStep =
+    "Fix database settings or supply the referenced credentials, then rerun `openclaw doctor`.";
+  if (recoveryFailed) {
+    nextStep = `Doctor cannot repair this file automatically. It remains unchanged. ${formatUnparseableConfigNextSteps()}`;
+  } else if (unparseable) {
+    nextStep =
+      snapshot.raw && findJsonRootSuffix(snapshot.raw)
+        ? `Try ${formatCliCommand("openclaw doctor --fix")} to remove the extra text before the config.`
+        : formatConfigSourceRepairHint();
+  }
   const lint = hasFlag(argv, "--lint");
   process.exitCode = 2;
   const machineOutput = isDoctorMachineOutput({ argv, stdoutIsTTY: process.stdout.isTTY });
@@ -98,7 +104,7 @@ export function reportDoctorUnresolvedEngine(
   note(
     [
       unparseable
-        ? "Config invalid; doctor will run with best-effort config."
+        ? "Doctor can’t check your settings until you fix the config file."
         : "Config recovered; the database target remains unresolved.",
       snapshot.path,
       details,

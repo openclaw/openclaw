@@ -206,12 +206,11 @@ describe("one-shot CLI engine selection", () => {
     },
   );
 
-  it.each([
-    { args: ["--non-interactive"], offersFix: true },
-    { args: ["--fix", "--non-interactive"], offersFix: false },
-  ])("tells Doctor $args how to leave an unparseable config", async ({ args, offersFix }) => {
+  it.each([false, true])("explains how to restore a backup in Doctor (fix=%s)", async (fix) => {
     await withState(async (state) => {
-      const raw = '{\n  "gateway": { "port": 18789 }\n';
+      const args = fix ? ["--fix", "--non-interactive"] : ["--non-interactive"];
+      const raw = '{"gateway":{"mode":"local" "port":18789}}';
+      await fs.writeFile(`${state.configPath}.bak`, '{"gateway":{"mode":"local","port":18789}}');
       await fs.writeFile(state.configPath, raw);
       const writes: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -231,8 +230,9 @@ describe("one-shot CLI engine selection", () => {
         .join("")
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
         .replaceAll(/\s+/gu, " ");
-      expect(output.includes("doctor --fix")).toBe(offersFix);
-      if (!offersFix) {
+      expect(output).not.toContain("doctor --fix");
+      expect(output).toContain(".bak");
+      if (fix) {
         expect(output).toContain("Doctor cannot repair this file automatically");
         expect(output).toContain("openclaw onboard");
       }
