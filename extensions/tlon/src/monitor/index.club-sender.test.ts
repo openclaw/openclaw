@@ -147,6 +147,34 @@ function startMonitorDefaults(settings: Record<string, unknown> = {}) {
   ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
 }
 describe("monitorTlonProvider club (group DM) sender identity", () => {
+  it.each(["~bus", CLUB_ID])("queues a new chat root before sending to %s", async (whom) => {
+    startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
+    await withMonitor(async () => {
+      await sendChat({ whom, author: "~bus", text: "question", id: "~bus/5.678" });
+      const [{ delivery }] = expectDefined(
+        inboundRuntimeMock.dispatch.mock.calls[0],
+        "top-level chat",
+      );
+      const info = { kind: "final" };
+      const to = whom === CLUB_ID ? `club:${CLUB_ID}` : whom;
+      for (const [id, root] of [
+        ["~bus/9012", "~bus/9.012"],
+        ["~bus/5678", undefined],
+      ] as const) {
+        const payload = await delivery.preparePayload(
+          { text: "answer", replyToTag: true, replyToId: id },
+          info,
+        );
+        expect(payload.replyToId).toBe(root);
+        expect(await delivery.durable(payload, info)).toEqual({
+          to,
+          threadId: root,
+          replyToId: root,
+        });
+      }
+    });
+  });
+
   it.each(["~bus", CLUB_ID])("delivers /v3 chat replies for %s under their root", async (whom) => {
     startMonitorDefaults({ dmAllowlist: ["~bus"], clubRules: { [CLUB_ID]: "allow" } });
     await withMonitor(async () => {
@@ -165,7 +193,7 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
       if (whom === "~bus") {
         await sendReply("~nec/1.234");
         expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
-        // Exercise the direct handler for both events. The default mock queue never drains.
+
         ingressMock.receive.mockResolvedValueOnce({ kind: "ignored" });
       }
       await sendReply("~zod/1.234");

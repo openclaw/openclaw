@@ -205,6 +205,7 @@ openclaw message thread reply --channel tlon --target "~nec" \
 ```
 
 Incoming replies keep their root. Quoting the current message alone stays in the chat.
+Queued DM and club messages without a saved thread ID stay in the chat, even when they quote a post.
 Set `channels.tlon.implicitMentions.threadParticipation: false`
 to require mentions on follow-ups. Override it under `channels.tlon.accounts.<id>.implicitMentions`.
 Tlon supplies neither `replyToBot` nor `quotedBot`, so those flags have no effect.

@@ -115,6 +115,11 @@ it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (t
     threadId: "~bus/9.012",
     replyToId: "~bus/9.012",
   });
+  const fresh = { ...ctx, threadId: undefined, replyToId: "~bus/9012" };
+  expect(route(fresh)).toEqual({ threadId: "~bus/9.012", replyToId: "~bus/9.012" });
+  expect(route({ ...fresh, replyToIsExplicit: false })).toBeNull();
+  expect(route({ ...fresh, replyToId: "~bus/5678" })).toBeNull();
+  expect(route({ ...fresh, replyToCurrent: true })).toBeNull();
 });
 
 it.each([
@@ -144,6 +149,7 @@ it.each([
   expect(quoted?.sessionKey).toBe(route?.sessionKey);
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   expect(select({ to: target, replyTo: "~nec/1234" })).toBe("~nec/1.234");
+  expect(() => select({ to: target, replyTo: "1234" })).toThrow(/author/);
   expect(operation.resolveTarget({ target: input, replyTo: "~nec/1234" })).toEqual(root);
   expect(() => select({ to: target, threadId: root.threadId, replyTo: "~zod/5.678" })).toThrow(
     /author/,

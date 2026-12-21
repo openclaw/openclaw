@@ -37,7 +37,7 @@ import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
 const TLON_CHANNEL_ID = "tlon" as const;
 
-function resolveTlonActionRoot({
+function resolveTlonActionTarget({
   to,
   target,
   threadId,
@@ -51,7 +51,8 @@ function resolveTlonActionRoot({
   if (!peer) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
-  return resolveTlonThreadRoot(peer, threadId, replyTo, undefined, "explicit");
+  const root = resolveTlonThreadRoot(peer, threadId ?? replyTo, replyTo, undefined, "explicit");
+  return { peer, root };
 }
 
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
@@ -169,17 +170,14 @@ export const tlonPlugin = createChatChannelPlugin<
     doctor: tlonDoctor,
     threading: {
       threadAddressing: "message",
-      deliveryThreadIds: { send: resolveTlonActionRoot },
-      // Inline directives arrive after argument selection. The host passes
-      // only explicit reply IDs here, before it chooses a session.
-      resolveAutoThreadId: ({ to, replyToId }) => resolveTlonActionRoot({ to, replyTo: replyToId }),
+      deliveryThreadIds: { send: (args) => resolveTlonActionTarget(args)?.root },
+      resolveAutoThreadId: ({ to, replyToId }) =>
+        resolveTlonActionTarget({ to, replyTo: replyToId })?.root,
       operations: {
         reply: {
           action: "send",
           resolveTarget: ({ target, threadId, replyTo }) => {
-            const peer = parseTlonTarget(target);
-            const root =
-              peer && resolveTlonThreadRoot(peer, threadId, replyTo, undefined, "explicit");
+            const { peer, root } = resolveTlonActionTarget({ target, threadId, replyTo }) ?? {};
             // The thread command takes two explicit spellings of one root.
             if (
               peer?.kind === "group" &&

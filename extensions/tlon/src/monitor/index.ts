@@ -518,6 +518,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
       const replyToIsExplicit = hasExplicitReplyTarget(input);
       const transport = resolveTlonReplyTransport({
+        to: conversationId,
         threadId: parentId,
         currentMessageId: messageId,
         replyToId: input.replyToId,

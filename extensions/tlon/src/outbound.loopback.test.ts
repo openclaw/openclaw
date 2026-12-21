@@ -32,18 +32,23 @@ const targets = [
     threadId: undefined,
     quote: { replyToId: "~zod/1.234" },
   },
-  {
-    name: "explicit DM quote",
-    to: "~nec",
-    threadId: "~nec/1.234",
-    quote: { replyToId: "~nec/1.234", replyToIdSource: "explicit" as const },
-  },
-  {
-    name: "explicit club quote",
-    to: "club:0v1.abcde",
-    threadId: "~zod/1.234",
-    quote: { replyToId: "~zod/1.234", replyToIdSource: "explicit" as const },
-  },
+  ...[
+    { chat: "DM", to: "~nec", root: "~nec/1.234" },
+    { chat: "club", to: "club:0v1.abcde", root: "~zod/1.234" },
+  ].flatMap(({ chat, to, root }) => [
+    {
+      name: "explicit " + chat + " quote",
+      to,
+      threadId: root,
+      quote: { threadId: root, replyToId: root, replyToIdSource: "explicit" as const },
+    },
+    ...["1234", root].map((replyToId) => ({
+      name: "queued " + chat + " quote without a root " + replyToId,
+      to,
+      threadId: undefined,
+      quote: { replyToId, replyToIdSource: "explicit" as const },
+    })),
+  ]),
   ...(["implicit", undefined] as const).flatMap((replyToIdSource) =>
     [
       { chat: "DM", to: "~nec" },
@@ -323,8 +328,13 @@ describe("tlon outbound loopback", () => {
   it.each([
     { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1.23" },
     { to: "chat/~nec/general", threadId: "bad" },
-    { to: "~nec", replyToId: "1234", replyToIdSource: "explicit" as const },
-    { to: "club:0v1.abcde", replyToId: "1234", replyToIdSource: "explicit" as const },
+    { to: "~nec", threadId: "~zod/1.234", replyToId: "1234", replyToIdSource: "explicit" as const },
+    {
+      to: "club:0v1.abcde",
+      threadId: "~zod/1.234",
+      replyToId: "1234",
+      replyToIdSource: "explicit" as const,
+    },
     { to: "~nec", threadId: "1700000" },
     { to: "~nec", threadId: "~bus/1.234" },
     {

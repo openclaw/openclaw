@@ -137,6 +137,7 @@ export function isTlonDmPost(id: string, peer: string, ownShip: string) {
 }
 
 export function resolveTlonReplyTransport(params: {
+  to?: string;
   threadId?: string | number | null;
   currentMessageId?: string;
   replyToId?: string | null;
@@ -144,9 +145,7 @@ export function resolveTlonReplyTransport(params: {
   replyToCurrent?: boolean;
 }) {
   const { threadId, replyToId, currentMessageId } = params;
-  if (threadId == null) {
-    return null;
-  }
+
   const normalize = (value: unknown) =>
     normalizeTlonPostId(value) ?? normalizeTlonChatPostId(value);
   const quote = normalize(replyToId);
@@ -154,6 +153,11 @@ export function resolveTlonReplyTransport(params: {
     params.replyToCurrent ||
     replyToId === currentMessageId ||
     (quote !== undefined && quote === normalize(currentMessageId));
+  if (threadId == null) {
+    const peer = params.replyToIsExplicit && !current ? parseTlonTarget(params.to) : null;
+    const root = peer && peer.kind !== "group" && normalizeTlonChatPostId(replyToId);
+    return root ? { threadId: root, replyToId: root } : null;
+  }
   const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
   const root = normalize(selected) ?? selected;
   return { threadId: root, replyToId: String(root) };
@@ -166,10 +170,8 @@ export function resolveTlonThreadRoot(
   ownShip?: string,
   replyToIdSource?: "explicit" | "implicit",
 ) {
-  // Chat quotes and roots use the same ID shape. Only explicit replies
-  // select or conflict with a chat root. Groups still prefer the quote.
   const chatReply = replyToIdSource === "explicit" ? replyTo : undefined;
-  const input = target.kind === "group" ? (replyTo ?? threadId) : (threadId ?? chatReply);
+  const input = target.kind === "group" ? (replyTo ?? threadId) : threadId;
   if (input == null) {
     return undefined;
   }
