@@ -4,6 +4,7 @@ import {
   admitStoreSearch,
   type TextQuery,
 } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/memory-core-host-engine-knn";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -12,12 +13,15 @@ import {
   normalizeStringEntriesLower,
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import { escapeRegExp, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   bm25RankToScore,
   buildMatchQueryFromTerms,
+  findStrongerUnicode61Window,
   planKeywordSearch,
+  prepareUnicode61SnippetQuery,
   tokenizeFtsQuery,
+  unicode61SnippetPhrase,
 } from "./keyword-query.js";
 import {
   projectMemorySearchRow,
@@ -87,6 +91,79 @@ function comparePathKeywordSearchResults(
 
 function normalizeSearchTokens(raw: string): string[] {
   return normalizeStringEntriesLower(tokenizeFtsQuery(raw.normalize("NFC")));
+}
+
+function selectKeywordSnippet(
+  text: string,
+  prefix: string,
+  maxChars: number,
+  snippetQuery: ReturnType<typeof prepareUnicode61SnippetQuery>,
+): { snippet: string; displaySnippet?: string } {
+  const { phrases, windowPhrases } = snippetQuery;
+  if (text.length <= maxChars || phrases.length === 0 || !prefix) {
+    return { snippet: prefix };
+  }
+  const coverage = (snippet: string, source: string, preserveDotlessI = false) => {
+    const next = source.slice(snippet.length, snippet.length + 2);
+    const whole = /^[\p{L}\p{M}\p{N}\p{Co}]/u.test(next)
+      ? snippet.replace(/[\p{L}\p{M}\p{N}\p{Co}]+$/u, "")
+      : snippet;
+    const passage = ` ${unicode61SnippetPhrase(whole, preserveDotlessI)} `;
+    const groups = preserveDotlessI ? windowPhrases : phrases;
+    return groups.filter((forms) => forms.some((phrase) => passage.includes(phrase))).length;
+  };
+  let best = prefix;
+  let bestSource = text;
+  let bestCoverage = coverage(prefix, text);
+  const needsWindowCoverage = (snippet: string) =>
+    phrases !== windowPhrases || snippet.includes("\u0131");
+  if (bestCoverage === phrases.length && !needsWindowCoverage(prefix)) {
+    return { snippet: prefix };
+  }
+  const lines = text.split("\n");
+  for (const line of lines) {
+    if (lines.length === 1 || bestCoverage === phrases.length) {
+      break;
+    }
+    const candidate = truncateUtf16Safe(line, maxChars);
+    const hits = coverage(candidate, line);
+    if (hits > bestCoverage) {
+      best = candidate;
+      bestSource = line;
+      bestCoverage = hits;
+    }
+  }
+  let displaySnippet: string | undefined;
+  if (needsWindowCoverage(best)) {
+    if (!lines.some((line) => line.length > maxChars)) {
+      return { snippet: best };
+    }
+    bestCoverage = coverage(best, bestSource, true);
+    for (const line of lines) {
+      if (lines.length === 1 || bestCoverage === windowPhrases.length) {
+        break;
+      }
+      const candidate = truncateUtf16Safe(line, maxChars);
+      const hits = coverage(candidate, line, true);
+      if (hits > bestCoverage) {
+        displaySnippet = candidate;
+        bestCoverage = hits;
+      }
+    }
+  }
+  for (const line of lines) {
+    if (bestCoverage === windowPhrases.length) {
+      break;
+    }
+    if (line.length > maxChars) {
+      const window = findStrongerUnicode61Window(line, snippetQuery, maxChars, bestCoverage);
+      if (window) {
+        displaySnippet = sliceUtf16Safe(line, window.start, window.start + maxChars);
+        bestCoverage = window.coverage;
+      }
+    }
+  }
+  return displaySnippet ? { snippet: best, displaySnippet } : { snippet: best };
 }
 
 function literalSearchMatcher(value: string, whole = false): RegExp {
@@ -383,6 +460,10 @@ export async function searchKeyword(
         substring: literalSearchMatcher(token),
       }))
     : [];
+  const snippetQuery =
+    usedMatch && params.ftsTokenizer !== "trigram"
+      ? prepareUnicode61SnippetQuery(plan.tokens)
+      : undefined;
   return rows.map((row) => {
     const textScore = usedMatch && row.rank !== null ? bm25RankToScore(row.rank) : 0;
     const score = params.boostFallbackRanking
@@ -393,7 +474,14 @@ export async function searchKeyword(
           ftsScore: textScore,
         })
       : textScore;
-    return Object.assign(projectMemorySearchRow(row, params.snippetMaxChars, score), {
+    const result = projectMemorySearchRow(row, params.snippetMaxChars, score);
+    if (snippetQuery) {
+      Object.assign(
+        result,
+        selectKeywordSnippet(row.text, result.snippet, params.snippetMaxChars, snippetQuery),
+      );
+    }
+    return Object.assign(result, {
       textScore,
       hasBodyMatch: true as const,
     });

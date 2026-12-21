@@ -18,6 +18,7 @@ import { createControlUiSandboxFixtureServer } from "../ui/src/test-helpers/cont
 import { createControlUiTeamScaleFixture } from "../ui/src/test-helpers/control-ui-team-scale-fixture.ts";
 import { TEAM_SCALE_COUNTS } from "../ui/src/test-helpers/control-ui-team-scale-inventory.ts";
 import { startControlUiBenchGatewayServer } from "./lib/control-ui-bench-gateway-server.ts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 import { summarizeBenchmarkDistribution as distribution } from "./lib/perf-duration-distribution.ts";
 
 const { values } = parseArgs({
@@ -86,10 +87,7 @@ const variants = [
 ];
 const server = await startControlUiBenchGatewayServer(base);
 const sandbox = createControlUiSandboxFixtureServer((pathname) => fixture.assets.get(pathname));
-await new Promise<void>((resolve, reject) => {
-  sandbox.once("error", reject);
-  sandbox.listen(0, "127.0.0.1", resolve);
-});
+await listenOnLoopback(sandbox);
 const address = sandbox.address();
 if (!address || typeof address === "string") {
   throw new Error("Sandbox did not bind");

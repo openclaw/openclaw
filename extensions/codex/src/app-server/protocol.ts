@@ -178,6 +178,7 @@ export type CodexThreadStartResponse = {
   thread: CodexThread;
   model: string;
   modelProvider?: string | null;
+  reasoningEffort: string | null;
 };
 
 export type CodexThreadForkParams = CodexThreadConfigurationParams & {
@@ -227,6 +228,7 @@ export type CodexThreadTurnsListResponse = CodexThreadPage<CodexTurn>;
 
 export type CodexThreadItemsListParams = JsonObject & {
   threadId: string;
+  turnId?: string;
   cursor?: string;
   limit: number;
   sortDirection: "desc";

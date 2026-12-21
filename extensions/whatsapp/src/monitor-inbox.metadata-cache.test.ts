@@ -322,13 +322,28 @@ describe("web monitor inbox metadata cache", () => {
       recentMessageKeys: baileysCache.recentMessageKeys,
       baileysGroupMetaCache: baileysCache.baileysGroupMetaCache,
     });
+    const peerMessageId = nextMessageId("baileys-peer");
     const messageId = nextMessageId("baileys-expiry");
+    const peerKey = { id: peerMessageId, remoteJid: "999@s.whatsapp.net" };
     const key = { id: messageId, remoteJid: "999@s.whatsapp.net" };
     try {
-      emitText(sock, messageId, false, "retry me");
+      emitText(sock, peerMessageId, false, "someone else wrote this");
       sock.ev.emit("groups.update", [groupMetadata({ subject: "Expiring Group" })]);
       await waitForMessageCalls(onMessage, 1);
+      const ownUpsert = buildNotifyMessageUpsert({
+        id: messageId,
+        remoteJid: "999@s.whatsapp.net",
+        text: "retry me",
+        timestamp: 1_700_000_000,
+      });
+      for (const msg of ownUpsert.messages) {
+        msg.key.fromMe = true;
+      }
+      sock.ev.emit("messages.upsert", ownUpsert);
+      await waitForInboundWorkDrained();
 
+      // Retry receipts resend only this account's own messages, never another sender's.
+      await expect(baileysCache.socketOptions.getMessage(peerKey)).resolves.toBeUndefined();
       await expect(baileysCache.socketOptions.getMessage(key)).resolves.toEqual({
         conversation: "retry me",
       });

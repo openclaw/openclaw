@@ -42,7 +42,10 @@ import {
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
-import { ERROR_DETAILS_SEPARATOR } from "../../shared/provider-run-failure-presentation.js";
+import {
+  ERROR_DETAILS_SEPARATOR,
+  isProviderErrorDetailsEnabled,
+} from "../../shared/provider-run-failure-presentation.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -383,6 +386,7 @@ async function executeAgentTurnInternalLoop(
   let liveModelSwitchRetries = 0;
   const threadBusyRetry: ThreadBusyRetryState = { attempts: 0 };
   const fallbackCycleState: AgentFallbackCycleState = {
+    goalUsage: params.goalUsage ?? {},
     deferredLifecycle,
     lifecycleGeneration,
     turnStartedAtMs: Date.now(),
@@ -491,6 +495,7 @@ async function executeAgentTurnInternalLoop(
     if (cycle.kind === "final") {
       return {
         ...cycle,
+        ...fallbackCycleState.goalUsage,
         sessionWriter: fallbackCycleState.sessionWriter,
         resolved: {
           provider: fallbackCycleState.attemptedRuntimeProvider,
@@ -545,14 +550,10 @@ async function executeAgentTurnInternalLoop(
     }
   }
   const groupChat = isNonDirectConversationContext(params.sessionCtx);
-  const showGroupDetail = runtimeConfig?.messages?.groupChat?.providerErrorDetails === true;
+  const showDetail = isProviderErrorDetailsEnabled(runtimeConfig, groupChat ? "group" : "direct");
   const withDetail = (copy: string, raw: unknown, reason?: FailoverReason | null) =>
-    !groupChat
-      ? appendProviderErrorDetail(copy, raw, reason)
-      : showGroupDetail
-        ? appendProviderErrorDetail(copy, raw, reason, undefined, true)
-        : copy;
-  if (groupChat) {
+    showDetail ? appendProviderErrorDetail(copy, raw, reason, undefined, groupChat) : copy;
+  if (groupChat || !showDetail) {
     for (const payload of runResult.payloads ?? []) {
       const failure = getReplyPayloadMetadata(payload)?.providerFailure;
       const copy = payload.text?.split(ERROR_DETAILS_SEPARATOR)[0];
@@ -623,11 +624,17 @@ async function executeAgentTurnInternalLoop(
 
   return {
     kind: "settled",
+    ...(cycle.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+    ...(cycle.goalTokens !== undefined ? { goalTokens: cycle.goalTokens } : {}),
     sessionWriter: fallbackCycleState.sessionWriter,
     maintenanceAuthProfile: fallbackCycleState.maintenanceAuthProfile,
     result: runResult,
     resolved: { provider: fallbackProvider, model: fallbackModel },
-    fallback: { exhausted: fallbackExhausted, attempts: fallbackAttempts },
+    fallback: {
+      exhausted: fallbackExhausted,
+      attempts: fallbackAttempts,
+      liveNotice: fallbackCycleState.liveFallbackNotice,
+    },
     autoCompactionCount: compaction.count,
     hasDirectlySentBlockReply:
       directBlockDeliveries.some((delivery) => delivery.terminalDeliveryConfirmed === true) ||
@@ -744,6 +751,8 @@ async function executeAgentTurnOutcome(
       internal.kind === "final"
         ? {
             kind: "rejected",
+            ...(internal.goalUsageUnavailable ? { goalUsageUnavailable: true as const } : {}),
+            ...(internal.goalTokens !== undefined ? { goalTokens: internal.goalTokens } : {}),
             sessionWriter: internal.sessionWriter,
             payload: internal.payload,
             resolved: internal.resolved,

@@ -56,6 +56,7 @@ const buildSessionsCsv = (sessions: UsageSessionEntry[]): string =>
     cacheWriteTokens: (session) => session.usage?.cacheWrite,
     totalTokens: (session) => session.usage?.totalTokens,
     totalCost: (session) => session.usage?.totalCost,
+    cacheUnmeasuredInput: (session) => session.usage?.cacheUnmeasuredInput,
   });
 
 const buildDailyCsv = (daily: CostDailyEntry[]): string =>
@@ -71,6 +72,7 @@ const buildDailyCsv = (daily: CostDailyEntry[]): string =>
     cacheReadCost: (day) => day.cacheReadCost,
     cacheWriteCost: (day) => day.cacheWriteCost,
     totalCost: (day) => day.totalCost,
+    cacheUnmeasuredInput: (day) => day.cacheUnmeasuredInput,
   });
 
 const buildQuerySuggestions = (

@@ -338,7 +338,8 @@ export async function settleSessionEventAttempt(params: {
   }
   if (
     !facts.previouslyCommitted &&
-    (options.preserveOccurrenceOnRejection || (!privateExec && unavailable)) &&
+    (options.preserveOccurrenceOnRejection ||
+      (!privateExec && unavailable && !options.recoverScriptWake)) &&
     !facts.adopted &&
     !facts.started
   ) {

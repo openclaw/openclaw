@@ -15,7 +15,7 @@ vi.mock("../conversation-tool-policy-pipeline.js", async (importOriginal) => ({
 
 vi.mock("../participation-access-request.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../participation-access-request.js")>()),
-  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed" })),
+  requestParticipationToolAccess: vi.fn(async () => ({ status: "allowed", forSession: false })),
 }));
 
 it("runs an allowed held participant call under the delegated execution assertion", async () => {

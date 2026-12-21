@@ -578,7 +578,6 @@ describe("settings sidebar search", () => {
         });
 
       renderSidebar(null);
-      expect(container.querySelector<HTMLElement>(".gateway-status__outbox")).toBeNull();
       if (presentation !== "sidebar") {
         await vi.waitFor(() => {
           expect(

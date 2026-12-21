@@ -101,11 +101,23 @@ function readSelectionRefusal(
 function selectSessionControllerMailbox(
   mailbox: SessionControllerMailbox,
 ): MailboxSelection | undefined {
-  const { owner, priority } = mailbox;
+  const { owner } = mailbox;
   const summaries = summaryCandidates(mailbox);
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
+  let priority = mailbox.priority;
+  if (!priority) {
+    for (const input of eligible) {
+      const order = input.steer?.requestedAtSequence;
+      if (order !== undefined && order < (priority?.steer?.requestedAtSequence ?? Infinity)) {
+        priority = input;
+      }
+      if (!input.claim && !input.injectionOrder.resolved) {
+        break;
+      }
+    }
+  }
   const first =
     eligible.find((input) => isMutationOwnedTurn(owner, input)) ?? priority ?? eligible[0];
   mailbox.selectionRefusal = undefined;
@@ -189,7 +201,6 @@ export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox):
       mailbox.timer = undefined;
       mailbox.wake();
     }, delay);
-    mailbox.timer.unref?.();
     return;
   }
   if (first.source && sources.length === 0) {

@@ -42,6 +42,7 @@ import {
   WORKER_TURN_STEER_PROTOCOL_FEATURE,
   WORKER_TURN_STEER_RECEIPT_METHOD,
   WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_TIMING_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
@@ -417,6 +418,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       releaseSteerSink = captureWorkerTurnSteering(admission.identity)?.attach(
         (frame) => !disposed && !params.isClosed() && params.send(frame).kind === "sent",
         admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE),
+        admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_TIMING_PROTOCOL_FEATURE),
       );
     }
     expiryTimer = setTimeout(

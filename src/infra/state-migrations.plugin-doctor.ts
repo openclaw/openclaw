@@ -309,7 +309,10 @@ export async function collectPluginDoctorStateMigrationPlans(
 }
 
 export async function runPluginDoctorStateMigrationPlans(params: {
-  detected: Pick<LegacyStateDetection, "stateDir" | "oauthDir" | "doctorOnlyStateMigrations">;
+  detected: Pick<
+    LegacyStateDetection,
+    "stateDir" | "oauthDir" | "doctorOnlyStateMigrations" | "invocationPurpose"
+  >;
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   plannedActions?: readonly PlannedPluginDoctorAction[];
@@ -320,6 +323,7 @@ export async function runPluginDoctorStateMigrationPlans(params: {
     env: params.env,
     stateDir: params.detected.stateDir,
     oauthDir: params.detected.oauthDir,
+    invocationPurpose: params.detected.invocationPurpose,
   };
   const warnings: string[] = [];
   const collected = await collectPluginDoctorStateMigrationPlans(input, {
@@ -460,7 +464,6 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   inventory?: PluginDoctorStateMigrationInventory;
   inspectPluginIds?: readonly string[];
   inspectDisabled?: boolean;
-  inspectBeforeMaintenance?: boolean;
   beforeCompletion?: (
     completedPluginIds: readonly string[],
     assertCurrent: () => void,
@@ -570,23 +573,6 @@ export async function runPostSessionPluginDoctorStateRepairs(params: {
   maintenance.assertCurrent();
   let expectedPending = readDeferredPluginMigrations({ env: params.env });
   const certifyCompletion = expectedPending.length > 0 || params.beforeCompletion !== undefined;
-  if (params.inspectBeforeMaintenance && !certifyCompletion) {
-    const warnings: string[] = [];
-    const inspection = await collect(warnings);
-    maintenance.assertCurrent();
-    if (
-      inspection.plans.length === 0 &&
-      warnings.length === 0 &&
-      inspection.unavailablePlugins.size === 0
-    ) {
-      return {
-        changes: [],
-        warnings,
-        notices: inspection.notices,
-        ...pluginInspectionFacts(inspection),
-      };
-    }
-  }
   const assertCompletionCurrent = () => {
     maintenance.assertCurrent();
     assertDeferredPluginMigrationsCurrent({ env: params.env, expectedPending });

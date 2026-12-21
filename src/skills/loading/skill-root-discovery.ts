@@ -38,6 +38,7 @@ export type CandidateSkillDir = {
   name: string;
   skillFileStat?: fs.Stats;
   fileName?: string;
+  outsideCandidateLimit?: boolean;
 };
 
 type PluginSkillCandidate = {
@@ -68,7 +69,7 @@ function listChildDirectories(
   dir: string,
   opts: {
     followSymlinks?: boolean;
-    maxCandidateDirs: number;
+    maxCandidateDirs?: number;
     budget?: SkillDiscoveryBudget;
     onDiagnostic?: SkillDiscoveryReporter;
   },
@@ -81,11 +82,14 @@ function listChildDirectories(
   if (budget) {
     budget.remainingDirectoryScans -= 1;
   }
-  const maxRawEntriesToScan = resolveRawEntryScanLimit(opts.maxCandidateDirs);
+  const maxRawEntriesToScan =
+    opts.maxCandidateDirs === undefined
+      ? undefined
+      : resolveRawEntryScanLimit(opts.maxCandidateDirs);
   const scan = walkDirectorySync(dir, {
     maxDepth: 1,
     maxEntries: budget
-      ? Math.min(maxRawEntriesToScan, budget.remainingRawEntries)
+      ? Math.min(maxRawEntriesToScan ?? budget.remainingRawEntries, budget.remainingRawEntries)
       : maxRawEntriesToScan,
     symlinks: opts.followSymlinks === false ? "skip" : "include",
     include: (entry) =>
@@ -384,11 +388,16 @@ export function discoverSkillCandidates(params: {
   dir: string;
   source: string;
   limits: ResolvedSkillDiscoveryLimits;
+  unlimitedDirectSkills?: boolean;
   allowedSymlinkTargetRealPaths: readonly string[];
   terminal?: true;
   acceptDirectChild?: (rootDir: string, skillDir: string) => boolean;
   onDiagnostic?: SkillDiscoveryReporter;
-}) {
+}): {
+  candidates: CandidateSkillDir[];
+  rootIsSkill: boolean;
+  configuredRootCandidate?: CandidateSkillDir;
+} {
   const { acceptDirectChild } = params;
   const rootDir = path.resolve(params.dir);
   let rootRealPath: string;
@@ -532,7 +541,7 @@ export function discoverSkillCandidates(params: {
     maxCandidateDirs: maxCandidatesPerRoot,
     onDiagnostic: params.onDiagnostic,
   });
-  const childDirs = childDirScan.dirs.toSorted();
+  let childDirs = childDirScan.dirs.toSorted();
   const limitedChildren =
     maxSkillsLoadedPerSource === 0 ? [] : childDirs.slice(0, maxCandidatesPerRoot);
   if (
@@ -544,17 +553,32 @@ export function discoverSkillCandidates(params: {
     limitedChildren.push("skills");
   }
 
-  reportTruncatedScan(childDirScan);
+  if (params.unlimitedDirectSkills) {
+    if (childDirScan.truncated || discoveryBudget.truncated) {
+      childDirs = listChildDirectories(baseDir, {
+        followSymlinks: !acceptDirectChild,
+        onDiagnostic: params.onDiagnostic,
+      }).dirs.toSorted();
+    }
+    discoveryBudget.truncated = false;
+  } else {
+    reportTruncatedScan(childDirScan);
+  }
 
   const skillCandidates: CandidateSkillDir[] = [];
   const legacy: CandidateSkillDir[] = [];
-  const scanQueue: Array<{ skillDir: string; name: string; depth: number }> = limitedChildren.map(
-    (name) => ({
-      skillDir: path.join(baseDir, name),
-      name,
-      depth: name === "skills" && !hasSkillFileCandidate(path.join(baseDir, name)) ? 0 : 1,
-    }),
-  );
+  const groupedChildren = new Set(limitedChildren);
+  const scanQueue: Array<{
+    skillDir: string;
+    name: string;
+    depth: number;
+    directOnly?: boolean;
+  }> = (params.unlimitedDirectSkills ? childDirs : limitedChildren).map((name) => ({
+    skillDir: path.join(baseDir, name),
+    name,
+    depth: name === "skills" && !hasSkillFileCandidate(path.join(baseDir, name)) ? 0 : 1,
+    directOnly: !groupedChildren.has(name),
+  }));
 
   for (const candidate of scanQueue) {
     if (acceptDirectChild && !acceptDirectChild(baseDir, candidate.skillDir)) {
@@ -569,8 +593,14 @@ export function discoverSkillCandidates(params: {
     if (acceptDirectChild || file?.present) {
       const found = readCandidate(candidate.skillDir, skillDirRealPath, candidate.name, file?.stat);
       if (found) {
+        found.outsideCandidateLimit = candidate.directOnly;
         skillCandidates.push(found);
       }
+      continue;
+    }
+
+    if (candidate.directOnly) {
+      discoveryBudget.truncated = true;
       continue;
     }
 

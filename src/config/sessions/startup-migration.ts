@@ -5,11 +5,9 @@ import {
   readDeferredPluginSessionImport,
   readStaleDeferredPluginSessionImport,
 } from "../../infra/deferred-plugin-session-sources.js";
-import { canonicalMigrationFilePath } from "../../infra/session-sqlite-migration-manifest.js";
 import { recordStartupMigrationWarnings } from "../../infra/state-migrations.messages.js";
 import { formatDoctorStateRepairFailure } from "../../infra/state-repair-message.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
-import { getAgentDatabaseStartupAdmission } from "../../state/agent-database-startup.js";
 import { createAgentDatabaseDeletionClassifier } from "../../state/agent-deletion-discovery.js";
 import { readAgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.read.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -28,6 +26,7 @@ import {
 import {
   resolveAllAgentSessionStoreTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
+  type SessionStoreTarget,
 } from "./targets.js";
 
 export function assertSessionStoreMigrationComplete(params: {
@@ -38,11 +37,15 @@ export function assertSessionStoreMigrationComplete(params: {
   operation?: "doctor";
 }): void {
   const env = params.env ?? process.env;
-  const startup = params.operation === "doctor" ? undefined : getAgentDatabaseStartupAdmission();
   const readOptions = { env, registeredDatabases: params.registeredDatabases };
-  const targets = (
-    params.targets ?? resolveAllAgentSessionStoreTargetsSync(params.cfg, readOptions)
-  ).filter(
+  const legacyOnly: SessionStoreTarget[] = [];
+  const selected =
+    params.targets ??
+    resolveAllAgentSessionStoreTargetsSync(params.cfg, {
+      ...readOptions,
+      onLegacyOnlyTarget: (target) => legacyOnly.push(target),
+    });
+  const targets = [...selected, ...legacyOnly].filter(
     (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
   );
   const sourcesByPath = new Map<string, typeof targets>();
@@ -157,12 +160,6 @@ export function assertSessionStoreMigrationComplete(params: {
     return [...required].some(({ target, destination, retained, imported }) => {
       if (
         imported ||
-        startup?.hasDeferredSessionImport(
-          env,
-          target.agentId,
-          canonicalMigrationFilePath(storePath),
-          canonicalMigrationFilePath(destination),
-        ) ||
         (retained &&
           (source.entries.length > 0 || !shouldFilterLegacySessionRecordsByTarget(target)))
       ) {

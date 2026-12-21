@@ -17,6 +17,7 @@ export type SelectionRow = {
 
 const presentationFields = new Set<string>([
   "activeWriterRunId",
+  "idleSummary",
   "activitySummary",
   "sessionDiffBaseline",
   "sessionDiffBaselineCapture",
@@ -28,6 +29,7 @@ const presentationFields = new Set<string>([
   "outputTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "estimatedCostUsd",
   "contextTokens",
   "contextTokensSource",

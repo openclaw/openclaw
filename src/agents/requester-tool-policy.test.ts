@@ -2,7 +2,7 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   consumeSubagentCompletionToolHandoff,
@@ -13,6 +13,7 @@ import { resolvePluginHarnessToolPolicies } from "./harness/execution-environmen
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -403,6 +404,104 @@ describe("resolveRequesterToolPolicies", () => {
         config: { tools: { deny: ["web_search"] } },
       }).allowed,
     ).toBe(false);
+  });
+
+  it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {
+    const room = { channel: "telegram", kind: "group" as const, id: "dev" };
+    const forkOf = (sessionKey: string) => ({
+      forkSource: { sessionKey, sessionId: `${sessionKey}-session`, conversationScope: room },
+    });
+    await writeSession("agent:main:fork:room", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:of-fork", forkOf("agent:main:fork:room"));
+    await writeSession("agent:main:project:weekly", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:before-upgrade", {
+      forkSource: { sessionKey: "agent:main:telegram:group:dev", sessionId: "room-session" },
+    });
+    // A plugin projection may use the same name; it is never read as a room.
+    await writeSession("agent:main:fork:plugin-projection", {
+      conversationScope: room,
+    } as Partial<SessionEntry>);
+    const cfg = config({
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+    });
+    const scheduled = (ownerSessionKey: string) =>
+      resolvePolicy({
+        config: cfg,
+        sessionKey: "agent:main:cron:job",
+        groupPolicySessionKey: ownerSessionKey,
+        senderPolicyMode: "never",
+      });
+
+    expect((await scheduled("agent:main:telegram:group:dev")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:room")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:fork:of-fork")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:project:weekly")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
+    expect((await scheduled("agent:main:fork:plugin-projection")).groupPolicy).toBeUndefined();
+  });
+
+  it("caps a run with its requesting group's policy and never with the requester's sender grants", async () => {
+    const requesting = { toolsBySender: { "*": { deny: ["exec"] }, "id:3333": {} } };
+    const own = { toolsBySender: { "*": { deny: ["read"] } } };
+    const cfg = config({ channels: { telegram: { groups: { "-100500": requesting, dev: own } } } });
+    const toolPolicyCeilingOrigin = {
+      sessionKey: "agent:main:telegram:group:-100500",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-100500",
+      senderId: "3333",
+    } as const;
+    const callee = {
+      config: cfg,
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+    };
+
+    const today = await resolvePolicy(callee);
+    const capped = await resolvePolicy({ ...callee, toolPolicyCeilingOrigin });
+    const cappedGroup = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin,
+    });
+
+    expect(today.groupPolicy).toBeUndefined();
+    expect(capped.groupPolicy).toEqual({ deny: ["exec"] });
+    expect(capped.senderPolicy).toEqual(today.senderPolicy);
+    expect(cappedGroup.groupPolicy).toEqual({ deny: ["read", "exec"] });
+  });
+
+  it("treats an empty allowlist as no limit when a requesting group caps a run", async () => {
+    const cfg = config({
+      channels: {
+        telegram: {
+          groups: {
+            "-100500": { tools: { allow: ["read"] } },
+            dev: { tools: { allow: [], deny: ["write"] } },
+          },
+        },
+      },
+    });
+    const capped = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:telegram:group:-100500",
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "-100500",
+      },
+    });
+
+    expect(isToolAllowedByPolicyName("read", capped.groupPolicy)).toBe(true);
+    expect(isToolAllowedByPolicyName("write", capped.groupPolicy)).toBe(false);
+    expect(isToolAllowedByPolicyName("exec", capped.groupPolicy)).toBe(false);
   });
 
   it("does not re-resolve group sender policy for a verified child", async () => {

@@ -3,9 +3,12 @@ import { getLocale, i18nRevision } from "../lib/reactive/i18n.ts";
 import {
   filterCommandPaletteItems,
   getStaticCommandPaletteCatalogItems,
-  type CommandPaletteItem,
+  mergeCommandPaletteItems,
 } from "./command-palette-catalog-search.ts";
-import type { CommandPaletteState, PaletteFilter } from "./command-palette-state.ts";
+import { matchesFilter } from "./command-palette-contract.ts";
+import type { CommandPaletteState } from "./command-palette-state.ts";
+
+export { matchesFilter } from "./command-palette-contract.ts";
 
 type Snapshot = ReturnType<CommandPaletteState["readProps"]>;
 
@@ -24,11 +27,6 @@ function prepare<Inputs extends readonly unknown[], Result>(
     previous = { inputs: next, value };
     return value;
   };
-}
-
-export function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
-  const category = item.category === "archived" ? "chats" : item.category;
-  return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
 }
 
 export function createPaletteResults() {
@@ -50,11 +48,10 @@ export function createPaletteResults() {
       ...models,
     ],
   );
-  const matched = prepare(
+  const commands = prepare(
     (s) =>
       [
         s.searchQuery,
-        s.sessionItems,
         catalog(s),
         Boolean(s.onSlashCommand),
         s.desktopAvailable,
@@ -64,7 +61,6 @@ export function createPaletteResults() {
       ] as const,
     ([
       query,
-      sessionItems,
       catalogItems,
       includeSlashCommands,
       desktopAvailable,
@@ -73,10 +69,9 @@ export function createPaletteResults() {
       mode,
     ]) =>
       mode === "compose"
-        ? []
+        ? null
         : filterCommandPaletteItems({
             query,
-            sessionItems,
             catalogItems,
             includeSlashCommands,
             desktopAvailable,
@@ -85,8 +80,9 @@ export function createPaletteResults() {
           }),
   );
   return prepare(
-    (s) => [matched(s), s.filter] as const,
-    ([matches, filter]) => {
+    (s) => [commands(s), s.sessionItems, s.filter] as const,
+    ([ranked, sessionItems, filter]) => {
+      const matches = ranked ? mergeCommandPaletteItems(ranked, sessionItems) : [];
       const visible =
         filter === "all" ? matches : matches.filter((item) => matchesFilter(item, filter));
       const grouped = [...Map.groupBy(visible, (item) => item.category)];

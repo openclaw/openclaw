@@ -4,6 +4,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -27,11 +28,13 @@ import {
 } from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
+  currentId,
   historicalId,
   maintenanceConfig,
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import * as historyReaders from "./session-transcript-worker-readers.js";
 import { prepareColdTranscriptPayload } from "./transcript-payload.js";
 
 const tempDirs = createTempDirTracker();
@@ -70,6 +73,60 @@ async function createFixture(prefix: string) {
   expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
   return { ...fixture, maintain: () => runSessionColdStorageMaintenance({ config }) };
 }
+
+it("skips preparation for recent and clean archived chats but picks up newly eligible history", async () => {
+  const root = tempDirs.make("openclaw-cold-recent-");
+  const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  databasePaths.push(storePath);
+  const { options } = await createSessionColdStorageFixture(storePath);
+  const config = maintenanceConfig(storePath);
+  const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+  setTranscriptActivity(options, historicalId, Date.now());
+  setTranscriptActivity(options, currentId, Date.now());
+  await runSessionColdStorageMaintenance({ config });
+  expect(prepare).not.toHaveBeenCalled();
+  setTranscriptActivity(options, historicalId);
+  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+  await runSessionColdStorageMaintenance({ config });
+  prepare.mockClear();
+  await runSessionColdStorageMaintenance({ config });
+  expect(prepare).not.toHaveBeenCalled();
+  setTranscriptActivity(options, currentId);
+  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+});
+
+it.each(["overloaded", "timeout"] as const)(
+  "falls back to archive preparation on idle reader %s but still rejects a draining store",
+  async (code) => {
+    const root = tempDirs.make("openclaw-cold-busy-reader-");
+    const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+    databasePaths.push(storePath);
+    await createSessionColdStorageFixture(storePath);
+    const config = maintenanceConfig(storePath);
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+    const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+    const unavailable = new WorkerTaskError("store draining", "unavailable");
+    const probe = vi
+      .fn<ReturnType<typeof createReaders>["isColdStoreIdle"]>()
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new WorkerTaskError("reader busy", code));
+    vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => ({
+      ...createReaders(run),
+      isColdStoreIdle: probe,
+    }));
+
+    await expect(runSessionColdStorageMaintenance({ config })).rejects.toBe(unavailable);
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      archivedTranscripts: 1,
+    });
+    expect(prepare).toHaveBeenCalled();
+  },
+);
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 
@@ -181,8 +238,8 @@ describe("cold cleanup discovery after a clean pass", () => {
       );
 
     await runPasses(fixture, 3);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
-    expect(observed.scans).toEqual([128, 73, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
+    expect(observed.scans).toEqual([128, 73]);
     expect(verdicts()).toEqual([128, 73]);
     expect(
       fixture
@@ -197,8 +254,8 @@ describe("cold cleanup discovery after a clean pass", () => {
     observed.scans.length = 0;
     mutations.mockClear();
     await runPasses(fixture, 3);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
-    expect(observed.scans).toEqual([0, 0, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
+    expect(observed.scans).toEqual([0, 0]);
     expect(verdicts()).toEqual([]);
 
     addCleanupLeftover(fixture, "discovery-0150");
@@ -250,16 +307,13 @@ describe("cold cleanup discovery after a clean pass", () => {
     expect(observed.passes).toEqual([
       { discoveries: 1, archives: 128 },
       { discoveries: 1, archives: 73 },
-      { discoveries: 0, archives: 0 },
-      { discoveries: 0, archives: 0 },
-      { discoveries: 0, archives: 0 },
     ]);
 
     const realNow = Date.now;
     vi.spyOn(Date, "now").mockImplementation(() => realNow.call(Date) + SIX_HOURS_MS + 1);
     observed.passes.length = 0;
     await runPasses(fixture, 3);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
 
     const restoreFailure = new Error("synthetic interrupted restoration");
     const worker = vi
@@ -272,7 +326,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
     observed.passes.length = 0;
     await runPasses(fixture, 3);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
   });
 
   it("archives newly eligible history while idle and resumes discovery afterwards", async () => {
@@ -280,7 +334,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     seedFileArchives(fixture, archiveIds("discovery", 20));
     const observed = observeCleanupDiscovery();
     await runPasses(fixture, 2);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([21, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([21]);
 
     const second = {
       ...fixture.scope,
@@ -302,7 +356,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     observed.useThread();
     observed.passes.length = 0;
     await runPasses(fixture, 2);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([22, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([22]);
   });
 
   it("idles only after an uninterrupted clean pass and notices archives added elsewhere", async () => {
@@ -313,7 +367,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     const observed = observeCleanupDiscovery();
 
     await runPasses(fixture, 5);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 128, 73, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73, 128, 73]);
     expect(leftoverPayload(fixture, ids[150]!)).toBeNull();
 
     seedFileArchives(fixture, ["late-archive"], 2);
@@ -329,6 +383,6 @@ describe("cold cleanup discovery after a clean pass", () => {
     await fixture.maintain();
     await expect(fixture.maintain()).rejects.toThrow(failure.message);
     await runPasses(fixture, 4);
-    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 74, 128, 74, 0]);
+    expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 74, 128, 74]);
   });
 });

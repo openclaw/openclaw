@@ -7,7 +7,7 @@ import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 
 export type SidebarCatalogSessionMenuState = CatalogSessionMenuRequest & { x: number; y: number };
 
-export type SidebarCatalogMenuHost = Pick<
+type SidebarCatalogMenuHost = Pick<
   SidebarMenusOwner,
   | "activeRouteId"
   | "basePath"

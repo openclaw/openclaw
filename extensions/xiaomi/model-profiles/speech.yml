@@ -16,3 +16,4 @@ spec:
     behavior:
       synthesis:
         voice: mimo_default
+        outputFormat: mp3

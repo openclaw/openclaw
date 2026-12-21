@@ -67,7 +67,10 @@ import {
   resolveReplyOperationAgentId,
   runAfterReplyOperationClear,
 } from "./session-controller.state.js";
-import { backendReadyByOperation } from "./session-controller.storage.js";
+import {
+  backendReadyByOperation,
+  lifecycleAdmissionByOperation,
+} from "./session-controller.storage.js";
 import { createTerminalProducerFenceRegistry } from "./session-controller.terminal-producer-fences.js";
 import { createReplyOperationToolAuthority } from "./session-controller.tool-authority.js";
 import {
@@ -151,6 +154,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
           : "ok",
     );
     watchdog.close();
+    toolAuthority.releaseSnapshot();
+    const admission = lifecycleAdmissionByOperation.get(operation);
+    if (admission) {
+      lifecycleAdmissionByOperation.set(operation, {
+        databaseIdentity: admission.databaseIdentity,
+      });
+    }
     ownerSettlement.resolve(undefined);
     releaseSessionControllerOperation(operation);
   };
@@ -413,17 +423,11 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     turnKind: params.turnKind === "direct" ? "visible" : (params.turnKind ?? "visible"),
     lifecycleGeneration,
-    get routeThreadId() {
-      return params.routeThreadId;
-    },
-    get originatingLeafEntryId() {
-      return params.originatingLeafEntryId;
-    },
+    routeThreadId: params.routeThreadId,
+    originatingLeafEntryId: params.originatingLeafEntryId,
     abortSignal: controller.signal,
     watchdog,
-    get resetTriggered() {
-      return params.resetTriggered;
-    },
+    resetTriggered: params.resetTriggered,
     get terminalRecovery() {
       return terminalRecovery;
     },

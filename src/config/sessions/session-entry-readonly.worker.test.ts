@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import fs, {
   mkdirSync,
   realpathSync,
@@ -12,8 +13,13 @@ import { dirname, join } from "node:path";
 import { backup, type DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  createWorkerNativeSectionState,
+  createWorkerTaskControl,
+} from "@openclaw/worker-runtime/worker";
 import { expect, it, vi } from "vitest";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import * as admissionReceipts from "../../infra/sqlite-database-admission.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -25,6 +31,7 @@ import {
   invalidateRegisteredAgentDatabasesMemo,
   prepareOpenClawAgentDatabaseRegistrySnapshotRead,
 } from "../../state/openclaw-agent-db-registry-listing.js";
+import { invalidateOpenClawAgentCanonicalValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   openOpenClawAgentDatabase,
@@ -45,7 +52,7 @@ import { captureCanonicalSessionReaderContinuation } from "./session-canonical-k
 import { assertSessionEntryCurrentAdmission } from "./session-entry-current-admission.js";
 import { captureSessionEntryCurrentRead } from "./session-entry-current-runtime.js";
 import type { SessionEntryCurrentCheck } from "./session-entry-current.types.js";
-import { readSessionEntryList } from "./session-entry-list.worker.js";
+import { readSessionEntryList, readSessionStoreProjection } from "./session-entry-list.worker.js";
 import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
@@ -167,6 +174,52 @@ it("delivers the resident store projection through bounded worker pages", () =>
       scope.sessionKey,
     ]);
     expect(pagesReceived() - before).toBe(2);
+  }));
+
+it("validates the whole roster once while reading multiple pages of one snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    const { database, scope } = createEntryFixture(env);
+    const keys = Array.from(
+      { length: SQLITE_BYTE_PAGE_ROWS },
+      (_, index) => `agent:main:projection-${String(index).padStart(3, "0")}`,
+    );
+    runSqliteImmediateTransactionSync(database.db, () => {
+      for (const key of keys) {
+        writeSessionEntry(database, key, sessionEntry(key));
+      }
+    });
+    invalidateOpenClawAgentCanonicalValidation(database);
+    const statements = channel("openclaw.database.statement");
+    let fullScans = 0;
+    const countValidation = (event: unknown) => {
+      if (
+        isRecord(event) &&
+        typeof event.sql === "string" &&
+        event.sql.includes('as "retained_window"')
+      ) {
+        fullScans++;
+      }
+    };
+    const pages: string[][] = [];
+    statements.subscribe(countValidation);
+    try {
+      await readSessionStoreProjection(
+        {
+          kind: "session-store-projection",
+          database: databaseTarget(database),
+          env,
+          expectedIdentity: readDatabasePathIdentitySync(database.path),
+        },
+        async (entries) => {
+          pages.push(entries.map(({ sessionKey }) => sessionKey));
+        },
+        createWorkerTaskControl(createWorkerNativeSectionState(), () => true),
+      );
+    } finally {
+      statements.unsubscribe(countValidation);
+    }
+    expect(pages).toEqual([keys, [scope.sessionKey]]);
+    expect(fullScans).toBe(1);
   }));
 
 it("reuses listing revisions and invalidates sibling edits and reopened readers", () =>

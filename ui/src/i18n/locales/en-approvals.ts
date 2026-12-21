@@ -26,12 +26,17 @@ const enApprovals = {
     alwaysAllowHere: "Always allow here",
     alwaysAllowForDay: "Always allow ({days} day)",
     alwaysAllowForDays: "Always allow ({days} days)",
+    allowForSession: "Allow for this session",
     reviewOnly: en.execApproval.reviewOnly,
     viewOnly: "View only",
     offline: "Disconnected",
     decisionUnconfirmed:
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",
+    addNote: "Add a note",
+    removeNote: "Remove note",
+    noteTo: "Note to {agent}",
+    noteToAgent: "Note to the agent",
     details: "Details",
     showAllArguments: "Show all",
     showAllArgumentsFailed: "Couldn’t load the full arguments. Try again, or open Details.",
@@ -95,6 +100,8 @@ const enApprovals = {
     cancelled: "Canceled",
     allowedOnceDescription: "The operation was approved for this request only.",
     allowedAlwaysDescription: "The operation was approved with the always-allow decision.",
+    allowedForSessionDescription:
+      "The call was allowed, and this participant can use the tool on their later messages in this session.",
     deniedDescription: "This request is closed. It didn’t approve the action.",
     expiredDescription: "This approval request expired without a recorded decision.",
     cancelledDescription: "This approval request was canceled and can no longer be used.",
@@ -114,7 +121,7 @@ const enApprovals = {
     description:
       "Always allow on an automation approval creates a standing grant for that exact command. Revoking it makes the next occurrence ask again.",
     historyTitle: "Approval history",
-    empty: "No standing grants yet. Choose Always allow on an automation approval to create one.",
+    empty: "No standing grants yet.",
     stateUntilRevoked: "Until revoked",
     stateExpiresIn: "Expires in {count}d",
     stateExpired: "Expired",
@@ -130,7 +137,6 @@ const enApprovals = {
     loadingMore: "Loading…",
     loadMore: "Load more",
     empty: "No resolved approvals in the last 30 days.",
-    retention: "Approval history is a rolling 30-day window.",
     offline: "Reconnect to load approval history.",
     invalidResponse: "Couldn’t load approval history. Try again.",
     unknown: "Unknown",
@@ -155,6 +161,7 @@ const enApprovals = {
     decisions: {
       allowOnce: "Allow once",
       allowAlways: "Always allow",
+      allowForSession: "Allow for this session",
     },
     reasons: {
       user: "User decision",

@@ -28,13 +28,10 @@ openclaw sessions --store ./tmp/sessions.json
 openclaw sessions --json
 ```
 
-`openclaw sessions list` is an explicit spelling of the default listing action and
-accepts the same flags.
+`openclaw sessions list` accepts the same flags as `openclaw sessions`.
 
-Human-readable lists and cleanup previews use terminal-width tables. Long model
-names and flags wrap without being truncated, and Unicode keys stay aligned.
-Long keys show their beginning and end; use `openclaw sessions --json` for complete
-session keys.
+Tables wrap model names and flags, align Unicode keys, and shorten long keys in
+the middle. Use `--json` for complete keys.
 
 Relative ages round each displayed unit directly from elapsed milliseconds:
 89.5 seconds displays as `1m ago`, and 2.49 days displays as `2d ago`.
@@ -59,6 +56,7 @@ Flags:
 | `--active <minutes>` | Only show sessions updated within the past N minutes.               |
 | `--limit <n\|all>`   | Max rows to output (default `100`; `all` restores full output).     |
 | `--json`             | Machine-readable output.                                            |
+| `--status-only`      | With `--json`, list agent IDs, keys, and stored statuses.           |
 | `--verbose`          | Verbose logging.                                                    |
 
 `--store` accepts the documented legacy selector form, including `sessions.json`
@@ -242,6 +240,10 @@ session keys, paths, and diagnostics. JSON output preserves the original values.
   deleting the valid keys. Non-interactive and `--json` deletion requires
   `--yes`. Use `--dry-run` first when scripting a bulk cleanup.
 </Warning>
+
+Deleting a session does not delete its automations. Reminders can retain
+copied chat text even when disabled. Review them in **Automations**, including
+disabled jobs, and edit or delete individual reminders to remove that text.
 
 Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,

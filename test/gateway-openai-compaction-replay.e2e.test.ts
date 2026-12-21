@@ -34,7 +34,6 @@ async function setupResponsesProof(
     name: string;
     reasoning: boolean;
     toolProfile: "coding" | "minimal";
-    env?: Record<string, string | undefined>;
     respond(response: ServerResponse, sequence: number): void;
   },
 ) {
@@ -60,7 +59,6 @@ async function setupResponsesProof(
     env: {
       OPENCLAW_SKIP_PROVIDERS: undefined,
       OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-      ...options.env,
     },
   });
   instances.push(instance);

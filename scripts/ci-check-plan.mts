@@ -53,6 +53,7 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
           await import("./check-changed.mts")
         ).createChangedCiLintPlan(detectChangedLanes(input.changedPaths), {
           runnerProfile: input.runnerProfile,
+          baseRef: input.changedBaseRef,
         })
       : null;
   const started = performance.now();

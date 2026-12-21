@@ -222,7 +222,9 @@ export function formatUpdateOneLiner(update: UpdateCheckResult): string {
     parts.push(errors.get(update.registry.reason ?? "") ?? `${registryLabel} unknown`);
   }
 
-  if (update.deps && update.deps.status !== "ok") {
+  const expectedLockfileUnknown =
+    update.installKind === "package" && update.deps?.reason === "lockfile missing";
+  if (update.deps && update.deps.status !== "ok" && !expectedLockfileUnknown) {
     parts.push(`deps ${update.deps.status}`);
   }
   return `Update: ${parts.join(" · ")}`;

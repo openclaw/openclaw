@@ -106,6 +106,15 @@ export function pluginRuntimeExtension(runtimeFormat) {
   return runtimeFormat === "cjs" ? ".cjs" : ".js";
 }
 
+export function normalizePackageEntry(value) {
+  return typeof value === "string" ? value.trim().replaceAll("\\", "/") : "";
+}
+
+export function toPackageRuntimeEntry(entry, runtimeFormat = "esm") {
+  const normalized = normalizePackageEntry(entry).replace(/^\.\//u, "");
+  return `./dist/${normalized.replace(/\.[^.]+$/u, pluginRuntimeExtension(runtimeFormat))}`;
+}
+
 function isExcludedTopLevelPublicSurfaceFile(fileName) {
   const normalizedName = fileName.toLowerCase();
   return (

@@ -3,7 +3,7 @@ export type RawAXNode = {
   nodeId?: string;
   ignored?: boolean;
   role?: { value?: string };
-  name?: { value?: string };
+  name?: { value?: string; sources?: { attribute?: string; value?: { value?: string } }[] };
   value?: { value?: string };
   description?: { value?: string };
   childIds?: string[];
@@ -32,7 +32,6 @@ type CdpMethod = Parameters<typeof playwrightCdpSend>[0];
 export type CdpProtocolSend = <Method extends CdpMethod>(
   method: Method,
   params?: Parameters<typeof playwrightCdpSend<Method>>[1],
-  sessionId?: string,
 ) => Promise<unknown>;
 export type AriaSnapshotNode = {
   ref: string;

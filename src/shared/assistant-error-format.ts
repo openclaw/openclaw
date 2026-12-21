@@ -66,15 +66,31 @@ export const PROVIDER_CYBER_POLICY_NOTICE =
 const PROVIDER_REFUSAL_NOTICE_RE =
   /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
+export function withToolSideEffectsNotice(text: string): string {
+  const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+  return text === PROVIDER_CYBER_POLICY_NOTICE || text.endsWith(suffix) ? text : `${text}${suffix}`;
+}
+
 export function isProviderRefusalNoticeText(text: string): boolean {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
   const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   return (
-    text === PROVIDER_CYBER_POLICY_NOTICE ||
+    notice === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
     PROVIDER_REFUSAL_NOTICE_RE.test(notice)
   );
+}
+
+export function resolveSettledProviderRefusalNotice(
+  settledText: string | undefined,
+  provisionalText: string | undefined,
+): string | undefined {
+  return settledText &&
+    isProviderRefusalNoticeText(settledText) &&
+    (!provisionalText || settledText === withToolSideEffectsNotice(provisionalText))
+    ? settledText
+    : undefined;
 }
 
 export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";

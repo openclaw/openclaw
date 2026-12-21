@@ -70,6 +70,9 @@ async function compileVitestWorkerArtifacts(
     console.error(
       `[vitest-workers] local cache ${restored ? "hit" : "miss"} after ${Math.round(performance.now() - started)}ms`,
     );
+    if (!restored && cache.missReason) {
+      console.error(`[vitest-workers] cache miss reason: ${cache.missReason}`);
+    }
   }
   if (restored) {
     const manifest = await prepareVitestWorkerManifest(
@@ -99,11 +102,11 @@ async function compileVitestWorkerArtifacts(
     configFileName: "tsconfig.json",
   });
   const { build }: typeof import("tsdown") = require("tsdown");
-  const inputs: Record<string, string> = {};
+  const inputs: VitestWorkerManifest["inputs"] = {};
   const outputs: Record<string, string> = {};
   const packageDirectories = new Set<string>();
   const legacyOutputPrefix = "legacy-finalizer/";
-  const recordInput = (id: string) => {
+  const recordInput = (id: string, optional = false) => {
     const normalized = id.replaceAll("\\", "/");
     if (!path.isAbsolute(normalized)) {
       return;
@@ -116,10 +119,21 @@ async function compileVitestWorkerArtifacts(
     if (!installed && normalized.split("/").includes("dist")) {
       throw new Error(`Compiled subprocess build tried to read dist: ${id}`);
     }
-    if (Object.hasOwn(inputs, filename)) {
+    if (Object.hasOwn(inputs, filename) && (inputs[filename] !== null || optional)) {
       return;
     }
-    if (fs.statSync(filename).isFile()) {
+    let stat: fs.Stats;
+    try {
+      stat = optional ? fs.lstatSync(filename) : fs.statSync(filename);
+    } catch (error) {
+      if (optional && error instanceof Error && "code" in error && error.code === "ENOENT") {
+        inputs[filename] = null;
+        onProgress?.();
+        return;
+      }
+      throw error;
+    }
+    if (stat.isFile() || stat.isSymbolicLink()) {
       inputs[filename] = hashVitestWorkerArtifact(fs.readFileSync(filename));
       onProgress?.();
     }
@@ -177,7 +191,7 @@ async function compileVitestWorkerArtifacts(
     const schemaPlugin = createStateSchemaInlinePlugin(root);
     return [
       createPublicSessionCardAssetsPlugin(root, recordInput),
-      createPublicSessionLocalesPlugin(root, recordInput, loadLocales),
+      createPublicSessionLocalesPlugin(root, (file) => recordInput(file, true), loadLocales),
       createSqliteSchemaAssetsPlugin(root, recordInput),
       {
         ...schemaPlugin,
@@ -574,7 +588,7 @@ async function compileVitestWorkerArtifacts(
 
 async function prepareVitestWorkerManifest(
   directory: string,
-  inputs: Record<string, string>,
+  inputs: VitestWorkerManifest["inputs"],
   outputs: Record<string, string>,
   started: number,
   {

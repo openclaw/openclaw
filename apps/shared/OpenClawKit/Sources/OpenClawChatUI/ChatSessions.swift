@@ -613,6 +613,15 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     }
 
     public var hiddenFromInvolvingMe: Bool?
+    public var isIncognitoSession: Bool {
+        if self.incognito == true { return true }
+        // packages/session-url-contract/src/session-key.ts: partial rows can omit the incognito flag.
+        let space = #"\p{Z}\t-\r\uFEFF"# // ECMAScript whitespace
+        let surface = "(?:dashboard|subagent|internal-session-effects)"
+        let pattern = #"^[\#(space)]*agent:[^:]+:\#(surface):incognito-[\#(space)]*[^:\#(space)][^:]*\z"#
+        return self.key.lowercased().range(of: pattern, options: .regularExpression) != nil
+    }
+
     public var incognito: Bool?
     public var archivedBy: CreatedActor?
     public var archiveReason: String?
@@ -637,6 +646,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     /// Non-sensitive facts derived by the Gateway from the canonical session route.
     public var classification: String?
     public var boardFace: String?
+    public var hasBoard: Bool?
     public var agentId: String?
     public var accountId: String?
     public var peerKind: String?
@@ -663,6 +673,7 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var createdAt: Double?
     public var createdActor: CreatedActor?
     public var createdVia: String?
+    public var createdSurface: String?
     public var updatedAt: Double?
     public var lastReadAt: Double?
     public var markedUnreadAt: Double?
@@ -680,6 +691,8 @@ public struct OpenClawChatSessionEntry: Codable, Identifiable, Sendable, Hashabl
     public var lastRunError: String?
     public var hasActiveRun: Bool?
     public var activeRunIds: [String]?
+    var lastRunId: String?
+    var yieldWaitReasons: [String]?
     public var hasActiveSubagentRun: Bool?
     public var subagentRunState: String?
     public var swarmGroupId: String?

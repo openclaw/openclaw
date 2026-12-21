@@ -77,7 +77,6 @@ export function createGatewaySessionFactsBackfillScheduler(params: {
         run: async (signal) => {
           signal.throwIfAborted();
           params.signal.throwIfAborted();
-          backfillSource.assertCurrent();
           if (!backfill) {
             const { createSessionTranscriptFactsBackfill } =
               await import("../config/sessions/session-transcript-facts-backfill.js");

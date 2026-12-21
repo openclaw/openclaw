@@ -59,7 +59,7 @@ extension ChatInfoSection where Trailing == EmptyView {
 }
 
 /// Environment and the catalog states share the leading column and grouped row insets.
-private struct ChatInfoIconRow<Content: View>: View {
+struct ChatInfoIconRow<Content: View>: View {
     let symbol: String
     let tint: Color
     @ViewBuilder let content: () -> Content

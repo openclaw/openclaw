@@ -7,7 +7,7 @@ import {
   nodeHostCloudflareAccessConfigFromEnv,
   nodeHostGatewaysShareOrigin,
 } from "../../node-host/gateway-cloudflare-access.js";
-import { decodePairingSetupCode } from "../../pairing/setup-code.js";
+import { decodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 
 type NodePairGatewayOptions = ReturnType<typeof resolveNodePairGatewayPayload>;
 

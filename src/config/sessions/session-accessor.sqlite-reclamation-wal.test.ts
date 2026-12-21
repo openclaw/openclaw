@@ -113,7 +113,7 @@ test.each(["reclaim", "resource-close", "shared-state-close"] as const)(
               "session.transcript.batch",
             );
             const blocked = await reclaim();
-            expect(blocked).toMatchObject({ checkpointCompleted: false, checkpointIncomplete: 1 });
+            expect(blocked).toMatchObject({ checkpointCompleted: false, checkpointIncomplete: 2 });
             expect(blocked.checkpoint?.health.state).toBe("blocked");
             expect(blocked.vacuumPasses).toBe(0);
             expect(freePages()).toBe(original);
@@ -294,6 +294,65 @@ test("periodic vacuum waits for an admitted reclamation to settle", async () => 
     await Promise.all(periodicWork);
     if (database.db.isOpen) {
       maintenance.close({ checkpointMode: "PASSIVE" });
+    }
+    await agentDb.closeOpenClawAgentDatabasesAsync();
+  }
+}, 20_000);
+
+test("uses background-worker write mode for maintenance-pages reclamation and worker mode for lifecycle-artifacts", async () => {
+  const { database, databaseOptions } = createFixture();
+  const recordedModes: Array<{ operation: string | undefined; mode: unknown }> = [];
+  const realWrite = sessionScope.runExclusiveSqliteSessionWrite;
+  using spy = vi
+    .spyOn(sessionScope, "runExclusiveSqliteSessionWrite")
+    .mockImplementation((scope, run, operation, diagnostics, mode, ...rest) => {
+      recordedModes.push({ operation, mode });
+      return realWrite(scope, run, operation, diagnostics, mode, ...rest);
+    });
+  try {
+    await agentDb.closeOpenClawAgentDatabasesAsync();
+    await runSqliteSessionReclamation({
+      plan: { kind: "maintenance-pages", databaseOptions, materializedPlans: [] },
+    });
+    const maintenanceModes = recordedModes.splice(0);
+    expect(
+      maintenanceModes.some(
+        ({ operation, mode }) =>
+          operation === "session.reclamation.prepare" && mode === "background-worker",
+      ),
+    ).toBe(true);
+    expect(
+      maintenanceModes.some(
+        ({ operation, mode }) =>
+          operation === "session.reclamation.worker-commit" && mode === "background-worker",
+      ),
+    ).toBe(true);
+
+    await agentDb.closeOpenClawAgentDatabasesAsync();
+    await runSqliteSessionReclamation({
+      plan: createLifecycleArtifactReclamationPlan({
+        agentId: "main",
+        databaseOptions,
+        entries: [],
+        materializedPlans: [],
+      }),
+    });
+    const lifecycleModes = recordedModes.splice(0);
+    expect(
+      lifecycleModes.some(
+        ({ operation, mode }) => operation === "session.reclamation.prepare" && mode === "worker",
+      ),
+    ).toBe(true);
+    expect(
+      lifecycleModes.some(
+        ({ operation, mode }) =>
+          operation === "session.reclamation.worker-commit" && mode === "worker",
+      ),
+    ).toBe(true);
+  } finally {
+    spy.mockRestore();
+    if (database.db.isOpen) {
+      database.walMaintenance.close({ checkpointMode: "PASSIVE" });
     }
     await agentDb.closeOpenClawAgentDatabasesAsync();
   }

@@ -14,7 +14,7 @@ import { loadCodeLanguage } from "../../../components/code-language.ts";
 import { observeFileScroll } from "./chat-file-scroll.ts";
 import { detectLineSeparator } from "./file-line-separator.ts";
 
-export type FileEditorDecorations = {
+type FileEditorDecorations = {
   targetLine?: number | null;
   matches?: readonly number[];
   currentMatch?: number | null;

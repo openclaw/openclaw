@@ -73,7 +73,16 @@ const ResponseUsageModeSchema = z.enum(["on", "off", "tokens", "full"]);
 
 export const MessagesSchema = z
   .strictObject({
+    modelFallbackNotices: z.enum(["direct", "all", "off"]).optional(),
     visibleReplies: VisibleRepliesSchema.optional(),
+    providerErrorDetails: z
+      .strictObject({
+        direct: z.boolean().optional(),
+        group: z.boolean().optional(),
+        history: z.boolean().optional(),
+        cronWebhooks: z.boolean().optional(),
+      })
+      .optional(),
     responsePrefix: z.string().optional(),
     usageTemplate: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
     responseUsage: z
