@@ -179,7 +179,7 @@ export function createSessionRowModelFactsReader(params: {
   };
   return {
     modelFacts: read,
-    modelSearchMayMatch(search: string) {
+    modelSearchMayMatch(search: string, mode?: "prepared-only") {
       const state = params.state();
       const scope = getPluginRuntimeGatewayRequestScope();
       const registry = getPluginRuntimeGenerationRegistry() ?? getPluginRegistryForContext();
@@ -197,6 +197,9 @@ export function createSessionRowModelFactsReader(params: {
         !searchVocabulary ||
         dependencies.some((value, index) => value !== searchVocabulary!.dependencies[index])
       ) {
+        if (mode === "prepared-only") {
+          return true;
+        }
         searchVocabulary = {
           dependencies,
           matches: prepareSessionRowModelSearch({ ...state, rows: params.rows.values() }),
