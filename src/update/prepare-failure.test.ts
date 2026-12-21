@@ -45,12 +45,25 @@ import * as targets from "./target.js";
 
 const exec = promisify(execFile);
 
+async function withUpdateDatabase(body: () => Promise<void>) {
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    await body();
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+}
+
+function devUpdate(runId: string, runningRoot: string) {
+  return { runId, runningRoot, runningVersion: VERSION, channel: "dev" as const, node };
+}
+
 it("refuses before staging when npm is on PATH but not beside the selected Node", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   const runningRoot = path.join(root, "package");
   await fs.mkdir(runningRoot);
-  try {
-    openOpenClawStateDatabase({ env: process.env });
+  await withUpdateDatabase(async () => {
     const run = await createUpdateRunAsync({ trigger: "cli" });
     const npm = path.join("~", path.relative(root, npmBesideNode(node)));
     const outcome = await prepareUpdate({
@@ -69,10 +82,7 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     expect(diagnostic).toContain(`${npm} --version`);
     expect(diagnostic).toContain("ENOENT");
     expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
+  });
 });
 
 it("removes a published package when staging its service fails", async () => {
@@ -97,8 +107,7 @@ it("removes a published package when staging its service fails", async () => {
     expect(entries.filter((entry) => entry !== ".update.lock")).toHaveLength(1);
     throw new Error("fixture service staging failed");
   });
-  try {
-    openOpenClawStateDatabase({ env: process.env });
+  await withUpdateDatabase(async () => {
     const run = await createUpdateRunAsync({ trigger: "cli" });
     const outcome = await prepareUpdate({
       runId: run.runId,
@@ -121,10 +130,7 @@ it("removes a published package when staging its service fails", async () => {
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();
     expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
+  });
 });
 
 it("keeps a published release when the pending trial write reports a post-publication error", async () => {
@@ -135,18 +141,12 @@ it("keeps a published release when the pending trial write reports a post-public
     await createPending(...args);
     throw Object.assign(new Error("fixture trial directory sync failed"), { code: "EIO" });
   });
-  try {
-    openOpenClawStateDatabase({ env: process.env });
+  await withUpdateDatabase(async () => {
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot: checkout,
-        runningVersion: VERSION,
-        channel: "dev",
-        node,
-      }),
-    ).toMatchObject({ status: "failed", reason: "update-failed" });
+    expect(await prepareUpdate(devUpdate(run.runId, checkout))).toMatchObject({
+      status: "failed",
+      reason: "update-failed",
+    });
     const trial = await readTrial();
     expect(trial).toMatchObject({ runId: run.runId, phase: "pending" });
     const release = await fs.realpath(path.resolve(resolvePrefix(), trial!.target));
@@ -154,10 +154,7 @@ it("keeps a published release when the pending trial write reports a post-public
     expect(
       (await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout,
     ).toContain(`worktree ${release}\n`);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
+  });
 });
 
 it.each(["refused", "remaining", "exhausted"])(
@@ -202,8 +199,7 @@ it.each(["refused", "remaining", "exhausted"])(
     const registrations = path.join(target.checkout, ".git", "worktrees");
     const beforeRegistrations = (await fs.readdir(registrations)).toSorted();
     const beforeManifest = await fs.readFile(path.join(unrelated, "package.json"), "utf8");
-    try {
-      openOpenClawStateDatabase({ env: process.env });
+    await withUpdateDatabase(async () => {
       const run = await createUpdateRunAsync({ trigger: "cli" });
       const timeoutMs = 10_000;
       const began = Date.now();
@@ -225,11 +221,7 @@ it.each(["refused", "remaining", "exhausted"])(
         );
       }
       const outcome = await prepareUpdate({
-        runId: run.runId,
-        runningRoot: target.checkout,
-        runningVersion: VERSION,
-        channel: "dev",
-        node,
+        ...devUpdate(run.runId, target.checkout),
         ...(bounded ? { timeoutMs } : {}),
       });
       if (budget === "remaining") {
@@ -259,10 +251,7 @@ it.each(["refused", "remaining", "exhausted"])(
       expect((await fs.readdir(registrations)).toSorted()).toEqual(beforeRegistrations);
       expect(await fs.readFile(path.join(unrelated, "package.json"), "utf8")).toBe(beforeManifest);
       expect((await git("status", "--porcelain")).stdout).toBe("");
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
+    });
   },
   30_000,
 );
@@ -271,8 +260,7 @@ it.each(["normal", "bare"])(
   "records the cause of a long %s preparation exception",
   async (header) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    try {
-      openOpenClawStateDatabase({ env: process.env });
+    await withUpdateDatabase(async () => {
       const run = await createUpdateRunAsync({ trigger: "cli" });
       const token = "sk-abcdefghijklmnopqrstuv";
       const error = new Error(`preparation lock failed; Authorization: Bearer ${token}`);
@@ -296,10 +284,7 @@ it.each(["normal", "bare"])(
       expect(detail).not.toContain(token);
       expect(detail?.length).toBeLessThanOrEqual(1024);
       expect(await readTrial()).toBeNull();
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
+    });
   },
 );
 
@@ -313,18 +298,9 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       ? Promise.reject(new Error("preparation outcome bookkeeping failed"))
       : recordPhase(id, phase, ...rest),
   );
-  try {
-    openOpenClawStateDatabase({ env: process.env });
+  await withUpdateDatabase(async () => {
     const run = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot: checkout,
-        runningVersion: VERSION,
-        channel: "dev",
-        node,
-      }),
-    ).toMatchObject({
+    expect(await prepareUpdate(devUpdate(run.runId, checkout))).toMatchObject({
       status: "failed",
       message: "The update failed. No new version was activated.",
     });
@@ -344,10 +320,7 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
     expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
       before,
     );
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
+  });
 });
 
 it("preserves an over-budget preparer's custody and running record", async ({ signal }) => {
@@ -372,14 +345,7 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
   vi.spyOn(updateStore, "acquireUpdateLock").mockImplementationOnce((input, prefix) =>
     acquireLock({ ...input, deadlineMs: 0 }, prefix),
   );
-  const preparing = prepareUpdate({
-    runId: first.runId,
-    runningRoot: checkout,
-    runningVersion: VERSION,
-    channel: "dev",
-    node,
-    timeoutMs: 60_000,
-  });
+  const preparing = prepareUpdate({ ...devUpdate(first.runId, checkout), timeoutMs: 60_000 });
   try {
     await withinTest(
       Promise.race([
@@ -394,15 +360,10 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
     expect(held).toMatchObject({ runId: first.runId, deadlineMs: 0, dead: false });
     expect(held?.startedAt).toBeLessThan(Date.now());
     const second = await createUpdateRunAsync({ trigger: "cli" });
-    expect(
-      await prepareUpdate({
-        runId: second.runId,
-        runningRoot: checkout,
-        runningVersion: VERSION,
-        channel: "dev",
-        node,
-      }),
-    ).toMatchObject({ status: "failed", reason: "update-running" });
+    expect(await prepareUpdate(devUpdate(second.runId, checkout))).toMatchObject({
+      status: "failed",
+      reason: "update-running",
+    });
     expect(await getUpdateRunAsync(first.runId)).toMatchObject({ status: "running" });
   } finally {
     resume.resolve();
@@ -416,8 +377,7 @@ it.each(["trial", "restoring"] as const)(
   "explains a %s trial published before the preparation lock is acquired",
   async (phase) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-    try {
-      openOpenClawStateDatabase({ env: process.env });
+    await withUpdateDatabase(async () => {
       const trialRun = await createUpdateRunAsync({ trigger: "cli" });
       const preparingRun = await createUpdateRunAsync({ trigger: "cli" });
       const mkdir = fs.mkdir;
@@ -445,10 +405,7 @@ it.each(["trial", "restoring"] as const)(
           "An earlier update has not finished. If the Gateway is stopped, start it to finish the pending update. If it is already starting, wait for it to finish, then update again.",
       });
       expect(await readTrial()).toMatchObject({ runId: trialRun.runId, phase });
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
+    });
   },
 );
 
@@ -472,8 +429,7 @@ it.each(["normal", "failure", "systemd", "archive", "override"])(
       JSON.stringify({ commit: sha, buildId: "serving-build" }),
     );
     await switchLink(serving);
-    try {
-      openOpenClawStateDatabase({ env: process.env });
+    await withUpdateDatabase(async () => {
       const pending = await createUpdateRunAsync({ trigger: "cli" });
       await createTrialPending({
         runId: pending.runId,
@@ -534,10 +490,7 @@ it.each(["normal", "failure", "systemd", "archive", "override"])(
       expect((await fs.readdir(path.join(prefix, "releases"))).includes("surplus")).toBe(
         mode === "failure",
       );
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
+    });
   },
 );
 
@@ -563,8 +516,7 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
   const target = vi
     .spyOn(targets, "resolveTarget")
     .mockRejectedValue(new Error("admission observed"));
-  try {
-    openOpenClawStateDatabase({ env: process.env });
+  await withUpdateDatabase(async () => {
     const foreign = [];
     for (let i = 0; i < 101; i++) {
       foreign.push(await createUpdateRunAsync({ trigger: "cli" }));
@@ -593,13 +545,7 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
         withOpenClawStateDatabaseReadSnapshot(
           async () => {
             await listUpdateRunsAsync({ active: true });
-            return prepareUpdate({
-              runId: run.runId,
-              runningRoot: checkout,
-              runningVersion: VERSION,
-              channel: "dev",
-              node,
-            });
+            return prepareUpdate(devUpdate(run.runId, checkout));
           },
           { env: process.env },
         ),
@@ -615,10 +561,7 @@ it("settles the serving trial before retiring foreign unfinished runs", async ()
       });
     }
     expect(await readTrial(prefix)).toEqual(committed);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
+  });
 });
 
 it.each([
@@ -675,15 +618,7 @@ it.each([
       }
       lease = acquired.lease;
     }
-    expect(
-      await prepareUpdate({
-        runId: run.runId,
-        runningRoot: checkout,
-        runningVersion: VERSION,
-        channel: "dev",
-        node,
-      }),
-    ).toMatchObject({ status: "failed" });
+    expect(await prepareUpdate(devUpdate(run.runId, checkout))).toMatchObject({ status: "failed" });
     expect(target).not.toHaveBeenCalled();
     expect(await getUpdateRunAsync(foreign.runId)).toMatchObject({ status: "running" });
     expect(await readTrial()).toEqual(pending);
@@ -737,8 +672,7 @@ it.each([
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue(createMockGatewayService());
     const reachedStaging = new Error("fixture: reached staging allocation");
     const staging = vi.spyOn(updateStore, "allocateStaging").mockRejectedValue(reachedStaging);
-    try {
-      openOpenClawStateDatabase({ env: process.env });
+    await withUpdateDatabase(async () => {
       const run = await createUpdateRunAsync({ trigger: "cli" });
       vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (args) =>
         createCommandResult({ code: args[0] === npmBesideNode(node) ? 0 : 1 }),
@@ -784,9 +718,6 @@ it.each([
       }
       expect(query).toHaveBeenCalledTimes(owned || unavailable ? 1 : 0);
       expect(await readTrial()).toBeNull();
-    } finally {
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-    }
+    });
   },
 );
