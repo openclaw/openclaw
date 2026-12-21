@@ -106,7 +106,7 @@ suite.define(() => {
         Date.now(),
       ),
     );
-    await page.locator('[data-message-id^="tool:assistant:footer-read"]').waitFor();
+    await page.locator(".chat-activity-group__summary").waitFor();
     await page.locator(".chat-working-indicator").waitFor({ state: "visible" });
     const touch = mobile ? await context.newCDPSession(page) : null;
     if (touch) {
@@ -484,7 +484,8 @@ suite.define(() => {
         Date.now() - 10_000,
       ),
     );
-    const toolBubble = page.locator('[data-message-id^="tool:assistant:call-read"]');
+    await page.locator(".chat-activity-group__summary").click();
+    const toolBubble = page.locator("openclaw-chat-tool-card > .chat-tool-msg-collapse");
     await toolBubble.waitFor({ timeout: 10_000 });
 
     const nextStream = "\n\n```ts\nconst answer = 42;";
