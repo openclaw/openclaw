@@ -56,7 +56,7 @@ function waitForExecutionSettlement(
   state: CronServiceState,
   jobId: string,
   executionSettlement: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
-) {
+): NonNullable<TimedCronRunOutcome["executionSettlement"]> {
   let expired = false;
   return raceWithTimeout(
     executionSettlement
@@ -74,6 +74,15 @@ function waitForExecutionSettlement(
     },
     { ref: false },
   );
+}
+
+function firstSettlementEvidence(
+  cleanup: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
+  effectReported: Promise<void> | undefined,
+) {
+  return effectReported
+    ? Promise.race([cleanup, effectReported.then(() => "effect" as const)])
+    : cleanup;
 }
 
 export async function finalizeCompletedCronRunOutcomes(
@@ -119,9 +128,7 @@ export async function finalizeCompletedCronRunOutcomes(
     let receipt: Promise<void> | undefined;
     const terminal = trackAsyncWork(async () => {
       const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
-      const decision = effectReported
-        ? Promise.race([cleanup, effectReported.then(() => "effect" as const)])
-        : cleanup;
+      const decision = firstSettlementEvidence(cleanup, effectReported);
       const settled = shutdown
         ? await Promise.race([
             decision,
@@ -135,9 +142,14 @@ export async function finalizeCompletedCronRunOutcomes(
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
             ...(settled === "effect" || settled === "stopped"
-              ? { hadPotentialSideEffects: settled === "effect", executionSettlement: cleanup }
+              ? {
+                  hadPotentialSideEffects: settled === "effect",
+                  executionSettlement: cleanup,
+                  ...(settled === "stopped" && { effectReported }),
+                }
               : {
                   sessionId: settledRestartSessionId(result, settled),
+                  usage: result.usage ?? settled?.usage,
                   hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,
                 }),
           },
@@ -251,40 +263,51 @@ export async function finalizeCompletedCronRunOutcomes(
               ? result.upsertedJobs.find((job) => job.id === outcome.jobId)
               : undefined;
           const revision = cancelledJob && captureCronJobConfigRevision(cancelledJob);
-          const settled = await receiptSettlement;
-          const lateEffectForRevision =
-            settled?.hadPotentialSideEffects && typeof revision === "string" ? revision : undefined;
-          const receiptInput = {
-            ...input,
-            snapshot: {
-              ...input.snapshot,
-              receiptOnly: true,
-              lateEffectForRevision,
-              outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
-            },
-          };
-          const finishReceipt = () =>
+          const finishReceipt = (executionPending: boolean, lateEffectForRevision?: string) =>
             retryContendedFinalization(
               () =>
                 executeOpenClawStateWorker(context, {
                   type: "cron.finalizeRuns",
-                  input: receiptInput,
+                  input: {
+                    ...input,
+                    snapshot: {
+                      ...input.snapshot,
+                      receiptOnly: true,
+                      lateEffectForRevision,
+                      outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending }],
+                    },
+                  },
                 }),
               canRetry,
             );
-          if (lateEffectForRevision) {
-            const notifications = await locked(state, async () => {
-              const revisionBeforeWrite = getCronJobsStoreRevision(storeKey);
-              const { outcome: late } = await finishReceipt();
-              if (late.changed) {
-                applyCronRuntimeRowsToState(state, late.upsertedJobs, [], { publish: false });
-                noteLoadedCronStoreCommit(state, revisionBeforeWrite);
+          const settled = await firstSettlementEvidence(
+            receiptSettlement,
+            typeof revision === "string" ? outcome.effectReported : undefined,
+          );
+          if (
+            typeof revision === "string" &&
+            (settled === "effect" || settled?.hadPotentialSideEffects)
+          ) {
+            const stillRunning = settled === "effect";
+            try {
+              const notifications = await locked(state, async () => {
+                const observed = getCronJobsStoreRevision(storeKey);
+                const { outcome: late } = await finishReceipt(stillRunning, revision);
+                if (late.changed) {
+                  applyCronRuntimeRowsToState(state, late.upsertedJobs, [], { publish: false });
+                  noteLoadedCronStoreCommit(state, observed);
+                }
+                return late.notifications;
+              });
+              void runPostPersistCronNotifications(state, notifications);
+            } finally {
+              if (stillRunning) {
+                await receiptSettlement;
+                await finishReceipt(false);
               }
-              return late.notifications;
-            });
-            void runPostPersistCronNotifications(state, notifications);
+            }
           } else {
-            await finishReceipt();
+            await finishReceipt(false);
           }
           wakeCronRunQueues(state);
         }).catch((error: unknown) => {

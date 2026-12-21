@@ -498,6 +498,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
         return {
           hadPotentialSideEffects,
+          usage: result.usage,
           sessionId: result.sessionId,
           sessionKey: result.sessionKey,
         };
@@ -531,6 +532,7 @@ async function executeJobCoreWithTimeoutUnfinalized(
         ...result,
         ...(cancelled && {
           sessionId: settledRestartSessionId(result, progress.completedCoreResult),
+          usage: result.usage ?? progress.completedCoreResult?.usage,
         }),
         remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
         ...(pending && { executionSettlement }),

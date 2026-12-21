@@ -629,6 +629,7 @@ async function executeDetachedCronJob(
   if (abortSignal?.aborted) {
     return {
       ...interrupted(),
+      usage: res.usage,
       hadPotentialSideEffects: res.hadPotentialSideEffects,
       sessionId: res.sessionId,
       sessionKey: res.sessionKey,

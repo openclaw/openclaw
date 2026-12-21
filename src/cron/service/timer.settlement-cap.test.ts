@@ -6,6 +6,7 @@ import {
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { requestActiveCronJobCancellation } from "../active-jobs.js";
 import { readCronRunRecordsForTests } from "../run-history.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
@@ -191,7 +192,32 @@ it.each(["restart", "timeout", "cancellation"] as const)(
   },
 );
 
-it.each(["clean", "reported", "settlement cap"] as const)(
+it("keeps completed prompt usage when a stopped runner settles", async () => {
+  const f = await fixture(false);
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    f.runner.mock.calls[0]![0].onSessionAbort?.(createAgentRunDirectAbortError("user-stop"));
+    await timer;
+    const usage = { input_tokens: 180, output_tokens: 36, total_tokens: 216 };
+    f.execution.resolve({
+      status: "error",
+      error: "stopped",
+      errorClassification: { kind: "aborted" },
+      usage,
+    });
+    await waitForCronJobRun(f.state, f.job.id);
+    expect(f.finished()[0]?.[0]).toMatchObject({
+      error: expect.stringContaining("OPENCLAW_DIRECT_ABORT"),
+      usage,
+    });
+  } finally {
+    await f.cleanup();
+    await timer;
+  }
+});
+
+it.each(["clean", "reported", "reported before return", "settlement cap"] as const)(
   "keeps a cancelled one-shot stopped when shutdown overtakes cleanup (%s)",
   async (settlement) => {
     const f = await fixture(false);
@@ -212,7 +238,12 @@ it.each(["clean", "reported", "settlement cap"] as const)(
       if (settlement === "settlement cap") {
         await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS);
       } else {
-        f.execution.resolve({ ...done, hadPotentialSideEffects: settlement === "reported" });
+        if (settlement === "reported before return") {
+          f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+          await vi.waitFor(() => expect(f.sendCronFailureAlert).toHaveBeenCalledOnce());
+          expect(f.receipt()).toBeDefined();
+        }
+        f.execution.resolve({ ...done, hadPotentialSideEffects: settlement !== "clean" });
       }
       await waitForCronJobRun(f.state, f.job.id);
       expect(f.receipt()).toBeUndefined();

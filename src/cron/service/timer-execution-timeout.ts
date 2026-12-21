@@ -21,8 +21,8 @@ import type {
 import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
 export type CronExecutionSettlement = Pick<
-  CronRunOutcome,
-  "hadPotentialSideEffects" | "sessionId" | "sessionKey"
+  CronRunOutcome & CronRunTelemetry,
+  "hadPotentialSideEffects" | "sessionId" | "sessionKey" | "usage"
 >;
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {

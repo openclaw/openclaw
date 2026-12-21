@@ -71,6 +71,7 @@ export function finalizeCronRunsInWorker(
             const receipt = completed.runReceipt;
             if (
               receipt &&
+              !policy.receiptOnly &&
               completed.executionPending &&
               findCronRunRecoveryInDatabase({
                 database: db,
