@@ -5,7 +5,7 @@ import { Minimatch } from "minimatch";
 import { openRootFile } from "../../infra/boundary-file-read.js";
 import { isMissingPathError } from "../../infra/errno.js";
 import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
-import { root, type Root } from "../../infra/fs-safe.js";
+import { FsSafeError, root, type Root } from "../../infra/fs-safe.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
@@ -153,6 +153,7 @@ async function reconcileDocumentation(
       directories.add(parent);
     }
   }
+  const existingFiles = new Set<string>();
   const prune = async (directory: string) => {
     for (const entry of await fs.readdir(path.join(target.rootDir, directory), {
       withFileTypes: true,
@@ -160,7 +161,9 @@ async function reconcileDocumentation(
       const relativePath = path.posix.join(directory, entry.name);
       if (entry.isDirectory() && directories.has(relativePath)) {
         await prune(relativePath);
-      } else if (!(entry.isFile() && files.has(relativePath))) {
+      } else if (entry.isFile() && files.has(relativePath)) {
+        existingFiles.add(relativePath);
+      } else {
         await removePathWithinRoot({
           rootDir: target.rootDir,
           relativePath,
@@ -178,6 +181,21 @@ async function reconcileDocumentation(
     await ensureDocumentationDirectoryMode(target, directory, assertCurrent);
   }
   for (const [name, content] of files) {
+    if (!existingFiles.has(name)) {
+      try {
+        await target.create(name, content, { mode: 0o644, durable: false, atomic: true });
+        continue;
+      } catch (error) {
+        if (
+          !(error instanceof FsSafeError) ||
+          error.code !== "already-exists" ||
+          error.cause !== undefined ||
+          error.details !== undefined
+        ) {
+          throw error;
+        }
+      }
+    }
     const previous = await target.read(name, { symlinks: "reject" }).catch((error: unknown) => {
       if (!isMissingPathError(error)) {
         throw error;
