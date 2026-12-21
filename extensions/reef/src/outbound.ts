@@ -20,12 +20,17 @@ import { getActiveReef } from "./runtime.js";
 
 const MAX_REEF_BODY_ID = "0".repeat(26);
 
-function validateReefReferences(threadId?: string | number | null, replyTo?: string | null) {
+export function validateReefReferences(
+  threadId?: unknown,
+  replyTo?: string | null,
+): string | undefined {
   if (threadId == null && replyTo == null) {
-    return;
+    return undefined;
   }
   try {
-    validateMessageBody({ text: "", thread: threadId ?? undefined, replyTo: replyTo ?? undefined });
+    const body = { text: "", thread: threadId ?? undefined, replyTo: replyTo ?? undefined };
+    validateMessageBody(body);
+    return body.thread;
   } catch (cause) {
     throw new PlatformMessageNotDispatchedError(
       "Use Reef envelope IDs (26-character ULIDs) for the thread root and any quoted message.",
@@ -126,12 +131,12 @@ async function send({
 }: Pick<
   ChannelOutboundContext,
   "to" | "text" | "threadId" | "replyToId" | "preparedMessageId" | "onPlatformSendDispatch"
->): Promise<OutboundDeliveryResult> {
+>) {
   const peer = normalizeReefTarget(to);
   if (!peer) {
     throw new Error("Reef target must be a handle");
   }
-  validateReefReferences(threadId, replyToId);
+  const root = validateReefReferences(threadId, replyToId);
   let platformDispatchMarked = false;
   let id: string;
   try {
@@ -140,7 +145,7 @@ async function send({
     }
     const flow = getActiveReef().flow;
     id = await flow.send(peer, text, {
-      ...(threadId != null ? { thread: String(threadId) } : {}),
+      ...(root ? { thread: root } : {}),
       ...(replyToId ? { replyTo: replyToId } : {}),
       ...(preparedMessageId ? { messageId: preparedMessageId } : {}),
       onPlatformSendDispatch: async () => {
@@ -161,12 +166,19 @@ async function send({
     }
     throw cause;
   }
-  return {
+  const delivery = {
     channel: "reef",
     messageId: id,
     target: { kind: "chat", id: peer },
     toJid: `reef:${peer}`,
-  };
+  } satisfies OutboundDeliveryResult;
+  const receipt = createMessageReceiptFromOutboundResults({
+    results: [delivery],
+    kind: "text",
+    threadId: root,
+    replyToId: replyToId ?? undefined,
+  });
+  return { ...delivery, receipt };
 }
 
 export const reefOutboundAdapter: ChannelOutboundAdapter = {
@@ -194,14 +206,8 @@ export const reefMessageAdapter = defineChannelMessageAdapter({
   durableFinal: { capabilities: { text: true, replyTo: true, thread: true } },
   send: {
     text: async (ctx) => {
-      const result = await send(ctx);
-      const receipt = createMessageReceiptFromOutboundResults({
-        results: [result],
-        kind: "text",
-        ...(ctx.threadId != null ? { threadId: String(ctx.threadId) } : {}),
-        ...(ctx.replyToId ? { replyToId: ctx.replyToId } : {}),
-      });
-      return { receipt, messageId: result.messageId };
+      const { receipt, messageId } = await send(ctx);
+      return { receipt, messageId };
     },
   },
   receive: {

@@ -25,7 +25,12 @@ import { ReefMessageFlow } from "./flow.js";
 import { ReefFriendManager } from "./friends.js";
 import { createConfiguredGuard } from "./guard.js";
 import { resolveReefInboundDispatchContent } from "./inbound.js";
-import { reefMessageAdapter, reefOutboundAdapter, resolveReefThreadTarget } from "./outbound.js";
+import {
+  reefMessageAdapter,
+  reefOutboundAdapter,
+  resolveReefThreadTarget,
+  validateReefReferences,
+} from "./outbound.js";
 import {
   createReefOwnerNoticeHandler,
   notifyOverdueReefDeliveries,
@@ -143,6 +148,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
   threading: {
     operations: { reply: { action: "send", resolveTarget: resolveReefThreadTarget } },
     threadAddressing: "address",
+    deliveryThreadIds: { send: ({ threadId }) => validateReefReferences(threadId) },
     matchesToolContextTarget: ({ target, toolContext }) =>
       matchesReefToolTarget(target, toolContext),
     resolveReplyToMode: () => "all",

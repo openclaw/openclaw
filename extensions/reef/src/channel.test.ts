@@ -104,27 +104,53 @@ it("requires the root envelope separately from any quoted message for thread rep
   expect(() => reply.resolveTarget({ target: "@molty/other", threadId: root })).toThrow(/--target/);
 });
 
+it("validates Reef roots before choosing a binding or inheriting the current thread", () => {
+  const select = reefPlugin.threading!.deliveryThreadIds!.send!;
+  const root = "01JZ0000000000000000000198";
+  const quote = "01JZ0000000000000000000199";
+  expect(select({ threadId: root, replyTo: quote })).toBe(root);
+  expect(select({ threadId: null, replyTo: quote })).toBeUndefined();
+  expect(select({ replyTo: quote })).toBeUndefined();
+  for (const threadId of ["", "  ", 42, false, {}, [root], "81JZ0000000000000000000198"]) {
+    expect(() => select({ threadId, replyTo: quote })).toThrow(/ULIDs/);
+  }
+});
+
 it("keeps contextual Reef replies on the inbound message thread", () => {
   const threading = reefPlugin.threading!;
-  const toolContext = threading.buildToolContext!({
-    cfg: {},
-    accountId: "default",
-    context: {
-      To: "reef:remote-agent",
-      MessageThreadId: "message-1",
-    },
-  });
-
-  const resolve = (to: string) =>
-    threading.resolveAutoThreadId!({
+  const root = "01JZ0000000000000000000198";
+  const quote = "01JZ0000000000000000000199";
+  const current = "01JZ0000000000000000000200";
+  const resolve = (to: string, thread?: string) => {
+    const { extraContext } = resolveReefInboundDispatchContent({
+      id: current,
+      peer: "clanky",
+      text: "Question",
+      replyTo: quote,
+      thread,
+      provenance,
+      autonomy: "bounded",
+    });
+    const toolContext = threading.buildToolContext!({
+      cfg: {},
+      accountId: "default",
+      context: {
+        To: "reef:clanky",
+        CurrentMessageId: current,
+        MessageThreadId: extraContext.MessageThreadId,
+      },
+    });
+    return threading.resolveAutoThreadId!({
       cfg: {},
       accountId: "default",
       to,
       toolContext,
-      replyToId: "message-1",
+      replyToId: quote,
     });
-  expect(resolve("@remote-agent")).toBe("message-1");
-  expect(resolve("reef:another-agent")).toBeUndefined();
+  };
+  expect(resolve("@clanky", root)).toBe(root);
+  expect(resolve("reef:another-agent", root)).toBeUndefined();
+  expect(resolve("@clanky")).toBeUndefined();
 });
 
 describe("Reef conversation directory", () => {

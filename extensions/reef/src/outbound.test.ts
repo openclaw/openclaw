@@ -48,7 +48,7 @@ describe("reefOutboundAdapter", () => {
       preparedMessageId: messageId,
     });
     expect(result).toMatchObject({ receipt: { replyToId } });
-    expect(result).not.toHaveProperty("receipt.threadId", replyToId);
+    expect(result).not.toHaveProperty("receipt.threadId");
     expect(send.mock.calls[0]?.[2]).toMatchObject({ replyTo: replyToId });
     expect(send.mock.calls[0]?.[2]).not.toHaveProperty("thread");
   });
@@ -81,10 +81,18 @@ describe("reefOutboundAdapter", () => {
           messageId,
           target: { kind: "chat", id: "alice" },
           toJid: "reef:alice",
+          receipt: expect.any(Object),
         });
-      } else {
-        expect(result).toMatchObject({ messageId });
       }
+      expect(result).toMatchObject({
+        messageId,
+        receipt: {
+          platformMessageIds: [messageId],
+          threadId,
+          replyToId,
+          parts: [{ platformMessageId: messageId, threadId, replyToId, kind: "text" }],
+        },
+      });
       expect(order).toEqual(["dispatch", "send"]);
       expect(send).toHaveBeenCalledWith("alice", "hello", {
         thread: threadId,
