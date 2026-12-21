@@ -31,6 +31,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import {
   extractErrorHttpStatus,
+  isPublicProviderFailureCode,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
@@ -253,7 +254,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
-              (code === "item_conflict" || code === "cyber_policy"
+              (isPublicProviderFailureCode(code)
                 ? code
                 : classifySpecificProviderAccessFailure({
                     message: rawError,
