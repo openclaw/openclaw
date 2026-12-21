@@ -420,9 +420,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     }
     const readRoot = params.fsReadRoot?.trim() || runtimeCwd;
     const canonicalReference = resolveIdentityPathViaExistingAncestorSync(trimmed);
-    if (
-      isPathInside(resolveIdentityPathViaExistingAncestorSync(readRoot), canonicalReference)
-    ) {
+    if (isPathInside(resolveIdentityPathViaExistingAncestorSync(readRoot), canonicalReference)) {
       return referencePath;
     }
     if (params.fsStrictWorkspaceRoot) {

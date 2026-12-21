@@ -36,8 +36,8 @@ import {
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
-import type { ParticipationCeiling } from "../participation-ceiling.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
+import type { ParticipationCeiling } from "../participation-ceiling.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
