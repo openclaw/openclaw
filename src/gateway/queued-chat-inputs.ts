@@ -25,6 +25,7 @@ import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -335,7 +336,11 @@ export async function continueSessionQueuedInputs(
         });
         return undefined;
       }
-      if (message["__openclaw"]?.activeSteer) {
+      if (
+        message["__openclaw"]?.activeSteer ||
+        (!message["__openclaw"]?.chatSendRuntime?.recordingRevision &&
+          readPersistedMediaFacts(message)?.some(isRecordedAudioFact))
+      ) {
         await failQueuedInput(target, row, assertCurrent, "restart-unrecoverable");
         return undefined;
       }

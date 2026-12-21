@@ -5,6 +5,7 @@ import {
 import { findModelInCatalog } from "../../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../../agents/model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "../../../agents/model-fallback.types.js";
+import { captureQueuedRecordingRevision } from "../../../agents/model-input.js";
 import { resolveModelSizeClass } from "../../../agents/model-profile-size.js";
 import {
   resolveConfiguredThinkingDefault,
@@ -294,11 +295,14 @@ export function refreshQueuedFollowupSession(params: {
     ) {
       const owner = getUserTurnTranscriptAdmissionOwner(item.userTurnTranscriptRecorder);
       if (owner) {
-        owner.queuedRecordingTarget = {
+        owner.queuedRecordingRevision = captureQueuedRecordingRevision({
+          config: item.run.config,
+          agentId: item.run.agentId,
           provider: item.run.provider,
           model: item.run.model,
+          runtime: params.nextThinking?.agentRuntime,
           profileId: item.run.authProfileId,
-        };
+        }).catch(() => undefined);
       }
     }
   }

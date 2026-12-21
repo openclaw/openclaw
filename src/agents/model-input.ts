@@ -9,8 +9,9 @@ import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-mode
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
-import { OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
+import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import { findModelInCatalog } from "./model-catalog-lookup.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -63,22 +64,79 @@ export function recordingDestinationRevision(
     .digest("base64url");
 }
 
-export function recordingMatchesAttempt(
+export async function captureQueuedRecordingRevision(target: {
+  config: OpenClawConfig;
+  agentId: string;
+  provider: string;
+  model: string;
+  runtime?: string | null;
+  profileId?: string;
+}) {
+  const { config, agentId, provider, model, runtime, profileId } = target;
+  if (runtime && !isDefaultAgentRuntimeId(runtime) && runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
+    return undefined;
+  }
+  const { getPublishedPreparedModelCatalogOwnerSnapshot, materializePreparedModelCatalogOwner } =
+    await import("./prepared-model-catalog.js");
+  const published = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId });
+  if (!published) {
+    return undefined;
+  }
+  const owner = materializePreparedModelCatalogOwner(published);
+  const { getPreparedModelRuntimeAuthStore, getPreparedModelRuntimeAuthMaterializations } =
+    await import("./prepared-model-runtime-auth.js");
+  const store = getPreparedModelRuntimeAuthStore(owner);
+  if (!store) {
+    return undefined;
+  }
+  const { prepareModelCatalogDecisions } = await import("./model-catalog-decisions.js");
+  const decisions = await prepareModelCatalogDecisions({
+    cfg: owner.config,
+    agentId,
+    agentDir: owner.agentDir,
+    workspaceDir: owner.workspaceDir,
+    snapshot: owner.modelCatalog,
+    metadataSnapshot: owner.metadataSnapshot,
+    preparedAuthStore: store,
+    preparedRuntimeAuthModes: owner.authModes,
+    preparedRuntimeAuthMaterializations: getPreparedModelRuntimeAuthMaterializations(owner),
+    accountCatalog: owner.accountCatalog,
+    pluginRegistry: owner.pluginRegistry,
+    observationConfig: owner.observationConfig,
+    isCurrent: owner.isCurrent,
+    profileProvider: provider,
+    preferredProfileId: profileId,
+    pinnedProfileId: profileId,
+  });
+  const row = findModelInCatalog(decisions.snapshot.entries, provider, model);
+  if (!row || !decisions.isCurrent()) {
+    return undefined;
+  }
+  const { entry, evaluation } = decisions.prepareRuntimeVariant(row, OPENCLAW_AGENT_RUNTIME_ID)();
+  const pin = decisions.pinnedProfileForEntry(entry);
+  if (evaluation.availability === false || (pin && pin !== evaluation.selectedProfileId)) {
+    return undefined;
+  }
+  return recordingDestinationRevision({
+    agentId,
+    provider,
+    model,
+    runtime: OPENCLAW_AGENT_RUNTIME_ID,
+    profileId: evaluation.selectedProfileId,
+    api: evaluation.selectedRoute?.api ?? entry.api,
+    baseUrl: evaluation.selectedRoute?.baseUrl ?? entry.baseUrl,
+  });
+}
+
+export async function recordingMatchesAttempt(
   recording: NonNullable<ReturnType<typeof readUnsentRecording>>,
-  attempt: EmbeddedRunAttemptParams,
+  attempt: Pick<EmbeddedRunAttemptParams, "provider" | "modelId" | "authProfileId" | "model">,
   agentId: string,
 ) {
   const { provider, modelId, authProfileId, model } = attempt;
-  const queued = recording.queuedTarget;
-  if (queued) {
-    return (
-      queued.provider === provider &&
-      queued.model === modelId &&
-      (!queued.profileId || queued.profileId === authProfileId)
-    );
-  }
+  const revision = recording.queuedRevision ? await recording.queuedRevision : recording.revision;
   return (
-    recording.revision ===
+    revision ===
     recordingDestinationRevision({
       agentId,
       provider,

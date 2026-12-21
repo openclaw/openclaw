@@ -1,6 +1,16 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  apiKey,
+  authStore,
+  snapshot,
+} from "../../../agents/model-catalog-fixtures.test-support.js";
+import { recordingMatchesAttempt } from "../../../agents/model-input.js";
 import { prepareCandidateModelProfile } from "../../../agents/model-profile-selection.js";
+import { createModelRuntimeChoiceOwnerFixture } from "../../../agents/model-runtime-choice.test-support.js";
+import * as catalogs from "../../../agents/prepared-model-catalog.js";
+import { bindPreparedModelRuntimeAuth } from "../../../agents/prepared-model-runtime-auth.js";
+import { makeProviderModelFixture } from "../../../agents/test-helpers/provider-model-fixture.js";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
@@ -14,6 +24,9 @@ import {
   type SessionControllerMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { createTestUserTurnTranscriptTarget } from "../../../sessions/user-turn-transcript.test-support.js";
 import { createQueueTestRun } from "../queue.test-helpers.js";
 import type { ScheduledSessionAutomation } from "../session-event-contract.js";
 import { enqueueFollowupRun } from "./enqueue.js";
@@ -100,6 +113,64 @@ function refresh(
     ...params,
   });
 }
+
+it("binds a switched queued recording to the selected account and endpoint", async () => {
+  const provider = "fixture";
+  const modelId = "voice";
+  const model = makeProviderModelFixture<"openai-responses">({
+    provider,
+    id: modelId,
+    api: "openai-responses",
+    baseUrl: "https://voice.example.test/v1",
+  });
+  const config = { plugins: { enabled: false } };
+  const catalog = snapshot([{ ...model, input: ["text", "audio"] }]);
+  const owner = createModelRuntimeChoiceOwnerFixture(config, () => true, { modelCatalog: catalog });
+  const authProfileId = "fixture:chosen";
+  bindPreparedModelRuntimeAuth(owner, { store: authStore({ [authProfileId]: apiKey(provider) }) });
+  using published = vi.spyOn(catalogs, "getPublishedPreparedModelCatalogOwnerSnapshot");
+  published.mockReturnValue(owner);
+  const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+  const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+  const recorder = createUserTurnTranscriptRecorder({
+    target: createTestUserTurnTranscriptTarget(),
+    message: {
+      role: "user",
+      content: "listen",
+      timestamp: 1,
+      __openclaw: { media, chatSendRuntime: { recordingRevision: "previous" } },
+    },
+  });
+  addSources(queue, {
+    ...makeSource(makeRun({ config })),
+    media,
+    userTurnTranscriptRecorder: recorder,
+  });
+  refresh(queue, {
+    explicitModelSelection: true,
+    nextProvider: provider,
+    nextModel: modelId,
+    nextAuthProfileId: undefined,
+    nextThinking: { agentRuntime: "openclaw", catalog: catalog.entries },
+  });
+  const recording = expectDefined(readUnsentRecording(recorder), "queued recording");
+  const attempt = { provider, modelId, model, authProfileId };
+  expect(await recordingMatchesAttempt(recording, attempt, "main")).toBe(true);
+  expect(
+    await recordingMatchesAttempt(
+      recording,
+      { ...attempt, authProfileId: "fixture:other" },
+      "main",
+    ),
+  ).toBe(false);
+  expect(
+    await recordingMatchesAttempt(
+      recording,
+      { ...attempt, model: { ...model, baseUrl: "https://other.example.test/v1" } },
+      "main",
+    ),
+  ).toBe(false);
+});
 
 it.each(["store", "agent"] as const)(
   "limits profile and session changes to the queue with the requested %s",

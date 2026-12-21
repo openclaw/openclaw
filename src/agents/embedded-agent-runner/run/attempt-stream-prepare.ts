@@ -559,13 +559,13 @@ function prepareStream(
     prepareCurrent?: () => Promise<void>,
     toolAuthorityPreparation?: ReplyToolAuthorityPreparation,
   ) => {
+    const recording = readUnsentRecording(options?.userTurnTranscriptRecorder);
+    if (recording && !(await recordingMatchesAttempt(recording, attempt, input.hookAgentId))) {
+      throw new MessageInjectionPolicyMismatchError("execution-settings-changed");
+    }
     const canInjectMessage = composeInjectionGuard(assertCurrent);
     if (!canInjectMessage()) {
       throw new MessageInjectionClosedError();
-    }
-    const recording = readUnsentRecording(options?.userTurnTranscriptRecorder);
-    if (recording && !recordingMatchesAttempt(recording, attempt, input.hookAgentId)) {
-      throw new MessageInjectionPolicyMismatchError("execution-settings-changed");
     }
     activeQueueAdmissions++;
     try {

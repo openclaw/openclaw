@@ -50,7 +50,7 @@ type AdmissionOwner = {
   invalidateSubmittedText: () => void;
   blocked: () => boolean;
   sentToProvider: () => boolean;
-  queuedRecordingTarget?: { provider: string; model: string; profileId?: string };
+  queuedRecordingRevision?: Promise<string | undefined>;
   promptProjection?: "captures" | "external";
   declarePromptProjection: (kind: "captures" | "external" | undefined) => void;
   refresh: (
@@ -121,7 +121,7 @@ export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undef
   const owner = admissionOwners.get(recorder);
   return owner?.sentToProvider()
     ? undefined
-    : { recorder, revision, queuedTarget: owner?.queuedRecordingTarget };
+    : { recorder, revision, queuedRevision: owner?.queuedRecordingRevision };
 }
 
 export function isDispatchedUserTurnFallback(attempt: {

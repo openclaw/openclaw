@@ -499,7 +499,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     assertAccessCurrent?.();
   };
   const recording = readUnsentRecording(attempt.userTurnTranscriptRecorder);
-  if (recording && !recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+  if (recording && !(await recordingMatchesAttempt(recording, attempt, input.sessionAgentId))) {
     const { excludeUnsentRecording } =
       await import("../../../sessions/user-turn-transcript-updates.js");
     await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);
