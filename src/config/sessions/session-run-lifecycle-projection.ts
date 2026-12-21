@@ -208,6 +208,30 @@ export function resolveSessionLifecycleTerminal(event: LifecycleEventLike) {
   return { terminal, status };
 }
 
+export function projectLifecycleFailure(
+  { data }: LifecycleEventLike,
+  runId: string | undefined,
+  status: SessionEntry["status"],
+  terminal: AgentRunTerminalOutcome | undefined,
+): SessionLifecyclePatchEffects["failedRun"] {
+  if (!runId || (status !== "failed" && status !== "timeout")) {
+    return undefined;
+  }
+  return {
+    runId,
+    errorObservation: data?.errorObservation,
+    ...(data?.sessionRefreshRequired === true ? { sessionRefreshRequired: true } : {}),
+    suppressErrorNotice: data?.suppressErrorNotice === true,
+    errorKind: data?.errorKind === "state_contention" ? "state_contention" : undefined,
+    error: terminal?.error ?? (status === "timeout" ? "Run timed out" : undefined),
+    ...(typeof data?.errorNotice === "string" ? { notice: data.errorNotice } : {}),
+    ...(data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
+    ...(typeof data?.desktopErrorNotice === "string"
+      ? { desktopNotice: data.desktopErrorNotice }
+      : {}),
+  };
+}
+
 export function deriveSessionLifecycleSnapshot(params: {
   session?: Partial<Pick<SessionEntry, keyof LifecycleSessionShape>> | null;
   event: LifecycleEventLike;
@@ -358,7 +382,6 @@ export function projectSessionLifecyclePatch(
   }
   const { providerReview, lifecycleRevision, exactCronRun } = params;
   const owningSessionId = params.event.sessionId || undefined;
-  const effects: SessionLifecyclePatchEffects = {};
   if (providerReview && !matchesProviderReviewWriter(entry, providerReview)) {
     return { patch: null };
   }
@@ -471,34 +494,9 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource,
     });
   }
-  if (
-    (phase === "error" || phase === "end") &&
-    eventRunId &&
-    (patch.status === "failed" || patch.status === "timeout")
-  ) {
-    effects.failedRun = {
-      runId: eventRunId,
-      errorObservation: params.event.data?.errorObservation,
-      ...(params.event.data?.sessionRefreshRequired === true
-        ? { sessionRefreshRequired: true }
-        : {}),
-      suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
-      errorKind:
-        params.event.data?.errorKind === "state_contention" ? "state_contention" : undefined,
-      error:
-        resolveTerminalOutcome(params.event).error ??
-        (patch.status === "timeout" ? "Run timed out" : undefined),
-      ...(typeof params.event.data?.errorNotice === "string"
-        ? { notice: params.event.data.errorNotice }
-        : {}),
-      ...(params.event.data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
-      ...(typeof params.event.data?.desktopErrorNotice === "string"
-        ? { desktopNotice: params.event.data.desktopErrorNotice }
-        : {}),
-    };
-  }
+  const failedRun = projectLifecycleFailure(params.event, eventRunId, patch.status, terminal);
   return {
     patch: Object.keys(patch).length > 0 ? patch : null,
-    effects: effects.failedRun ? effects : undefined,
+    effects: failedRun ? { failedRun } : undefined,
   };
 }

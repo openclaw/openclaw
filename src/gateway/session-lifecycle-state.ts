@@ -5,6 +5,7 @@ import { applySessionEntryTargetOperation } from "../config/sessions/session-acc
 import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   matchesProviderReviewWriter,
+  projectLifecycleFailure,
   resolveLifecyclePhase,
   resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
@@ -300,17 +301,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   let failedRun = effects?.failedRun;
   if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
     const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
-    if (status === "failed" || status === "timeout") {
-      failedRun = {
-        runId: background.runId,
-        error: terminal?.error,
-        notice:
-          status === "timeout"
-            ? "The background request timed out."
-            : "The background request couldn't finish. Check for changes before trying again.",
-        summaryAsTitle: true,
-      };
-    }
+    failedRun = projectLifecycleFailure(params.event, background.runId, status, terminal);
   }
   if (entry && failedRun && params.recordFailureNotice !== false) {
     const receipt = {

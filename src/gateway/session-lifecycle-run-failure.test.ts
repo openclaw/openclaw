@@ -968,7 +968,28 @@ describe("durable pre-reply run failure", () => {
     });
   });
 
-  it("reports a failed background request once without changing the foreground writer", async () => {
+  it.each([
+    {
+      name: "specific failure",
+      data: {
+        errorNotice: "Choose another model.",
+        desktopErrorNotice: "Change the model.",
+        errorObservation: { provider: "openai", failoverReason: "model_not_found" },
+      },
+      content: "Choose another model.",
+      details: {
+        desktopNotice: "Change the model.",
+        cause: { provider: "openai", failoverReason: "model_not_found" },
+      },
+    },
+    { name: "suppressed failure", data: { suppressErrorNotice: true }, display: false },
+    {
+      name: "timeout",
+      data: { phase: "end", aborted: true, stopReason: "timeout", error: undefined },
+      content: renderAssistantRequestFailureCopy({ reason: "timeout" }),
+    },
+  ])("records a background $name once and preserves the foreground writer", async (sample) => {
+    const { data, content, details, display = true } = sample;
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       await seed();
@@ -986,10 +1007,15 @@ describe("durable pre-reply run failure", () => {
         },
         target,
       );
-      const failure = { ...target, event: { ...event, runId: moved } };
+      const failure = {
+        ...target,
+        event: { ...event, runId: moved, data: { ...event.data, ...data } },
+      };
       await persistGatewaySessionLifecycleEvent(failure);
       await persistGatewaySessionLifecycleEvent(failure);
-      expect(await reports()).toMatchObject([{ display: true, details: { runId: moved } }]);
+      expect(await reports()).toMatchObject([
+        { display, ...(content && { content }), details: { runId: moved, ...details } },
+      ]);
       expect(loadSessionEntry(target)).toMatchObject({
         activeWriterRunId: runId,
         lifecycleRunId: runId,
