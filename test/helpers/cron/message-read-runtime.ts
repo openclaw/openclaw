@@ -74,6 +74,11 @@ export async function installScheduledMessageReadRuntime(params: {
       return owner.registry;
     },
   );
+  // Prepared inbound snapshots use the async loader; keep them on this same fixture registry.
+  vi.spyOn(runtimePlugins, "loadAgentRuntimePluginRegistryHandleAsync").mockImplementation(
+    async (params, onPrimaryRegistry) =>
+      runtimePlugins.loadAgentRuntimePluginRegistryHandle(params, onPrimaryRegistry),
+  );
   vi.spyOn(runtimePlugins, "acquireAgentRuntimePluginRegistry").mockResolvedValue({
     registry: owner.registry,
     primaryRegistry: owner.registry,
