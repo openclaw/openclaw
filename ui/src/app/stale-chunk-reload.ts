@@ -350,18 +350,15 @@ function refreshFailedAssets(): Promise<void> {
   for (const entry of failedAssets?.takeRecords() ?? []) {
     recordFailedAsset(entry);
   }
-  const urls = [...failedAssetUrls];
+  const refreshes = Array.from(failedAssetUrls, async (url) => {
+    const response = await fetch(url, {
+      cache: "reload",
+      signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
+    });
+    await response.arrayBuffer();
+  });
   failedAssetUrls.clear();
-  const refresh = Promise.allSettled(
-    urls.map(async (url) => {
-      const response = await fetch(url, {
-        cache: "reload",
-        signal: AbortSignal.timeout(DOCUMENT_PROBE_TIMEOUT_MS),
-      });
-      await response.arrayBuffer();
-    }),
-  ).then(() => {});
-  assetRefresh = Promise.all([assetRefresh, refresh]).then(() => {});
+  assetRefresh = Promise.allSettled([assetRefresh, ...refreshes]).then(() => {});
   return assetRefresh;
 }
 
@@ -492,8 +489,7 @@ export function installMissingStylesheetRecovery(): () => void {
     }
     banner = document.createElement("div");
     banner.role = "alert";
-    banner.style.cssText =
-      "position:fixed;inset:0 0 auto;z-index:2147483647;padding:12px;text-align:center;background:#1f2937;color:#fff;font:14px system-ui";
+    banner.id = "openclaw-style-error";
     const reloadButton = document.createElement("button");
     reloadButton.textContent = t("common.reload");
     listen(reloadButton, "click", () => void retryStaleChunkReloadWhenReachable({ timeoutMs: 0 }));
