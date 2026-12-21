@@ -1859,13 +1859,17 @@ describe("systemd service install and uninstall", () => {
   it("removes reconcile backups of the unit and its environment file", async () => {
     const { env, stateDir, unitPath, envFilePath } = await fixture("user");
     await fs.mkdir(stateDir, { recursive: true });
-    const kept = path.join(path.dirname(unitPath), "other.service.reconcile-a.bak");
-    const backups = [
-      `${unitPath}.reconcile-a.bak`,
-      `${unitPath}.reconcile-a.receipt.bak`,
-      `${envFilePath}.reconcile-a.bak`,
+    const id = "0b5c1a52-7f3e-4d2a-9c41-6e8f2d7b3a10";
+    const kept = [
+      path.join(path.dirname(unitPath), `other.service.reconcile-${id}.bak`),
+      `${unitPath}.reconcile-manual.bak`,
     ];
-    for (const file of [unitPath, kept, ...backups]) {
+    const backups = [
+      `${unitPath}.reconcile-${id}.bak`,
+      `${unitPath}.reconcile-${id}.receipt.bak`,
+      `${envFilePath}.reconcile-${id}.bak`,
+    ];
+    for (const file of [unitPath, ...kept, ...backups]) {
       await writeUnit(file, "definition");
     }
     execFileMock.mockImplementation(async (_command, args) =>
@@ -1876,7 +1880,7 @@ describe("systemd service install and uninstall", () => {
 
     await expectFiles({
       [unitPath]: null,
-      [kept]: "definition",
+      ...Object.fromEntries(kept.map((file) => [file, "definition"])),
       ...Object.fromEntries(backups.map((file) => [file, null])),
     });
   });

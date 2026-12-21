@@ -127,9 +127,16 @@ export async function publishServiceFile(params: {
 
 export async function removeReconcileBackups(files: readonly string[]): Promise<void> {
   for (const file of files) {
-    const prefix = `${path.basename(file)}.reconcile-`;
-    for (const name of await fs.readdir(path.dirname(file)).catch(() => [])) {
-      if (name.startsWith(prefix) && name.endsWith(".bak")) {
+    const names = await fs
+      .readdir(path.dirname(file))
+      .catch((error: unknown) => ignoreMissingPath(error) ?? []);
+    for (const name of names) {
+      const suffix = name.startsWith(`${path.basename(file)}.`)
+        ? name.slice(path.basename(file).length)
+        : "";
+      if (
+        /^\.reconcile-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.receipt)?\.bak$/u.test(suffix)
+      ) {
         await fs.unlink(path.join(path.dirname(file), name)).catch(ignoreMissingPath);
       }
     }
