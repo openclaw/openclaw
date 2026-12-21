@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
   isNativeAppUiClient,
@@ -17,6 +18,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
@@ -54,6 +56,7 @@ import {
   logWs,
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
+import type { GatewayFrameWriteObserver } from "../connection-transport.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -380,6 +383,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
+        observeWrite?: GatewayFrameWriteObserver,
       ) => {
         let ok = initialOk;
         let payload = initialPayload;
@@ -403,7 +407,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let sendResult = sendResponse({ type: "res", id: req.id, ok, payload, error });
+          const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
+          let sendResult =
+            observeWrite && ok && sendResponse === send && clients.has(client)
+              ? send(frame, observeWrite)
+              : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
@@ -599,6 +607,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
+                  if (
+                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
+                    isLongOperationRequest(req.method, req.params)
+                  ) {
+                    respond(true, { status: "accepted" });
+                  }
                 },
                 ...(signal ? { signal } : {}),
               },

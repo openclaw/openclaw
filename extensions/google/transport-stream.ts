@@ -310,6 +310,7 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
     modelId: params.model.id,
     thinkingLevel: "off",
+    thinkingLevelMap: params.model.thinkingLevelMap,
   });
   if (!thinkingLevel) {
     return undefined;

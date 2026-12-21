@@ -6,7 +6,8 @@ import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-mod
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { stripGoogleProviderPrefix } from "./model-id.js";
+import { normalizeGoogleModelId, stripGoogleProviderPrefix } from "./model-id.js";
+import { GOOGLE_GEMINI_TEXT_MODEL_BY_ID } from "./provider-catalog.js";
 import {
   isGoogleVertexBaseUrl,
   resolveGoogleServiceTier,
@@ -28,10 +29,14 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
         return;
       }
       if (model.api === "google-generative-ai" || model.api === "google-vertex") {
+        const modelId = stripGoogleProviderPrefix(model.id).replace(/^models\//u, "");
         sanitizeGoogleThinkingPayload({
           payload,
-          modelId: stripGoogleProviderPrefix(model.id).replace(/^models\//u, ""),
+          modelId,
           thinkingLevel: ctx.thinkingLevel,
+          thinkingLevelMap:
+            model.thinkingLevelMap ??
+            GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(normalizeGoogleModelId(modelId))?.thinkingLevelMap,
         });
       }
       if (

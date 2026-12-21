@@ -82,12 +82,9 @@ const recordConsumption: Wake["recordRequesterDelivery"] = async (batch, fact) =
 };
 
 type Turn = Pick<AgentTurnStartRequest, "preflight" | "io" | "controllerInput">;
-function acceptTurn({ preflight, io }: Turn, cached?: true) {
+function acceptTurn({ preflight, io }: Turn) {
   const runId = preflight.request.idempotencyKey;
-  io.emitAcceptance([true, { runId, status: "accepted" }, undefined], {
-    runId,
-    ...(cached ? { cached } : {}),
-  });
+  io.emitAcceptance([true, { runId, status: "accepted" }, undefined], { runId });
 }
 function finishTurn(io: Turn["io"], text: string | undefined) {
   io.emitFinal([true, { status: "ok", result: { payloads: [{ text }] } }, undefined]);

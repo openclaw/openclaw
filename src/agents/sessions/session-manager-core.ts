@@ -40,6 +40,7 @@ import {
   prepareSessionManagerEntries,
   prepareSessionManagerBoundedIndexes,
   ownSessionTranscriptEntries,
+  type PendingWritableTranscriptEntries,
   interleaveSessionFileEntries,
   clampOpaqueSessionEntryIndexes,
   collectSessionEntryChildren,
@@ -119,7 +120,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   protected transcriptViewFailure: Error | undefined;
   protected hydrationRevision = 0;
   protected cwd: string;
-  protected pendingWritableTranscriptEntries = new Set<object>();
+  protected pendingWritableTranscriptEntries: PendingWritableTranscriptEntries = new Map();
   protected boundedParentIds = new Map<string, string | null>();
   protected cacheTtlProjectionPrefixes: SessionTranscriptBoundedActiveContext["cacheTtlProjectionPrefixes"];
   protected persistenceTarget: SessionManagerPersistenceTarget | undefined;
@@ -551,9 +552,9 @@ export class SessionManagerCore extends SessionManagerNavigation {
         this.logicalParentsById.set(entry.id, entry.parentId);
       }
     }
-    for (const entry of tail.pendingWritableTranscriptEntries) {
+    for (const [entry, source] of tail.pendingWritableTranscriptEntries) {
       if (entry !== tail.fileEntries[0]) {
-        this.pendingWritableTranscriptEntries.add(entry);
+        this.pendingWritableTranscriptEntries.set(entry, source);
       }
     }
     return true;
@@ -578,7 +579,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
       parentSession: options?.parentSession,
     };
     this.fileEntries = [header];
-    this.pendingWritableTranscriptEntries = new Set();
+    this.pendingWritableTranscriptEntries = new Map();
     this.opaqueFileEntries = [];
     this.clearNavigation();
     this.cacheTtlProjectionPrefixes = undefined;

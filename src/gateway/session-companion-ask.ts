@@ -6,6 +6,7 @@ import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { isTimeoutError } from "../agents/failover/error.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -163,8 +164,8 @@ export function createSessionCompanionAskRuntime(params: {
       }
       const sessionId = entry.sessionId;
       sideFork = await racePromiseWithAbortSignal(sideForkModule, signal);
-      let thread = params.threads.get(threadKey);
-      if (!thread || thread.sessionId !== sessionId) {
+      let thread = selectBySessionId(params.threads.get(threadKey), sessionId);
+      if (!thread) {
         thread = { sessionId, exchanges: [], lastUsedAt: params.now() };
         params.threads.set(threadKey, thread);
       }

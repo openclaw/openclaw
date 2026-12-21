@@ -15,7 +15,7 @@ import {
   prepareGitHubPublicationSession,
   readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
-import { parsePullRequestUrl } from "./github-publication-inspect.js";
+import { bindNamedGitHubPublication, parsePullRequestUrl } from "./github-publication-inspect.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
   projectGitHubPublicationResult as publicationResult,
@@ -124,19 +124,13 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     using selected = await prepareGitHubPublicationSession(input.sessionKey, {
       cfg: params.getCommittedRuntimeConfig(),
       agentId: input.agentId,
+      fields: ["sessionId", "lifecycleRevision", "archivedAt", "repositoryWorkspaceId"],
     });
     const loaded = selected.loaded;
     const sessionId = loaded.entry?.sessionId;
     if (!sessionId) {
       throw new Error("GitHub publication session changed.");
     }
-    using owner = await readGitHubPublicationWorktreeOwner({
-      allowExistingPullRequest: true,
-      sessionId,
-      sessionKey: input.sessionKey,
-      agentId: input.agentId,
-    });
-    const { worktree } = owner;
     const host = resolveGitHubHost();
     const requested =
       input.pullRequestUrl === undefined
@@ -182,6 +176,32 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       sessionId,
       idempotencyKey: input.idempotencyKey,
     });
+    if (!existing && pullRequestUrl) {
+      const identity = await prepareCurrentGitHubPublicationIdentity(input.agentId);
+      assertExpectedSharedGitHubPublisher(
+        expected,
+        { source: identity.source, ...identity.account },
+        { idempotencyKey: input.idempotencyKey, hasRequest: () => false },
+      );
+      await bindNamedGitHubPublication({
+        pullRequestUrl,
+        session: { agentId: input.agentId, sessionKey: loaded.canonicalKey, sessionId },
+        requester: input.requester,
+        identity,
+        assertCurrent: () => {
+          params.assertCurrent();
+          params.signal.throwIfAborted();
+          selected.readCurrent();
+        },
+      });
+    }
+    using owner = await readGitHubPublicationWorktreeOwner({
+      allowExistingPullRequest: true,
+      sessionId,
+      sessionKey: input.sessionKey,
+      agentId: input.agentId,
+    });
+    const { worktree } = owner;
     const requestDigest = digestRequest({
       sessionId,
       idempotencyKey: input.idempotencyKey,

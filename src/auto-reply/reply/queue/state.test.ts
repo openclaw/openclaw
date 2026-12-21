@@ -75,12 +75,8 @@ function makeRun(overrides: Partial<InternalFollowupRun["run"]> = {}): InternalF
   ).run;
 }
 
-function makeSource(
-  run = makeRun(),
-  prompt = "queued message",
-  enqueuedAt = 1,
-): InternalFollowupRun {
-  return { prompt, enqueuedAt, run };
+function makeSource(run = makeRun(), prompt = "queued message"): InternalFollowupRun {
+  return { prompt, enqueuedAt: 1, run };
 }
 
 function populateRepresentations(

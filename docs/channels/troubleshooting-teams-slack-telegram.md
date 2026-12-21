@@ -78,7 +78,7 @@ See [Agent View DMs](/channels/slack/messaging#agent-view-dms).
 
 ### Session status could not return to active
 
-Slack accepted `processing` but rejected the final `active` update. Enable [verbose logging](/logging) to inspect the Slack API failure. An accepted `active` write does not guarantee Slack Desktop refreshed its working indicator.
+Slack accepted `processing` but rejected the final `active` update. Enable [verbose logging](/gateway/logging) to inspect the Slack API failure. An accepted `active` write does not guarantee Slack Desktop refreshed its working indicator.
 
 ### Socket mode not connecting
 

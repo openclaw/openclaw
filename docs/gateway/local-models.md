@@ -499,7 +499,7 @@ limits. OpenClaw leaves the files on disk unchanged. Setting either
 profile budget with the normal configured limits.
 
 Check `/context detail` after a turn to see the selected profile and
-injected character counts. With [automatic selection](/gateway/config-agents/models#agentsdefaultsmodelprofile),
+injected character counts. With [automatic selection](/gateway/config-agents/models#agents-defaults-modelprofile),
 a trusted parameter total up to 20 billion can select this profile when
 no stronger match applies. To try the compact presentation without size
 metadata, set `agents.defaults.modelProfile` to `"openclaw/small"`. Use

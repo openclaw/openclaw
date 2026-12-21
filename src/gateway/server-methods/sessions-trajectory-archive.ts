@@ -7,11 +7,8 @@ import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-ad
 import { resolveTrajectoryArchiveDatabase } from "../../trajectory/runtime-archive-scope.js";
 import {
   maintainTrajectoryLogs,
-  oldestLoggedArchiveAge,
-  scanTrajectoryLogs,
-  scanTrajectoryLog,
+  acknowledgeTrajectoryLogs,
 } from "../../trajectory/runtime-log-store.js";
-import { trajectoryLogPath, trajectoryLogQueue } from "../../trajectory/runtime-log.js";
 import { recordTrajectoryArchiveAcknowledgement } from "../../trajectory/runtime-retention.js";
 import { resolveConfiguredAgentIdOrRespondError } from "./agent-id-shared.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -89,29 +86,11 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
         let result;
         if (acknowledge && typeof cursor === "number") {
           const path = resolveOpenClawAgentSqlitePath(database);
-          const runs = await scanTrajectoryLogs(path);
-          const candidate = runs.find((run) => run.cursor === cursor);
-          result = await execute((worker) => {
-            const ack = (logged: boolean) =>
-              worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } });
-            if (!candidate) {
-              return ack(false);
-            }
-            const file = trajectoryLogPath(path, candidate.sessionId);
-            return trajectoryLogQueue.enqueue(file, async () => {
-              const current = await scanTrajectoryLog(file);
-              if (!current.some((run) => run.cursor === cursor)) {
-                throw new Error("Trajectory archive cursor is not current");
-              }
+          result = await execute((worker) =>
+            acknowledgeTrajectoryLogs(path, execution.fileIdentity, cursor, now, (logged) => {
               assertCurrent();
-              return ack(true);
-            });
-          });
-          result.oldestUnacknowledgedAgeMs ??= oldestLoggedArchiveAge(
-            runs,
-            result.acknowledgedThrough,
-            result.registeredThrough,
-            now,
+              return worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } });
+            }),
           );
           const identity = execution.fileIdentity;
           if (identity) {
@@ -119,9 +98,17 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
           }
         } else {
           result = (
-            await maintainTrajectoryLogs(database, execute, assertCurrent, now, {
-              trajectoryArchiveGuard: true,
-            })
+            await maintainTrajectoryLogs(
+              database,
+              execute,
+              assertCurrent,
+              now,
+              {
+                trajectoryArchiveGuard: true,
+              },
+              undefined,
+              execution,
+            )
           ).status;
         }
         respond(true, { agentId, ...result });

@@ -1,5 +1,6 @@
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
@@ -27,11 +28,12 @@ import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { resolveUltrafastFallback } from "../../model-fast-mode.js";
-import { configuredModelSupportsNativeVideo } from "../../model-input.js";
+import { resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
+import { agentSessionDeferredToolNames } from "../../sessions/agent-session-types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
@@ -522,6 +524,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
+  const supportsNativeAudio = providerInput?.includes("audio") ?? false;
+  if (!supportsNativeAudio && attempt.media?.some((fact) => fact.nativeAudio)) {
+    throw new Error("Choose a model that accepts audio input to send this recording.");
+  }
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     attempt.sessionForkRequest?.cachedReply
@@ -539,6 +546,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        supportsNativeAudio,
+        supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
@@ -561,26 +570,26 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return prepared;
     },
   );
-  const providerInput = configuredModelSupportsNativeVideo({
-    cfg: attempt.config,
-    provider: attempt.model.provider,
-    modelId: attempt.model.id,
-    api: attempt.model.api,
-  })
-    ? [...attempt.model.input, "video" as const]
-    : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
-  session.agent.streamFn = (model, context, options) => {
+  const readDeferredToolNames = () => {
     const entries = input.getDeferredToolEntries?.();
     if (entries !== deferredToolEntries) {
       deferredToolEntries = entries;
       deferredToolNames = entries && new Set(entries.map((entry) => entry.name));
     }
+    return deferredToolNames;
+  };
+  session[agentSessionDeferredToolNames] = readDeferredToolNames;
+  session.agent.streamFn = (model, context, options) => {
+    const names =
+      // SAFETY: Only the optional provider-owned symbol is read; ordinary stream options fall back to the session catalog.
+      (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      readDeferredToolNames();
     const providerOptions = {
       ...options,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
-      ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
+      ...(names ? { [PROVIDER_DEFERRED_TOOL_NAMES]: names } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
       ...(attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
@@ -756,6 +765,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     return configuredStream(model, context, providerOptions);
   });
   return {
+    supportsNativeAudio,
     serverToolClearingEnabled,
     effectiveAgentTransport,
     effectiveExtraParams,

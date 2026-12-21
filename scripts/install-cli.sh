@@ -161,7 +161,7 @@ print_usage() {
 Usage: install-cli.sh [options]
 
 Support: https://community.openclaw.ai/
-FAQ: https://docs.openclaw.ai/start/faq
+FAQ: https://docs.openclaw.ai/help/faq
 
   --json                              Emit NDJSON events (no human output)
   --prefix <path>                     Install prefix (default: ~/.openclaw; use \$OPENCLAW_PREFIX to override)

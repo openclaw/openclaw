@@ -162,7 +162,10 @@ describe("Google Interactions provider parity", () => {
   it.each([
     { id: "gemini-4-neon", plan: true, streams: true },
     { id: "gemini-4-carbon", plan: true, streams: true },
-    { id: "gemini-4-hydrogen", plan: true, streams: false },
+    { id: "gemini-4-hydrogen", plan: true, streams: true },
+    { id: "gemini-3.5-flash-lite", plan: true, streams: true },
+    { id: "gemini-flash-lite-latest", plan: true, streams: false },
+    { id: "gemini-helium", plan: true, streams: true },
     { id: "gemini-4-neon", plan: false, streams: false },
   ])("streams tool arguments for $id when plan=$plan: $streams", async ({ id, plan, streams }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());

@@ -115,6 +115,7 @@ export abstract class CodexTurnProjection {
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
+  locallyReleasedYieldCallId?: string;
   protected aborted = false;
   protected contextTokens: number | undefined;
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
@@ -152,6 +153,7 @@ export abstract class CodexTurnProjection {
           prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
       );
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
+      locallyReleasedYieldCallId: this.locallyReleasedYieldCallId,
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||

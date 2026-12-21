@@ -13,6 +13,7 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { readRunExecutionGrant } from "./admitted-run-context.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -201,6 +202,117 @@ it("forks on the caller's current model with the session's selected auth profile
   });
 });
 
+it("forks a chat whose model runs only in a plugin agent runtime on the agent's default model", async () => {
+  await withSessionState("runtime-only-fallback-fork", async ({ scope }) => {
+    setActivePluginRegistry(createEmptyPluginRegistry());
+    onTestFinished(resetPluginRuntimeStateForTest);
+    for (const id of ["acp-antigravity", "acp-other"]) {
+      registerAgentHarness({
+        id,
+        label: id === "acp-antigravity" ? "Antigravity" : "Other",
+        supports: ({ provider }) =>
+          provider === id ? { supported: true, priority: 100 } : { supported: false },
+        runAttempt: vi.fn(),
+      });
+    }
+    const entry = {
+      sessionId: scope.sessionId,
+      updatedAt: 1,
+      providerOverride: "acp-antigravity",
+      modelOverride: "gemini-4-neon",
+    };
+    await upsertSessionEntryCore(scope, entry);
+    await SessionManager.open(scope).appendMessageAsync({
+      role: "user",
+      content: "hello",
+      timestamp: 100,
+    });
+    const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
+      payloads: [{ text: "answer" }],
+      meta: { durationMs: 1, agentMeta: { sessionId: "fork", ...model } },
+    });
+    onTestFinished(() => spy.mockRestore());
+    const withDefault = (primary: string): OpenClawConfig => ({
+      agents: { defaults: { model: { primary } } },
+    });
+    const fork = (
+      runId: string,
+      cfg: OpenClawConfig,
+      override?: { provider: string; model: string },
+      currentModel?: { provider: string; model: string },
+      optIn = true,
+      forkTools: string[] = [],
+    ) =>
+      forkSessionLatestTurn({
+        cfg,
+        agentId: scope.agentId,
+        owner: "plugin:better-prompt",
+        session: {
+          key: scope.sessionKey,
+          storePath: scope.storePath,
+          sessionId: scope.sessionId,
+          entry,
+        },
+        prompt: "improve my last prompt",
+        tools: forkTools,
+        ...(optIn ? { runtimeOnlyChatFallback: true as const } : {}),
+        ...(override ? { override, authorizeModelOverride: () => {} } : {}),
+        ...(currentModel ? { currentModel } : {}),
+        operatorAuthority: undefined,
+        runId,
+        timeoutMs: 30_000,
+        abortSignal: new AbortController().signal,
+        assertCurrent: () => {},
+        run: (work) => work(),
+        onSettled: (outcome) => outcome,
+      });
+
+    const forked = await fork("fallback-fork-run", withDefault("openai/gpt-test"));
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ provider: "openai", model: "gpt-test" });
+    expect(forked).toMatchObject({
+      status: "settled",
+      value: {
+        ok: true,
+        text: "answer",
+        model: { provider: "openai", model: "gpt-test" },
+        fallback: "runtime-only-chat-model",
+      },
+    });
+
+    await expect(
+      fork("both-runtime-only-fork-run", withDefault("acp-other/model-x")),
+    ).rejects.toThrow(
+      "acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime and the agent's default model acp-other/model-x runs only in the Other agent runtime",
+    );
+    await expect(
+      fork("override-fork-run", withDefault("openai/gpt-test"), {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+      }),
+    ).rejects.toThrow("acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime");
+    await expect(
+      fork("current-model-fork-run", withDefault("openai/gpt-test"), undefined, {
+        provider: "acp-antigravity",
+        model: "gemini-4-neon",
+      }),
+    ).rejects.toThrow("acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime");
+    await expect(
+      fork(
+        "non-owner-exec-fork-run",
+        withDefault("acp-antigravity/gemini-4-neon"),
+        undefined,
+        undefined,
+        true,
+        ["exec"],
+      ),
+    ).resolves.toEqual({ status: "refused", reason: "tool_policy" });
+    await expect(
+      fork("no-opt-in-fork-run", withDefault("openai/gpt-test"), undefined, undefined, false),
+    ).rejects.toThrow("acp-antigravity/gemini-4-neon runs only in the Antigravity agent runtime");
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
 it("keeps compacted context and the tool refusal note in the fork run", async () => {
   await withSessionState("refusal-note-fork", async ({ scope }) => {
     const entry = { sessionId: scope.sessionId, updatedAt: 1 };
@@ -306,6 +418,48 @@ describe("assertSessionForkRunSucceeded", () => {
 describe("settled fork cache identity and fastMode propagation", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("releases the operator hold when a cache read has no pinned prompt", async () => {
+    const release = vi.fn();
+    const retain = vi.fn(() => release);
+    await withSessionState("missing-fork-pin", async ({ scope, state: fixture }) => {
+      const manager = SessionManager.open(scope);
+      const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
+        role: "user",
+        content: "Can you review this?",
+        timestamp: 1,
+      });
+      expect(anchor).toBeDefined();
+      const outcome = await runSessionFork(
+        {
+          config: {},
+          source: anchor!,
+          prompt: " ",
+          tools: [],
+          runId: "missing-fork-pin",
+          owner: "core:prompt-cache-keep-warm",
+          model,
+          workspaceDir: fixture.workspaceDir,
+          cachePrewarm: true,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "reviewer",
+            scopes: [],
+            retain,
+          }),
+          timeoutMs: 30_000,
+        },
+        async (result) => result,
+      );
+      expect(outcome).toMatchObject({
+        ok: false,
+        error: expect.objectContaining({
+          message: "A cache read needs a settled session with its pinned prompt and no tools.",
+        }),
+      });
+      expect(retain).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    });
   });
 
   async function runSettledPrewarmFixture(params: {

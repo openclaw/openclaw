@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { measureUtf8AppendBytes } from "../transports/openai-transport-shared.js";
@@ -12,6 +13,12 @@ type ChatCompletionToolCallDelta = ChatCompletionChunk.Choice.Delta.ToolCall;
 const MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTA_BYTES = 256_000;
 const MAX_BUFFERED_LEGACY_FOLLOWING_DELTAS = 1_024;
+
+function oversizedToolCallArgumentsError(): Error {
+  return Object.assign(new Error("Exceeded tool-call argument buffer limit"), {
+    errorCode: OVERSIZED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
+  });
+}
 
 type NormalizedOpenAICompletionsDelta = {
   delta: ChatCompletionChunk.Choice.Delta;
@@ -145,7 +152,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
         const append = measureUtf8AppendBytes(state.pendingHighSurrogate, argumentDelta);
         state.bytes += append.bytes;
         if (state.bytes > MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES) {
-          throw new Error("Exceeded tool-call argument buffer limit");
+          throw oversizedToolCallArgumentsError();
         }
         state.pendingHighSurrogate = append.endsWithHighSurrogate;
         return toolCall;
@@ -188,7 +195,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
         Buffer.byteLength(functionCall.arguments ?? "", "utf8") +
         Buffer.byteLength(nextFunctionName ?? "", "utf8");
       if (pendingLegacyArgumentBytes + nextArgumentBytes > MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES) {
-        throw new Error("Exceeded tool-call argument buffer limit");
+        throw oversizedToolCallArgumentsError();
       }
       pendingLegacyArgumentBytes += nextArgumentBytes;
       pendingLegacyToolCall ??= {

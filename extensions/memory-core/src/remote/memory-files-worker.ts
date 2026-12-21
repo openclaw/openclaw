@@ -240,11 +240,11 @@ async function runMaintenance(request: MaintenanceCommand): Promise<unknown> {
     case "rename":
       return await fs.rename(...request.args);
     case "resolveWritePath": {
-      const { resolveMemoryWritePath } = await import("../short-term-promotion-memory-write.js");
+      const { resolveMemoryWritePath } = await import("../memory-file-write.js");
       return await resolveMemoryWritePath(...request.args);
     }
     case "commitContent": {
-      const { commitMemoryContent } = await import("../short-term-promotion-memory-write.js");
+      const { commitMemoryContent } = await import("../memory-file-write.js");
       return await commitMemoryContent(...request.args);
     }
     case "readDreams": {

@@ -1,3 +1,4 @@
+import { CronDeclarativeAddResultSchema } from "../packages/gateway-protocol/src/schema/cron.js";
 import { ErrorCodes } from "../packages/gateway-protocol/src/schema/error-codes.js";
 import { ProtocolSchemas } from "../packages/gateway-protocol/src/schema/protocol-schemas.js";
 import {
@@ -842,6 +843,7 @@ export function generateSwiftProtocol(): string {
   for (const [name, schema] of definitions) {
     registerNamedSchema(name, schema, objectAliases.get(schema) ?? name);
   }
+  schemaNameByObject.set(CronDeclarativeAddResultSchema.properties.job, "CronJob");
 
   const parts: string[] = [];
   parts.push(header);

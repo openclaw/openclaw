@@ -1,4 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -146,7 +147,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (current || this.parentSessionObservation?.observation?.hasObserved) {
       return current;
     }
-    const cached = this.cachedSessionState()?.parentSession;
+    const cached =
+      resolveChatPaneParentSession(row, this.state?.sessionsResult?.sessions ?? []) ??
+      this.cachedSessionState()?.parentSession;
     if (
       cached &&
       this.context.sessions.deletionState(
@@ -246,6 +249,9 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     }
     this.refreshSwarmRoster();
     const selectedSession = selectedChatSessionRow(state);
+    if (state.client && pendingReconnectReply(state.client)) {
+      this.synchronizeForegroundTranscript();
+    }
     if (
       (!stateValue.resultCached || this.resourceSessionObservation()?.hasObserved) &&
       selectedSession?.sessionId &&
@@ -643,15 +649,21 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         parseAgentSessionKey(key) &&
         !isUiSelectedGlobalSessionKey(state, key)
       ) {
-        const reconcile = observation.captureReconcile();
-        void sessions.describe({ key }, { client: scope.client }).then(
-          ({ session }) => {
-            if (session && ownsPane() && !observation.hasObserved) {
-              reconcile(session);
-            }
-          },
-          () => {},
-        );
+        const describe = async () => {
+          const reply = !options.eventSessionId && pendingReconnectReply(scope.client);
+          if (
+            reply &&
+            (!(await reply) || !ownsPane() || !observation.isCurrent() || observation.hasObserved)
+          ) {
+            return;
+          }
+          const reconcile = observation.captureReconcile();
+          const { session } = await sessions.describe({ key }, { client: scope.client });
+          if (session && ownsPane() && !observation.hasObserved) {
+            reconcile(session);
+          }
+        };
+        void describe().catch(() => {});
       }
       const transcriptSessionId = state.currentSessionId ?? retainedTranscriptSessionId;
       if (

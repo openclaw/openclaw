@@ -11,13 +11,37 @@ export type OpenClawIdPublication =
   | { state: "failed"; code: string; message: string; retryable?: boolean; retryAt?: number };
 
 export type OpenClawIdStatusResult = {
+  protocol?: { active: "v1" | "v2" | null; offered: "v1" | "v2" };
+  pendingSetup?: { hostname: string; bindingDigest: string } | null;
+  upgrade?: {
+    state: "available" | "preparing" | "confirmed" | "switching" | "retiring" | "failed";
+    hostname: string;
+    members?: { accountId: string; label: string; role: string | null }[];
+    impact: {
+      ownerDevices: number;
+      members: number;
+      nodes: number;
+      pendingInvites: number;
+      automations: number | null;
+    };
+    reason?: string;
+  } | null;
   status: {
-    state: "off" | "unconfigured" | "on" | "keys_refused" | "failed";
+    state: "off" | "unconfigured" | "on" | "keys_refused" | "failed" | "standby";
     tunnel?: { state: string; relayOnline?: boolean };
     key?: "endpoint" | "gateway";
-    reason?: "keys_missing" | "key_mismatch";
+    hostname?: string;
+    reason?:
+      | "keys_missing"
+      | "key_mismatch"
+      | "held_elsewhere"
+      | "stale"
+      | "unreachable"
+      | "checking";
   };
   link: {
+    version?: 2;
+    accountUnlinkUrl?: string;
     linked: boolean;
     clawId?: string;
     hostname?: string;

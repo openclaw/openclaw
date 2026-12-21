@@ -47,6 +47,7 @@ export async function ensureCliExecutionBootstrap(params: {
   beforeStatePreparation?: StartupConfigPreflightOptions["beforeStatePreparation"];
   loadPlugins?: boolean;
   serviceRefresh?: boolean;
+  options?: Readonly<Record<string, unknown>>;
 }) {
   const { runtime, commandPath, startupPolicy, allowInvalid, beforeStatePreparation } = params;
   const { suppressDoctorStdout, pluginRegistry, skipConfigGuard, validateConfigOnly } =
@@ -76,6 +77,7 @@ export async function ensureCliExecutionBootstrap(params: {
     ensureCliPluginRegistryLoaded({
       scope: pluginRegistry.scope,
       routeLogsToStderr: suppressDoctorStdout,
+      ...(params.options ? { options: params.options } : {}),
     }),
   );
 }

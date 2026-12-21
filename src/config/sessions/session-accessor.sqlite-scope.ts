@@ -53,6 +53,7 @@ import type { SqliteSessionWriteOperation } from "./session-accessor.sqlite-writ
 import type { SessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import type { ResolvedSqliteStoreTarget } from "./session-sqlite-target.js";
+import { describeSessionWriteCaller } from "./session-write-caller.js";
 import type { InternalSessionEntry } from "./types.js";
 
 export {
@@ -194,6 +195,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     ...(!timing.reentrant && timing.holderAtEnqueue
       ? { holderAtEnqueue: timing.holderAtEnqueue }
       : {}),
+    ...(diagnostics?.caller ? { caller: describeSessionWriteCaller(diagnostics.caller) } : {}),
     ...(diagnostics?.kind ? { reclamationKind: diagnostics.kind } : {}),
     ...(diagnostics?.workerThreadId !== undefined
       ? { workerThreadId: diagnostics.workerThreadId }

@@ -92,6 +92,7 @@ export type CronActiveJobMarker = {
   agentId?: string;
   sessionKey?: string;
   stateIdentityKey?: string;
+  storeKey?: string;
   generation: number;
   token: number;
   cancellation?:
@@ -181,6 +182,7 @@ export function markCronJobActive(
     agentId?: string;
     sessionKey?: string;
     stateIdentityKey?: string;
+    storeKey?: string;
     preserveAcrossGenerationAdvance?: boolean;
   },
 ): CronActiveJobMarker | undefined {
@@ -195,6 +197,7 @@ export function markCronJobActive(
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
     ...(opts?.sessionKey ? { sessionKey: opts.sessionKey } : {}),
     ...(opts?.stateIdentityKey ? { stateIdentityKey: opts.stateIdentityKey } : {}),
+    ...(opts?.storeKey ? { storeKey: opts.storeKey } : {}),
     generation: state.generation,
     token,
     ...(opts?.preserveAcrossGenerationAdvance ? { preserveAcrossGenerationAdvance: true } : {}),
@@ -322,11 +325,28 @@ function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, rea
   cancellation?.cancel(reason);
 }
 
-export function requestActiveCronJobCancellation(jobId: string, reason: string): void {
+export function requestActiveCronJobCancellation(
+  jobId: string,
+  reason: string,
+  revokedSchedule?: { stateIdentityKey: string; storeKey: string },
+): boolean {
   const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    requestCronActiveJobMarkerCancellation(marker, reason);
+  if (!marker) {
+    return false;
   }
+  if (revokedSchedule) {
+    if (
+      marker.stateIdentityKey !== revokedSchedule.stateIdentityKey ||
+      marker.storeKey !== revokedSchedule.storeKey
+    ) {
+      return false;
+    }
+    marker.messageSourceAuthorityRevoked = true;
+    marker.scheduleMutated = true;
+    marker.triggerMutated = true;
+  }
+  requestCronActiveJobMarkerCancellation(marker, reason);
+  return true;
 }
 
 export function captureActiveCronJobAgentDeletion(

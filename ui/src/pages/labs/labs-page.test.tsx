@@ -171,6 +171,7 @@ describe("LabsPage", () => {
       hostEnabled(false),
     ],
     ["Speech bubbles", "chatBubbles", true, {}, experimental({ chatBubbles: true })],
+    ["Audio recordings", "audioRecordings", true, {}, experimental({ audioRecordings: true })],
     [
       "Desktop on the computer running OpenClaw",
       "hostDesktop",

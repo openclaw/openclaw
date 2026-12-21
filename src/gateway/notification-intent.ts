@@ -408,6 +408,14 @@ function openclawIdAttentionCopy(item: OwnerAttention): {
       path: ACCESS_PAGE_PATH,
     };
   }
+  if (item.kind === "kit-used") {
+    return {
+      category: "account-security",
+      title: "Recovery kit used",
+      identifiedBody: "A recovery kit was used to add a device to this claw.",
+      path: ACCESS_PAGE_PATH,
+    };
+  }
   if (item.kind === "recovery-use") {
     return {
       category: "account-security",

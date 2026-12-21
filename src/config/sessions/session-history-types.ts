@@ -80,6 +80,7 @@ export type ChatHistoryPage = {
   encodedMessagesDeflate?: Uint8Array<ArrayBuffer>;
   windowReset?: boolean;
   activeLeafEntryId?: string | null;
+  silentReply?: { runId: string; messageId: string };
   deltaCursor?: string;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
@@ -99,6 +100,7 @@ export type ChatHistoryPageParams = {
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
   includeCommentaryLineRanges?: boolean;
+  includeSilentReply?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;
   entry: InternalSessionEntry | undefined;
   provider: string | undefined;

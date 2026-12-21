@@ -2,10 +2,63 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
+import { requireGit } from "./git.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
-import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
+import {
+  MAX_RECENT_TEMPLATES,
+  RECENT_TEMPLATE_MAX_AGE_MS,
+  recentWorktreeTemplates,
+} from "./run-end-lifecycle.js";
+import { listTemplatesAsync } from "./template-registry-async.js";
+import { managedWorktreeTemplateCacheKey } from "./template-registry.js";
 
 const log = createSubsystemLogger("agents/worktrees");
+const restoredSourceTemplates = new WeakSet<ReturnType<typeof recentWorktreeTemplates>>();
+
+async function restoreRecentSourceTemplates(
+  recipes: ReturnType<typeof recentWorktreeTemplates>,
+  commitGuard: () => void,
+) {
+  if (restoredSourceTemplates.has(recipes)) {
+    return;
+  }
+  const records = await listTemplatesAsync(process.env, commitGuard);
+  commitGuard();
+  if (restoredSourceTemplates.has(recipes)) {
+    return;
+  }
+  restoredSourceTemplates.add(recipes);
+  const expiresBefore = Date.now() - RECENT_TEMPLATE_MAX_AGE_MS;
+  const restored = records
+    .filter(
+      (record) =>
+        record.status === "ready" &&
+        record.lastUsedAt > expiresBefore &&
+        !recipes.has(record.cacheKey) &&
+        record.cacheKey === managedWorktreeTemplateCacheKey({ ...record, sourceOnly: true }),
+    )
+    .toSorted((a, b) => b.lastUsedAt - a.lastUsedAt)
+    .slice(0, MAX_RECENT_TEMPLATES - recipes.size);
+  if (restored.length === 0) {
+    return;
+  }
+  const active = [...recipes];
+  for (const record of restored.toReversed()) {
+    const discovery = recipes.discoveryFor(record.repoRoot);
+    recipes.set(record.cacheKey, {
+      request: { template: record, sourceOnly: true },
+      usedAt: record.lastUsedAt,
+      discovery,
+      targetCommit: record.sourceCommit,
+      preparedCommit: record.sourceCommit,
+    });
+  }
+  // Keep active templates more recent than the ones we just restored.
+  for (const [key, recipe] of active) {
+    recipes.delete(key);
+    recipes.set(key, recipe);
+  }
+}
 
 function suspendRepositoryDiscovery(
   recipes: ReturnType<typeof recentWorktreeTemplates>,
@@ -22,7 +75,6 @@ function suspendRepositoryDiscovery(
   );
 }
 
-// Creates snapshot templates as they are; this pass owns their fetch, advance and validation.
 // The idle pass runs it for every recent repository, and maintenance runs it for one after a
 // create, because a host that is never idle would otherwise leave templates behind origin.
 export async function prewarmRecentManagedTemplates(params: {
@@ -30,6 +82,7 @@ export async function prewarmRecentManagedTemplates(params: {
   signal: AbortSignal;
   shouldDefer?: () => Promise<boolean>;
   repoRoot?: string;
+  restoreRecentSources?: boolean;
 }): Promise<Map<string, string>> {
   const config = params.getConfig();
   const observed = new Map<string, string>();
@@ -37,6 +90,15 @@ export async function prewarmRecentManagedTemplates(params: {
     return observed;
   }
   const recipes = recentWorktreeTemplates(process.env);
+  const commitGuard = () => {
+    params.signal.throwIfAborted();
+    if (params.getConfig() !== config) {
+      throw new Error("Managed template prewarm configuration changed");
+    }
+  };
+  if (params.restoreRecentSources) {
+    await restoreRecentSourceTemplates(recipes, commitGuard);
+  }
   if (!recipes.size) {
     return observed;
   }
@@ -44,12 +106,6 @@ export async function prewarmRecentManagedTemplates(params: {
     import("./base-ref.js"),
     import("./service.js"),
   ]);
-  const commitGuard = () => {
-    params.signal.throwIfAborted();
-    if (params.getConfig() !== config) {
-      throw new Error("Managed template prewarm configuration changed");
-    }
-  };
   const observe = (repoRoot: string, commit: string) => {
     for (const recipe of recipes.values()) {
       if (recipe.request.template.repoRoot === repoRoot) {
@@ -72,7 +128,6 @@ export async function prewarmRecentManagedTemplates(params: {
       continue;
     }
     commitGuard();
-    observed.set(repoRoot, recipe.targetCommit);
     let discovering = false;
     try {
       const now = Date.now();
@@ -97,10 +152,17 @@ export async function prewarmRecentManagedTemplates(params: {
           );
           continue;
         }
-        observe(repoRoot, base.commit);
+        if (base.fetchSucceeded) {
+          const tip = await requireGit(
+            repoRoot,
+            ["rev-parse", "--verify", `${base.gitOperand}^{commit}`],
+            { signal: params.signal, beforeRun: commitGuard, idleIoPriority: true },
+          );
+          observe(repoRoot, tip);
+        } else if (base.noOrigin && recipe.request.sourceOnly) {
+          recipe.targetCommit = base.commit;
+        }
       }
-      observed.set(repoRoot, recipe.targetCommit);
-      let skipped = false;
       while (recipe.targetCommit !== recipe.preparedCommit) {
         if (await params.shouldDefer?.()) {
           return observed;
@@ -118,7 +180,6 @@ export async function prewarmRecentManagedTemplates(params: {
           if (recipes.get(key) === recipe) {
             recipes.delete(key);
           }
-          skipped = true;
           break;
         }
         const started = performance.now();
@@ -129,7 +190,6 @@ export async function prewarmRecentManagedTemplates(params: {
           ),
         );
         if (!prepared) {
-          skipped = true;
           break;
         }
         recipe.preparedCommit = targetCommit;
@@ -137,11 +197,9 @@ export async function prewarmRecentManagedTemplates(params: {
           `managed template background refresh targetCommit=${targetCommit} durationMs=${Math.round(performance.now() - started)}`,
         );
       }
-      if (skipped) {
-        observed.delete(repoRoot);
-        continue;
+      if (recipe.request.sourceOnly && recipe.preparedCommit === recipe.targetCommit) {
+        observed.set(repoRoot, recipe.targetCommit);
       }
-      observed.set(repoRoot, recipe.targetCommit);
     } catch (error) {
       commitGuard();
       if (discovering) {

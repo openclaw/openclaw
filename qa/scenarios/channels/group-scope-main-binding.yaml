@@ -4,6 +4,8 @@ scenario:
   id: group-scope-main-binding
   surface: channels
   coverage:
+    primary:
+      - session-memory.main-group-binding
     secondary:
       - channels.runtime-conversation-routing
       - channels.outbound-group-reply

@@ -19,6 +19,7 @@ import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { prepareSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 import type { AgentToolUsageImportResult, AgentToolUsageStatus } from "./tool-usage.types.js";
@@ -117,8 +118,10 @@ export function readAgentToolUsageStatus(
 ): Promise<AgentToolUsageStatus> {
   const now = input.now ?? Date.now();
   return withDatabase(input, (options) =>
-    withSessionHistoryWorkerDatabase(options, (owner) =>
-      owner.readAgentToolUsage({ now, env: options.env ?? {} }),
+    withSessionHistoryWorkerDatabase(
+      options,
+      (owner) => owner.readAgentToolUsage({ now, env: options.env ?? {} }),
+      sessionStoreLane,
     ),
   );
 }

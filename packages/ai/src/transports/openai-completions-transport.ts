@@ -49,6 +49,14 @@ import {
   withPrewarmOutputCap,
 } from "./openai-completions-params.js";
 import {
+  deleteReasoningField,
+  findEchoedReasoningFields,
+  findRejectedReasoningField,
+  observesStreamedReasoning,
+  reasoningEchoRejected,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
+import {
   processCompletionsStream,
   observeOpenAICompletionsProgress,
   shouldEmitOpenAICompletionsReasoning,
@@ -469,29 +477,55 @@ export function streamOpenAICompletionsRequest(
       }
       const contextOutputBudget = resolveCompletionsContextOutputBudget(builtParams, params);
       const emitReasoning = shouldEmitOpenAICompletionsReasoning(model, options, mode);
-      firstEventAbort = createFirstStreamEventAbortController(options?.signal);
-      const requestOptions =
-        mode === "direct"
-          ? {
-              ...(await encodeBody(params)),
-              signal: firstEventAbort.signal,
-              ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
-              maxRetries: 0,
-            }
-          : {
-              ...buildOpenAISdkRequestOptions(model, firstEventAbort.signal, {
-                timeoutMs: options?.timeoutMs,
-              }),
-              ...(await encodeBody(params)),
-            };
-      if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
-        Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+      const abort = (firstEventAbort = createFirstStreamEventAbortController(options?.signal));
+      const send = async () => {
+        const requestOptions =
+          mode === "direct"
+            ? {
+                ...(await encodeBody(params)),
+                signal: abort.signal,
+                ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
+                maxRetries: 0,
+              }
+            : {
+                ...buildOpenAISdkRequestOptions(model, abort.signal, {
+                  timeoutMs: options?.timeoutMs,
+                }),
+                ...(await encodeBody(params)),
+              };
+        if (URL.parse(client.baseURL)?.origin === "https://api.cortecs.ai") {
+          Object.assign(requestOptions.headers, { "x-cortecs-cost-unit": "USD" });
+        }
+        const request = client.chat.completions.create(
+          params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
+          requestOptions,
+        );
+        return { request, response: await request.asResponse() };
+      };
+      const echoedFields =
+        observesStreamedReasoning(model) &&
+        !getCompat(model).requiresReasoningContentOnAssistantMessages &&
+        !requiresReasoningContentReplay(model.id)
+          ? findEchoedReasoningFields(params.messages)
+          : [];
+      const echoKey = (field: string) =>
+        options?.sessionId
+          ? JSON.stringify([options.sessionId, model.baseUrl, model.provider, model.id, field])
+          : undefined;
+      for (const field of echoedFields) {
+        if (reasoningEchoRejected(echoKey(field))) {
+          deleteReasoningField(params.messages, field);
+        }
       }
-      const request = client.chat.completions.create(
-        params as OpenAI.Chat.Completions.ChatCompletionCreateParams,
-        requestOptions,
-      );
-      const response = await request.asResponse();
+      let rejectedField: string | undefined;
+      const { request, response } = await send().catch(async (error: unknown) => {
+        rejectedField = findRejectedReasoningField(error, echoedFields);
+        if (!rejectedField || reasoningEchoRejected(echoKey(rejectedField))) {
+          throw error;
+        }
+        deleteReasoningField(params.messages, rejectedField);
+        return send();
+      });
       const responseStream = {
         async *[Symbol.asyncIterator]() {
           if (!params.stream) {
@@ -664,6 +698,9 @@ export function streamOpenAICompletionsRequest(
         output.stopReason = "stop";
       }
       directEvents?.finish(output.stopReason === "toolUse");
+      if (rejectedField && output.stopReason !== "error" && output.stopReason !== "aborted") {
+        reasoningEchoRejected(echoKey(rejectedField), true);
+      }
       finalizeTransportStream({ stream, output, signal: options?.signal });
     } catch (error) {
       if (discardCandidate) {

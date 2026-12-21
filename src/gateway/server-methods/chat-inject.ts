@@ -11,6 +11,7 @@ import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
@@ -134,13 +135,18 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(formatSessionWorkStartChange(sessionKey, "session replaced or removed"));
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
         if (latestEntry?.sessionId !== sessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(
+            formatSessionWorkStartChange(
+              sessionKey,
+              latestEntry ? "session replaced" : "session removed",
+            ),
+          );
         }
         const archivedError = resolveSessionWorkStartError(sessionKey, latestEntry);
         if (archivedError) {

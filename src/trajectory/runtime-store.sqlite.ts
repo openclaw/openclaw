@@ -411,7 +411,7 @@ function prepareSqliteTrajectoryRuntimeWindow(
         events
           .select((row) =>
             row
-              .cast<number | bigint | null>(
+              .cast<number>(
                 row.fn.sum(
                   row(
                     row.fn.coalesce(

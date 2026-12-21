@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
 import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
 import type { BrowserEngineId } from "./engines/types.js";
+import type { PendingBrowserDownload } from "./pw-download-capture.js";
 
 export type BrowserConsoleMessage = {
   type: string;
@@ -103,6 +104,7 @@ export type PageState = {
   armIdUpload: number;
   armIdDownload: number;
   downloadWaiterDepth: number;
+  unreportedDownloads?: PendingBrowserDownload[];
   actionDownloadCapture?: ActionDownloadCapture;
   nextObservedDialogId: number;
   pendingDialogs: PendingObservedDialog[];
@@ -131,6 +133,9 @@ export type RoleRefsCacheEntry = {
 
 export type ContextState = {
   traceActive: boolean;
+  traceStarting?: ReturnType<BrowserContext["tracing"]["start"]>;
+  traceStopping?: Promise<string>;
+  stoppedTrace?: string;
 };
 
 export const pageStates = new WeakMap<Page, PageState>();

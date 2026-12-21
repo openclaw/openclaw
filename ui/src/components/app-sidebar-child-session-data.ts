@@ -4,8 +4,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
-import type { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
-import { loadChildSessionRows } from "../lib/sessions/child-session-query.ts";
+import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -368,11 +367,6 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
-      const { fetchChildSessionRows } =
-        loadChildSessionRows.peek() ?? (await loadChildSessionRows());
-      if (!isCurrent()) {
-        return;
-      }
       const rows = await fetchChildSessionRows({
         sessions,
         query: query.scope,

@@ -5,6 +5,7 @@ import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpe
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { AcpInitializeSessionInput } from "../../acp/control-plane/manager.js";
 import { AcpRuntimeError } from "../../acp/runtime/errors.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { configureExecutionIdentityAdmissionSink } from "../../audit/execution-identity-admission.js";
 import {
   copyConversationBindingRouteFacts,
@@ -171,6 +172,14 @@ function createParams(
   params.command.senderId = ctx.SenderId ?? "user-1";
   params.command.senderIsOwner = true;
   return params;
+}
+
+function mainAgentAuthority() {
+  return createTestOperatorAuthority({
+    profileId: "restricted-acp-operator",
+    scopes: ["operator.admin"],
+    rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: ["main"] },
+  });
 }
 
 const defaultAcpSessionKey = "agent:codex:acp:s1";
@@ -582,6 +591,46 @@ describe("/acp command", () => {
     expect(result?.reply?.text).toContain("ACP target harness id is required");
     expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
     expect(hoisted.sessionBindingBindMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { harness: "codex", configured: true, allowed: false },
+    { harness: "main", configured: true, allowed: true },
+    { harness: "codex", configured: false, allowed: true },
+  ])(
+    "applies the operator's agent limit to ACP spawn $harness (configured=$configured)",
+    async ({ harness, configured, allowed }) => {
+      const cfg: OpenClawConfig = {
+        ...baseCfg,
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ...(configured ? { codex: {} } : {}) },
+        },
+      };
+      const params = createParams(`/acp spawn ${harness} --thread off`, cfg);
+      params.opts = { operatorAuthority: mainAgentAuthority() };
+      const result = await handleAcpCommand(params, true);
+      if (allowed) {
+        expect(result?.reply?.text).toContain("Spawned ACP session agent:main:acp:");
+        expect(hoisted.initializeSessionMock).toHaveBeenCalledOnce();
+      } else {
+        expect(result?.reply?.text).toContain("does not include this agent");
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("refuses an excluded ACP steering target before dispatch", async () => {
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+    const params = createParams(`/acp steer --session ${defaultAcpSessionKey} tighten logging`, {
+      ...baseCfg,
+      agents: { ownership: "explicit", entries: { main: {}, codex: {} } },
+    });
+    params.opts = { operatorAuthority: mainAgentAuthority() };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("does not include this agent");
+    expect(hoisted.runTurnMock).not.toHaveBeenCalled();
   });
 
   it("rejects Matrix thread-bound ACP spawn when spawnSessions is disabled", async () => {

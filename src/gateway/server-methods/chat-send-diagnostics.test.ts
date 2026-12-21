@@ -188,12 +188,16 @@ test("phase subscribers outside the trace exporter see one total per phase", asy
     }),
   ];
   using _ = { [Symbol.dispose]: () => stops.forEach((stop) => stop()) };
+  const clone = vi.spyOn(globalThis, "structuredClone");
   const { diagnostics } = createDiagnostics();
   const persist = diagnostics.scope("persist")!;
   at(10, persist.finish);
   diagnostics.finish();
   await waitForDiagnosticEventsDrained();
   expect(durations).toEqual({ exporter: 20, trusted: 10, sdk: 10 });
+  expect(clone).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: "diagnostic.phase.completed", name: "chat.send.persist" }),
+  );
 });
 
 test("aggregate phase totals survive when trace interval detail is truncated", async () => {

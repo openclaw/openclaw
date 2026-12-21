@@ -469,9 +469,10 @@ Ctrl-click, or middle-click opens a new tab. Each agent's **+** opens
 **Destination.** Connections with `operator.write` can choose **Local** (the Gateway
 host), **Auto** (least-busy device), or a paired device from `environments.list`.
 Administrators also see configured cloud profiles and **Connect a device**. A cloud
-profile is selectable when it supports the selected runtime. OpenClaw `worker-turn`
-needs a session host with a free worker slot; Codex `remote-exec` needs an
-authorized exec-server command and uses no slot. Unavailable destinations stay
+profile is selectable when it supports the selected runtime. OpenClaw needs a
+current session host that supports sandbox exec, so Windows hosts and hosts that
+need an update stay unavailable; Codex needs an authorized exec-server command.
+Neither uses a worker slot. Unavailable destinations stay
 visible with a reason and next step. For a cloud profile, hover to pick its
 operating system and machine class.
 

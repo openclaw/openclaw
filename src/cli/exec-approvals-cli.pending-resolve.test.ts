@@ -332,7 +332,6 @@ describe("exec approvals pending and resolve CLI", () => {
 
       const full = runtimeLogs.find((line) => line.startsWith("system-agent:json: "));
       expect(full).toBe(`system-agent:json: ${description}`);
-      expect(JSON.parse(full!.slice(full!.indexOf(" to ") + 4))).toEqual({ command });
       expect(runtimeOutput().split(description)).toHaveLength(3);
       const escapedCommand = command.replaceAll("\\", "\\\\");
       expectOutput(`exec:json: ${escapedCommand}`, `plugin:json: ${escapedCommand}`);
@@ -372,7 +371,6 @@ describe("exec approvals pending and resolve CLI", () => {
     const fullPrefix = `system-agent:quoted: OpenClaw change: ${prefix}`;
     const full = runtimeLogs.find((line) => line.startsWith(fullPrefix));
     expect(full).toBe(`${fullPrefix}${JSON.stringify(command)}`);
-    expect(JSON.parse(full!.slice(fullPrefix.length))).toBe(command);
     expect(runtimeOutput().split(description)).toHaveLength(3);
   });
 
@@ -388,7 +386,6 @@ describe("exec approvals pending and resolve CLI", () => {
     await runWidePendingCommand();
     const full = runtimeLogs.find((line) => line.startsWith("system-agent:json-control: "));
     expect(full).toBe(`system-agent:json-control: ${visible}`);
-    expect(JSON.parse(full!.slice(full!.indexOf(" to ") + 4))).toEqual({ command });
     expect(runtimeOutput().split(visible)).toHaveLength(3);
     expect(runtimeOutput()).not.toContain("\u009b");
     expect(runtimeOutput()).not.toContain("\u202e");

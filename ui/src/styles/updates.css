@@ -142,7 +142,6 @@
 .updates-event__when,
 .updates-event__meta,
 .updates-card__note,
-.updates-failure-facts,
 .updates-facts__links,
 .updates-back,
 .updates-disclosure > summary,
@@ -250,11 +249,6 @@
 .updates-disclosure__body {
   gap: var(--space-3);
   padding-top: var(--space-3);
-}
-
-.updates-failure-facts {
-  margin: 0;
-  padding-inline-start: var(--space-4);
 }
 
 .updates-month,

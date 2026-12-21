@@ -170,8 +170,7 @@
                 "zh-CN/concepts/memory-builtin",
                 "zh-CN/concepts/memory-honcho",
                 "zh-CN/concepts/memory-search",
-                "zh-CN/concepts/active-memory",
-                "zh-CN/concepts/dreaming"
+                "zh-CN/concepts/active-memory"
               ]
             },
             "zh-CN/concepts/compaction"
@@ -222,9 +221,7 @@
         {
           "group": "浏览器",
           "pages": [
-            "zh-CN/tools/browser",
-            "zh-CN/tools/browser-login",
-            "zh-CN/tools/browser-linux-troubleshooting"
+            "zh-CN/tools/browser"
           ]
         },
         {
@@ -438,8 +435,7 @@
         {
           "group": "运维专题",
           "pages": [
-            "zh-CN/network",
-            "zh-CN/logging"
+            "zh-CN/network"
           ]
         },
         {

@@ -6,9 +6,10 @@ The workload exercises three existing owners with synthetic state: single-use pa
 
 Count executed statements first. On an initialized owner, join-code redemption must fall from three table statements to two per action; selected capture deletion must remove exactly two COUNT queries per nonempty ID request; progress overflow must fall from five table statements to four. Worker requests and main-thread work must not increase. Deterministic count assertions must fail on unchanged production and pass after the change; outcome assertions must pass on both. Existing rollback and real HTTP pairing tests remain mandatory.
 
-Use the existing owner tests as committed fixtures:
+For the original statement counts, replay the [conformance fixture at the measurement revision](https://github.com/openclaw/openclaw/blob/b916ac7aa82da11d63c62a6b9c1685deadcac2c1/src/infra/database-engine/sql-probe.conformance.test.ts).
+The related owner tests cover the following behaviors:
 
-- `src/infra/database-engine/sql-probe.conformance.test.ts` and `src/infra/device-pairing-join-code.worker.test.ts`
+- `src/infra/device-pairing-join-code.worker.test.ts`
 - `src/proxy-capture/store.sqlite.test.ts` and `store.async.test.ts`
 - `src/audit/message-delivery-progress-store.test.ts` and `src/infra/database-engine/message-progress-retention.conformance.test.ts`
 - `src/gateway/server-http.device-pairing-join.test.ts`

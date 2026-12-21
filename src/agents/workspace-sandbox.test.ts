@@ -362,6 +362,58 @@ it.each([false, true])("uses independent policy session (required=%s)", async (r
   });
 });
 
+it.each([false, true])(
+  "carries the admitted sandbox requirement into a native placement (required=%s)",
+  async (required) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const sessionId = required ? "placed-required" : "placed-optional";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:" + sessionId },
+        { sessionId, updatedAt: 1, ...(required ? { sandbox: "required" as const } : {}) },
+      );
+      const placed = { ...createSandboxTestContext(), placement: true as const };
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, sessionId),
+        config: {},
+        nativePlacementSandbox: placed,
+      });
+      expect(workspace.sandbox).toMatchObject({ placement: true });
+      expect(workspace.sandbox?.required).toBe(required ? true : undefined);
+    });
+  },
+);
+
+it.each(["off", "all"] as const)(
+  "a native placement keeps the session's ordinary sandbox tool policy (mode=%s)",
+  async (mode) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await captureRuntimeConfigAsyncReader()();
+      const sessionId = `placed-policy-${mode}`;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:" + sessionId },
+        { sessionId, updatedAt: 1 },
+      );
+      const placed = { ...createSandboxTestContext(), placement: true as const, tools: {} };
+      using workspace = await resolveAttemptWorkspaceSandbox({
+        ...runParams(state.workspaceDir, sessionId),
+        config: {
+          agents: { defaults: { sandbox: { mode } } },
+          tools: { sandbox: { tools: { allow: ["read"] } } },
+        },
+        nativePlacementSandbox: placed,
+      });
+      expect(workspace.sandbox).toMatchObject({ placement: true });
+      if (mode === "off") {
+        expect(workspace.sandbox?.tools).toEqual({});
+      } else {
+        expect(workspace.sandbox?.tools.allow).toContain("read");
+        expect(workspace.sandbox?.tools.allow).not.toContain("exec");
+      }
+    });
+  },
+);
+
 it.each([
   [{ mode: "deny" }, undefined],
   [{ mode: "full" }, "guarded"],

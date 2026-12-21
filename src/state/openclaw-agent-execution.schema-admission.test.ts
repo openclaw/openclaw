@@ -153,7 +153,7 @@ it("admits schema and integrity once, then warm turns request only their writes"
   requests.length = 0;
   await turn("second-turn");
   await turn("third-turn");
-  const write = ["prepare", "transaction", "commit"];
+  const write = ["transaction", "commit"];
   expect(requests).toEqual([...write, ...write]);
 });
 

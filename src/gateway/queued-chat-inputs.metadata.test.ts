@@ -350,6 +350,7 @@ it("retries relinquished startup input after a post-staging authority outage exa
     "deferred startup replay",
   );
   expect(deferred.error).toMatchObject({ message: outage.message });
+  expect(deferred.retryScriptWake).toBe(false);
   expect(authority).toHaveBeenCalledOnce();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   expect((await readSessionQueuedInputPage(retained.target)).rows).toMatchObject([

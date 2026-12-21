@@ -48,6 +48,7 @@ export type SessionEntryUpdater = (
 ) => Promise<Partial<SessionEntry> | null> | Partial<SessionEntry> | null;
 
 export type SqliteSessionEntrySnapshotPatchParams = {
+  caller: Error;
   capturedSource?: CapturedSessionEntryReadSource;
   operationLabel: "session-entry.patch" | "session-entry-target.patch";
   validateCanonicalKeys: boolean;

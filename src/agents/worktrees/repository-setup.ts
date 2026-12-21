@@ -3,18 +3,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
-import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { createCommandError } from "../../process/command-error.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
-import { logWorktreeBase, resolveTemplateBase, resolveWorktreeCreationBase } from "./base-ref.js";
-import type { ResolvedWorktreeBase } from "./base-ref.types.js";
+import { logWorktreeBase, resolveWorktreeCreationBase } from "./base-ref.js";
 import {
   estimateWorktreeGitBytes,
   requireAllocationSpace,
   WORKTREE_SETUP_HEADROOM_BYTES,
 } from "./capacity.js";
-import { readCachedWorktreeAutoSetupMerge } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { resolveWorktreeSourceProfile } from "./checkout-profiles.js";
 import {
@@ -22,7 +19,7 @@ import {
   prepareManagedWorktreeTemplate,
   readReadyManagedTemplate,
 } from "./checkout.js";
-import { commandError, runGit, worktreePathExists } from "./git.js";
+import { commandError, worktreePathExists } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
 import { provisionIncludedFiles } from "./provisioned-files.js";
 import type { ResolvedRepository } from "./repository-paths.js";
@@ -35,8 +32,6 @@ import {
 import { readTemplateAsync } from "./template-registry-async.js";
 import { worktreeTemplateMutationKey, type ManagedTemplateRequest } from "./template-registry.js";
 import type { CreateManagedWorktreeParams } from "./types.js";
-
-const log = createSubsystemLogger("agents/worktrees");
 
 export type MaterializedRepositoryWorktree = {
   worktreePath: string;
@@ -79,24 +74,27 @@ export async function completeRepositoryWorktreeSetup(
   if (runRepositorySetup) {
     await requireAllocationSpace(params, env, worktreePath, repository, setupBytes);
     await timeWorktreePreparationPhase("setup", () =>
-      runSetupScript(repository.sourceRoot, worktreePath, params),
+      runSetupScript(repository, worktreePath, params),
     );
   }
   return provisionedPaths;
 }
 
 async function runSetupScript(
-  repoRoot: string,
+  repository: ResolvedRepository,
   worktreePath: string,
   params: CreateManagedWorktreeParams & WorktreeAllocationGuard,
 ): Promise<void> {
+  const repoRoot = repository.sourceRoot;
   const setupScript = path.join(repoRoot, ".openclaw", "worktree-setup.sh");
   const stat = await fs.stat(setupScript).catch(() => undefined);
   if (!stat?.isFile() || (stat.mode & 0o111) === 0) {
     return;
   }
   const timeoutMs = 120_000;
-  params.onProgress?.("setup");
+  if (!params.canStartSetup) {
+    params.onProgress?.("setup");
+  }
   const runInCallerContext = AsyncLocalStorage.snapshot();
   const cancellation = new AbortController();
   const signal = params.signal
@@ -105,9 +103,18 @@ async function runSetupScript(
   let pending: ReturnType<typeof runCommandWithTimeout> | undefined;
   let result: Awaited<ReturnType<typeof runCommandWithTimeout>>;
   try {
-    const operation = await withWorktreeSource(params, (current) => {
+    const operation = await withWorktreeSource(params, async (current) => {
+      if (
+        params.canStartSetup &&
+        !(await params.canStartSetup.matchesRepository(repository, worktreePath))
+      ) {
+        return undefined;
+      }
       current.signal?.throwIfAborted();
       current.commitGuard?.();
+      if (params.canStartSetup && !params.canStartSetup.allows()) {
+        return undefined;
+      }
       pending = runInCallerContext(() =>
         runCommandWithTimeout([setupScript], {
           timeoutMs,
@@ -123,6 +130,12 @@ async function runSetupScript(
       void pending.catch(() => undefined);
       return { completion: pending };
     });
+    if (!operation) {
+      return;
+    }
+    if (params.canStartSetup) {
+      params.onProgress?.("setup");
+    }
     result = await operation.completion;
   } catch (error) {
     if (pending) {
@@ -164,21 +177,8 @@ export async function materializeRepositoryWorktree(
           commitGuard,
         })
       : undefined;
-  const base: ResolvedWorktreeBase & { upstream?: string } = await timeWorktreePreparationPhase(
-    "base",
-    async () => {
-      // Background refresh skips sandbox-writable sources, so their templates would never
-      // advance; those creates resolve the base and advance the clone instead.
-      const templateBase =
-        ready && !(await isSandboxWritableWorktreeSource(repository, config, env))
-          ? await resolveTemplateBase(repository.repoRoot, params, ready.record, {
-              // Without Gateway maintenance nothing refreshes the template, so only its exact
-              // tip is used.
-              allowStale: hasManagedTemplateRefreshOwner(env),
-            })
-          : undefined;
-      return templateBase ?? (await resolveWorktreeCreationBase(repository.repoRoot, params));
-    },
+  const base = await timeWorktreePreparationPhase("base", () =>
+    resolveWorktreeCreationBase(repository.repoRoot, params),
   );
   await reserveCheckout();
   params.onProgress?.("checkout");
@@ -223,6 +223,7 @@ export async function materializeRepositoryWorktree(
   params.commitGuard?.();
   const gitBase = params.profiles?.length ? base.commit : base.gitOperand;
   let coldTemplate: ManagedTemplateRequest | undefined;
+  let registeredCommit: string | undefined;
   const addCheckout = async () => {
     const sourceProfile = params.profiles?.length
       ? await resolveWorktreeSourceProfile(repository.repoRoot, gitBase, params.profiles, {
@@ -276,6 +277,7 @@ export async function materializeRepositoryWorktree(
           }
         : {}),
       prepareCommit: async (commit) => {
+        registeredCommit = commit;
         // The base log line only reports; it does not hold up the create.
         void logWorktreeBase(repository.repoRoot, base, commit, {
           worktreePath,
@@ -316,28 +318,8 @@ export async function materializeRepositoryWorktree(
   if (added.code !== 0) {
     throw commandError("git worktree add", added);
   }
-  const gitOptions = { signal: params.signal, beforeRun: commitGuard };
-  // Git tracks a remote-tracking start point unless branch.autoSetupMerge disables it; "simple"
-  // and "inherit" would not track origin's default from an openclaw/* branch either.
-  const autoSetupMerge = base.upstream
-    ? ((await readCachedWorktreeAutoSetupMerge(
-        repository.commonDir,
-        params.provisionIgnoredFiles === false,
-      )) ??
-      (await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)).stdout
-        .trim()
-        .toLowerCase())
-    : undefined;
-  if (base.upstream && ["", "true", "yes", "on", "1", "always"].includes(autoSetupMerge ?? "")) {
-    // Best effort, like Git's own tracking setup: a missing upstream does not fail the create.
-    const tracked = await runGit(
-      worktreePath,
-      ["branch", "--set-upstream-to", base.upstream, branch],
-      gitOptions,
-    );
-    if (tracked.code !== 0) {
-      log.warn(`worktree upstream not set for ${branch}: ${tracked.stderr.trim()}`);
-    }
+  if (added.recipe && (base.fetchSucceeded || base.noOrigin)) {
+    added.recipe.targetCommit = registeredCommit;
   }
   return {
     worktreePath,

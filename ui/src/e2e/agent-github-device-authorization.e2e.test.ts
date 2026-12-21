@@ -5,6 +5,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI GitHub connections",
+  browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
 });
 async function assertDeviceCodeCopy(page: Page, userCode: string) {

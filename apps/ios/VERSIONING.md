@@ -69,9 +69,9 @@ GitHub releases freeze the `main` commit selected when the workflow is triggered
 even if `main` advances while the run is queued. Local releases freeze current
 `main`. The entry point freezes the live plan, generates and reviews release
 notes from Git history, and saves them in an immutable JSON
-artifact. It builds that source in an isolated worktree, uploads the IPA, waits
-for processing, then stages the saved notes and selects the processed build on
-the editable App Store version. The release does not edit tracked files, create
+artifact. It builds that source in an isolated worktree, uploads the IPA, records
+its source, and waits for processing. It then stages the saved notes and selects
+the processed build on the editable App Store version. The release does not edit tracked files, create
 preparation commits, or open metadata PRs. App Review submission remains manual.
 
 Notes generation requires `OPENAI_API_KEY` alongside the existing signing,
@@ -146,8 +146,9 @@ a TestFlight plan and new beta notes, then stages that exact build without anoth
 archive or upload. Builds with existing beta notes require their saved recovery
 artifacts so a partial distribution cannot silently regenerate its notes.
 
-After processing, the pipeline saves the immutable source ref, writes the saved
-What to Test notes, assigns the external group, and submits for TestFlight review
+After upload, the pipeline saves the immutable source ref before waiting for
+processing. It then writes the saved What to Test notes, assigns the external
+group, and submits for TestFlight review
 when the build is eligible. Automatic tester notification distributes the build
 after Apple approves it. Distribution readback checks the external group,
 automatic notification, and exact saved notes up to 12 times, with 10 seconds
@@ -322,14 +323,18 @@ build configuration check feature availability. Localization catalogs contribute
 structural summaries instead of raw translation diffs. A separate factual review
 can request one correction. Each stage reports progress, with at most five model
 stages per audience. Each stage permits one SDK retry for a transient connection,
-timeout, or retryable API failure, including backoff within the unchanged
+timeout, or retryable API failure. A response that exhausts its output-token limit
+gets one retry with a larger allowance. Refusals and content filtering stop
+generation without that retry. Status, incomplete reason, and token counts appear
+in diagnostics without response content. All attempts share the unchanged
 five-minute generation budget. Exhausted budgets or unapproved notes stop
 preparation before upload. Retrying a saved, valid artifact reuses its exact text
 without another model call.
 
-After Apple processes the IPA, the pipeline records its source ref, writes
-What's New, selects that exact build, and reads both back. For the sole first
-App Store version, Apple has no What's New field: the pipeline retains the
+After Apple accepts the IPA upload, the pipeline records its source ref before
+waiting for processing. It then writes What's New, selects that exact build, and
+reads both back. For the sole first App Store version, Apple has no What's New
+field: the pipeline retains the
 notes artifact and selects the build, reporting that omission explicitly.
 
 `apps/ios/CHANGELOG.md`, `pnpm ios:release:cut`, and
@@ -386,10 +391,11 @@ For example:
 refs/openclaw/mobile-releases/ios/2026.7.21-3
 ```
 
-The ref is checked before archive/upload work and created only after App Store
-Connect finishes processing the upload, before notes and build selection are
-staged or TestFlight distribution begins. Existing refs are immutable; their
-presence proves the uploaded source, not successful completion of later staging.
+The ref is checked before archive/upload work and created after App Store Connect
+accepts the upload, before waiting for processing. Existing refs are immutable.
+Their presence records the uploaded source, not successful processing or staging.
+A processing timeout preserves the ref and saved notes, so staging can resume
+without another archive or upload.
 
 Source-ref reads and writes tolerate recognized transient Git failures, including
 GitHub's workflow-check timeout, with up to four attempts and waits of 5, 10, and
@@ -411,7 +417,7 @@ repeat the build or upload.
 
 ## Staging recovery
 
-If upload and processing succeeded but saving notes, selecting the App Store
+If upload succeeded but processing, saving notes, selecting the App Store
 build, or completing TestFlight distribution failed, retain the printed recovery
 directory or download its workflow artifact.
 Retry staging from a clean checkout containing any staging fixes, using that
@@ -425,6 +431,7 @@ This runs the current checkout's staging tooling, verifies the immutable upload
 ref, and restores the original source if needed to validate the saved notes and
 build identity. The staging fixes do not change the uploaded source. Recovery
 does not generate new notes, replan a release, build, or upload another IPA.
+It waits up to one hour for the saved build to finish processing before staging.
 App Store Connect credentials
 are required. Invalid or expired builds and mismatched source stop recovery for
 human resolution. App Store recovery also refuses a locked version or newer

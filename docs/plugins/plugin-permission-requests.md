@@ -273,7 +273,7 @@ decisions:
 /approve <id> deny
 ```
 
-See [Advanced exec approvals](/tools/exec-approvals-advanced#plugin-approval-forwarding)
+See [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
 for the full forwarding model, same-chat approval behavior, native channel
 delivery, and channel-specific approver rules.
 
@@ -288,7 +288,7 @@ they have different ownership than plugin-authored hooks.
 - MCP tool approval elicitations route through plugin approvals when Codex marks
   `_meta.codex_approval_kind` as `"mcp_tool_call"`.
 
-See [Codex harness runtime](/plugins/codex-harness-runtime#native-permissions-and-mcp-elicitations)
+See [Codex native permissions and elicitations](/plugins/codex-harness/permissions#native-permissions-and-mcp-elicitations)
 for the Codex-specific behavior and fallback rules.
 
 ## Troubleshooting
@@ -314,6 +314,6 @@ plugin approval support instead of only checking `approvals.exec`.
 
 - [Plugin hooks](/plugins/hooks/tool-policy#tool-call-policy)
 - [Building plugins](/plugins/building-plugins#registering-tools)
-- [Advanced exec approvals](/tools/exec-approvals-advanced#plugin-approval-forwarding)
+- [Advanced exec approvals](/tools/exec-approvals#plugin-approval-forwarding)
 - [Gateway protocol](/gateway/protocol)
-- [Codex harness runtime](/plugins/codex-harness-runtime#native-permissions-and-mcp-elicitations)
+- [Codex native permissions and elicitations](/plugins/codex-harness/permissions#native-permissions-and-mcp-elicitations)

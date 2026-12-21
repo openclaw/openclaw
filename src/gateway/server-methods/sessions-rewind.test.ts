@@ -104,6 +104,7 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { listSessionStateEventsSince } from "../../sessions/session-state-events.js";
 import { upsertSessionUpstreamLink } from "../../sessions/session-upstream-links.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "../test-helpers.rpc-source.js";
@@ -546,6 +547,81 @@ describe("session message-cut methods", () => {
       injection.finish(false);
       registration.cleanup();
       await source.input.settlement.promise;
+    }
+  });
+
+  it("restores a 6 MiB recording in browser editors without widening ordinary audio or native app limits", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const bytes = Buffer.alloc(6 * 1024 * 1024);
+    bytes.write("RIFF");
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write("WAVEfmt ", 8);
+    const store = async (name: string) => {
+      const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, name);
+      return { url: `media://inbound/${saved.id}`, contentType: "audio/wav", fileName: name };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "long-recording",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [{ ...(await store("long.wav")), nativeAudio: true }, await store("ordinary.wav")],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const native = await invoke("sessions.fork", "long-recording", {
+      client: editorWarningClient({ id: "openclaw-ios", mode: "ui", platform: "iOS" }),
+    });
+    expectReplyFields(native, { editorAttachmentsIncomplete: true });
+    expect(native.mock.calls[0]?.[1]).not.toHaveProperty("editorAttachments");
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "long-recording", {
+        client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+      });
+      const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+      expect(payload.editorAttachmentsIncomplete).toBe(true);
+      expect(payload.editorAttachments?.map((file) => [file.type, file.fileName])).toEqual([
+        ["native-audio", "long.wav"],
+      ]);
+      expect(Buffer.from(payload.editorAttachments?.[0]?.data ?? "", "base64").equals(bytes)).toBe(
+        true,
+      );
+    }
+  });
+
+  it("preserves recording intent but not display captions through fork and rewind", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const data = "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA";
+    const bytes = Buffer.from(data, "base64");
+    const mimeType = "audio/wav";
+    const fileName = "recording.wav";
+    const storeWav = async () => {
+      const saved = await saveMediaBuffer(bytes, mimeType, "inbound", bytes.length, fileName);
+      return { url: `media://inbound/${saved.id}`, contentType: mimeType, fileName };
+    };
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "recording-entry",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({
+        text: "",
+        media: [
+          { ...(await storeWav()), nativeAudio: true, audioCaption: "Display only" },
+          await storeWav(),
+        ],
+      }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const wav = { mimeType, fileName, data };
+    for (const method of ["sessions.fork", "sessions.rewind"] as const) {
+      const reply = await invoke(method, "recording-entry", { client: editorWarningClient() });
+      expectCutReply(reply, {
+        ...(method === "sessions.fork" ? { sessionKey: expect.any(String) } : {}),
+        editorAttachments: [{ ...wav, type: "native-audio" }, wav],
+      });
     }
   });
 

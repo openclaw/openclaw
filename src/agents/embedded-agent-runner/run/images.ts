@@ -1,6 +1,10 @@
 import path from "node:path";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
-import { MAX_VIDEO_BYTES } from "@openclaw/media-core/constants";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_VIDEO_BYTES,
+  isNativeAudioMime,
+} from "@openclaw/media-core/constants";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -564,6 +568,8 @@ type PromptMediaOptions = {
   localRoots?: readonly string[] | (() => readonly string[]);
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
+  supportsNativeAudio?: boolean;
+  supportsNativeVideo?: boolean;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -579,6 +585,59 @@ const VIDEO_OMISSION = {
   invalid: "(video omitted: invalid video MIME type)",
   limit: "(video omitted: native video byte limit exceeded)",
 } as const;
+
+const unsupportedAudio = Object.freeze({
+  type: "text",
+  text: "(audio omitted: model does not support audio input)",
+} as const);
+const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
+
+async function materializeAudioFact(
+  fact: MediaFact,
+  options: PromptMediaOptions,
+  budget: { remaining: number },
+  current: boolean,
+): Promise<ModelInputContent> {
+  if (!options.supportsNativeAudio) {
+    if (current) {
+      throw new Error("Choose a model that accepts audio input to send this recording.");
+    }
+    return unsupportedAudio;
+  }
+  if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
+    if (current) {
+      throw new Error(
+        "The recordings exceed the audio input limit. Send fewer recordings together.",
+      );
+    }
+    return { type: "text", text: "(audio omitted: recording history limit reached)" };
+  }
+  const ref = resolveMediaFactLocalRef(fact);
+  const loaded =
+    ref &&
+    (await loadMediaFromRef(
+      { ...ref, workspaceDir: fact.workspaceDir },
+      { ...options, maxBytes: budget.remaining },
+      "Native audio",
+      true,
+    ));
+  options.signal?.throwIfAborted();
+  const mimeType = normalizeMimeType(loaded?.contentType);
+  if (
+    loaded?.kind !== "audio" ||
+    loaded.buffer.length > budget.remaining ||
+    !isNativeAudioMime(mimeType)
+  ) {
+    if (current) {
+      throw new Error(
+        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+      );
+    }
+    return { type: "text", text: "(audio omitted: recording unavailable)" };
+  }
+  budget.remaining -= loaded.buffer.length;
+  return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
 
 async function materializeVideoFact(
   fact: MediaFact,
@@ -617,9 +676,19 @@ async function materializePromptMediaMessages(
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
-  const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") {
+  const audioBudget = { remaining: MAX_AUDIO_BYTES };
+  const activeUserIndex = messages.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      !message.runtimeContextCarrier &&
+      !message.runtimeContext &&
+      !message.operatorMessage,
+  );
+  const newestFirst = options.provider && options.supportsNativeAudio;
+  for (let offset = 0; offset < messages.length; offset++) {
+    const index = newestFirst ? messages.length - 1 - offset : offset;
+    const message = messages[index];
+    if (message?.role !== "user") {
       continue;
     }
     const runtimeMedia = readRuntimePromptMediaFacts(message);
@@ -657,11 +726,15 @@ async function materializePromptMediaMessages(
         : await load(resolvedMedia, existingImages);
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
-      const generatedMarkers = new Set<string>(Object.values(VIDEO_OMISSION));
+      const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
       const projected: ModelInputContent[] = content.filter(
-        (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
+        (block): block is TextContent =>
+          block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      if (!resolvedMedia.some(isVideoMediaFact)) {
+      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+        projected.push(unsupportedAudio);
+      }
+      if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
       const imagesByFact = new Map<number, ImageContent[]>();
@@ -674,19 +747,34 @@ async function materializePromptMediaMessages(
           imagesByFact.set(factIndex, [...(imagesByFact.get(factIndex) ?? []), image]);
         }
       });
+      const recordings: ModelInputContent[] = [];
+      if (options.provider && nativeAudio) {
+        for (let i = resolvedMedia.length - 1; i >= 0; i--) {
+          const fact = resolvedMedia[i];
+          if (fact?.nativeAudio) {
+            recordings.push(
+              await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+            );
+          }
+        }
+      }
       for (const [factIndex, fact] of resolvedMedia.entries()) {
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
+        } else if (options.provider && fact.nativeAudio) {
+          projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
           projected.push(
-            options.provider
+            options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
-              : { type: "text", text: VIDEO_OMISSION.unsupported },
+              : unsupportedVideo,
           );
         }
       }
       projected.push(...factlessImages);
-      return projected;
+      return nativeAudio
+        ? projected.filter((part) => part.type !== "text" || part.text.trim())
+        : projected;
     })();
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {
