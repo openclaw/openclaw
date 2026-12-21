@@ -1,4 +1,3 @@
-// Register shared transport mocks before production publication owners load.
 // oxfmt-ignore
 import {
   installGitHubPublicationTestHarness,
@@ -238,7 +237,6 @@ it("retains a send participant across recovery without lending creator or admin 
     ).rejects.toThrow();
   }
   await setSessionMemberAccess(session, { identityId: f.guestProfile, access: "read" });
-  // A started attempt finishes; the downgrade applies to the next admission.
   expect(() => restored.requester.assertCurrent()).not.toThrow();
   await expect(
     admitGitHubPublicationRequester(session, {
@@ -354,7 +352,6 @@ it("binds inherited participant callers and task handoffs to their exact target"
   });
   onTestFinished(recovered.release);
   await upsertSessionEntryCore(session, { sessionRoot: "/replaced-participation-source" });
-  // A started attempt finishes; the replaced invitation source refuses the next admission.
   expect(() => recovered.requester.assertCurrent()).not.toThrow();
   await expect(
     admitGitHubPublicationRequester(child, { stored, getCommittedRuntimeConfig: getConfig }),
@@ -458,6 +455,52 @@ it.each([false, true])(
     });
     expect(personal).not.toHaveBeenCalled();
     expect(f.local!.effects).toEqual(["push", "pull_request"]);
+  },
+);
+
+it.each(["immediate", "delayed", "other request", "other publisher"])(
+  "checks the pending participant creation after a lost response: %s",
+  async (scenario) => {
+    const f = await participantFixture("repository");
+    const { runtime } = f.repository!;
+    const commands = githubPublicationTestMocks().runCommand;
+    const transport = commands.getMockImplementation()!;
+    let offline = scenario === "delayed";
+    commands.mockImplementation(async (argv: string[], options) => {
+      const result = await transport(argv, options);
+      if (runtime.pr && argv.includes("repos/owner/repository/pulls") && argv.includes("POST")) {
+        if (scenario === "other request") {
+          runtime.pr.body = `<!-- openclaw-publication:${randomUUID()} -->`;
+        } else if (scenario === "other publisher") {
+          runtime.pr.userId = 123;
+        }
+        return commandResult("", 1);
+      }
+      if (offline && runtime.pr && argv.some((arg) => arg.includes("pulls?head="))) {
+        return commandResult("", 1);
+      }
+      return result;
+    });
+    const initial = await f.coordinator.requestForSessionV2(
+      f.request("participant-lost-create", f.captured.requester),
+    );
+    if (offline) {
+      expect(initial.status).toBe("requested");
+      offline = false;
+      await f.coordinator.resumeSessionRequests();
+    }
+    const result = await f.coordinator.readAsync(initial.requestId);
+    if (scenario === "other request" || scenario === "other publisher") {
+      expect(result?.status).toBe("failed");
+    } else {
+      expect(result).toMatchObject({
+        status: "published",
+        requestId: initial.requestId,
+        url: runtime.pr?.url,
+        headCommit: runtime.head,
+      });
+    }
+    expect(runtime.effects).toEqual(["push", "pull_request"]);
   },
 );
 

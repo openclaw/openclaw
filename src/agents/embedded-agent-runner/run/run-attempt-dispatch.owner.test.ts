@@ -42,6 +42,7 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
 } from "../../session-placement-admission.js";
+import { withSessionSkillResources } from "../../session-placement-skill-resources.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import * as workspaceSandbox from "../../workspace-sandbox.js";
 import { requireGit } from "../../worktrees/git.js";
@@ -304,7 +305,6 @@ it.each(dispatchCases)(
         | undefined;
       let checkRetiredDuringSuccessor: (() => Promise<void>) | undefined;
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (params) => {
-        // Daybreak is OpenAI-only: the fixture provider dispatches a saved choice as Standard.
         expect(params.cyberAccessProgram).toBe(
           nativeAccess
             ? "daybreak_blue"
@@ -352,7 +352,6 @@ it.each(dispatchCases)(
           expect(assertPreparedTarget).toBeTypeOf("function");
           assertSourceCurrent.mockClear();
           assertPreparedTarget!();
-          // Admission checked the run's source once; the prepared target never re-checks it.
           expect(assertSourceCurrent).not.toHaveBeenCalled();
           if (transcriptTargetInvalidation === "closed") {
             activeControls!.close();
@@ -426,7 +425,9 @@ it.each(dispatchCases)(
       const runtimePluginToolGrant = { pluginId: "owner-tools", toolNames: ["owner_only"] };
       const skillsSnapshot =
         skillCatalog === "none"
-          ? undefined
+          ? remoteSkills
+            ? { prompt: "", skills: [] }
+            : undefined
           : await buildSkillSnapshot(workspaceDir, {
               agentId,
               bundledSkillsDir: state.path("missing-bundled-skills"),
@@ -754,7 +755,19 @@ it.each(dispatchCases)(
               return createHost(...args);
             })
         : undefined;
-      const pending = prepareAndDispatchEmbeddedRunAttempt(input);
+      const dispatch = () => prepareAndDispatchEmbeddedRunAttempt(input);
+      const pending =
+        remoteSandbox?.readOnlyResourceMounts && skillsSnapshot
+          ? withSessionSkillResources(
+              {
+                source: skillsSnapshot,
+                snapshot: skillsSnapshot,
+                mounts: remoteSandbox.readOnlyResourceMounts,
+                assertCurrent: admission.assertCurrent,
+              },
+              dispatch,
+            )
+          : dispatch();
       void pending.catch(() => {});
       const expectNoDispatch = () => {
         for (const operation of [resolvePlacementSandbox, localBackend, runAttempt]) {
@@ -781,8 +794,6 @@ it.each(dispatchCases)(
             }
           }
           expect(runAttempt).toHaveBeenCalledTimes(interrupted ? 2 : 1);
-          // A callback can outlive dispatch cleanup. Record only its first refusal,
-          // even when later calls observe the now-closed attempt instead.
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           const refusals = await readTargetRefusals();

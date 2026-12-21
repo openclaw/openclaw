@@ -22,12 +22,16 @@ parallel.
 
 Launches a local child process and communicates over stdin/stdout.
 
-| Field                      | Description                       |
-| -------------------------- | --------------------------------- |
-| `command`                  | Executable to spawn (required)    |
-| `args`                     | Array of command-line arguments   |
-| `env`                      | Extra environment variables       |
-| `cwd` / `workingDirectory` | Working directory for the process |
+| Field     | Description                       |
+| --------- | --------------------------------- |
+| `command` | Executable to spawn (required)    |
+| `args`    | Array of command-line arguments   |
+| `env`     | Extra environment variables       |
+| `cwd`     | Working directory for the process |
+
+`workingDirectory` is a retired alias for `cwd`. The MCP server schema rejects
+it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new config; run
+`openclaw doctor --fix` to migrate existing values to `cwd`.
 
 Shutdown can force a slow anchor and relay to exit after their control, output,
 and lineage pipes close. A still-live anchor is killed and reaped through its
@@ -121,6 +125,8 @@ When a server has no client registration for OpenClaw yet, OpenClaw registers it
 
 Upgrades from the retired `<state-dir>/mcp-oauth/*.json` store are handled only by `openclaw doctor --fix`. Runtime code never reads, writes, or falls back to those files.
 
+OpenClaw reuses a saved client registration or token only when it records the authorization server that issued it, so it never presents those credentials to a different server. Sign-ins saved before OpenClaw recorded the issuer, including ones imported from the retired JSON store, show as needing sign-in. Sign in again to replace them; until then, OpenClaw withholds that server's account tools as described below.
+
 Until shared credentials are available, OpenClaw withholds that server's account tools instead of failing the agent turn. The owner can ask the agent to connect in a direct chat and get a sign-in button with the same reply (**Sign in** in the Control UI, `Connect <name>` in other channels), or run `openclaw mcp login <name>` while the Gateway runs. The sign-in address goes only to the button, never into the model's text. This also renews a credential that needs sign-in again, even one first signed in through another callback; its saved tokens stay until the new sign-in completes. After approval, send another message to use the server; no Gateway restart is needed. Shared sign-in buttons are not posted in group chats.
 
 If a server rejects a token with `insufficient_scope`, OpenClaw preserves the requested scope and asks for `openclaw mcp login <name>` instead of repeating a refresh that cannot grant new scope. That login starts a new authorization request while keeping the previous token until replacement credentials are saved.
@@ -200,7 +206,7 @@ The shared operator flow uses the following commands:
 
     With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. In an interactive terminal it also asks for the address the browser ended on, so a browser on another device can finish by pasting it; whichever answer comes first completes sign-in. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
 
-    If the OAuth server rejects dynamic client registration, offline login reports the HTTP status and any recognized OAuth error code instead of printing a sign-in URL. Check the provider's client registration settings before retrying.
+    If the service declines to register OpenClaw, sign-in stops before the consent page. Chat, Settings, and the CLI show the HTTP status, any recognized OAuth error code, and a next step. For `invalid_redirect_uri`, ask the provider to approve OpenClaw's callback address. For `invalid_scope`, check which permissions the provider supports. After the provider or settings change, start sign-in again. The CLI omits the provider's raw registration response even with `--debug`.
 
     Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
 
@@ -249,6 +255,15 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. A legacy-only counteroffer can select the `initialize` handshake. OpenClaw also tries that handshake when an older server rejects or leaves the discovery probe unanswered. A version error that lists modern revisions with no modern overlap ends the attempt, including when it also lists an older revision. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. Ordinary session tools use the `initialize` handshake over `stdio` and `sse`.
 
 Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
+
+For an `initialize` handshake, HTTP 429 responses are
+retried up to twice within the existing connection timeout. OpenClaw waits for
+`Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
+missing or invalid. The bundled runtime honors a valid `Retry-After` even if the connection times out during the wait. It delays new handshakes for the same
+workspace, agent, requester and server configuration, even across runs.
+Tool calls are not replayed. If a rejected initialization
+already allocated a session, OpenClaw disposes that session through its normal
+failure handling.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

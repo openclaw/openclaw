@@ -10,6 +10,7 @@ import {
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
 export type SessionTranscriptReconcileParams = OpenClawAgentDatabaseOptions & {
@@ -25,7 +26,6 @@ export function prepareReconcileParams(
   params: SessionTranscriptReconcileParams,
 ): PreparedReconcileParams {
   const path = resolveOpenClawAgentSqlitePath(params);
-  // Deferred work retains the state owner selected before scheduling or admission.
   return {
     ...params,
     path,
@@ -33,7 +33,6 @@ export function prepareReconcileParams(
   };
 }
 
-/** Observe readiness without rebuilding or sweeping projections. */
 export async function readSessionTranscriptProjectionStatus(
   databaseOptions: PreparedReconcileParams,
   sessionId: string,
@@ -48,14 +47,15 @@ export async function readSessionTranscriptProjectionStatus(
       if (abortSignal?.aborted) {
         throw createAbortError("Operation aborted", { cause: abortSignal.reason });
       }
-      // Readiness is best effort during retirement; the close caller owns settlement.
       return false;
     }
     const execution = await captureOpenClawAgentDatabaseExecutionAsync(databaseOptions);
     try {
       execution.assertCurrent();
-      return await withSessionHistoryWorkerDatabase(databaseOptions, (owner) =>
-        owner.readProjectionStatus({ env: databaseOptions.env, sessionId }, abortSignal),
+      return await withSessionHistoryWorkerDatabase(
+        databaseOptions,
+        (owner) => owner.readProjectionStatus({ env: databaseOptions.env, sessionId }, abortSignal),
+        sessionStoreLane,
       );
     } finally {
       await execution.release();

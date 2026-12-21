@@ -109,21 +109,3 @@ a.chat-details-people__row:focus-visible {
   font-weight: 500;
   line-height: 1;
 }
-
-.chat-details-people__messages {
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.chat-details .chat-details-people__more {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-.chat-details-people__more svg {
-  width: 16px;
-  height: 16px;
-}

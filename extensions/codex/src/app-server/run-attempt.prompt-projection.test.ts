@@ -70,7 +70,6 @@ it("freezes only the hook-enriched current user projection before native dispatc
   await run;
   expect(dispatchProjection).toEqual({ version: 1, text: expected });
   expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.mirrorIdentity).toBe("turn-1:prompt");
-  // The same admitted turn can cross into the embedded fallback after native dispatch.
   await expect(recorder.captureModelPromptProjection!(expected, () => {})).resolves.toMatchObject({
     content: "hello",
     __openclaw: { modelPromptProjection: { version: 1, text: expected } },
@@ -105,7 +104,6 @@ it("keeps a projection an earlier embedded fallback attempt froze", async () => 
     target: { ...target, sessionEntry: undefined },
   });
   await recorder.persistApproved();
-  // The embedded candidate froze its own prompt before the provider rejected it.
   const frozen = "embedded attempt context\n\nhello";
   await recorder.captureModelPromptProjection!(frozen, () => {});
   params.userTurnTranscriptRecorder = recorder;
@@ -117,8 +115,6 @@ it("keeps a projection an earlier embedded fallback attempt froze", async () => 
   await harness.completeTurn();
   await run;
   const sentText = getRequestInputText(harness);
-  // Codex sends the frozen bytes in place of its retry-marked request; this attempt's hook
-  // context stays around them, as embedded fallback runtime context does.
   expect(sentText.endsWith(`codex attempt context\n\n${frozen}`)).toBe(true);
   expect(sentText).not.toContain("Retry after");
   expect(recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection).toEqual({
@@ -127,8 +123,6 @@ it("keeps a projection an earlier embedded fallback attempt froze", async () => 
   });
 });
 
-// Production (1 turn): an embedded primary dispatched the turn without a projection and failed;
-// this Codex fallback then tried to freeze its own text after dispatch and refused the turn.
 it("runs after an earlier candidate dispatched the turn without a projection", async () => {
   setRuntimeConfigSnapshot({});
   initializeGlobalHookRunner(

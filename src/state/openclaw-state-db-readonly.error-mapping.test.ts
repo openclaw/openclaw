@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import type { OwnedWorkerTask } from "@openclaw/worker-runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as sqliteCapabilities from "../infra/bun-sqlite-library.js";
+import * as databaseProcess from "../infra/database-engine/admission-scope.js";
+import * as sqliteSnapshotSource from "../infra/sqlite-snapshot-source.js";
 import { createOwnedWorkerTaskPoolMock } from "../infra/worker-task-pool.mock.test-support.js";
 import { PluginBlobStoreError } from "../plugin-state/plugin-blob-store.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -73,6 +76,49 @@ function mapper() {
     mapError: vi.fn((_error: unknown, _phase: OpenClawStateReadReceipt["phase"]) => mapped),
   };
 }
+
+it("maps snapshot preparation failure before a database read", async () => {
+  const original = new Error("snapshot preparation failed");
+  using preparation = vi
+    .spyOn(sqliteSnapshotSource, "prepareSqliteReadOnlyLocationAwaited")
+    .mockRejectedValue(original);
+  mock.run.mockResolvedValue({ ok: true, type: "source.snapshotRequired" });
+  const { mapped, mapError } = mapper();
+  await expect(
+    readExisting(source(), { type: "backup.runs" }, { snapshotPreparation: "awaited", mapError }),
+  ).rejects.toBe(mapped);
+  expect(preparation).toHaveBeenCalledOnce();
+  expect(mapError).toHaveBeenCalledExactlyOnceWith(original, "before-read");
+});
+
+it("maps completed snapshot probe cleanup failure before a database read", async () => {
+  const original = new Error("snapshot probe cleanup failed");
+  mock.run.mockResolvedValue({ ok: true, type: "source.snapshotRequired" });
+  mock.close.mockRejectedValueOnce(original);
+  const { mapped, mapError } = mapper();
+  await expect(readExisting(source(), { type: "backup.runs" }, { mapError })).rejects.toBe(mapped);
+  expect(mapError).toHaveBeenCalledExactlyOnceWith(original, "before-read");
+});
+
+it.each(["task", "read resources"] as const)(
+  "maps one-shot snapshot probe cleanup failure before a database read (%s)",
+  async (step) => {
+    vi.spyOn(databaseProcess, "getDatabaseProcessRole").mockReturnValue("cli-oneshot");
+    const capabilities = sqliteCapabilities.getSqliteRuntimeCapabilities();
+    vi.spyOn(sqliteCapabilities, "getSqliteRuntimeCapabilities").mockReturnValue({
+      ...capabilities,
+      explicitSqliteCloseReleasesNativeResources: true,
+    });
+    const original = new Error(`${step} cleanup failed`);
+    mock.run.mockResolvedValue({ ok: true, type: "source.snapshotRequired" });
+    (step === "task" ? mock.close : mock.closeResources).mockRejectedValueOnce(original);
+    const { mapped, mapError } = mapper();
+    await expect(readExisting(source(), { type: "backup.runs" }, { mapError })).rejects.toBe(
+      mapped,
+    );
+    expect(mapError).toHaveBeenCalledExactlyOnceWith(original, "before-read");
+  },
+);
 
 it.each(["retired", "different-source", "schema"] as const)(
   "maps %s authority failure once before dispatching a read",

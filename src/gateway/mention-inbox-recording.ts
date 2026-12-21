@@ -87,7 +87,6 @@ export function createMentionInputRecorder(params: {
       return [];
     }
     const pluginPage = readNotificationPage(input);
-    // Never evict consumption early to make room: doing so could re-alert a dismissed message.
     if (bounds.sourceIndex.size >= MAX_MENTION_SOURCES) {
       params.onCapacityReached();
       if (pluginPage) {
@@ -113,7 +112,6 @@ export function createMentionInputRecorder(params: {
       membership: resolved.membership,
     };
     const excerpt = formatMentionExcerpt(input.excerpt);
-    // Recipients share immutable message data; consumed sources retain only replay tombstones.
     const message: StoredMention["message"] = {
       sessionId: input.sessionId,
       content: {

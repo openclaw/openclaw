@@ -1,6 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
 import {
   isPostgresSqlConnection,
@@ -14,7 +13,6 @@ import {
 import { createSqliteDatabaseDescriptorOwner } from "./sqlite-database-admission-descriptor.js";
 import { createSqliteDatabaseAdmissionReader } from "./sqlite-database-admission-read.js";
 import {
-  SqliteDatabaseGenerationSlot,
   readSqliteDatabaseFactRevision,
   readSqliteDatabaseGeneration,
   advanceSqliteDatabaseGeneration,
@@ -29,11 +27,6 @@ import {
   type SqliteDatabaseFactKey,
   type StagedAdmissionFact,
 } from "./sqlite-database-admission-record.js";
-import {
-  integrityVerificationKey,
-  quickIntegrityVerificationKey,
-  SqliteDatabaseCleanCloseSeals,
-} from "./sqlite-database-admission-seal.js";
 import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admission-wait.js";
 import { createSqliteDatabaseWriteReceipts } from "./sqlite-database-write-receipts.js";
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
@@ -61,19 +54,13 @@ export {
   canShareSqliteDatabaseAdmissions,
 } from "./sqlite-database-admission-context.js";
 
-// Native admission owns restart proof; transport only needs the shared runtime facts.
-const seals = resolveGlobalSingleton(
-  Symbol.for("openclaw.sqliteDatabaseCleanCloseSeals"),
-  () =>
-    new SqliteDatabaseCleanCloseSeals(publishFact, {
-      retain: (record) => state.registry.changeReferences(record, 1),
-      release: releaseReference,
-      publish: (record) => state.registry.publish(record),
-      descriptor: (record) => state.registry.getDescriptorCustody(record.identity),
-    }),
-);
+const integrityVerificationKey: SqliteDatabaseAdmissionKey<number> = {
+  name: "sqlite.full-verification",
+  lifetime: "process",
+  read: (value) => (typeof value === "number" && Number.isSafeInteger(value) ? value : undefined),
+};
 
-const descriptors = createSqliteDatabaseDescriptorOwner(seals);
+const descriptors = createSqliteDatabaseDescriptorOwner();
 export const {
   prepareOwnedSqliteDatabaseAdmission,
   prepareSqliteDatabaseAdmissionAsync,
@@ -82,34 +69,17 @@ export const {
 } = descriptors;
 const { pathAdmission } = descriptors;
 
-/** Independent readers have no writer-fact relay; retain facts only with their native readers. */
 export const useConnectionScopedSqliteDatabaseAdmissionFacts = (): void =>
   state.registry.useConnectionScopedFacts();
 
-/** Maintenance can invalidate restart proof while retaining its freshly checked runtime facts. */
-export function invalidateSqliteDatabaseCleanClose(location: string): void {
-  seals.invalidate(location, pathAdmission(location));
-}
-
 export function recordSqliteDatabaseIntegrity(db: DatabaseSync, verifiedAt = Date.now()): void {
   publishSqliteDatabaseAdmission(db, integrityVerificationKey, verifiedAt);
-}
-
-/** Capture admitted facts before close; publish only after successful TRUNCATE and native close. */
-export function prepareSqliteDatabaseCleanClose(database: DatabaseSync) {
-  return seals.prepare(
-    database,
-    admission(database),
-    getSqliteDatabaseAdmission(database, integrityVerificationKey) ??
-      getSqliteDatabaseAdmission(database, quickIntegrityVerificationKey),
-  );
 }
 
 const reader = createSqliteDatabaseAdmissionReader({
   state,
   admission,
   pathAdmission,
-  prepareFileIdentity: prepareSqliteDatabaseAdmission,
   integrityVerificationKey,
   exchange,
   publishFact,
@@ -117,11 +87,9 @@ const reader = createSqliteDatabaseAdmissionReader({
   release: releaseReference,
 });
 export const {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseWriteRevision,
   readSqliteDatabaseSiblingWriteRevision,
   readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanCloseRefusal,
   getSqliteDatabaseAdmission,
   getSqliteDatabaseSchemaRevision,
   getOrLoadSqliteDatabaseAdmissionForPath,
@@ -149,9 +117,11 @@ const scopedWrites = createSqliteDatabaseWriteReceipts({
   readRevision: readSqliteDatabaseWriteRevision,
   writer: (database) => state.dataWriters.get(database),
   suspended: (database) => state.suspended.has(database),
-  // Native schema ownership survives a caught savepoint rollback; staged admissions do not.
   hasPendingSchemaMutation: (database) =>
     database.isTransaction && sqliteSchemaOwners.get(database)?.transactionalSchema === true,
+  noteWriteScopeAdvance(record, previousRevision) {
+    state.registry.noteLocalWriteScopeAdvance(record, previousRevision);
+  },
   publish(record, keys) {
     state.registry.publish(record, keys);
     exchange(record);
@@ -174,7 +144,6 @@ export const {
 } = scopedWrites;
 export { sqliteSessionIdWriteScope } from "./sqlite-database-write-receipts.js";
 
-/** Explicit readiness/readmission shares committed facts before handing off the connection. */
 export function settleSqliteDatabaseAdmissionPublication(database: DatabaseSync): boolean {
   if (
     database.isTransaction ||
@@ -208,11 +177,9 @@ export function bindSqliteDatabaseAdmission(database: DatabaseSync, expected?: s
   }
   state.openedIdentities.set(database, observed);
   if (expected === undefined) {
-    // Unhosted raw workers cannot prove which file SQLite created; never lend that handle's facts.
     state.unproven.add(database);
     return;
   }
-  // Restore descriptor-held facts before schema tracking initializes the new handle.
   const known = state.registry.records.get(observed);
   if ((known && !isRetired(known)) || state.registry.getDescriptorCustody(observed)?.facts.size) {
     admission(database);
@@ -226,7 +193,6 @@ function admission(database: DatabaseSync, create = true): Admission | undefined
   }
   const retained = state.connections.get(database);
   if (retained) {
-    // A retained descriptor cannot change its physical file when the path is replaced.
     return isRetired(retained) ? undefined : retained;
   }
   const location = database.location();
@@ -270,8 +236,6 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
           state.registry.changeReferences(current, -1);
         }
       }
-      // The last known reader can close before the host receives this worker's
-      // first reference. Bind only after the host acknowledges its live generation.
       const location = database.location();
       const replacement = database.isTransaction
         ? state.registry.records.get(expected)
@@ -289,7 +253,6 @@ function retainConnection(database: DatabaseSync, record: Admission): Admission 
   }
 }
 
-/** Native close retires row receipts while descriptor custody retains opted-in physical facts. */
 export function releaseSqliteDatabaseAdmission(database: DatabaseSync): void {
   const record = state.connections.get(database);
   if (state.openedIdentities.delete(database) && record) {
@@ -321,29 +284,32 @@ function publishFact<T>(
     throw new Error("SQLite host-owned admission facts require the host publisher");
   }
   if (
-    !publishSqliteDatabaseFact(record, key, value, revision, `${threadId}:${++state.publication}`)
+    !publishSqliteDatabaseFact(
+      record,
+      key,
+      value,
+      revision,
+      threadId + ":" + ++state.publication,
+      threadId === 0 || key.writer === "connection" || state.exchange.getStore() === undefined,
+    )
   ) {
     return;
   }
-  state.registry.publish(record);
-  // Reconstructible physical facts ride the next custody exchange; a blocked
-  // parent must not stall the connection that just captured its own catalog.
-  if (key.writer !== "connection") {
-    exchange(record);
+  try {
+    state.registry.publish(record);
+    if (key.writer !== "connection") {
+      exchange(record);
+    }
+  } catch (error) {
+    if (value.mapUpdate && !value.mapUpdate.preserveExisting) {
+      revokeSqliteDatabaseAdmissionFacts(record);
+    }
+    throw error;
   }
 }
 
-/** Publish one row-cache revision when a local native write settles. */
 export function beginSqliteDatabaseWrite(database: DatabaseSync, unscoped = false): void {
   const record = admission(database);
-  if (
-    record &&
-    Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent) === 1
-  ) {
-    // Unlink before effect. A crash/torn publication can only force revalidation;
-    // changed WAL or file metadata rejects any unlink lost during power failure.
-    seals.invalidate(record.location, record);
-  }
   scopedWrites.begin(database, unscoped);
   if (state.dataWriters.has(database)) {
     return;
@@ -354,7 +320,13 @@ export function beginSqliteDatabaseWrite(database: DatabaseSync, unscoped = fals
   }
 }
 
-/** Failed writes invalidate too, unless the prepared native owner certifies no effect. */
+function releasePendingWrite(references: SharedArrayBuffer): void {
+  const counts = new Int32Array(references);
+  if (Atomics.sub(counts, 1, 1) === 1) {
+    Atomics.notify(counts, 1);
+  }
+}
+
 export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = false): void {
   if (!state.dataWriters.has(database)) {
     return;
@@ -365,7 +337,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
-      Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+      releasePendingWrite(record.references.get(threadId)!);
     }
     return;
   }
@@ -373,8 +345,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   scopedWrites.finish(database, record);
   if (record) {
     advanceSqliteDatabaseGeneration(record, "writeRevision");
-    // Clear only after publishing both receipts; a native COMMIT can outlive its worker.
-    Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+    releasePendingWrite(record.references.get(threadId)!);
     const listeners = state.writeListeners.get(record);
     if (listeners) {
       notifyListeners(listeners, undefined);
@@ -382,7 +353,6 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   }
 }
 
-/** Settle interrupted native writes before releasing the departed worker's handles. */
 export function trackSqliteDatabaseAdmissionWorker(worker: {
   readonly threadId: number;
   once(event: "exit", listener: (code: number | undefined) => void): unknown;
@@ -407,7 +377,7 @@ export function publishSqliteDatabaseAdmission<T>(
   database: DatabaseSync | PostgresSqlConnection,
   key: SqliteDatabaseFactKey<T>,
   value: T,
-  options: { schemaRevision?: number } = {},
+  options: { schemaRevision?: number; preserveExisting?: boolean; writeRevision?: number } = {},
 ): void {
   const anchor = sqlPublicationAnchor(database);
   const record = admission(anchor, !database.isTransaction);
@@ -424,6 +394,13 @@ export function publishSqliteDatabaseAdmission<T>(
     ? undefined
     : getSqliteNativeAdmissionFacts(database);
   const admitted = admitSqliteDatabaseFactValue(key, value);
+  if (key.mapCapacity !== undefined) {
+    admitted.mapUpdate = {
+      capacity: key.mapCapacity,
+      preserveExisting: options.preserveExisting === true,
+      writeRevision: options.writeRevision,
+    };
+  }
   if (!native && !database.isTransaction && !hasSqlitePostCommitScope(database)) {
     publishFact(record, key, admitted, revision);
     return;
@@ -468,7 +445,6 @@ export function publishSqliteDatabaseAdmission<T>(
   });
 }
 
-/** Track uncommitted DDL separately so it cannot revive a receipt validated before a later change. */
 export function invalidateLocalSqliteSchemaAdmissions(
   database: DatabaseSync | PostgresSqlConnection,
 ): void {
@@ -495,7 +471,6 @@ export function invalidateLocalSqliteSchemaAdmissions(
   }
 }
 
-/** Raw rollback cannot restore staging boundaries; require new facts in any remaining transaction. */
 export function discardSqliteDatabaseTransactionAdmissions(
   database: DatabaseSync | PostgresSqlConnection,
 ): void {
@@ -520,7 +495,6 @@ export function discardSqliteDatabaseTransactionAdmissions(
   }
 }
 
-/** The DDL owner advances committed format and acknowledges only its final validated receipts. */
 export function publishSqliteDatabaseSchemaChange(
   database: DatabaseSync | PostgresSqlConnection,
 ): void {
@@ -537,7 +511,6 @@ export function publishSqliteDatabaseSchemaChange(
   } else {
     const fileIdentity = state.openedIdentities.get(anchor);
     if (fileIdentity) {
-      // Unhosted threads still share committed schema changes between their own handles.
       state.localSchemaRevisions.set(
         fileIdentity,
         (state.localSchemaRevisions.get(fileIdentity) ?? 0) + 1,
@@ -549,20 +522,11 @@ export function publishSqliteDatabaseSchemaChange(
   }
 }
 
-function revoke(record: Admission | undefined, location = record?.location): void {
-  if (location) {
-    seals.invalidate(location, record);
-  }
-  revokeSqliteDatabaseAdmissionFacts(record);
-}
-
 export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
-  // A close failure can report corruption after native disposal; keep revocation on that file.
-  revoke(state.connections.get(database) ?? admission(database));
+  revokeSqliteDatabaseAdmissionFacts(state.connections.get(database) ?? admission(database));
   state.local.delete(database);
 }
 
-/** A transactional schema owner may keep a live full verification; it checks what it changes. */
 export function revokeSqliteDatabaseAdmissionsForPath(
   location: string,
   options: { keepFullVerification?: boolean } = {},
@@ -575,7 +539,7 @@ export function revokeSqliteDatabaseAdmissionsForPath(
     record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
       ? verified.value
       : undefined;
-  revoke(record, location);
+  revokeSqliteDatabaseAdmissionFacts(record);
   if (record && verifiedAt !== undefined) {
     publishFact(
       record,
@@ -586,14 +550,12 @@ export function revokeSqliteDatabaseAdmissionsForPath(
   }
 }
 
-/** Closed connections can lose their published admission while the host still owns the file. */
 export function* captureSqliteDatabaseDescriptorCustodyLocations(): Iterable<string> {
   for (const { location } of state.registry.descriptors.values()) {
     yield location;
   }
 }
 
-/** Release registered identities, including files removed or replaced since admission. */
 export function retireSqliteDatabaseDescriptorCustody(): void {
   withSqliteDatabaseAdmissionSettlement(() => {
     for (const [identity, custody] of state.registry.descriptors) {
@@ -607,12 +569,10 @@ export function retireSqliteDatabaseDescriptorCustody(): void {
   });
 }
 
-/** Explicit removal or maintenance calls this only after its owner has joined native consumers. */
 export function retireSqliteDatabaseAdmissionForPath(
   location: string,
   options: { requireSoleDescriptor?: boolean } = {},
 ): void {
-  // Removing a cancelled task's private copy still publishes its retired facts.
   withSqliteDatabaseAdmissionSettlement(() => {
     const observed = prepareSqliteDatabaseAdmission(location);
     if (!observed) {

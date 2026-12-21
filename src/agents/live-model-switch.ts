@@ -1,6 +1,3 @@
-/**
- * Resolves and persists live-session model switch requests.
- */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveCollapsedSessionAuthPinSource } from "../config/sessions/auth-profile-override-provenance.js";
@@ -29,10 +26,6 @@ export {
   type LiveSessionModelSelection,
 } from "./live-model-switch-error.js";
 
-/**
- * Entry-snapshot variant of the selection resolver, so atomic patch callbacks
- * can evaluate the persisted selection against the exact row they may rewrite.
- */
 function resolveSelectionFromSessionEntry(params: {
   cfg: OpenClawConfig;
   entry: SessionEntry | undefined;
@@ -42,7 +35,6 @@ function resolveSelectionFromSessionEntry(params: {
 }): LiveSessionModelSelection {
   const { cfg, entry } = params;
   const agentId = normalizeOptionalString(params.agentId);
-  // Without a configured model, the caller's run model is the session default.
   const defaultModelRef = (agentId && resolveDefaultModelForAgent({ cfg, agentId })) || {
     provider: params.defaultProvider,
     model: params.defaultModel,
@@ -83,8 +75,6 @@ function isAlreadyAppliedOpenAICodexRuntimePromotion(
   current: { provider: string; model: string },
   next: LiveSessionModelSelection,
 ): boolean {
-  // The embedded Codex runtime reports openai after applying a canonical
-  // openai selection. Other runtime aliases remain real live-switch targets.
   return (
     normalizeProviderId(current.provider) === "openai" &&
     normalizeProviderId(next.provider) === "openai" &&
@@ -92,7 +82,6 @@ function isAlreadyAppliedOpenAICodexRuntimePromotion(
   );
 }
 
-/** The completion actor consumes this exact selection, never a later /model request. */
 export function prepareLiveModelSwitchAfterRun(params: {
   cfg: OpenClawConfig;
   sessionKey: string;
@@ -251,11 +240,6 @@ function hasDifferentLiveSessionModelSelection(params: {
   );
 }
 
-/**
- * Return a pending user selection and eagerly clear switches already applied.
- * The runner consumes an unapplied switch only when canRestartForLiveSwitch
- * permits it; otherwise the flag survives tool execution and later user turns.
- */
 export async function shouldSwitchToLiveModel(params: {
   cfg?: OpenClawConfig | undefined;
   sessionKey?: string;
@@ -272,7 +256,6 @@ export async function shouldSwitchToLiveModel(params: {
 }): Promise<LiveSessionModelSelection | undefined> {
   const sessionKey = params.sessionKey?.trim();
   const cfg = params.cfg;
-  // A borrowed identity does not own the durable turn's pending switch.
   if (!cfg || !sessionKey || params.sessionPersistence === "detached") {
     return undefined;
   }
@@ -312,9 +295,6 @@ export async function shouldSwitchToLiveModel(params: {
       next: persisted,
     })
   ) {
-    // Current model already matches the persisted selection — the switch has
-    // effectively been applied.  Clear the stale flag so subsequent fallback
-    // iterations don't re-evaluate it.
     clearLiveModelSwitchPending({
       cfg,
       sessionKey,
@@ -322,17 +302,12 @@ export async function shouldSwitchToLiveModel(params: {
       defaultProvider: params.defaultProvider,
       defaultModel: params.defaultModel,
       expectedSelection: persisted,
-    }).catch(() => {
-      /* best-effort — fs/lock errors are non-fatal here */
-    });
+    }).catch(() => {});
     return undefined;
   }
   return persisted;
 }
 
-/**
- * Consume only the observed selection; a newer request may commit while this clear queues.
- */
 export async function clearLiveModelSwitchPending(params: {
   cfg?: OpenClawConfig;
   sessionKey?: string;

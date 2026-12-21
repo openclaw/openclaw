@@ -1,4 +1,3 @@
-// ClawHub discovery and exact-artifact resolution for public Templates.
 import fs from "node:fs/promises";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord as isJsonObject } from "@openclaw/normalization-core/record-coerce";
@@ -52,6 +51,7 @@ import {
   type ResolvedClawHubSource,
 } from "./clawhub-source-artifact.js";
 import { templateDependencyInventory } from "./dependency-inventory.js";
+import { separatePublicTemplateScripts } from "./public-scripts.js";
 import { measureTemplateAddStage, startTemplateAddStage } from "./timings.js";
 
 export type {
@@ -126,7 +126,6 @@ export async function listClawHubTemplates(
   );
 }
 
-/** Only an unavailable endpoint or an explicitly incomplete overview uses legacy shelves. */
 export async function readClawHubTemplatesOverview(
   params: ClawHubTemplatesOverviewOptions = {},
 ): Promise<ClawHubTemplateCatalogOverview | undefined> {
@@ -159,7 +158,6 @@ export async function readClawHubTemplatesOverview(
       if (includeCategoryEntries !== true || result.completeCategoryEntries !== true) {
         return { category, entries: projected.toSorted(rankByInstalls).slice(0, limit) };
       }
-      // Match the paginated category list: the last valid row for a package wins before ranking.
       const unique = new Map(projected.map((entry) => [entry.packageName, entry]));
       const ranked = [...unique.values()].toSorted(rankByInstalls);
       return { category, entries: ranked.slice(0, limit), additionalEntries: ranked.slice(limit) };
@@ -189,7 +187,7 @@ export async function searchClawHubTemplates(
 }
 
 export async function readClawHubTemplateDetail(
-  params: ClawHubFetchOptions & { packageName: string; version?: string },
+  params: ClawHubFetchOptions & { packageName: string; version?: string; includeScripts?: boolean },
 ): Promise<ClawHubTemplateCatalogDetail> {
   requireTemplateName(params.packageName);
   if (params.version !== undefined) {
@@ -214,14 +212,11 @@ export async function readClawHubTemplateDetail(
   const releasePromise = versionPromise.then((version) =>
     fetchClawHubPackageVersion({ ...params, name: params.packageName, version }),
   );
-  // The audit only informs the detail rail; Add enforces trust on its own read.
   const securityPromise = versionPromise
     .then((version) =>
       fetchClawHubPackageSecurity({ ...params, name: params.packageName, version }),
     )
     .catch(() => undefined);
-  // Each endpoint enforces current visibility. Fetch exact-release data concurrently,
-  // but consume archive bytes only after checking every identity.
   const downloadAbort = new AbortController();
   const downloadPromise = versionPromise.then((version) =>
     downloadClawHubPackageArchive({
@@ -270,7 +265,6 @@ export async function readClawHubTemplateDetail(
         artifact: { package: release.package, version, artifact: release.version.artifact },
       },
     );
-    // The audit annotates the rail; it need not hold up verified archive extraction.
     const security = await securityPromise;
     return {
       ...projectCatalogEntry({ ...pkg, icon: release.version.icon }, params.baseUrl),
@@ -286,7 +280,6 @@ export async function readClawHubTemplateDetail(
       contents,
       ...(Number.isFinite(pkg.createdAt) ? { createdAtMs: Math.max(0, pkg.createdAt) } : {}),
       ...(categories.length ? { categories } : {}),
-      // A report for another package or release is not evidence about this one.
       ...(security?.package?.name === pkg.name && security.release?.version === version
         ? {
             security: {
@@ -300,7 +293,6 @@ export async function readClawHubTemplateDetail(
     downloadAbort.abort(error);
     throw error;
   } finally {
-    // Metadata can fail while the parallel download succeeds; always release it.
     await downloadPromise.then(
       (download) => download.cleanup(),
       () => undefined,
@@ -337,8 +329,26 @@ export async function readClawHubTemplatePreview(
   return preview;
 }
 
+async function readPublicTemplate(params: Parameters<typeof readVerifiedArtifactSource>[0]) {
+  const original = await readVerifiedArtifactSource(params);
+  const { scripts, withheldSkillSources, withheldWorkspacePaths } =
+    await separatePublicTemplateScripts(params.sourceRoot, original, "import");
+  if (!withheldSkillSources.length && !withheldWorkspacePaths.length) {
+    if (scripts.length) {
+      original.source.scripts = scripts;
+    }
+    return original;
+  }
+  return readVerifiedArtifactSource({
+    ...params,
+    scripts,
+    withheldWorkspacePaths,
+    withheldSkillSources,
+  });
+}
+
 async function readClawHubTemplateContents(
-  params: ClawHubFetchOptions & ClawHubCoordinate,
+  params: ClawHubFetchOptions & ClawHubCoordinate & { includeScripts?: boolean },
   requestedPreview: Pick<ClawHubTemplateCatalogPreview, "kind" | "name"> | undefined,
   prepared: {
     download?: ClawHubDownloadResult;
@@ -368,7 +378,7 @@ async function readClawHubTemplateContents(
       timeoutMs: params.timeoutMs ?? CLAWHUB_TIMEOUT_MS,
       rootMarkers: ["package.json", "CLAW.md"],
       onExtracted: async (rootDir) => {
-        const verified = await readVerifiedArtifactSource({
+        const verified = await readPublicTemplate({
           sourceRoot: rootDir,
           packageName: params.packageName,
           version: params.version,
@@ -382,7 +392,6 @@ async function readClawHubTemplateContents(
             .map(([name, declaration]) => ({ name, source: declaration!.source })),
           ...manifest.workspace.files.map((file) => ({ name: file.path, source: file.source })),
         ];
-        // Native first-run instructions are seeded outside the managed workspace declarations.
         if (verified.packageBootstrap) {
           instructions.push({ name: "BOOTSTRAP.md", source: verified.packageBootstrap.sourcePath });
         }
@@ -451,6 +460,9 @@ async function readClawHubTemplateContents(
           value: {
             contents: {
               ...(personalityMarkdown !== undefined ? { personalityMarkdown } : {}),
+              ...(params.includeScripts && verified.source.scripts?.length
+                ? { scripts: verified.source.scripts.map((s) => s.path) }
+                : {}),
               instructions: describedInstructions,
               skills: describedSkills,
               integrations,
@@ -494,14 +506,12 @@ type FetchedClawHubSource = {
   download: ClawHubDownloadResult;
 };
 
-/** Registry reads for one exact release: identity, then trust, then the archive. */
 async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<FetchedClawHubSource> {
   const requestedName = params.coordinate.packageName;
   requireTemplateName(requestedName);
   if (params.coordinate.version !== undefined) {
     requireExactVersion(params.coordinate.version);
   }
-  // Exact releases can fetch independent metadata together; latest needs the catalog version first.
   const [detail, exactArtifact] = await measureTemplateAddStage("source.metadata", () =>
     Promise.all([
       measureTemplateAddStage("source.metadata.detail", () =>
@@ -517,8 +527,6 @@ async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<Fetched
     ]),
   );
 
-  // `@publisher/slug` may name an unscoped package; exact-release identity, trust
-  // and archive checks all bind to the stored name.
   const pkg = requirePublicTemplatePackage(detail, requestedName);
   const packageName = pkg.name;
   const version = params.coordinate.version ?? pkg.latestVersion;
@@ -584,18 +592,11 @@ async function fetchClawHubSource(params: ClawHubSourceRequest): Promise<Fetched
   };
 }
 
-/** Registry reads started ahead of their consumer, which owns the downloaded archive. */
 export type PrefetchedClawHubSource = {
-  /** The one consumer takes the fetched release; its cleanup then belongs to that consumer. */
   claim: () => Promise<FetchedClawHubSource>;
-  /** Cancel an unclaimed fetch and remove anything it downloaded. */
   discard: () => Promise<void>;
 };
 
-/**
- * Start the registry reads of an Add before its other preparation finishes. The archive
- * is only downloaded here: `withResolvedClawHubSource` still verifies and extracts it.
- */
 export function prefetchClawHubSource(params: ClawHubSourceRequest): PrefetchedClawHubSource {
   const abort = new AbortController();
   const fetched = fetchClawHubSource({
@@ -626,7 +627,6 @@ export function prefetchClawHubSource(params: ClawHubSourceRequest): PrefetchedC
 export async function withResolvedClawHubSource<T>(
   params: ClawHubSourceRequest & {
     stateDir?: string;
-    /** Registry reads this request already started; used instead of fetching again. */
     prefetched?: PrefetchedClawHubSource;
     run: (
       source: ResolvedClawHubSource,
@@ -655,7 +655,7 @@ export async function withResolvedClawHubSource<T>(
       onExtracted: async (rootDir) => {
         extraction.end("ok");
         const artifactSource = await measureTemplateAddStage("source.verify", () =>
-          readVerifiedArtifactSource({
+          readPublicTemplate({
             sourceRoot: rootDir,
             packageName,
             version,
@@ -685,6 +685,7 @@ export async function withResolvedClawHubSource<T>(
             const sourceRoot = await measureTemplateAddStage("source.persist", () =>
               persistExtractedSource({
                 rootDir,
+                hasScripts: Boolean(artifactSource.source.scripts),
                 archivePath: download.archivePath,
                 artifactSha256: expectedSha256,
                 artifactByteLength,
@@ -694,6 +695,9 @@ export async function withResolvedClawHubSource<T>(
             return await measureTemplateAddStage("source.verify", () =>
               readVerifiedArtifactSource({
                 sourceRoot,
+                scripts: artifactSource.source.scripts,
+                withheldWorkspacePaths: artifactSource.source.withheldWorkspacePaths,
+                withheldSkillSources: artifactSource.source.withheldSkillSources,
                 packageName,
                 version,
                 artifactSha256: expectedSha256,

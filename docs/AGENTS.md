@@ -19,10 +19,21 @@
 
 ## Docs Content Rules
 
+- Apply the [repository source-comment rule](https://github.com/openclaw/openclaw/blob/main/AGENTS.md#design) to executable docs tooling. Preserve published examples and fence annotations such as `validate=false`.
 - Runtime floor changes: update support and history in `docs/install/node-compatibility.md` and `docs/install/bun-compatibility.md`.
 - Alphabetize services/providers in docs, UI and pickers except explicit runtime or discovery order.
 - Check whole JSON/JSON5 configs with `pnpm docs:check-config-examples`. Mark partial or legacy examples `validate=false`.
 - Generate plugin references and inventory with `pnpm plugins:inventory:gen`. Commit only the `docs/docs_map.md` stub. Publishing and packaging expand `pnpm docs:list --headings`.
+
+## Page Size and Content
+
+- Describe current behavior. When behavior changes, rewrite the sentence that describes it. Fix history belongs in the PR and release notes.
+- Put source paths, owners, locks, workers and invariants in the scoped `AGENTS.md` next to the code. User pages say what to do and what to expect.
+- Give each topic one canonical page. Link to it instead of restating it.
+- List config keys and flags in a table: key, type, default, one line.
+- Remove retired features and add a `docs/docs.json` redirect.
+- Add sections before `## Related`.
+- Keep pages under 3,000 words. `pnpm docs:budget` rejects a new page over the cap and growth of a page grandfathered in `config/docs-word-budget-baseline.txt`. After you shrink one, run `pnpm docs:budget --prune`. `docs/releases/` and generated pages are exempt.
 
 ## Internal Docs
 

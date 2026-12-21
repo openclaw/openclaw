@@ -11,7 +11,6 @@ export function buildDocumentationSection(params: {
     params.availableTools.has(name),
   );
   const docsUnavailable = params.sandboxed && !docsPath && !webRetrieval;
-  // Name only checks this session can run: the remote index needs a web tool.
   const capabilityChecks = [
     params.availableTools.has("session_status")
       ? "`session_status` with `capabilities=true`"

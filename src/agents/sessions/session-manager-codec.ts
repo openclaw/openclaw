@@ -6,7 +6,10 @@ import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
 } from "../../config/sessions/session-entry-codec.js";
-import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import {
+  isOwnedTranscriptPayload,
+  retainOwnedTranscriptPayload,
+} from "../../config/sessions/transcript-json.js";
 import {
   cloneTranscriptView,
   freezeTranscriptEvents,
@@ -36,30 +39,34 @@ export {
   parseParentLinkedOpaqueEntry,
 } from "../../config/sessions/session-entry-codec.js";
 
-/** Hydrated entries own envelopes; writable SDK exposure detaches their shared payloads once. */
+export type PendingWritableTranscriptEntries = Map<object, SessionEntry | undefined>;
+
 export function prepareSessionManagerEntries(entries: readonly unknown[]) {
   const partitioned = partitionSessionFileEntries(entries);
   const ownerSealed = isOwnedTranscriptPayload(entries);
-  const pendingWritableTranscriptEntries = new Set<object>();
-  // Probe the root once: JavaScriptCore scans every index of an array on each
-  // Object.isFrozen call, so a per-entry probe is quadratic in history length.
+  const pendingWritableTranscriptEntries: PendingWritableTranscriptEntries = new Map();
   const entriesFrozen = Object.isFrozen(entries);
-  const ownEnvelope = <T>(entry: T, shared = entriesFrozen || Object.isFrozen(entry)): T => {
+  const ownEnvelope = <T>(
+    entry: T,
+    shared = entriesFrozen || Object.isFrozen(entry),
+    source?: SessionEntry,
+  ): T => {
     if (!entry || typeof entry !== "object" || !shared) {
       return entry;
     }
     const container: object = Array.isArray(entry) ? entry.slice() : {};
-    // Hydration's sealed root outlives the generic freezer's rotating memo.
     const envelope = Object.assign(container, ownerSealed ? entry : freezeJsonSnapshot(entry));
-    pendingWritableTranscriptEntries.add(envelope);
+    pendingWritableTranscriptEntries.set(envelope, source);
     return envelope;
   };
   let fileIndex = 0;
   for (const [index, entry] of partitioned.fileEntriesByOriginalIndex.entries()) {
     if (entry) {
+      const prepared = shareSessionSystemPrompt(entry);
       const envelope = ownEnvelope(
-        shareSessionSystemPrompt(entry),
+        prepared,
         entriesFrozen || Object.isFrozen(entry),
+        prepared.type !== "session" && isOwnedTranscriptPayload(prepared) ? prepared : undefined,
       );
       partitioned.fileEntries[fileIndex++] = envelope;
       partitioned.fileEntriesByOriginalIndex[index] = envelope;
@@ -79,7 +86,7 @@ export function prepareSessionManagerEntries(entries: readonly unknown[]) {
 
 export function ownSessionTranscriptEntries(
   entries: readonly unknown[],
-  pending: Set<object>,
+  pending: PendingWritableTranscriptEntries,
 ): boolean {
   let detached = false;
   for (const entry of entries) {
@@ -100,7 +107,6 @@ export function prepareSessionManagerBoundedIndexes(
 ) {
   const boundedFirstKeptById = new Map<string, string>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
-    // An empty retained slice starts at its boundary; opaque rows are not model cut points.
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
       const entry = entriesByOriginalIndex[index];
@@ -164,7 +170,6 @@ export function collectSessionEntryChildren(
   return children;
 }
 
-/** Rows that record history without consuming the open turn's keyed input. */
 export function isOutOfTurnHistoryEntry(entry: SessionEntry): boolean {
   return (
     isTalkRealtimeVoiceEntry(entry) ||
@@ -280,33 +285,60 @@ export function getLatestCompactionEntry(entries: SessionEntry[]): CompactionEnt
   return boundary?.type === "compaction" ? boundary : null;
 }
 
-/** Data projection only; an exclusive preparation worker does not publish a shared snapshot. */
-export function projectSessionModelContextData(branch: readonly SessionEntry[]): SessionEntry[] {
-  const events = [...branch];
-  for (let index = 0; index < events.length; index++) {
-    const entry = events[index]!;
-    if (entry.type === "message") {
-      const message = projectModelContextMessages([entry.message])[0]!;
-      if (message !== entry.message) {
-        events[index] = { ...entry, message };
-      }
+function projectSessionModelContextEntry(entry: SessionEntry, owned: boolean): SessionEntry {
+  if (entry.type !== "message") {
+    return entry;
+  }
+  const message = projectModelContextMessages(
+    [entry.message],
+    owned ? Object.freeze : undefined,
+  )[0]!;
+  if (message === entry.message) {
+    return entry;
+  }
+  const projected = { ...entry, message };
+  if (owned) {
+    retainOwnedTranscriptPayload(Object.freeze(message));
+    retainOwnedTranscriptPayload(Object.freeze(projected));
+  }
+  return projected;
+}
+
+export function projectSessionModelContextEntries(
+  branch: readonly SessionEntry[],
+  pending?: ReadonlyMap<object, SessionEntry | undefined>,
+): SessionEntry[] {
+  const events: SessionEntry[] = [];
+  let writableIndexes: number[] | undefined;
+  for (const entry of branch) {
+    const source = pending?.get(entry);
+    const retained =
+      source?.type === "message" && entry.type === "message" && source.message !== entry.message
+        ? entry
+        : (source ?? entry);
+    const owned = isOwnedTranscriptPayload(retained);
+    if (!owned) {
+      (writableIndexes ??= []).push(events.length);
+    }
+    events.push(projectSessionModelContextEntry(retained, owned));
+  }
+  if (writableIndexes) {
+    const detached = cloneTranscriptView(
+      writableIndexes.map((index) => events[index]!),
+      { freeze: true },
+    );
+    for (const [offset, index] of writableIndexes.entries()) {
+      events[index] = detached[offset]!;
     }
   }
+  Object.freeze(events);
   return events;
 }
 
-export function projectSessionModelContextEntries(branch: readonly SessionEntry[]): SessionEntry[] {
-  // Stored snapshots stay shared; mutable SDK edits detach before internal publication.
-  return cloneTranscriptView(projectSessionModelContextData(branch), { freeze: true });
-}
-
-/** Reuse sealed messages or immutable text; writable SDK messages stay detached. */
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
 ): void {
-  // Admitted payloads are JSON. Preserve property order as well as values so reusing
-  // a sealed resident message also preserves the incoming serialized bytes.
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
       return true;
@@ -361,7 +393,6 @@ export function reuseResidentSessionEntryStrings(
       entry.message = residentMessage;
       continue;
     }
-    // Fresh reloads own their string replacement; retained immutable payloads already share it.
     if (Object.isFrozen(entry.message)) {
       entry.message = cloneTranscriptView(entry.message, { shareImmutablePayloads: false });
     }
@@ -373,13 +404,19 @@ export function buildInitialContext(
   branch: SessionEntry[],
   residentEntries?: ReadonlyMap<string, SessionEntry>,
   restore: (entries: SessionEntry[]) => SessionContext = buildCoreSessionContext,
+  pending?: ReadonlyMap<object, SessionEntry | undefined>,
 ): SessionContext {
   if (residentEntries) {
-    // Only the detached model reader supplies resident entries for string reuse.
     reuseResidentSessionEntryStrings(branch, residentEntries);
-    return restore(freezeTranscriptEvents(projectSessionModelContextData(branch)));
+    return restore(
+      freezeTranscriptEvents(
+        branch.map((entry) =>
+          projectSessionModelContextEntry(entry, isOwnedTranscriptPayload(entry)),
+        ),
+      ),
+    );
   }
-  return restore(projectSessionModelContextEntries(branch));
+  return restore(projectSessionModelContextEntries(branch, pending));
 }
 
 export function buildSessionContext(

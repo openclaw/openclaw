@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -14,6 +15,7 @@ import {
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
+import { buildInboundUserContext, formatThreadStarterNote } from "./inbound-meta.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
@@ -73,7 +75,6 @@ describe("executeFollowupTurn queue overflow notice", () => {
     ["summarize", []],
     ["new", []],
   ] as const)("tells the next queued turn about drop:%s evictions", async (dropPolicy, notices) => {
-    // No drain runs while the four messages arrive, as during an active turn.
     const q = createQueueCase({ mode: "followup", cap: 2, dropPolicy });
     const sessionKey = `agent:agent:${q.key}`;
     for (const sender of ["Ada", "Grace", "Linus", "Ana"]) {
@@ -99,7 +100,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
-  it("consumes single-source history through its claim after preparation", async () => {
+  it.each([false, true])("keeps history on queued opener read (failed=%s)", async (failed) => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
     let rowsAtClose: number | undefined;
@@ -117,8 +118,25 @@ describe("executeFollowupTurn", () => {
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
     const ownBlock = "Thursday\nDock 3";
+    const info = buildInboundUserContext({ ChatType: "group", ThreadLabel: "Port 3000" }).text;
+    const opener = formatThreadStarterNote("Port 3000");
+    source.turnAdoptionLifecycle = {
+      admission: "exclusive",
+      onAdopted: () => {},
+      queuedThreadStarter: {
+        body: "Port 3000",
+        label: "Port 3000",
+        read: async () => {
+          if (failed) {
+            throw new Error("opener unavailable");
+          }
+          return { body: "Port 4000", label: "Port 4000" };
+        },
+      },
+    };
     source.currentInboundContext = {
-      text: ownBlock + "\n\nRetired goal",
+      text: [info, ownBlock, opener, "Retired goal"].join("\n\n"),
+      fragments: [info, ownBlock, opener].map((text) => ({ kind: "conversation-data", text })),
       injectedGoalContexts: ["Retired goal"],
     };
     bindQueuedGroupHistory(source, {
@@ -130,7 +148,7 @@ describe("executeFollowupTurn", () => {
         line: entry.body,
         editable: { entry, format: (value: string) => value },
       })),
-      carried: [],
+      carried: [{ senderIds: ["Jo"], line: "Earlier note" }],
       spare: 0,
       ownBlock,
       retainQueuedRows: (pending, until) => {
@@ -165,8 +183,16 @@ describe("executeFollowupTurn", () => {
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
       expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
       expect(rowsAtClose).toBe(0);
-      expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);
-      expect(input.currentInboundContext?.text).not.toContain("Retired goal");
+      const context = input.currentInboundContext;
+      expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const expected = failed ? "Port 3000" : "Port 4000";
+      for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
+        expect(view).toContain("Earlier note");
+        expect(view).toContain(formatThreadStarterNote(expected));
+        expect(view).toContain(`"thread_label":"${expected}"`);
+        expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
+      }
+      expect(context?.text).not.toContain("Retired goal");
     } finally {
       clearFollowupQueue(q.key, "reset");
     }
@@ -203,7 +229,6 @@ describe("executeFollowupTurn", () => {
         await params.typingSignals.signalToolStart();
         if (speaking) {
           await params.typingSignals.signalTextDelta("Visible reply");
-          // After visible text, execution activity keeps typing alive.
           await params.typingSignals.signalExecutionActivity?.();
         }
       });
@@ -216,8 +241,6 @@ describe("executeFollowupTurn", () => {
     },
   );
 
-  // A person's queued turn in a group chat without a mention may work with tools for minutes
-  // before any text; message mode keeps showing typing for that activity.
   it("starts message-mode typing on execution activity for a person's queued turn", async () => {
     const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel: "off" }));
     const typing = createMockTypingController();
@@ -707,6 +730,33 @@ describe("executeFollowupTurn lifecycle", () => {
       });
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
       expect(receipt.agentTurnOwner).toBe(operation);
+    },
+  );
+
+  it.each([true, false])(
+    "preserves only observed work across the generic followup rejection: %s",
+    async (meteredWorkStarted) => {
+      const failure = new Error("execution failed");
+      const { replyOperation: operation, failMock } = createMockReplyOperation();
+      mockExecution((params) => {
+        if (!params.goalUsage) {
+          throw new Error("missing private settlement target");
+        }
+        observeCandidateGoalUsage(params.goalUsage, {
+          cli: true,
+          runtime: "cli",
+          meteredWorkStarted,
+        });
+        throw failure;
+      });
+      const { execution } = await executeTestTurn({ turn: createTurn({ operation }) });
+      expect(execution.outcome.kind).toBe("rejected");
+      expect(
+        "goalUsageUnavailable" in execution.outcome
+          ? execution.outcome.goalUsageUnavailable
+          : undefined,
+      ).toBe(meteredWorkStarted ? true : undefined);
+      expect(failMock).toHaveBeenCalledWith("run_failed", failure);
     },
   );
 

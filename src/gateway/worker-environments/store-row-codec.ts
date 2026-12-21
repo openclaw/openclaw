@@ -175,7 +175,6 @@ export function json(value: unknown): string {
 export const queryWorkerEnvironmentStore = (db: EngineConnection) =>
   getNodeSqliteKysely<WorkerDb>(db);
 function environmentRows(db: EngineConnection) {
-  // Double precision preserves validation of oversized ports without PostgreSQL REAL rounding.
   return queryWorkerEnvironmentStore(db)
     .selectFrom("worker_environments")
     .leftJoin(
@@ -207,7 +206,6 @@ function recordsFromRows(rows: readonly RowWithFallbackPort[]): WorkerEnvironmen
       return {
         kind: "unreadable",
         environmentId: row.environment_id,
-        // Decoder exceptions can contain stored JSON. Keep those bytes out of diagnostics.
         reason:
           error instanceof SyntaxError
             ? "Saved environment JSON is malformed."
@@ -263,7 +261,6 @@ export function listRows(db: EngineConnection): WorkerEnvironmentRecord[] {
   return readWorkerEnvironmentRows(db).map(requireReadableEnvironment);
 }
 
-/** Prepared inside the owning transaction; absent rows are explicit deletion facts. */
 export function readWorkerEnvironmentFacts(
   db: EngineConnection,
   ids?: readonly string[],

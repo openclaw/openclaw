@@ -6,7 +6,6 @@ import {
 const GATEWAY_RETRY_INITIAL_DELAY_MS = 30_000;
 const GATEWAY_RETRY_MAX_DELAY_MS = 5 * 60_000;
 
-/** Owns one reconnect-safe retry timer and its bounded exponential backoff. */
 export function createGatewayRetryOwner() {
   let timer: ReturnType<typeof globalThis.setTimeout> | null = null;
   let nextDelayMs = GATEWAY_RETRY_INITIAL_DELAY_MS;

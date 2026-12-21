@@ -20,7 +20,6 @@ function retained(cfg: OpenClawConfig, key: string, messages: AgentMessage[], ac
 
 describe("Doctor preserves independent session transcript limits", () => {
   it("retains the raw inherited limit when an existing retired-mode migration materializes it", async () => {
-    // Doctor accepts retired fields that are deliberately absent from the current schema.
     const cfg = {
       channels: {
         telegram: {

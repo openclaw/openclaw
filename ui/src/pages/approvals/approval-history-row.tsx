@@ -5,6 +5,7 @@ import type {
   ApprovalTerminalReason,
   TerminalApprovalSnapshot,
 } from "../../../../packages/gateway-protocol/src/schema/approvals.js";
+import { grantsForSession } from "../../app/approval-presentation.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -51,11 +52,16 @@ function requestLabel(item: TerminalApprovalSnapshot): string {
 }
 
 function statusLabel(item: TerminalApprovalSnapshot) {
-  // Only an allowed approval has more to say than its status.
   return item.status === "allowed" ? (
     <>
       <span class="approval-log__allowed">{t(APPROVAL_STATUS_LABELS.allowed)} · </span>
-      {t(APPROVAL_ALLOW_LABELS[item.decision])}
+      {t(
+        item.decision === "allow-always" &&
+          item.presentation.kind !== "system-agent" &&
+          grantsForSession(item.presentation.scope)
+          ? "approvalHistory.decisions.allowForSession"
+          : APPROVAL_ALLOW_LABELS[item.decision],
+      )}
     </>
   ) : (
     t(APPROVAL_STATUS_LABELS[item.status])
@@ -94,7 +100,6 @@ export function HistoryRow(props: {
         aria-expanded={open() ? "true" : "false"}
         aria-controls={open() ? detailsId() : undefined}
         onClick={(event) => {
-          // Selecting the open request's text must not close it.
           const selection = getSelection();
           if (
             selection?.isCollapsed === false &&

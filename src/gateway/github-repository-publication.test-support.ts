@@ -49,10 +49,6 @@ export type RepositoryPublicationSourceHistory = (
 const { runCommandBuffered: realRunCommand } =
   await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
 
-/**
- * A repository-workspace session whose GitHub repository is a local bare remote. Publication runs
- * real Git against it; only the GitHub REST API is simulated.
- */
 export async function createRepositoryPublicationFixture(
   checkpoint: Mock,
   requestedRef?: string | { kind: "commit" },
@@ -60,11 +56,8 @@ export async function createRepositoryPublicationFixture(
   baseFiles: Record<string, string> = {},
   initialCheckpoint = true,
   sourceHistory?: RepositoryPublicationSourceHistory,
-  /** Stage checkpoints the way a worker hands them off, from a real cloud checkout. */
   workerHandoff = false,
 ) {
-  // The fixture's own object store builds history and checkpoints; the remote receives only the
-  // base branch, so every published object must come from the publication itself.
   const objects = await fs.mkdtemp(path.join(root, "fixture-objects-"));
   const remote = await fs.mkdtemp(path.join(root, "fixture-github-"));
   const env = {
@@ -85,7 +78,6 @@ export async function createRepositoryPublicationFixture(
   const remoteGit = gitIn(remote);
   git(["init", "--bare", "--quiet", "--initial-branch=main", "--object-format=sha1"]);
   remoteGit(["init", "--bare", "--quiet", "--initial-branch=main", "--object-format=sha1"]);
-  // GitHub serves blob-less clones and fetches by object id.
   remoteGit(["config", "uploadpack.allowFilter", "true"]);
   remoteGit(["config", "uploadpack.allowAnySHA1InWant", "true"]);
   const writeTree = (
@@ -147,7 +139,6 @@ export async function createRepositoryPublicationFixture(
     baseManifestHash: baseManifest?.manifestRef ?? "sha256:" + "1".repeat(64),
     assertCurrent: () => {},
   });
-  /** Edits the cloud checkout and stages it with the worker's own snapshot program. */
   const stageWorkerCheckpoint = async (files: Record<string, string>) => {
     for (const [file, content] of Object.entries(files)) {
       await fs.mkdir(path.dirname(path.join(cloud, file)), { recursive: true });
@@ -244,7 +235,6 @@ export async function createRepositoryPublicationFixture(
   );
   const branchRef = () => "refs/heads/" + workspace.branch;
   const runtime = {
-    /** The session branch on the remote, or null when it does not exist. */
     get head(): string | null {
       try {
         return remoteGit(["rev-parse", "--verify", "-q", branchRef()]) || null;
@@ -262,7 +252,6 @@ export async function createRepositoryPublicationFixture(
     pr: null as PullRequest | null,
     accountId: 42,
     interruptPush: false,
-    /** The push lands but its response is lost. */
     losePushResponse: false,
     closePullRequest: false,
     afterPush: () => {},
@@ -281,7 +270,6 @@ export async function createRepositoryPublicationFixture(
           }
           runtime.afterPush();
           if (runtime.interruptPush) {
-            // The Gateway stops after the push lands; the receipt stays pending for restart.
             runtime.interruptPush = false;
             throw new GitHubPublicationRecoveryPendingError("Synthetic Gateway stop after push");
           }
@@ -318,16 +306,16 @@ export async function createRepositoryPublicationFixture(
           sha: remoteGit(["rev-parse", "refs/heads/" + branch]),
         });
       }
-      if (endpoint.startsWith("repos/owner/repository/pulls?head=")) {
-        const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        const open =
-          runtime.pr?.state === "open" && head === "owner:" + runtime.pr.headRef
-            ? runtime.pr
-            : null;
-        return jsonResult(open ? [{ html_url: open.url }] : []);
+      const lookup = endpoint.startsWith("repos/owner/repository/pulls?head=");
+      if (
+        lookup &&
+        (runtime.pr?.state !== "open" ||
+          decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!) !== "owner:" + runtime.pr.headRef)
+      ) {
+        return jsonResult([]);
       }
-      if (endpoint === "repos/owner/repository/pulls/1" && runtime.pr) {
-        return jsonResult({
+      if ((lookup || endpoint === "repos/owner/repository/pulls/1") && runtime.pr) {
+        const pull = {
           html_url: runtime.pr.url,
           number: 1,
           user: { id: runtime.pr.userId },
@@ -339,7 +327,8 @@ export async function createRepositoryPublicationFixture(
             repo: { full_name: "owner/repository" },
           },
           base: { ref: runtime.pr.baseRef, repo: { full_name: "owner/repository" } },
-        });
+        };
+        return jsonResult(lookup ? [pull] : pull);
       }
       if (endpoint === "repos/owner/repository/pulls" && args.includes("POST")) {
         runtime.effects.push("pull_request");

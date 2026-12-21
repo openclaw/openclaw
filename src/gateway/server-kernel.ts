@@ -104,13 +104,11 @@ function formatRuntimeGatewayAuthTokenWarning(): string {
 
 type GatewayKernelOptions = {
   deferEarlyRuntime?: boolean;
-  /** HTTP startup binds its listener before awaiting session projection readiness. */
   deferRequestRuntime?: boolean;
   waitForPostReadyWork?: () => Promise<void>;
   sdkResourceHost?: LegacyPluginSdkResourceHost;
 };
 
-/** Builds the Gateway kernel and internal dispatch surface without creating HTTP servers. */
 export async function createGatewayKernel(
   port = 18789,
   opts: GatewayServerOptions = {},
@@ -137,7 +135,6 @@ async function createGatewayKernelWithSdkHost(
   sdkResourceHost: LegacyPluginSdkResourceHost,
   scheduler: GatewayScheduler,
 ) {
-  // Listener and socket-free embedders share one generation for instance-owned state.
   const suppliedBootId = opts.bootId;
   if (
     suppliedBootId !== undefined &&
@@ -146,7 +143,6 @@ async function createGatewayKernelWithSdkHost(
     throw new Error("Gateway boot ID must contain 1 to 96 characters");
   }
   const bootId = suppliedBootId ?? randomUUID();
-  // Join catalog publication and retained cancellation code before bootstrap owns resources.
   const [, { cancelPreparedModelRuntimeRefresh }] = await Promise.all([
     measureGatewayBootstrapStep("gateway.catalog-startup-snapshot", () =>
       prepareRemoteModelCatalogStartupSnapshot(),
@@ -203,8 +199,6 @@ async function createGatewayKernelWithSdkHost(
     );
     kernelState = runtime;
     bindLegacyPluginSdkResourceHost(runtime.resolvePluginGatewayContext, sdkResourceHost);
-    // An in-place update may replace every hashed chunk before SIGTERM arrives.
-    // Resolve and retain the complete shutdown graph while the install is healthy.
     const shutdownRuntime = await runtime.startupTrace.measure(
       "gateway.shutdown-runtime-import",
       async () => (await import("./server-shutdown.runtime.js")).prepareGatewayShutdownRuntime(),
@@ -229,7 +223,6 @@ async function createGatewayKernelWithSdkHost(
         ...databaseStartupAdmission.adopt(),
       });
     }
-    // Retain teardown first. A timer turn lets I/O run before more cached imports.
     await delay(0, undefined, { signal: runtime.connectionWork.signal });
     runtime.connectionWork.signal.throwIfAborted();
     if (bootstrap.cfgAtStart.gateway?.tls?.enabled && !runtime.gatewayTls.enabled) {
@@ -274,7 +267,6 @@ async function createGatewayKernelWithSdkHost(
     scheduler.beginClose();
     await prelude;
     if (lifecycleRuntime) {
-      // The lifecycle releases metadata only after its required joins succeed.
       await lifecycleRuntime.closeOnStartupFailure(startupError);
     } else {
       closeStartupTrace?.();

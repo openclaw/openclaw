@@ -15,6 +15,7 @@ Leaving Labs at either default: follow [Labs graduation](../.agents/skills/labs-
 ## State Ownership And Async Results
 
 - Gateway owns shared state and authorization. Use existing stores and contracts. Views own presentation, not session or config decisions.
+- Per-reply usage, prompt size and cost come from the Gateway's projected `usage` (canonical counters, `contextUsage`) or the session row; the session row names the current provider. Never rebuild them from transcript rows: a zero-usage notice broke the idle divider and context growth (#227821). `pnpm check:ui-server-owned-ratchet` enforces this.
 - Scope requests and caches by connection, agent and session. Check owner and generation before publishing. Background results may update their cache, never foreground selection. Reconcile optimistic edits with the [original target](../src/gateway/AGENTS.md#write-target-and-outcome). Show recovery without undoing newer edits.
 - Block only on first paint. Load, refresh and retry each source independently.
 
@@ -52,7 +53,12 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 - Foreign adapters stay lazy. `src/i18n/.i18n/*.tm.jsonl` owns translations. `src/shared/control-ui-locale.ts` owns supported locales, browser preference order and direction for both clients. UI registry owns imports only.
 - `publicReader` English lives in `src/shared/public-session-copy.ts`. `scripts/lib/public-session-locales.mts` builds reader dictionaries from shared memory. Source runs and missing keys use English. No separate catalogs or runtime file reads.
 - Source PRs: update English, adapters and wiring (`scripts/control-ui-i18n.ts`, `scripts/lib/control-ui-i18n-sync-plan.ts`, `ui/config/control-ui-locales.ts`, `ui/src/i18n/lib/{types,registry}.ts`). Run keyless `pnpm ui:i18n:baseline` and commit raw-copy changes. `pnpm ui:i18n:verify` checks shape, wiring and drift without keys.
-- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. CI allows mixed diffs only on canonical `release/YYYY.M.PATCH` or detected complete memory migrations.
+- Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks, or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. Keep generated files out of source PRs, even for complete translation memory migrations.
+
+## Tests and Exports
+
+- Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
+- `pnpm check:control-ui-test-selectors` fails absence assertions on `block__element` classes and `data-*` attributes that no production source renders. It skips plain block classes, which may come from props or third-party DOM. When UI is removed, grep its block classes too and delete their absence checks, or point the checks at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
 
 ## CSS / Template Linting
 

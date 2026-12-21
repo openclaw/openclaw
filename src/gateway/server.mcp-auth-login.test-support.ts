@@ -7,6 +7,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type {
+  HelloOk,
   WizardNextResult,
   WizardStartResult,
 } from "../../packages/gateway-protocol/src/index.js";
@@ -36,7 +37,7 @@ import {
   rpcReq,
 } from "./test-helpers.server.js";
 
-export function installMcpAuthLoginSuite() {
+export function installMcpAuthLoginSuite(options?: { token: string }) {
   installGatewayTestHooks({ scope: "suite" });
   let gateway: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
   let gatewayPort: number;
@@ -177,7 +178,6 @@ export function installMcpAuthLoginSuite() {
     );
     vi.spyOn(mcpAuthLogoutHandlers, "mcp.authLogout").mockImplementation(async (request) => {
       logoutRequest = request;
-      // The handler has passed its synchronous checks before the test observes entry.
       const running = logout(request);
       logoutEntered?.resolve();
       await running;
@@ -194,7 +194,10 @@ export function installMcpAuthLoginSuite() {
     await configure();
     gateway = await createGatewaySuiteHarness({
       port: gatewayPort,
-      serverOptions: { bind: "loopback", auth: { mode: "none" } },
+      serverOptions: {
+        bind: "loopback",
+        auth: options ? { mode: "token", token: options.token } : { mode: "none" },
+      },
     });
     await gateway.server.startupSettled;
     owner = await connect(["operator.admin"]);
@@ -262,16 +265,20 @@ export function installMcpAuthLoginSuite() {
     }
     return resolved;
   }
-  async function connect(scopes: string[], origin = `http://127.0.0.1:${gateway.port}`) {
+  async function connect(
+    scopes: string[],
+    origin = `http://127.0.0.1:${gateway.port}`,
+    browser?: { identityPath: string; deviceToken?: string },
+  ) {
     const client = await gateway.openWs({ origin });
-    await connectOk(client, {
+    const hello = (await connectOk(client, {
       scopes,
-      deviceIdentityPath: path.join(
-        resolveStateDir(),
-        `connector-${randomUUID()}`,
-        "client",
-        "credentials.sqlite",
-      ),
+      ...(browser?.deviceToken
+        ? { skipDefaultAuth: true, deviceToken: browser.deviceToken }
+        : options),
+      deviceIdentityPath:
+        browser?.identityPath ??
+        path.join(resolveStateDir(), `connector-${randomUUID()}`, "client", "credentials.sqlite"),
       browserOrigin: origin,
       client: {
         id: GATEWAY_CLIENT_NAMES.CONTROL_UI,
@@ -279,7 +286,10 @@ export function installMcpAuthLoginSuite() {
         platform: "test",
         mode: GATEWAY_CLIENT_MODES.WEBCHAT,
       },
-    });
+    })) as HelloOk;
+    if (browser && !browser.deviceToken) {
+      browser.deviceToken = expectDefined(hello.auth?.deviceToken, "fixture device token");
+    }
     return client;
   }
   async function startLogin(client = owner, origin?: { sessionKey: string; agentId: string }) {
@@ -348,17 +358,11 @@ export function installMcpAuthLoginSuite() {
     get config() {
       return config;
     },
-    get expectedChallenge() {
-      return expectedChallenge;
-    },
     set expectedChallenge(value: typeof expectedChallenge) {
       expectedChallenge = value;
     },
     get registeredRedirect() {
       return registeredRedirect;
-    },
-    set registeredRedirect(value: typeof registeredRedirect) {
-      registeredRedirect = value;
     },
     get tokenError() {
       return tokenError;
@@ -404,9 +408,6 @@ export function installMcpAuthLoginSuite() {
     },
     get admitted() {
       return admitted;
-    },
-    set admitted(value: typeof admitted) {
-      admitted = value;
     },
     get beforeLogin() {
       return beforeLogin;

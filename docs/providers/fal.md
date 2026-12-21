@@ -205,18 +205,39 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/image-to-video`
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
+    Use a listed `text-to-video` endpoint for a prompt alone. The listed
+    `image-to-video` endpoints require one starting image. For a video reference,
+    choose a Seedance `reference-to-video` endpoint. OpenClaw skips incompatible
+    endpoints before submission and tries the next configured fallback.
+
     HeyGen Video Agent requests send only the prompt. Reference images are
     rejected before a job is submitted: remove the image or choose a video model
     that supports images. The [published fal input schema](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/heygen/v2/video-agent)
     has no image input (checked December 8, 2026).
 
     MiniMax Live requests still send the prompt plus an optional single reference
-    image. Other overrides for MiniMax Live and HeyGen are not forwarded. Seedance models
-    accept `aspectRatio`, `size`, `resolution`, durations of 4-15 seconds, and
-    an audio toggle.
-    Unsupported geometry and audio hints for MiniMax Live and HeyGen appear in
-    the CLI's `ignoredOverrides` output. Kling and Wan also report the audio
-    toggle as ignored; Seedance 2.0 supports it.
+    image. Other overrides for MiniMax Live and HeyGen are not forwarded and appear
+    in `ignoredOverrides`, including `durationSeconds`.
+
+    Each listed endpoint has its own controls. OpenClaw selects the nearest
+    supported duration and reports the adjustment. Resolution hints are matched
+    against each model's choices; hints that cannot be matched are reported as
+    ignored. The endpoint schemas below were checked on December 18, 2026.
+
+    | Family | OpenClaw duration choices | Resolutions | Audio toggle |
+    | --- | --- | --- | --- |
+    | [Kling v2.1 master](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/kling-video/v2.1/master/text-to-video) | 5 or 10 seconds | Ignored | Ignored |
+    | [Wan v2.2 a14b](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/wan/v2.2-a14b/text-to-video) | Whole seconds from 2 to 10 | `480p`, `580p`, `720p` | Ignored |
+    | [Seedance 2.0 fast](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/fast/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p` | Supported |
+    | [Seedance 2.0](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=bytedance/seedance-2.0/text-to-video) | Whole seconds from 4 to 15 | `480p`, `720p`, `1080p`, `4k` | Supported |
+
+    Wan duration requests use a nominal frame budget at 16 fps, not a measured
+    output duration. Omitting duration keeps the endpoint default.
+
+    No listed endpoint accepts a raw `size`. OpenClaw uses it as an aspect-ratio
+    hint when possible; otherwise it reports it as ignored. Unlisted custom
+    endpoints preserve forwarding of `size`, `aspectRatio`, `resolution`, and
+    `durationSeconds`. Their control schemas are not validated by OpenClaw.
 
   </Accordion>
 
@@ -279,6 +300,12 @@ The bundled `fal` video-generation provider defaults to
 
 The bundled `fal` plugin also registers a music-generation provider for the
 shared `music_generate` tool.
+
+Generated audio downloads, including redirects, use public-network destination
+checks. Custom relays must return public audio URLs; private or internal asset
+URLs are rejected. If your relay serves audio from private storage, return a
+short-lived signed HTTPS URL on a public host instead. The downloader does not
+forward the fal API key.
 
 | Capability    | Value                                                                                                                         |
 | ------------- | ----------------------------------------------------------------------------------------------------------------------------- |

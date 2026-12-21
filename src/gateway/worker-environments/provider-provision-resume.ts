@@ -2,6 +2,7 @@ import type { WorkerNodeRuntimeIdentity, WorkerProvider } from "../../plugins/ty
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
+import { assertWorkerProviderEnabled } from "./provider-node-admission.js";
 import type { createWorkerNodeProvisioning } from "./provider-node-provisioning.js";
 import type { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import type { WorkerProviderRepositorySource } from "./provider-project-preparation.js";
@@ -48,8 +49,6 @@ async function failUnallocatedIntent(
   signal: AbortSignal,
 ): Promise<never> {
   const current = options.store.get(record.environmentId);
-  // Reconciliation must not retry a refused allocation without its live admission.
-  // Provisioning rows can already own a paid lease; cancellation owns its teardown.
   if (
     !signal.aborted &&
     current?.state === "requested" &&
@@ -62,7 +61,6 @@ async function failUnallocatedIntent(
   throw error;
 }
 
-/** Restores the original create source before resuming one durable allocation intent. */
 export function createWorkerProvisionResumer(options: WorkerProvisionResumeOptions) {
   const {
     store,
@@ -92,7 +90,7 @@ export function createWorkerProvisionResumer(options: WorkerProvisionResumeOptio
     if (pending.destroyRequestedAtMs !== null) {
       return finishDestroy(pending, provider);
     }
-    // Shutdown cancels this attempt; only request cancellation records destroy intent.
+    assertWorkerProviderEnabled(provider, pending.profileSnapshot.executionMode);
     const cancellation = signal
       ? createWorkerProvisionCancellation(store, record, signal)
       : undefined;
@@ -122,8 +120,6 @@ export function createWorkerProvisionResumer(options: WorkerProvisionResumeOptio
         provider.provisionBeforeInstallation !== true
       ) {
         try {
-          // Fresh requests package before allocation. Once provisioning is durable, provider replay
-          // must happen first because the previous response may have been lost after allocation.
           installation = await options.prepareInstallation(
             check.requireInstall(record),
             workSignal,

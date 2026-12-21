@@ -33,6 +33,11 @@ function formatSlackThreadLabelSnippet(text: string): string {
   return truncateUtf16Safe(text.replace(/\s+/g, " "), 80);
 }
 
+export function formatSlackThreadLabel(roomLabel: string, body: string) {
+  const snippet = formatSlackThreadLabelSnippet(body);
+  return `Slack thread ${roomLabel}${snippet ? `: ${snippet}` : ""}`;
+}
+
 type SlackSessionResetFreshness =
   | {
       state: "missing";
@@ -71,6 +76,7 @@ export async function resolveSlackThreadContextData(params: {
   roomLabel: string;
   storePath: string;
   sessionKey: string;
+  sessionStartedAt?: number;
   forceInitialHistory?: boolean;
   allowFromLower: string[];
   allowNameMatching: boolean;
@@ -114,8 +120,6 @@ export async function resolveSlackThreadContextData(params: {
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
-  // Gateway startup supplies the full channel runtime, but the public surface
-  // intentionally keeps non-context helpers untyped for external plugins.
   const threadSessionFreshness =
     params.isThreadReply && params.threadTs
       ? await (
@@ -143,8 +147,6 @@ export async function resolveSlackThreadContextData(params: {
   const isMissingThreadSession = threadSessionFreshness
     ? threadSessionFreshness.state === "missing"
     : threadSessionPreviousTimestamp === undefined;
-  // A zero updatedAt is an explicit reset tombstone, not an outbound-created row.
-  // Rehydrating it would resurrect history that the reset intentionally discarded.
   const isOutboundOnlyThreadSession =
     threadSessionFreshness !== undefined &&
     threadSessionFreshness.state !== "missing" &&
@@ -202,10 +204,7 @@ export async function resolveSlackThreadContextData(params: {
 
   if (starter?.text && includeStarterContext) {
     threadStarterBody = starter.text;
-    const snippet = formatSlackThreadLabelSnippet(starter.text);
-    threadLabel = `Slack thread ${params.roomLabel}${snippet ? `: ${snippet}` : ""}`;
-    // Root media seeds a new thread session once. Rehydrating it later makes
-    // old files look like current-turn uploads and repeats media processing.
+    threadLabel = formatSlackThreadLabel(params.roomLabel, starter.text);
     if (
       shouldSeedInitialThreadContext &&
       !params.effectiveDirectMedia &&
@@ -230,7 +229,6 @@ export async function resolveSlackThreadContextData(params: {
           body: threadStarterBody,
           files: attachmentContent.files,
           unavailableMediaCount: attachmentContent.unavailableMediaCount,
-          // Prompt serialization truncates long starter bodies from the tail.
           prependUnavailable: true,
         });
       }
@@ -240,7 +238,7 @@ export async function resolveSlackThreadContextData(params: {
   }
 
   const includeBotStarterAsRootContext = Boolean(
-    starter?.text && starterIsCurrentBot && shouldSeedInitialThreadContext,
+    starter?.text && starterIsCurrentBot && shouldLoadInitialThreadHistory,
   );
 
   if (starter?.text && starterIsCurrentBot && !includeBotStarterAsRootContext) {
@@ -259,7 +257,6 @@ export async function resolveSlackThreadContextData(params: {
     params.historyLimit ?? Number.POSITIVE_INFINITY,
   );
 
-  // A room reply keeps its bot-authored root even when either limit disables history reads.
   const includeRoomBotRoot = params.historyLimit !== undefined && includeBotStarterAsRootContext;
   if (shouldLoadInitialThreadHistory && (threadInitialHistoryLimit > 0 || includeRoomBotRoot)) {
     const currentBotRootTs = starter?.ts ?? params.threadTs;
@@ -291,14 +288,13 @@ export async function resolveSlackThreadContextData(params: {
     }
 
     const enrichedStarter = threadStarterBody && threadStarterBody !== starter?.text;
-    const includeChannelStarter =
+    const includeRoomStarter =
       params.historyLimit !== undefined &&
-      !params.isGroupDm &&
       threadStarterBody &&
       threadHistory.length > 0 &&
       !params.excludedMessageIds?.has(currentBotRootTs);
     const rootContext =
-      starter && (includeBotStarterAsRootContext || enrichedStarter || includeChannelStarter)
+      starter && (includeBotStarterAsRootContext || enrichedStarter || includeRoomStarter)
         ? { ...starter, ts: currentBotRootTs }
         : null;
     const threadHistoryWithRoot =
@@ -312,8 +308,6 @@ export async function resolveSlackThreadContextData(params: {
         : threadHistory;
 
     if (threadHistoryWithRoot.length > 0) {
-      // MPIM roots stay on the flat group session. Outbound delivery may create
-      // the reply-thread session before its first inbound turn, so recover its replies.
       const retainCurrentBotHistory =
         params.isGroupDm && (isMissingThreadSession || isOutboundOnlyThreadSession);
       const threadHistoryWithoutCurrentBot = threadHistoryWithRoot.filter(
@@ -356,11 +350,18 @@ export async function resolveSlackThreadContextData(params: {
       const historyBody = (entry: SlackThreadStarter) =>
         entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
       let remainingMessageIds: Set<string | undefined> | undefined;
+      let excludedBotRootTs: string | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
-        const { filterAnsweredChannelHistory } =
+        const { filterAnsweredChannelHistory, shouldRecoverSessionContextRecord } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
+        const botRoot = visibleThreadHistory.find(
+          (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
+        );
         const history = [];
         for (const entry of visibleThreadHistory) {
+          if (entry === botRoot) {
+            continue;
+          }
           const body = historyBody(entry);
           const { render } = await resolveSlackUserMentions([body], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
@@ -379,6 +380,28 @@ export async function resolveSlackThreadContextData(params: {
           history,
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
+        if (botRoot) {
+          const rootTimestamp = resolveSlackTimestampMs(botRoot.ts);
+          if (
+            rootTimestamp !== undefined &&
+            params.sessionStartedAt !== undefined &&
+            rootTimestamp < params.sessionStartedAt &&
+            (await shouldRecoverSessionContextRecord({
+              agentId: params.agentId,
+              sessionKey: params.sessionKey,
+              storePath: params.storePath,
+              record: `[slack message id: ${botRoot.ts} channel: ${params.message.channel}]`,
+              timestamp: rootTimestamp,
+              cfg: params.ctx.cfg,
+              accountId: params.account.accountId,
+              signal: params.abortSignal,
+            }))
+          ) {
+            remainingMessageIds.add(botRoot.ts);
+          } else {
+            excludedBotRootTs = botRoot.ts;
+          }
+        }
       }
       const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
@@ -423,9 +446,10 @@ export async function resolveSlackThreadContextData(params: {
         });
         historyParts.push(formatted);
         if (
-          historyMsg.files?.length ||
-          historyMsg.attachments?.length ||
-          remainingMessageIds?.has(historyMsg.ts)
+          (excludedBotRootTs === undefined || historyMsg.ts !== excludedBotRootTs) &&
+          (historyMsg.files?.length ||
+            historyMsg.attachments?.length ||
+            remainingMessageIds?.has(historyMsg.ts))
         ) {
           reusedHistoryParts.push(formatted);
         }

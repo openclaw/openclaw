@@ -7,7 +7,6 @@ const terminalAccess = new WeakMap<
   { allowed: boolean; recoveryScope: string }
 >();
 
-/** Presentation survives transport loss; terminal actions still require a live connection. */
 export function isTerminalAvailable(
   snapshot: ApplicationGatewaySnapshot,
   terminalEnabled: boolean,

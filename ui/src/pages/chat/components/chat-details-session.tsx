@@ -37,6 +37,7 @@ import { getChatOutputsCount, hasChatDesktopOutputs } from "./chat-outputs-data.
 import { isProcessesPresentationReady } from "./chat-processes-presentation.ts";
 import { ChatPullRequests, type ChatPullRequestsProps } from "./chat-pull-requests.tsx";
 import { syncSessionPanelInputs, useSessionPanel } from "./chat-session-panel.tsx";
+import { projectChatSessionToolGrants } from "./chat-session-tool-grants-data.ts";
 import { ChatSummaryAutomations } from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
@@ -52,8 +53,6 @@ const ChatOutputsDesktop = lazy(() => import("./chat-outputs.tsx"), {
   export: "ChatOutputsDesktop",
 });
 
-// Disclosure choices outlive keyed remounts (pane eviction, Gateway restarts) for this page
-// load only: a new session or a reload starts from the defaults, and nothing is persisted.
 const sectionChoicesBySession = new Map<
   string,
   Partial<Record<ChatDetailsDesktopSectionId, boolean>>
@@ -67,7 +66,6 @@ type Props = {
   scrollport?: HTMLElement;
   processes?: () => ProcessesPanelData | undefined;
   environmentObserved?: boolean;
-  /** Set by ChatDetails from its native presentation context, never pane width. */
   desktop?: boolean;
 };
 export type ChatDetailsSession = SolidBridgeElement<Props>;
@@ -82,7 +80,6 @@ function DetailsAutomations(props: Props & { inventory?: SessionAutomationInvent
       ] as const,
     { equals: (before, after) => before.every((value, index) => value === after[index]) },
   );
-  // Reset disclosure state with the incarnation; the inventory owns its logical scope.
   const [expanded, setExpanded] = createSignal<boolean>(() => {
     identity();
     return true;
@@ -127,7 +124,6 @@ function DetailsAutomations(props: Props & { inventory?: SessionAutomationInvent
 export const ChatDetailsSession = defineSolidBridge<Props>(
   "openclaw-chat-details-session",
   (props, host) => {
-    // Keep the shared observation at the native host across keyed detail replacements.
     const context = useOptionalApplication();
     const gateway = context ? projectGateway(context.gateway) : undefined;
     const localProcesses = context
@@ -180,8 +176,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
           const sectionExpanded = (section: ChatDetailsDesktopSectionId) =>
             props.props?.desktopDisclosures?.expanded[section] ??
             sectionChoices[section] ??
-            ((section === "people" && Boolean(countedPeople())) ||
-              section === "environment" ||
+            (section === "environment" ||
               section === "subagents" ||
               section === "automations" ||
               section === "processes");
@@ -243,71 +238,7 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
             participants().length;
           const partialPeople = () => (session()?.participantCount ?? 0) > participants().length;
           const desktopPeople = createMemo(() => projectSessionPeople(session(), sharing()));
-          const countRequest = createMemo(
-            () => {
-              const snapshot = gateway?.read().snapshot;
-              const row = session();
-              if (
-                !desktopPresentation() ||
-                !active() ||
-                snapshot?.phase !== "connected" ||
-                !snapshot.client ||
-                !snapshot.selfUser?.identity ||
-                !row?.sessionId ||
-                desktopPeople().filter((person) => person.identity.type === "profile").length < 2
-              ) {
-                return undefined;
-              }
-              return {
-                client: snapshot.client,
-                key: row.key,
-                agentId: props.props?.currentAgentId,
-                sessionId: row.sessionId,
-                run: row.lastRunId,
-                total: row.participantCount,
-                updated: row.updatedAt,
-              };
-            },
-            {
-              equals: (a, b) =>
-                a?.client === b?.client &&
-                a?.key === b?.key &&
-                a?.agentId === b?.agentId &&
-                a?.sessionId === b?.sessionId &&
-                a?.run === b?.run &&
-                a?.total === b?.total &&
-                a?.updated === b?.updated,
-            },
-          );
-          const messageCounts = createMemo(async () => {
-            const request = countRequest();
-            if (!request || !context) {
-              return undefined;
-            }
-            const { key, agentId, client, sessionId } = request;
-            const result = await context.sessions
-              .describe({ key, agentId }, { client, refresh: true })
-              .catch(() => undefined);
-            return result?.session?.sessionId === sessionId && result.participantMessageCounts
-              ? new Map(Object.entries(result.participantMessageCounts))
-              : undefined;
-          });
-          const countedPeople = createMemo(() => {
-            const counts = messageCounts();
-            if (!counts) {
-              return undefined;
-            }
-            const senders = desktopPeople().filter(
-              (person) => person.identity.type === "profile" && counts.has(person.identity.id),
-            );
-            return senders.length >= 2
-              ? senders.toSorted((a, b) => counts.get(b.identity.id)! - counts.get(a.identity.id)!)
-              : undefined;
-          });
-          const otherPeople = createMemo(() => {
-            const senders = countedPeople();
-            return senders ? desktopPeople().filter((person) => !senders.includes(person)) : [];
-          });
+          const toolGrants = createMemo(() => projectChatSessionToolGrants(sharing()));
           const outputs = createMemo<ChatDetailsOutputs | null>(() => {
             const snapshot = props.props?.outputs;
             if (!snapshot) {
@@ -324,7 +255,6 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                 }
               },
               onViewAll: () => {
-                // Native props can advance before the visible Outputs row settles.
                 if (host.isConnected && props.presented && readIdentity() === navigationIdentity) {
                   props.props?.outputs?.onViewAll();
                 }
@@ -500,6 +430,66 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                 >
                   {(presentation) => (
                     <>
+                      <Show
+                        when={
+                          desktopDetailsPeopleState(
+                            props.props,
+                            gateway?.read().snapshot.selfUser,
+                            session(),
+                            desktopPeople(),
+                          ) === "shown"
+                        }
+                      >
+                        <ChatDetailsDesktopSection
+                          section="people"
+                          title={presentation().peopleLabel}
+                          expanded={sectionExpanded("people")}
+                          presented={active()}
+                          onExpandedChange={(expanded) => changeSection("people", expanded)}
+                          metadata={
+                            <Show when={desktopPeople().length > 0}>
+                              <ChatDetailsPeopleSummary
+                                people={desktopPeople()}
+                                partial={partialPeople()}
+                                expanded={sectionExpanded("people")}
+                              />
+                            </Show>
+                          }
+                        >
+                          <ChatLazyBoundary>
+                            <ChatDetailsPeople
+                              people={desktopPeople()}
+                              ownerIdentity={owner()?.identity}
+                              personActivity={props.props?.personActivity}
+                              toolGrants={toolGrants()}
+                              revokeToolGrantDisabledReason={
+                                props.props?.revokeToolGrantDisabledReason
+                              }
+                              onRevokeToolGrant={props.props?.onRevokeToolGrant}
+                              onClearToolGrants={props.props?.onClearToolGrants}
+                            />
+                          </ChatLazyBoundary>
+                          <Show when={count() > people().length}>
+                            <div class="chat-details__muted">
+                              {t("chat.sessionDetails.moreParticipants", {
+                                count: String(count() - people().length),
+                              })}
+                            </div>
+                          </Show>
+                          {}
+                          <Show when={creatorName() && !session()?.createdActor?.identity}>
+                            <div class="chat-details__creator">
+                              <span>{t("chat.sessionDetails.createdBy")}</span>
+                              <span ref={createTextOverflow(creatorName)} title={creatorName()}>
+                                {creatorName()}
+                              </span>
+                            </div>
+                          </Show>
+                          <Show when={owner() && !owner()?.identity}>
+                            <OwnerAttribution />
+                          </Show>
+                        </ChatDetailsDesktopSection>
+                      </Show>
                       <ChatDetailsEnvironment
                         {...props.props?.environment}
                         work={pullRequests() ?? undefined}
@@ -514,84 +504,6 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                         expanded={sectionExpanded("environment")}
                         onExpandedChange={(expanded) => changeSection("environment", expanded)}
                       />
-                      <ChatLazyBoundary>
-                        <Show
-                          when={
-                            desktopDetailsPeopleState(
-                              props.props,
-                              gateway?.read().snapshot.selfUser,
-                              session(),
-                              desktopPeople(),
-                            ) === "shown"
-                          }
-                        >
-                          <ChatDetailsDesktopSection
-                            section="people"
-                            title={
-                              countedPeople()
-                                ? t(
-                                    partialPeople()
-                                      ? "chat.sessionDetails.partialParticipantHeading"
-                                      : "chat.sessionDetails.participantHeading",
-                                    {
-                                      count: String(countedPeople()!.length),
-                                    },
-                                  )
-                                : presentation().peopleLabel
-                            }
-                            expanded={sectionExpanded("people")}
-                            presented={active()}
-                            onExpandedChange={(expanded) => changeSection("people", expanded)}
-                            metadata={
-                              <Show when={desktopPeople().length > 0}>
-                                <ChatDetailsPeopleSummary
-                                  people={countedPeople() ?? desktopPeople()}
-                                  countInTitle={Boolean(countedPeople())}
-                                  partial={partialPeople()}
-                                  expanded={sectionExpanded("people")}
-                                />
-                              </Show>
-                            }
-                          >
-                            <ChatLazyBoundary>
-                              <ChatDetailsPeople
-                                people={countedPeople() ?? desktopPeople()}
-                                messageCounts={countedPeople() ? messageCounts() : undefined}
-                                ownerIdentity={countedPeople() ? undefined : owner()?.identity}
-                                personActivity={props.props?.personActivity}
-                              />
-                            </ChatLazyBoundary>
-                            <Show when={otherPeople().length}>
-                              <div class="chat-details__muted">{presentation().peopleLabel}</div>
-                              <ChatLazyBoundary>
-                                <ChatDetailsPeople
-                                  people={otherPeople()}
-                                  personActivity={props.props?.personActivity}
-                                />
-                              </ChatLazyBoundary>
-                            </Show>
-                            <Show when={count() > people().length}>
-                              <div class="chat-details__muted">
-                                {t("chat.sessionDetails.moreParticipants", {
-                                  count: String(count() - people().length),
-                                })}
-                              </div>
-                            </Show>
-                            {/* Keep native attribution readable until its display identity is projected. */}
-                            <Show when={creatorName() && !session()?.createdActor?.identity}>
-                              <div class="chat-details__creator">
-                                <span>{t("chat.sessionDetails.createdBy")}</span>
-                                <span ref={createTextOverflow(creatorName)} title={creatorName()}>
-                                  {creatorName()}
-                                </span>
-                              </div>
-                            </Show>
-                            <Show when={!countedPeople() && owner() && !owner()?.identity}>
-                              <OwnerAttribution />
-                            </Show>
-                          </ChatDetailsDesktopSection>
-                        </Show>
-                      </ChatLazyBoundary>
                     </>
                   )}
                 </Show>
@@ -748,12 +660,10 @@ type ChatDetailsDesktopCompositionProps = Omit<
   "desktop" | "processes" | "environmentObserved"
 > & {
   observers?: () => DesktopDetailsObservers | undefined;
-  /** The native host keeps ownership of top-layer menus and Undo/focus behavior. */
   progressMenuRef?: (menu: MenuHandle) => void;
   onHideProgress?: () => void;
 };
 
-/** Desktop entry point: one scroll body and the native Progress owner after Outputs. */
 export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositionProps) {
   const processes = () => props.observers?.()?.processes();
   const inventory = () => props.observers?.()?.automations;
@@ -788,7 +698,7 @@ export function ChatDetailsDesktopComposition(props: ChatDetailsDesktopCompositi
           {t("sessionProgressCard.widgetAccessDenied")}
         </div>
       </Show>
-      {/* Keep the automation slot after Progress while its inventory revalidates. */}
+      {}
       <Show when={!props.observers || inventory()}>
         <DetailsAutomations
           inventory={inventory()}

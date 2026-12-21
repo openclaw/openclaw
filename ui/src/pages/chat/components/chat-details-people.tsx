@@ -9,27 +9,28 @@ import { registerChatDetailsEnglish } from "../../../i18n/locales/en-chat-detail
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import type { ChatSessionToolGrantRow } from "./chat-session-tool-grants-data.ts";
 import "./chat-details-people.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
 type ChatDetailsPeopleFacts = {
-  /** Session people in the parent's order, including its projected owner/creator. */
   people: readonly SessionParticipant[];
-  /** The loaded identities are not a confirmed complete participant list. */
   partial?: boolean;
 };
 
 export type ChatDetailsPeopleProps = ChatDetailsPeopleFacts & {
-  messageCounts?: ReadonlyMap<string, number>;
   ownerIdentity?: SessionParticipantIdentity;
   personActivity?: PersonActivityRouting;
+  toolGrants?: ReadonlyMap<string, readonly ChatSessionToolGrantRow[]>;
+  revokeToolGrantDisabledReason?: string;
+  onRevokeToolGrant?: (identityId: string, tool: string) => void;
+  onClearToolGrants?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
 };
 
-export type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {
+type ChatDetailsPeopleSummaryProps = ChatDetailsPeopleFacts & {
   expanded: boolean;
-  countInTitle?: boolean;
 };
 
 export function uniquePeople(people: readonly SessionParticipant[]): SessionParticipant[] {
@@ -59,21 +60,19 @@ export function PeopleAvatar(props: { person: SessionParticipant }) {
   );
 }
 
-/** Metadata slot only. Details owns the heading, disclosure and in-memory choice. */
 export function ChatDetailsPeopleSummary(props: ChatDetailsPeopleSummaryProps) {
   const people = createMemo(() => uniquePeople(props.people));
   const preview = () => people().slice(0, people().length > 3 ? 2 : 3);
   const remaining = () => people().length - preview().length;
-  const showCount = () => !props.partial && !props.countInTitle;
   return (
     <span class="chat-details-people__summary">
-      <Show when={showCount()}>
+      <Show when={!props.partial}>
         <span class="sr-only">
           {t("chat.sessionDetails.peopleCount", { count: String(people().length) })}
         </span>
       </Show>
       <Show when={!props.expanded}>
-        <Show when={showCount() && people().length > 3}>
+        <Show when={!props.partial && people().length > 3}>
           <span
             class="chat-details-people__count chat-details-desktop-section__count"
             aria-hidden="true"

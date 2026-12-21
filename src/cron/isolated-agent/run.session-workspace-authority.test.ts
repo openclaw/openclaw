@@ -93,7 +93,6 @@ it.each([
   "isolated-child-managed",
   "isolated-child-reset",
 ] as const)("scheduled file access respects %s conversation workspace", async (scenario) => {
-  // An isolated job created in a conversation is its child and runs in that conversation's binding.
   const isolatedChild = scenario.startsWith("isolated-child");
   const foreignWorkspace = tempDirs.make("cron-foreign-workspace-");
   const foreignKey = "agent:main:dashboard:another-person";
@@ -218,7 +217,6 @@ it.each([
           admitted,
           senderIsOwner: true,
         });
-        // The same creator cannot read the other directory directly. Scheduling must not widen it.
         await expect(
           tools.invoke("read", { path: path.join(foreignWorkspace, "sentinel.txt") }),
         ).rejects.toThrow(/outside|sandbox root|escapes/i);
@@ -227,7 +225,6 @@ it.each([
             tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "add", job: definition }),
           ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           expect(await fixture.read()).toHaveLength(0);
-          // Persist an old definition through the scheduler owner to preserve the runtime backstop proof.
           const legacy = await fixture.context.cron.add({
             ...definition,
             owner: { agentId: "main", sessionKey: SESSION, accountId: "default" },
@@ -245,7 +242,6 @@ it.each([
               }),
             ).rejects.toThrow(/can only use the workspace of the conversation that created it/);
           }
-          // Recovery controls must remain usable for invalid legacy jobs.
           await tools.invoke(AUTOMATIONS_TOOL_NAME, {
             action: "update",
             jobId: legacy.id,
@@ -284,12 +280,10 @@ it.each([
           expect(hasLiveWorktreeRunLease(process.env, worktree.id)).toBe(true);
         }
         if (scenario === "isolated-child-reset") {
-          // Embedded tool authority captures this check at run start and runs it before every tool effect.
           const assertRunActive = expectDefined(
             resolveAdmittedRunActiveAssertion(admitted),
             "admitted run assertion",
           );
-          // The parent conversation is reset (`/new`) while its child is running.
           await resetSessionEntryLifecycle({
             storePath: resolveSessionStorePathCore(config.session?.store, { agentId: "main" }),
             target: { canonicalKey: SESSION, storeKeys: [SESSION] },
@@ -325,7 +319,6 @@ it.each([
     await execution.run(job.id, "force");
     const result = execution.getJob(job.id)?.state;
     if (scenario === "archived") {
-      // The occurrence admission pauses the job before any session turn runs.
       expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
       expect(result?.lastRunStatus).toBe("skipped");
       expect(result?.lastError).toMatch(/it was archived/);

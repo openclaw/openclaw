@@ -262,6 +262,26 @@ struct ChatViewModelReactionsTests {
         #expect(access.methods?.contains("session.reactions.set") == true)
     }
 
+    @Test func `empty reaction summaries do not track unrelated history`() async throws {
+        let fixture = ReactionViewModelFixture(transport: .init())
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let reply = try #require(model.messages.last)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.messageReactions(for: reply)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.appendMessage(.init(role: "user", content: [], timestamp: nil))
+        #expect(!changed.withLock { $0 })
+        model.handleTransportEvent(.sessionReaction(self.event(
+            messageID: "reply", reactions: [self.summary("👍", identity: "other")])))
+        #expect(changed.withLock { $0 })
+    }
+
     @Test func `reaction events only invalidate readers of the changed message`() async throws {
         let initial = self.summary("👍", identity: "someone")
         let fixture = ReactionViewModelFixture(transport: .init(initial: [initial]))
@@ -314,6 +334,26 @@ struct ChatViewModelReactionsTests {
         #expect(unchanged.withLock { $0 } == 0)
     }
 
+    @Test func `a saved reaction ignores unrelated changes to session defaults`() async throws {
+        let reaction = self.summary("👍", identity: "someone")
+        let fixture = ReactionViewModelFixture(transport: .init(initial: [reaction]))
+        defer { fixture.close() }
+        await fixture.load()
+        let model = fixture.model
+        let prompt = try #require(model.messages.first)
+        let changed = Mutex(false)
+        withObservationTracking {
+            _ = model.messageReactions(for: prompt)
+        } onChange: {
+            changed.withLock { $0 = true }
+        }
+
+        model.sessionDefaults = .init(model: "other", contextTokens: nil)
+        #expect(!changed.withLock { $0 })
+        model.handleTransportEvent(.sessionReaction(self.event(reactions: [])))
+        #expect(changed.withLock { $0 })
+    }
+
     @Test func `list snapshots preserve later events and ignore other session identities`() async throws {
         let gate = ReactionRequestGate()
         let old = self.summary("👍", identity: "someone")
@@ -335,6 +375,15 @@ struct ChatViewModelReactionsTests {
         #expect(fixture.model.messageReactions(for: prompt) == [recent])
         fixture.model.handleTransportEvent(.sessionReaction(self.event(reactions: [])))
         #expect(fixture.model.messageReactions(for: prompt).isEmpty)
+    }
+
+    @Test func `reaction labels include the count when names are incomplete`() {
+        let partial = OpenClawChatReactionSummary(emoji: "🎉", count: 12, identities: [.init(id: "Kai")])
+        #expect(ChatReactionNames.label(partial, viewerID: nil) == "Reactions with 🎉: 12. Includes Kai")
+        let unnamed = OpenClawChatReactionSummary(emoji: "👍", count: 3, identities: [])
+        #expect(ChatReactionNames.label(unnamed, viewerID: nil) == "Reactions with 👍: 3")
+        let complete = OpenClawChatReactionSummary(emoji: "🎉", count: 1, identities: [.init(id: "Kai")])
+        #expect(ChatReactionNames.label(complete, viewerID: nil) == "Kai reacted with 🎉")
     }
 
     @Test func `own reactions toggle and events outrank pending write responses`() async throws {
@@ -524,6 +573,24 @@ struct ChatViewModelReactionsTests {
         await write.value
         #expect(fixture.model.messageReactions(for: prompt).isEmpty)
         #expect(fixture.model.reactionError(for: prompt) == nil)
+    }
+
+    @Test func `failed reaction posts a toast without changing the saved reactions`() async throws {
+        let saved = [self.summary("👍", identity: "someone")]
+        let fixture = ReactionViewModelFixture(transport: .init(setFails: true, initial: saved))
+        defer { fixture.close() }
+        let toasts = OpenClawToastPresenter()
+        fixture.model.statusStrip.toasts = toasts
+        await fixture.load()
+        let prompt = try #require(fixture.model.messages.first)
+        await fixture.model.toggleMessageReaction(message: prompt, emoji: "🎉")
+        #expect(fixture.model.messageReactions(for: prompt) == saved)
+        #expect(!fixture.model.isReactionPending(for: prompt, emoji: "🎉"))
+        #expect(fixture.model.reactionError(for: prompt) == nil)
+        let toast = try #require(toasts.current?.toast)
+        #expect(toast.kind == .error)
+        #expect(toast.text == "Couldn’t save reaction")
+        #expect(toast.action == nil)
     }
 
     @Test func `failed current writes stay on their message and disconnect clears the error`() async throws {

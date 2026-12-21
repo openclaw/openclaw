@@ -16,8 +16,6 @@ export function createGitHubPublicationGitError(
     { ...result, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), error: undefined },
     { timeoutMs },
   ).message;
-  // These diagnostics reach receipt readers and recovery warnings. Sanitize
-  // complete details before truncation can remove a URL or credential prefix.
   const diagnostic = [
     reason,
     result.error ? formatErrorMessage(result.error, { includeCode: true }) : "",

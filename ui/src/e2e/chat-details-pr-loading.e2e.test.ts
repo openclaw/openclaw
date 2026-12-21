@@ -109,7 +109,6 @@ suite.define(() => {
         const loading = details.getByRole("status", { name: "Loading…", exact: true });
         await loading.waitFor({ state: "attached" });
         expect(await loading.getAttribute("aria-busy")).toBe("true");
-        // The accessible loading state must not take up the future panel's space.
         await expect.poll(() => details.evaluate((panel) => panel.getAnimations().length)).toBe(0);
         const before = (await details.boundingBox())!;
         expect(before.height).toBe(48);
@@ -280,8 +279,6 @@ suite.define(() => {
   it.each([false, true])(
     "reads Outputs after startup settles and releases hidden demand (history error=%s)",
     async (historyError) => {
-      // Cached wide Details wait for this module before revealing the transcript.
-      // Start closed so the native toggle can exercise demand while the module is held.
       const outputsOptions = { ...options, viewport: { width: 1280, height: 1000 } };
       await suite.withPage(outputsOptions, async ({ page }) => {
         const gateway = await installMockGateway(page, {
@@ -321,6 +318,7 @@ suite.define(() => {
           const pane = document.querySelector(".chat-pane-cache__pane--active");
           await Reflect.get(pane!, "sessionSnapshotStore").flush();
         });
+        await page.locator('aside.sidebar[data-snapshot-saved="true"]').waitFor();
         const module = await holdModuleResponse(
           page,
           controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),

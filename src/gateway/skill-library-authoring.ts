@@ -22,6 +22,7 @@ import {
 } from "../skills/library/service.js";
 import { SkillLibraryError } from "../skills/skill-library-error.js";
 import { readResidentUserProfileId } from "../state/user-profile-list.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   activateLibrarySelection,
   libraryAuthority,
@@ -30,7 +31,6 @@ import {
 
 const active = new Map<string, Set<{ profileId: string; revoke: () => void }>>();
 
-/** A mixed-person steer revokes mutation authority without changing the session's committed pins. */
 export function invalidateSkillAuthoringForOtherRequester(
   sessionKey: string,
   profileId?: string,
@@ -80,7 +80,6 @@ export async function prepareGatewaySkillLibraryTurn(
   return prepareGatewaySkillAuthoring(request.owner, request.sessionKey, request.grant, prepared);
 }
 
-/** The turn's admitted grant mints the namespace; actions remain normal tool policy. */
 export async function prepareGatewaySkillAuthoring(
   options: SkillLibraryRequestOwner,
   sessionKey: string,
@@ -166,6 +165,14 @@ export async function prepareGatewaySkillAuthoring(
     },
     async invoke(input) {
       assertCurrent();
+      if (input.action !== "list" && input.action !== "read" && input.action !== "activate") {
+        if (getGatewayToolCallerIdentity()?.readOnly) {
+          throw new SkillLibraryError(
+            "FORBIDDEN",
+            operatorRefusalText("managed-skill-read-only", "change this skill"),
+          );
+        }
+      }
       if (input.action === "list") {
         return listSkillLibrary(currentAuthority);
       }

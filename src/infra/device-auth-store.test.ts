@@ -80,7 +80,7 @@ describe("local device token cache", () => {
           role: "operator",
           gatewayScope: "wss://one.example",
         };
-        const store = (token: string, expectedToken?: string | null) =>
+        const store = (token: string, expectedToken: string | null) =>
           origin
             ? tokens.storeOriginDeviceToken({ ...lookup, token, expectedToken })
             : tokens.storeDeviceAuthToken({ ...lookup, token, expectedToken });

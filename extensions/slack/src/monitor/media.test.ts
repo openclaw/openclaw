@@ -416,7 +416,6 @@ describe("resolveSlackMedia", () => {
   });
 
   it("overrides video/* MIME to audio/* for slack_audio voice messages", async () => {
-    // MP4 sniffing must not undo the voice-message MIME override.
     saveRemoteMediaMock.mockResolvedValueOnce({
       ...createSavedMedia("/tmp/voice.mp4", "video/mp4"),
       fileName: "voice.mp4",
@@ -612,6 +611,26 @@ describe("Slack message file intake", () => {
     );
   });
 
+  it("names the limit when a forwarded image body exceeds the media cap", async () => {
+    mockFetch.mockResolvedValueOnce(mediaResponse("x".repeat(1025), "image/png"));
+    saveRemoteMediaMock.mockImplementationOnce(async (params) => {
+      const fetched = await readRemoteMediaBufferMock(params);
+      if (fetched.buffer.byteLength > params.maxBytes!) {
+        throw new MediaFetchError("max_bytes", "payload exceeds maxBytes");
+      }
+      return saveFetchedMedia(fetched, params);
+    });
+
+    const result = await resolveMessageFiles({
+      attachments: [{ is_share: true, image_url: "https://files.slack.com/forwarded.png" }],
+    });
+
+    expect(result?.effectiveDirectMedia).toBeNull();
+    expect(result?.rawBody).toContain(
+      "Forwarded image unavailable (larger than the 1KB limit; send a smaller file or share it another way, or an operator can raise channels.slack.mediaMaxMb)",
+    );
+  });
+
   it.each([true, false])("deduplicates files with a direct copy: %s", async (withDirect) => {
     const copies = [[file("FSHARED")], [file("FSHARED")]];
     const result = await resolveMessageFiles({
@@ -785,12 +804,11 @@ describe("resolveSlackAttachmentContent", () => {
   });
 
   it("extracts text from forwarded shared attachments", async () => {
-    const result = await resolveAttachments({
-      attachments: [{ is_share: true, author_name: "Bob", text: "Please review this" }],
-    });
+    const forward = { is_share: true, author_name: "Bob", text: "Please review this" };
+    const result = await resolveAttachments({ attachments: [forward] });
 
     expect(result).toEqual({
-      text: "[Forwarded message from Bob]\nPlease review this",
+      textByAttachment: new Map([[forward, "[Forwarded message from Bob]\nPlease review this"]]),
       media: [],
       unavailableMediaCount: 0,
     });

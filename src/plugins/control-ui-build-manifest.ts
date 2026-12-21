@@ -9,7 +9,6 @@ import {
   readPluginCacheFile,
 } from "./plugin-cache-files.js";
 
-/** Browser builds replace only their declaration; authored capabilities remain authoritative. */
 export function loadPluginControlUiDeclaration(params: {
   rootDir: string;
   controlUi: unknown;
@@ -23,7 +22,6 @@ export function loadPluginControlUiDeclaration(params: {
     !pluginCacheLstatSync(path.join(params.rootDir, relativePath)) ||
     !pluginCacheLstatSync(path.join(params.rootDir, "package.json"))
   ) {
-    // Prebuilt packages publish the declaration in their required root manifest.
     return normalizeManifestControlUi(params.controlUi, params.channels, params.pluginId);
   }
   const packageFile = readPluginCacheFile({ ...params, relativePath: "package.json" });

@@ -44,8 +44,6 @@ async function hashFiles(paths, base = root) {
   return hash.digest("hex");
 }
 
-// An unrelated workspace dependency must not evict the native renderer. Keep
-// resolved peers, optional dependencies and integrity metadata for its full graph.
 const documents = pnpmLockfileDocuments(await readFile(path.join(root, "pnpm-lock.yaml"), "utf8"));
 const { importerRoots, importerMetadata, packageBlocks, snapshots, snapshotBlocks, globalBlocks } =
   parsePnpmLockfileSections(documents.dependencies);
@@ -134,7 +132,6 @@ if (process.argv.includes("--cache-key")) {
   process.exit(0);
 }
 
-// Restores are hints: missing, stale or damaged assets take the ordinary build path.
 const cached = await readFile(receipt, "utf8")
   .then(JSON.parse)
   .catch(() => null);
@@ -167,7 +164,5 @@ const resources = new URL(
 );
 const destination = new URL("Mermaid/", resources);
 await mkdir(resources, { recursive: true });
-// SwiftPM needs the complete resource directory before project generation.
-// Replace generated assets together so old content-addressed scripts cannot linger.
 await rm(destination, { recursive: true, force: true });
 await cp(source, destination, { recursive: true });

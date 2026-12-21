@@ -1,6 +1,5 @@
 import { Input, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-/** Shared input and focus ownership for terminal list pickers. */
 export class SelectListInput {
   protected readonly input = new Input();
 

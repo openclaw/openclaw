@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentsCreateResult } from "../../packages/gateway-protocol/src/schema/agents-create.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configJournal from "../config/config-journal-snapshot.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -33,7 +34,6 @@ const observation = vi.hoisted(() => ({
   detachedChatResponse: (_options: GatewayRequestHandlerOptions, _ok: boolean) => {},
 }));
 
-// Keep the real watcher and observe its synchronous invalidation of the old config.
 vi.mock("./config-reload.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./config-reload.js")>();
   return {
@@ -51,7 +51,6 @@ vi.mock("./config-reload.js", async (importOriginal) => {
   };
 });
 
-// A revoked socket can lose its reply; retain original exports and join the real handler.
 vi.mock(
   "./server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js",
   async (importOriginal) => {
@@ -73,8 +72,6 @@ vi.mock(
   },
 );
 
-// Pause only the detached onboarding entry point; the real chat owner still
-// performs admission and every provider-facing effect after the gate releases.
 vi.mock("./server-methods/chat-send-handler.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./server-methods/chat-send-handler.js")>();
   return {
@@ -130,7 +127,6 @@ it(
         createServer((request, response) => {
           const work = (async () => {
             for await (const chunk of request) {
-              // Drain without retaining prompts or credentials.
               void chunk;
             }
             requests.push({ method: request.method, url: request.url });
@@ -249,7 +245,6 @@ it(
             observation.settled = (options) => {
               creationContext = options.context;
             };
-            // Capture the live request context without bypassing WebSocket dispatch.
             await client.request("agents.list", {});
             observation.settled = () => {};
             observation.configCandidateObserved = () => candidateObserved.resolve();
@@ -268,8 +263,6 @@ it(
                   Object.hasOwn(record.authoredConfig.agents.entries, "bot-allowed")
                 ) {
                   heldPublishedWrite = true;
-                  // The file is already published, but the writer has not sent its receipt.
-                  // Let the real watcher invalidate preparation before post-write checks run.
                   await withinTest(candidateObserved.promise, signal);
                   expect(creationContext?.isConfigReloadSettled()).toBe(false);
                 }
@@ -326,14 +319,12 @@ it(
             await expectNotCreated("bot-read-only");
 
             const detachedOwner = await connectDevice("detached-owner", ["operator.admin"]);
-            const detachedReached = createDeferredCore();
-            const detachedRelease = createDeferredCore();
+            const detachedGate = createEnteredGate();
             const detachedFinished = createDeferredCore();
             const detachedResponses: boolean[] = [];
             observation.beforeDetachedChat = async (options) => {
               if ((options.params as { agentId?: string }).agentId === "bot-detached-revoked") {
-                detachedReached.resolve();
-                await detachedRelease.promise;
+                await detachedGate.hold();
               }
             };
             observation.detachedChatSettled = (options) => {
@@ -353,7 +344,7 @@ it(
                 createParams("bot-detached-revoked"),
               );
               expect(created.onboarding?.status).toBe("completed");
-              await withinTest(detachedReached.promise, signal);
+              await withinTest(detachedGate.entered, signal);
               expect(requests.slice(beforeDetached)).toEqual([
                 { method: "POST", url: "/v1/responses" },
               ]);
@@ -361,14 +352,14 @@ it(
                 deviceId: detachedOwner.identity.deviceId,
                 role: "operator",
               });
-              detachedRelease.resolve();
+              detachedGate.release();
               await withinTest(detachedFinished.promise, signal);
               expect(detachedResponses).toContain(false);
               expect(requests.slice(beforeDetached)).toEqual([
                 { method: "POST", url: "/v1/responses" },
               ]);
             } finally {
-              detachedRelease.resolve();
+              detachedGate.release();
               observation.beforeDetachedChat = async () => {};
               observation.detachedChatSettled = () => {};
               observation.detachedChatResponse = () => {};

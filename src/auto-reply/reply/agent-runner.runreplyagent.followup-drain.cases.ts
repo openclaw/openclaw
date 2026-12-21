@@ -208,7 +208,6 @@ export function registerFollowupDrainCases({
       expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
       expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
       expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
-      // The queued input's typing outlives the dispatch that queued it.
       expect(onReplyStart).toHaveBeenCalledTimes(1);
       expect(onTypingCleanup).not.toHaveBeenCalled();
 
@@ -475,7 +474,6 @@ export function registerFollowupDrainCases({
     try {
       await run();
       followup = requireScheduledFollowupRunner()(followupRun);
-      // Callback entry precedes execution settlement and the drain's idle timer.
       await withinTest(Promise.all([toolResultStarted.promise, drainStarted.promise]), signal);
 
       await vi.advanceTimersByTimeAsync(elapsedMs);

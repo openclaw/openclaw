@@ -3,13 +3,12 @@ import {
   PENDING_REDEMPTION_TTL_SECONDS,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { StoredClaw } from "./claw-store.js";
+import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import { fullClaw, id, NOW } from "./claw-store.test-support.js";
-import { createOwnerAttentionAlerts } from "./owner-attention.js";
+import { createOwnerAttentionAlerts, ownerAttentionBaseline } from "./owner-attention.js";
 
 const NODE_PEER: IrohEndpointKey = `iroh:${"9".repeat(64)}`;
 
-// One member with a browser request, one pending member invite and one pending node invite.
 function claw(): StoredClaw {
   const full = fullClaw("x");
   const [memberId] = Object.keys(full.authority!.members);
@@ -105,7 +104,6 @@ describe("OpenClaw ID owner attention", () => {
       attention.observe();
       return onAttention.mock.calls.map(([item]) => [item.kind, item.name ?? item.browser]);
     };
-    // Browser requests lapse at their expiry, join requests after the pending window.
     expect(raisedAt(NOW + 1800)).toEqual([
       ["member-join", "Bob"],
       ["node-join", "Studio Mac"],
@@ -116,7 +114,6 @@ describe("OpenClaw ID owner attention", () => {
 
   it("raises each new row once and never the rows present at load, across a restart", () => {
     const { state, onAttention, attention } = alertsOver(claw());
-    // Nothing is raised before the record loads.
     attention.observe();
     attention.baseline();
     attention.observe();
@@ -126,7 +123,6 @@ describe("OpenClaw ID owner attention", () => {
     state.record = used;
     attention.observe();
     attention.observe();
-    // An unloaded record (an uncertain write) forgets nothing.
     state.record = undefined;
     attention.observe();
     state.record = used;
@@ -139,7 +135,6 @@ describe("OpenClaw ID owner attention", () => {
       }),
     ]);
 
-    // A restarted Gateway loads every row the earlier run already raised.
     const restarted = alertsOver(used);
     restarted.attention.baseline();
     restarted.attention.observe();
@@ -147,6 +142,114 @@ describe("OpenClaw ID owner attention", () => {
     restarted.state.record = withRecoveryUse(used, 3);
     restarted.attention.observe();
     expect(restarted.onAttention).toHaveBeenCalledOnce();
+  });
+
+  it("resumes only requests new since preparation after a restart", async () => {
+    const record = claw();
+    const attention = ownerAttentionBaseline(record);
+    const invites = record.authority!.invites;
+    invites[id(1)] = { ...invites[id(0)]! };
+    const resumed = alertsOver({ ...record, upgrade: { state: "confirmed", attention } });
+    resumed.attention.baseline();
+    resumed.state.record = record;
+    resumed.attention.observe();
+    resumed.attention.observe();
+    await Promise.resolve();
+    expect(resumed.onAttention.mock.calls.map(([item]) => item.id)).toEqual([
+      `member:${id(1)}:${NOW}`,
+    ]);
+  });
+
+  it.each(["preparing", "confirmed"] as const)(
+    "pauses predecessor alerts while %s without losing requests on cancellation",
+    async (stage) => {
+      const { state, onAttention, attention } = alertsOver(undefined);
+      attention.baseline();
+      const record = withRecoveryUse(claw(), 2);
+      state.record = { ...record, upgrade: { state: stage } };
+      attention.observe();
+      const refused = { state: "keys_refused", key: "gateway", reason: "key_mismatch" } as const;
+      attention.observeStatus(refused);
+      await Promise.resolve();
+      expect(onAttention).not.toHaveBeenCalled();
+      state.record = record;
+      attention.observe();
+      await Promise.resolve();
+      expect(
+        onAttention.mock.calls.map(([item]) => item.kind).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(["browser-request", "keys", "member-join", "node-join", "recovery-use"]);
+    },
+  );
+
+  it("invalidates queued requests and key alerts when switching and clears deduplication on activation", async () => {
+    const { state, onAttention, attention } = alertsOver(undefined);
+    attention.baseline();
+    const record = claw();
+    state.record = record;
+    attention.observe();
+    attention.observePublication({
+      state: "failed",
+      code: "binding_superseded",
+      message: "newer keys",
+      retryable: false,
+    });
+    const checks = onAttention.mock.calls.map(([, current]) => current);
+    expect(checks).toHaveLength(3);
+    expect(checks.every((current) => current())).toBe(true);
+    state.record = { ...record, upgrade: { state: "confirmed" } };
+    expect(checks.some((current) => current())).toBe(false);
+    await Promise.resolve();
+    expect(onAttention).toHaveBeenCalledTimes(3);
+    state.record = { ...record, claw_id: "successor" };
+    attention.observe();
+    await Promise.resolve();
+    expect(onAttention).toHaveBeenCalledTimes(6);
+    expect(checks.some((current) => current())).toBe(false);
+  });
+
+  it("does not replay resolved warnings or cancelled requests when v1 resumes", () => {
+    const { state, onAttention, attention } = alertsOver(undefined);
+    attention.baseline();
+    const record = claw();
+    state.record = { ...record, upgrade: { state: "preparing" } };
+    attention.observe();
+    attention.observeStatus({ state: "keys_refused", key: "gateway", reason: "key_mismatch" });
+    attention.observeStatus({ state: "off" });
+    state.record = emptyRecord(record.claw_id);
+    attention.observe();
+    expect(onAttention).not.toHaveBeenCalled();
+  });
+
+  it("raises a new v2 recovery alert without replaying deferred predecessor alerts", () => {
+    const { state, onAttention, attention } = alertsOver(undefined);
+    attention.baseline();
+    state.record = { ...withRecoveryUse(claw(), 1), upgrade: { state: "confirmed" } };
+    attention.observe();
+    attention.observeStatus({ state: "keys_refused", key: "gateway", reason: "keys_missing" });
+    state.record = withRecoveryUse(
+      {
+        ...emptyRecord("successor"),
+        upgradedEndpoint: true,
+        client_trust: {
+          binding: {
+            clawId: "successor",
+            generation: "g",
+            bindingDigest: "digest",
+            rootPin: "root",
+          },
+          subjects: [],
+          revision: 1,
+          digest: "digest",
+          notices: [],
+          publicBinding: null,
+        },
+      },
+      1,
+    );
+    attention.observe();
+    expect(onAttention).toHaveBeenCalledOnce();
+    expect(onAttention.mock.calls[0]![0].id).toContain("recovery:successor:");
+    expect(onAttention.mock.calls[0]![1]()).toBe(true);
   });
 
   it("raises a key row once per reason, for refused keys and superseded bindings", () => {
@@ -167,7 +270,6 @@ describe("OpenClaw ID owner attention", () => {
       "key_mismatch",
       "binding_superseded",
     ]);
-    // Keys stay current until OpenClaw ID is off.
     const [, isCurrent] = onAttention.mock.calls[0]!;
     expect(isCurrent()).toBe(true);
   });
@@ -179,7 +281,6 @@ describe("OpenClaw ID owner attention", () => {
     attention.observe();
     await vi.waitFor(() => expect(onAttention).toHaveBeenCalledTimes(3));
     const browser = onAttention.mock.calls.find(([item]) => item.kind === "browser-request")!;
-    // A browser request is named from the member's current profile.
     expect(browser[0]).toMatchObject({ name: "Josh", email: null, browser: "Safari on iOS" });
     expect(browser[1]()).toBe(true);
     vi.setSystemTime((NOW + 1800) * 1000);

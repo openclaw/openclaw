@@ -1,4 +1,3 @@
-/** Builds the interactive `openclaw secrets configure` target list and apply plan. */
 import { isDeepStrictEqual } from "node:util";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -16,7 +15,6 @@ import {
   discoverConfigSecretTargets,
 } from "./target-registry.js";
 
-/** Credential target shown by `openclaw secrets configure` before a SecretRef is selected. */
 export type ConfigureCandidate = Omit<SecretsPlanTarget, "ref" | "pathSegments"> &
   Pick<SecretTargetRegistryEntry, "configFile" | "expectedResolvedValue"> & {
     pathSegments: string[];
@@ -25,12 +23,10 @@ export type ConfigureCandidate = Omit<SecretsPlanTarget, "ref" | "pathSegments">
     isDerived?: boolean;
   };
 
-/** Configure candidate after the operator chooses the SecretRef to write. */
 type ConfigureSelectedTarget = ConfigureCandidate & {
   ref: SecretRef;
 };
 
-/** Provider config mutations collected while building a secrets configure plan. */
 type ConfigureProviderChanges = ReturnType<typeof collectConfigureProviderChanges>;
 
 function configureCandidateSortKey(candidate: ConfigureCandidate): string {
@@ -52,7 +48,6 @@ function resolveAuthProfileProvider(
   return store.profiles[profileId]?.provider.trim() || undefined;
 }
 
-/** Builds configure candidates for OpenClaw config plus an optional auth-profile scope. */
 export function buildConfigureCandidatesForScope(params: {
   config: OpenClawConfig;
   authoredOpenClawConfig?: OpenClawConfig;
@@ -99,7 +94,6 @@ export function buildConfigureCandidatesForScope(params: {
         const refPathExists = entry.refPathSegments
           ? hasPath(authoredConfig, entry.refPathSegments)
           : false;
-        // Generated/defaulted paths remain configurable but are marked as derived.
         Object.assign(
           candidate,
           pathExists || refPathExists ? {} : { isDerived: true },
@@ -107,7 +101,6 @@ export function buildConfigureCandidatesForScope(params: {
           entry.accountId ? { accountId: entry.accountId } : {},
         );
       } else {
-        // Auth-profile apply can create missing profiles only when the provider is known.
         Object.assign(
           candidate,
           { agentId: authProfiles.agentId },
@@ -149,7 +142,6 @@ function hasPath(root: unknown, segments: string[]): boolean {
   return true;
 }
 
-/** Computes provider upserts/deletes between original and edited config. */
 export function collectConfigureProviderChanges(params: {
   original: OpenClawConfig;
   next: OpenClawConfig;
@@ -180,7 +172,6 @@ export function collectConfigureProviderChanges(params: {
   };
 }
 
-/** Returns true when selected targets or provider mutations would produce a plan. */
 export function hasConfigurePlanChanges(params: {
   selectedTargets: ReadonlyMap<string, ConfigureSelectedTarget>;
   providerChanges: ConfigureProviderChanges;
@@ -192,7 +183,6 @@ export function hasConfigurePlanChanges(params: {
   );
 }
 
-/** Builds the serializable secrets apply plan from configure selections. */
 export function buildSecretsConfigurePlan(params: {
   selectedTargets: ReadonlyMap<string, ConfigureSelectedTarget>;
   providerChanges: ConfigureProviderChanges;

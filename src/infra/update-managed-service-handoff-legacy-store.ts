@@ -14,7 +14,6 @@ import {
   resolveManagedUpdateLeaseDatabasePath,
 } from "./update-managed-service-handoff-lease.js";
 
-/** Earlier macOS Gateways kept leases under their state's TMPDIR; repair still reads it. */
 export function resolveLegacyGatewayManagedUpdateLeaseDatabasePath(
   currentDatabasePath?: string,
 ): string | undefined {
@@ -30,11 +29,6 @@ export function resolveLegacyGatewayManagedUpdateLeaseDatabasePath(
     : undefined;
 }
 
-/**
- * Hold the installation in an earlier Gateway's store while admission proceeds, so
- * that store's own owner decides whether its custody has settled. Release after
- * the shared store has admitted or refused this update.
- */
 export async function fenceLegacyGatewayCustody(
   key: string,
   databasePath: string | undefined,
@@ -46,8 +40,6 @@ export async function fenceLegacyGatewayCustody(
   if (currentIdentity) {
     const database = await prepareManagedHandoffLeaseDatabase(databasePath);
     if (database.databasePath === currentIdentity.databasePath) {
-      // Root admits ancestor aliases, never a database-leaf alias. The current
-      // executor will acquire through this exact pin and still refuse other owners.
       assertManagedUpdateLeaseDatabaseIdentity(currentIdentity);
       return { release: () => {} };
     }
@@ -71,7 +63,6 @@ export async function fenceLegacyGatewayCustody(
   };
 }
 
-/** Refuse while an earlier Gateway's store holds the installation; otherwise release at once. */
 export async function assertLegacyGatewayCustodySettled(
   key: string,
   databasePath: string | undefined,

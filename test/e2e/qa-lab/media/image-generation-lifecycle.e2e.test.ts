@@ -17,7 +17,6 @@ const REQUEST_TEXT =
 const CONVERSATION = { id: "image-generation-lifecycle", kind: "direct" as const };
 const waitFor = <T>(callback: () => T, timeout = 30_000) =>
   vi.waitFor(callback, { interval: 50, timeout });
-// QA direct chats share a transcript, but each peer owns its media tasks.
 const REQUESTER_SESSION_KEY = resolveRuntimePolicySessionKey({
   sessionKey: "agent:qa:main",
   ctx: {
@@ -207,7 +206,6 @@ describe("image generation task lifecycle through QA-channel", () => {
     });
     expect(completionReentry.allInputText).toContain("sourceChannel=internal");
 
-    // Completion delivery precedes the terminal task state; wait for it before the next duplicate.
     await waitFor(async () =>
       expect(await readImageTaskStatus(gateway)).toContain(
         "No active image generation task is currently running",

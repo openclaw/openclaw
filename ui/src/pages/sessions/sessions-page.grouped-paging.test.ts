@@ -99,3 +99,27 @@ it.each([50, 1_000])(
     expect(headings()).not.toContain("Empty");
   },
 );
+
+it("drops a selection when a live roster update identifies a subagent", async () => {
+  const { gateway } = createGateway();
+  const { sessions, subscribeList, publish } = createManagedSessions();
+  const page = await createPage(createContext(gateway, sessions));
+  const worker = sessionRow("worker", { spawnedBy: "agent:main:missing" });
+  const receive = (row: GatewaySessionRow) => {
+    publish(subscribeList.mock.lastCall![0], {
+      result: sessionsResult([row]),
+      loading: false,
+      error: null,
+      agentId: "main",
+    });
+    flush();
+  };
+  receive({ ...worker, category: "Research" });
+  page.onToggleSelect(worker.key);
+  expect(page.selectedKeys.has(worker.key)).toBe(true);
+  receive(worker);
+  expect(page.selectedKeys.size).toBe(0);
+  expect(page.querySelector(".session-row")).toBeNull();
+  page.onSelectPage([worker.key]);
+  expect(page.selectedKeys.size).toBe(0);
+});

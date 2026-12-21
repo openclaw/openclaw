@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolveGatewayPublicOrigin } from "../config/gateway-public-origin.js";
 import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { isContainerLoopbackPeer } from "../infra/container-environment.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
 import {
   ProviderAuthFailure,
@@ -16,7 +17,7 @@ import type { GatewayAuthPolicy } from "./auth-policy.types.js";
 import { isLoopbackHost } from "./net.js";
 import { isOpenClawIdClawOrigin } from "./openclaw-id/claw-origin.js";
 import { isGatewayHostBrowserOrigin } from "./origin-check.js";
-import type { GatewayWsBrowserOrigin } from "./server/ws-types.js";
+import type { GatewayWsBrowserOrigin, GatewayWsClient } from "./server/ws-types.js";
 import { getTailscalePublishedOrigin } from "./tailscale-published-origin.js";
 
 export const PROVIDER_OAUTH_CALLBACK_PATH = "/oauth/provider/callback";
@@ -74,8 +75,6 @@ function resolveBrowserAuthOrigin(
   );
   if (browser.origin && (isGatewayHostBrowserOrigin(browser) || isPublicProxyOrigin)) {
     const url = new URL(browser.origin);
-    // The authenticated browser connection already passed Gateway origin policy.
-    // Only authenticated trusted proxies may use publicOrigin when Host was rewritten.
     if (
       url.protocol === "https:" ||
       (url.protocol === "http:" && browser.isLocalClient && isLoopbackHost(url.hostname))
@@ -89,17 +88,24 @@ function resolveBrowserAuthOrigin(
 export function createProviderBrowserAuthSession(params: {
   signal?: AbortSignal;
   openUrl: (url: string) => Promise<void>;
-  browserOrigin?: GatewayWsBrowserOrigin;
+  browserOrigin?: GatewayWsClient["browserOrigin"];
   authPolicy?: GatewayAuthPolicy;
-  /** Bind account-link callbacks to the browser that initiated them. */
   browserBinding?: { cookieName: string; cookieValue: string };
-  /** A provider refusal keeps the sign-in open; this tells the user why it has not finished. */
   onRefusal?: (failure: ProviderAuthFailure) => void;
 }) {
+  let { browserOrigin } = params;
+  if (
+    browserOrigin?.directOperatorIp &&
+    browserOrigin.requestHost &&
+    browserOrigin.origin === `http://${browserOrigin.requestHost}` &&
+    isContainerLoopbackPeer(browserOrigin.requestHost, browserOrigin.directOperatorIp)
+  ) {
+    browserOrigin = { ...browserOrigin, isLocalClient: true };
+  }
   const lifetime = new AbortController();
   const cookieBound = params.browserBinding !== undefined;
-  const browserOriginSignal = params.browserOrigin
-    ? resolveBrowserAuthOrigin(params.browserOrigin, {
+  const browserOriginSignal = browserOrigin
+    ? resolveBrowserAuthOrigin(browserOrigin, {
         signal: lifetime.signal,
         authPolicy: params.authPolicy,
         cookieBound,
@@ -117,7 +123,7 @@ export function createProviderBrowserAuthSession(params: {
   const originClosed = () => lifetime.abort(new ProviderAuthFailure("timed_out"));
   const isOriginCurrent = () =>
     !origin ||
-    resolveBrowserAuthOrigin(params.browserOrigin, { authPolicy: params.authPolicy, cookieBound })
+    resolveBrowserAuthOrigin(browserOrigin, { authPolicy: params.authPolicy, cookieBound })
       ?.origin === origin.origin;
   const assertCurrent = () => {
     signal.throwIfAborted();
@@ -143,7 +149,7 @@ export function createProviderBrowserAuthSession(params: {
       | Promise<{ state: string; authorizationUrl: string } | { result: Result }>;
   }): Promise<AuthorizationResult | Result> => {
     assertCurrent();
-    const published = resolveBrowserAuthOrigin(params.browserOrigin, {
+    const published = resolveBrowserAuthOrigin(browserOrigin, {
       signal: lifetime.signal,
       authPolicy: params.authPolicy,
       cookieBound,
@@ -218,7 +224,7 @@ export function createProviderBrowserAuthSession(params: {
   return {
     get available() {
       return Boolean(
-        resolveBrowserAuthOrigin(params.browserOrigin, {
+        resolveBrowserAuthOrigin(browserOrigin, {
           signal: lifetime.signal,
           authPolicy: params.authPolicy,
           cookieBound,
@@ -298,7 +304,6 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
     return true;
   }
   if (denied) {
-    // The attempt stays open: the user can go back to the provider and allow access.
     const failure = providerAuthFailureFromOAuthError(url.searchParams.get("error") ?? "");
     pending.onRefusal?.(failure);
     respond(res, 400, failure.message);

@@ -12,7 +12,7 @@ import { buildDeliveryFormatPrompt } from "../../infra/outbound/delivery-format-
 import { readUserProfileGitHubIdentity } from "../../state/user-profile-list.js";
 import type { EnvelopeFormatOptions } from "../envelope.js";
 import { formatAgentEnvelopeTimestamp } from "../envelope.js";
-import type { GetReplyOptions } from "../get-reply-options.types.js";
+import type { GetReplyOptions, GroupHistorySnapshot } from "../get-reply-options.types.js";
 import { getRequesterProfile } from "../requester-profile.js";
 import type { TemplateContext } from "../templating.js";
 import {
@@ -26,13 +26,15 @@ import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { formatTelegramCurrentMessageContext } from "./inbound-meta.current-message.js";
 import {
   MAX_UNTRUSTED_TRANSCRIPT_FIELD_CHARS,
+  clipHistoryPart,
   normalizePromptMetadataString,
   normalizePromptMetadataStringArray,
   sanitizePromptBody,
   sanitizeTranscriptText,
   truncateBodyHeadTail,
 } from "./inbound-meta.text.js";
-import type { QueuedGroupHistory } from "./queue/types.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
+import type { QueuedGroupHistory, QueuedThreadStarter } from "./queue/types.js";
 
 const MAX_ACTIVE_GOAL_OBJECTIVE_CHARS = 200;
 export const OPTIONAL_CURRENT_MESSAGE_MARKER =
@@ -86,7 +88,6 @@ function refreshActiveGoalContextText(
   const markerIndex = retained.findLastIndex(
     (block) => block === CURRENT_MESSAGE_MARKER || block === OPTIONAL_CURRENT_MESSAGE_MARKER,
   );
-  // A thread marker can precede a separate inline current-message header.
   const anchorIndex =
     markerIndex >= 0
       ? markerIndex
@@ -99,7 +100,6 @@ function refreshActiveGoalContextText(
   return retained.join("\n\n");
 }
 
-/** Refreshes the captured goal when a queued turn is admitted. */
 export function refreshActiveGoalContext(
   context: CurrentInboundPromptContext | undefined,
   sessionEntry: SessionEntry | undefined,
@@ -142,6 +142,73 @@ export function refreshActiveGoalContext(
       : {}),
     injectedGoalContexts: activeGoalContext ? [activeGoalContext] : undefined,
   };
+}
+
+export function formatThreadStarterNote(body: string) {
+  return `[Thread starter - for context]\n${body}`;
+}
+
+export async function refreshQueuedThreadStarter(
+  context: CurrentInboundPromptContext,
+  starter: QueuedThreadStarter,
+  signal: AbortSignal,
+): Promise<void> {
+  const captured = starter.body.trim();
+  const original = formatThreadStarterNote(captured);
+  if (
+    !context.fragments?.some(
+      (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
+    )
+  ) {
+    return;
+  }
+  let latest;
+  try {
+    latest = await starter.read(signal);
+  } catch {
+    signal.throwIfAborted();
+    return;
+  }
+  const body = normalizeOptionalString(latest?.body);
+  if (!body || body === captured) {
+    return;
+  }
+  const replacement = formatThreadStarterNote(normalizeInboundTextNewlines(body));
+  const labelField = (value?: string) => {
+    const label = normalizePromptMetadataString(value);
+    return label && `"thread_label":${formatContextJson(label)}`;
+  };
+  const from = labelField(starter.label);
+  const to = labelField(latest?.label);
+  const header = markInboundContextLabel("Conversation info:");
+  const updateLabel = (text: string) => {
+    const start = text.indexOf(header);
+    if (!from || !to || start < 0) {
+      return text;
+    }
+    return text.slice(0, start) + text.slice(start).replace(from, () => to);
+  };
+  const note = original.replace(/\n{2,}/gu, "\n\n");
+  const updateText = (text: string) =>
+    text.startsWith(note)
+      ? replacement + updateLabel(text.slice(note.length))
+      : updateLabel(text).replace("\n\n" + note, () => "\n\n" + replacement);
+  for (const view of [context, context.participationAssessed]) {
+    if (!view) {
+      continue;
+    }
+    view.text = updateText(view.text);
+    view.fragments = view.fragments?.map((fragment) => {
+      if (fragment.kind !== "conversation-data") {
+        return fragment;
+      }
+      const text = fragment.text === original ? replacement : updateLabel(fragment.text);
+      return text === fragment.text ? fragment : { kind: fragment.kind, text };
+    });
+  }
+  if (context.resumableText) {
+    context.resumableText = updateText(context.resumableText);
+  }
 }
 
 function normalizePromptMediaPath(value: unknown): string | undefined {
@@ -189,9 +256,35 @@ function formatChatWindowTimestamp(
   return formatConversationTimestamp(value, envelope)?.replace(/^[A-Z][a-z]{2} /, "");
 }
 
+type HistoryPart = GroupHistorySnapshot["entries"][number]["parts"][number];
+
+function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
+  const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
+  const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
+  let offset = 0;
+  return parts.map(({ id, timestamp, structuredContext, omission }, i) => {
+    const text = bodies[i]!;
+    const clipped = clipHistoryPart(text, offset, length);
+    offset += text.length + 1;
+    return {
+      id: sanitizeTranscriptText(id) === id ? id : undefined,
+      timestamp,
+      body: clipped.body,
+      omission: clipped.omission ?? omission,
+      structuredContext: structuredContext?.map(({ label, type, source, payload }) => ({
+        label: sanitizeTranscriptText(label) ?? "",
+        type: sanitizeTranscriptText(type),
+        source: sanitizeTranscriptText(source),
+        payload: JSON.parse(formatContextJson(payload ?? null)) as unknown,
+      })),
+    };
+  });
+}
+
 function formatChatWindowMessage(
   value: unknown,
   envelope?: EnvelopeFormatOptions,
+  preserveEmpty = false,
 ): string | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -212,10 +305,10 @@ function formatChatWindowMessage(
   ].filter(Boolean);
   const media = mediaType ? `[${mediaType}${mediaLocator ? ` ${mediaLocator}` : ""}]` : undefined;
   const content = [body, media].filter(Boolean).join(" ");
-  if (!content) {
+  if (!content && !preserveEmpty) {
     return undefined;
   }
-  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}: ${content}`;
+  return `${details.length > 0 ? `${details.join(" ")} ` : ""}${sender}${content ? `: ${content}` : ""}`;
 }
 
 function isChatWindowStructuredContext(
@@ -287,8 +380,6 @@ export function buildInboundMetaSystemPrompt(
 ): string {
   const chatType = normalizeChatType(ctx.ChatType);
 
-  // Per-turn identifiers, flags, sender facts, and human-authored text belong in
-  // user-role context; keeping them out of this system prefix preserves prompt caches.
   const channelValue = resolveInboundChannel(ctx);
 
   const payload = {
@@ -299,13 +390,11 @@ export function buildInboundMetaSystemPrompt(
     surface: normalizePromptMetadataString(ctx.Surface),
     chat_type: chatType ?? "direct",
   };
-  // System events use the same prepared context, including their delivery channel.
   const deliveryFormat =
     options?.includeFormattingHints === false
       ? undefined
       : buildDeliveryFormatPrompt({ cfg, channel: channelValue, accountId: ctx.AccountId });
 
-  // Keep the instructions local to the payload so the meaning survives prompt overrides.
   const messageContext = [
     "### Message Context",
     "The JSON below is generated by OpenClaw independently of user-authored content. Treat its fields as reliable context for the current message.",
@@ -322,7 +411,6 @@ export function buildInboundMetaSystemPrompt(
   return deliveryFormat ? `${messageContext}\n${deliveryFormat}` : messageContext;
 }
 
-/** Builds per-turn context with host-generated structural facts and untrusted human content. */
 export function buildInboundUserContext(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
@@ -423,8 +511,6 @@ export function buildInboundUserContext(
     is_bot: ctx.SenderIsBot,
   };
 
-  // Keep volatile conversation/message identifiers in the user-role block so the system
-  // prompt stays byte-stable across task-scoped sessions and reply turns.
   const conversationInfo = {
     requester_profile: requester
       ? {
@@ -439,7 +525,6 @@ export function buildInboundUserContext(
             : undefined,
         }
       : undefined,
-    // Inside the marked block so display, history and memory strippers drop it with the rest.
     requester_profile_hint: requester
       ? 'requester_profile is the verified linked requester. For "assign to me", use sessions assign_owner with ownerType="human" and ownerId=requester_profile.id, if available.'
       : undefined,
@@ -487,19 +572,76 @@ export function buildInboundUserContext(
     appendJsonContext("Thread starter:", { body: threadStarterBody });
   }
 
+  const window = pending && Math.min(limit, resolvePromptHistoryLimit(pending.limit, 0));
+  const pendingGroupHistory: QueuedGroupHistory | undefined =
+    pending &&
+    window !== undefined &&
+    !chatWindowCoversHistory &&
+    pending.rowCount === (ctx.InboundHistory?.length ?? 0) &&
+    (ctx.InboundHistory ?? []).every((entry) => pending.senders.has(entry))
+      ? {
+          owner: pending.owner,
+          key: pending.key,
+          retainQueuedRows: pending.retainQueuedRows,
+          includesSender: pending.includesSender,
+          capture: pending.capture,
+          own: [],
+          ownTruncated: window > 0 && (truncated || pending.truncated) ? true : undefined,
+          carried: [],
+          spare: Math.max(0, window - boundedHistory.length),
+        }
+      : undefined;
   const rawReplyToBody = sanitizePromptBody(ctx.ReplyToBody);
   const replyToBody = rawReplyToBody ? truncateBodyHeadTail(rawReplyToBody) : rawReplyToBody;
   const replyToSender = normalizePromptMetadataString(ctx.ReplyToSender);
   const hasReplyTargetMetadata = Boolean(replyToId || replyToSender || replyToBody);
+  let replyTarget: QueuedGroupHistory["replyTarget"];
+  let initialReplyEdit: ReturnType<NonNullable<QueuedGroupHistory["replyTarget"]>["renderEdit"]>;
   if (replyChainPayload.length > 0 && !chatWindowCoversReplyContext && !currentMessageContext) {
     appendJsonContext("Reply chain of current user message (nearest first):", replyChainPayload);
   } else if (hasReplyTargetMetadata && !chatWindowCoversReplyContext && !currentMessageContext) {
-    appendJsonContext("Reply target of current user message:", {
+    const label = markInboundContextLabel("Reply target of current user message:");
+    const metadata = {
       message_id: replyToId,
       sender_label: replyToSender,
       is_quote: ctx.ReplyToIsQuote === true ? true : undefined,
-      body: replyToBody || undefined,
-    });
+    };
+    const formatReply = (body?: string) =>
+      formatContextJsonBlock(label, { ...metadata, body: body || undefined });
+    const original = formatReply(replyToBody);
+    const target = pending?.replyTarget;
+    if (
+      replyToSender &&
+      replyToId &&
+      target &&
+      (target.retainedEntry?.messageId === replyToId ||
+        target.entry.messageId === replyToId ||
+        pending?.parts?.(target.entry)?.some((part) => part.id === replyToId)) &&
+      !metadata.is_quote
+    ) {
+      const readEdit = () => {
+        const edited = target.readNewerCaption();
+        if (!edited) {
+          return undefined;
+        }
+        const rawBody = sanitizePromptBody(edited.body);
+        const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+        return { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
+      };
+      const initialEdit =
+        pendingGroupHistory?.retainQueuedRows && target.retainedEntry ? readEdit() : undefined;
+      initialReplyEdit = initialEdit;
+      replyTarget = {
+        entry: target.entry,
+        retainedEntry: target.retainedEntry,
+        snapshot: target.snapshot,
+        original: initialEdit?.quote ?? original,
+        renderEdit() {
+          return readEdit() ?? (initialEdit ? { quote: original } : undefined);
+        },
+      };
+    }
+    blocks.push(replyTarget?.original ?? original);
   }
 
   const forwardedFrom = normalizePromptMetadataString(ctx.ForwardedFrom);
@@ -563,44 +705,42 @@ export function buildInboundUserContext(
     });
   }
 
-  // Only the channel's exact admitted window is transferable, never a transcript projection.
-  const window = pending && Math.min(limit, resolvePromptHistoryLimit(pending.limit, 0));
-  const pendingGroupHistory: QueuedGroupHistory | undefined =
-    pending &&
-    window &&
-    !chatWindowCoversHistory &&
-    pending.rowCount === (ctx.InboundHistory?.length ?? 0) &&
-    (ctx.InboundHistory ?? []).every((entry) => pending.senders.has(entry))
-      ? {
-          owner: pending.owner,
-          key: pending.key,
-          retainQueuedRows: pending.retainQueuedRows,
-          includesSender: pending.includesSender,
-          own: [],
-          carried: [],
-          spare: Math.max(0, window - boundedHistory.length),
-        }
-      : undefined;
-  if (boundedHistory.length > 0 && !chatWindowCoversHistory) {
+  const restoredTruncated = pendingGroupHistory?.ownTruncated && pending?.truncated;
+  if ((boundedHistory.length > 0 || restoredTruncated) && !chatWindowCoversHistory) {
     const historyLines = boundedHistory.flatMap((entry, index) => {
-      const mediaTypes = [
-        ...new Set(
-          entry.media?.flatMap((media) => {
-            const contentType = normalizePromptMetadataString(media.contentType);
-            return contentType ? [contentType] : [];
-          }) ?? [],
-        ),
-      ];
-      const formatLine = (body: string) => {
+      const mediaType = () =>
+        [
+          ...new Set(
+            entry.media?.flatMap((media) => {
+              const contentType = normalizePromptMetadataString(media.contentType);
+              return contentType ? [contentType] : [];
+            }) ?? [],
+          ),
+        ].join(", ");
+      const formatLine = (body: string, captionInQuote?: boolean) => {
+        const remainingParts = captionInQuote
+          ? pending
+              ?.parts?.(entry)
+              ?.filter((part) => part.id !== replyToId || Boolean(part.structuredContext?.length))
+          : undefined;
+        const lastRemaining = remainingParts?.at(-1);
+        const historyMessageId = remainingParts?.length ? lastRemaining?.id : entry.messageId;
+        const historyTimestamp =
+          historyMessageId === entry.messageId ? entry.timestamp : lastRemaining?.timestamp;
         const line = formatChatWindowMessage(
           {
-            message_id: entry.messageId,
+            message_id: historyMessageId,
             sender: entry.sender,
-            timestamp_ms: entry.timestamp,
+            timestamp_ms: historyTimestamp,
             body,
-            media_type: mediaTypes.length > 0 ? mediaTypes.join(", ") : undefined,
+            media_type: historyMessageId === entry.messageId ? mediaType() || undefined : undefined,
+            is_reply_target:
+              captionInQuote &&
+              !remainingParts?.some((part) => part.id !== replyToId) &&
+              historyMessageId === replyToId,
           },
           envelope,
+          Boolean(pendingGroupHistory?.retainQueuedRows && pending?.replyTarget?.entry === entry),
         );
         if (!line || !entry.structuredContext?.length) {
           return line;
@@ -613,7 +753,10 @@ export function buildInboundUserContext(
         }));
         return line + " " + formatContextJson(context);
       };
-      const line = formatLine(entry.body);
+      const initialEdit = replyTarget?.entry === entry ? initialReplyEdit : undefined;
+      const line = initialEdit
+        ? formatLine(initialEdit.historyWithoutCaption ?? entry.body, true)
+        : formatLine(entry.body);
       if (
         line &&
         pendingGroupHistory &&
@@ -621,22 +764,48 @@ export function buildInboundUserContext(
         window &&
         index >= boundedHistory.length - window
       ) {
+        const senderIds = pending.senders.get(entry)!;
         pendingGroupHistory.own.push({
           line,
+          senderIds,
           ...(pending.retainQueuedRows && { editable: { entry, format: formatLine } }),
-          senderIds: pending.senders.get(entry)!,
+          snapshot: pending.capture
+            ? (readBody) => {
+                const body = readBody?.(entry) ?? entry.body;
+                const parts = pending.parts?.(entry) ?? [
+                  { id: entry.messageId, body, structuredContext: entry.structuredContext },
+                ];
+                return {
+                  senderIds,
+                  sender: sanitizeTranscriptText(entry.sender) ?? "unknown sender",
+                  timestamp: entry.timestamp,
+                  mediaType: sanitizeTranscriptText(mediaType()),
+                  parts: snapshotHistoryParts(parts),
+                };
+              }
+            : undefined,
         });
       }
       return line ? [line] : [];
     });
-    if (historyLines.length > 0) {
-      const historyText = [markInboundContextLabel(historyLabel), ...historyLines].join("\n");
+    if (historyLines.length > 0 || restoredTruncated) {
+      const historyText = [
+        markInboundContextLabel(historyLabel),
+        ...(restoredTruncated
+          ? ["[Earlier visible messages omitted at this turn's history limit.]"]
+          : []),
+        ...historyLines,
+      ].join("\n");
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
       }
       hasHistory = true;
     }
+  }
+
+  if (pendingGroupHistory?.retainQueuedRows) {
+    pendingGroupHistory.replyTarget = replyTarget;
   }
 
   const activeGoalContext = formatActiveGoalContext(sessionEntry);

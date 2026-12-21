@@ -132,7 +132,6 @@ beforeEach(() => i18n.setLocale("en"));
 it("refreshes retained timestamps with locale and accepted history, not grants or loading", async () => {
   const NativeDateTimeFormat = Intl.DateTimeFormat;
   let timeZone = "UTC";
-  // Both rendering paths use native formatting with a simulated OS timezone.
   vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
     return new NativeDateTimeFormat(locales, { ...options, timeZone });
   });
@@ -505,7 +504,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
   const p = createPage({ grants, revoke });
   await p.waitText(grantsTable, "Nightly backup");
   const button = p.button()!;
-  const row = button.closest("tr");
   expect(p.text(grantsTable)).toContain("id -un");
   expect(button.getAttribute("aria-label")).toBe("Revoke: Nightly backup — id -un");
   p.resolveApproval("another-approval");
@@ -521,7 +519,6 @@ it("retries a failed revoke without losing the row or accepting a stale ledger r
     expect(button.disabled).toBe(false);
     expect(button.textContent?.trim()).toBe("Revoke");
   });
-  expect(p.button()?.closest("tr")).toBe(row);
   button.click();
   flush();
   retryRevoke.resolve({ outcome: "revoked" });

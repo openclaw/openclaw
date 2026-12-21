@@ -13,17 +13,6 @@ import { generateTeamShapeFixture, parseTeamShapeOptions } from "../perf/team-sh
 import { freeProofPort, startWarmReloadAdmission } from "../perf/warm-reload-admission.ts";
 import { startFlakyNetworkProxy } from "./flaky-network-proxy.ts";
 
-// Opt-in real-Gateway boot comparison: BOOT_BASE and BOOT_HEAD name built UI roots.
-// BOOT_OUT stays in .artifacts; BOOT_PAIRS defaults to 20. BOOT_ENGINES selects
-// chromium,webkit,firefox. BOOT_RTT_MS adds TCP round-trip latency (default 0).
-// BOOT_TRACE=1 is diagnostic, never timing proof.
-// Report first UI readiness and connected readiness separately: cached UI may
-// render before hello. A completed sample always includes successful connect.
-// BOOT_VERIFY_NATIVE=50 instead proves native signatures reach real Gateway admission;
-// it adds instrumentation and must not be used for timing claims.
-// Service workers are blocked to match the engine census. No model is invoked.
-// Requires the built Gateway and plugin metadata in dist, as well as both UI builds.
-// BOOT_BASE=.artifacts/base BOOT_HEAD=dist/control-ui node --import ./scripts/tsx.mjs scripts/perf/control-ui-live-boot.ts
 type Rpc = {
   method: string;
   requestMs: number;
@@ -64,7 +53,6 @@ let interrupted = false;
 async function interrupt(exitCode: number) {
   interrupted = true;
   process.exitCode = exitCode;
-  // Preserve partial evidence before teardown can drain the process event loop.
   await writeFile(path.join(out, "observations.json"), JSON.stringify(observations, null, 2));
   await Promise.allSettled([...cleanups].map((close) => close()));
 }
@@ -504,7 +492,6 @@ try {
             observations.push({ engine, trial, connect });
             console.log("NATIVE_ACCEPTED", engine, trial);
           }
-          // A failed signature must reach the actual verifier even with proxy admission.
           await page.addInitScript(() => {
             const sign = crypto.subtle.sign.bind(crypto.subtle);
             crypto.subtle.sign = async (...args) => {

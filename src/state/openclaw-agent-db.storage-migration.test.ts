@@ -8,6 +8,7 @@ import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { decodeUsageCostRollup } from "../infra/session-cost-usage-rollup-codec.js";
 import { createSessionUsageRollupData } from "../infra/session-cost-usage-rollup.js";
 import { runSqliteIntegrityOperationSync } from "../infra/sqlite-integrity.js";
+import { normalizeSqlWhitespace } from "../infra/sqlite-schema-sql.js";
 import { resolveZstdCodec } from "../infra/zstd-codec.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
@@ -293,7 +294,6 @@ it.each(["UTF-8", "UTF-16le"] as const)(
     );
     await withHistoricalDatabase(async ({ db, pathname, event, publish, migrate }) => {
       const before = legacySnapshot(db);
-      // These entries have no cold fields, start time, or optional references.
       const expectedPreserved = {
         ...before.preserved,
         session_windows: select(
@@ -317,14 +317,7 @@ it.each(["UTF-8", "UTF-16le"] as const)(
           expect(legacySnapshot(reader)).toEqual(before);
         }
       });
-      const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
-      try {
-        await publish();
-        expect(observer.queries).toContain("PRAGMA integrity_check('session_nodes');");
-        expect(observer.queries).toContain("PRAGMA integrity_check('session_windows');");
-      } finally {
-        observer.restore();
-      }
+      await publish();
       write.mockRestore();
       expect(observedPublication).toBe(true);
       const after = legacySnapshot(reader);
@@ -393,7 +386,6 @@ it.each(["UTF-8", "UTF-16le"] as const)(
       if (typeof cached.value_json !== "string" || !(cached.blob instanceof Uint8Array)) {
         throw new Error("Expected migrated usage envelope/body");
       }
-      // Version-6 reports predate the current pricing rules, so readers rebuild them.
       expect(decodeUsageCostRollup(cached.value_json, "synthetic", cached.blob)).toBeUndefined();
       expect(reader.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       expect(reader.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -470,9 +462,8 @@ const archiveUndoFixture = migrationFixture({
   scope: ["schema_meta", "session_nodes"],
   seed(db) {
     const predecessor = getOpenClawAgentMigrationSchema(44);
-    // The exact v44 DDL from upstream main eee7a1bd, independent of the candidate's v45 definition.
-    expect(sha256Hex(predecessor)).toBe(
-      "8b4399730f3a96d1450de6aa72b44698a4acef4d9a04d1199556ffec719e3007",
+    expect(sha256Hex(normalizeSqlWhitespace(predecessor))).toBe(
+      "ef335598af2f4b45f9c48d5545663d449e515da1d873d64823cc7ee189d2fce4",
     );
     db.exec(predecessor);
     seedVersion(db, 44);
@@ -497,7 +488,6 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     expectVersion(db, 44);
     expect(markerColumn(db)).toBeUndefined();
     expect(nodes(db)).toEqual(before);
-    // An equal-value UPDATE would also preserve the snapshot; reject any node DML.
     db.setAuthorizer((action, table) =>
       table === "session_nodes" &&
       (action === constants.SQLITE_UPDATE ||
@@ -508,7 +498,6 @@ it("upgrades v44 under maintenance custody without issuing or rewriting existing
     );
     await migrate();
     expectVersion(db, 45);
-    // The nullable marker keeps the v44 reader floor, matching the update preflight.
     expect(readExistingAgentSchemaMeta(db)?.minReader).toBe(44);
     expect(readRow(db, "SELECT access FROM session_members WHERE identity_id='reader'")).toEqual({
       access: "suggest",
@@ -611,50 +600,61 @@ it.each([45, 47])(
   },
 );
 
-it("finishes a version-only v46 upgrade without scanning unchanged session tables", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
-    const pathname = path("version-only.sqlite");
-    using db = new DatabaseSync(pathname);
-    db.exec(getOpenClawAgentMigrationSchema(46));
-    seedVersion(db, 46);
-    const entry = { sessionId: "large-0", payload: "x".repeat(1024 * 1024) };
-    const insert = db.prepare(
-      "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
-    );
-    for (let index = 0; index < 8; index++) {
-      insert.run(
-        `agent:main:large-${index}`,
-        `large-${index}`,
-        JSON.stringify({ ...entry, sessionId: `large-${index}` }),
+it.each([undefined, "quick"] as const)(
+  "finishes a version-only v46 upgrade without scanning unchanged session tables (check: %s)",
+  async (integrityCheck) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ path, env }) => {
+      const pathname = path("version-only.sqlite");
+      using db = new DatabaseSync(pathname);
+      db.exec(getOpenClawAgentMigrationSchema(46));
+      seedVersion(db, 46);
+      const entry = { sessionId: "large-0", payload: "x".repeat(1024 * 1024) };
+      const insert = db.prepare(
+        "INSERT INTO session_nodes(session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
       );
-    }
-    await withAgentDatabaseMaintenanceLease({ env }, async () => {
-      const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
-      try {
-        runSqliteIntegrityOperationSync(
-          ensureOpenClawAgentDatabaseSchemaSteps(db, {
-            agentId: "main",
-            path: pathname,
-            env,
-            versionMigrationOnly: true,
-          }),
+      for (let index = 0; index < 8; index++) {
+        insert.run(
+          `agent:main:large-${index}`,
+          `large-${index}`,
+          JSON.stringify({ ...entry, sessionId: `large-${index}` }),
         );
-        expect(observer.queries.filter((sql) => sql.startsWith("PRAGMA integrity_check"))).toEqual([
-          "PRAGMA integrity_check('schema_meta');",
-          "PRAGMA integrity_check('trajectory_archive_runs');",
-          "PRAGMA integrity_check('trajectory_archive_state');",
-        ]);
-      } finally {
-        observer.restore();
       }
+      await withAgentDatabaseMaintenanceLease({ env }, async () => {
+        const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+        try {
+          runSqliteIntegrityOperationSync(
+            ensureOpenClawAgentDatabaseSchemaSteps(db, {
+              agentId: "main",
+              path: pathname,
+              env,
+              versionMigrationOnly: true,
+              integrityCheck,
+            }),
+          );
+          // Startup never scans; an explicit Doctor check verifies only the rewritten tables.
+          expect(
+            observer.queries.filter((sql) => /^PRAGMA (?:integrity|quick)_check\b/u.test(sql)),
+          ).toEqual(
+            integrityCheck
+              ? [
+                  "PRAGMA integrity_check('schema_meta');",
+                  "PRAGMA integrity_check('trajectory_archive_runs');",
+                  "PRAGMA integrity_check('trajectory_archive_state');",
+                ]
+              : [],
+          );
+        } finally {
+          observer.restore();
+        }
+      });
+      expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
+      expect(readRow(db, "SELECT count(*) AS count FROM session_nodes")).toEqual({ count: 8 });
+      expect(readRow(db, "SELECT entry_json FROM session_nodes LIMIT 1")).toEqual({
+        entry_json: JSON.stringify(entry),
+      });
     });
-    expectVersion(db, OPENCLAW_AGENT_SCHEMA_VERSION);
-    expect(readRow(db, "SELECT count(*) AS count FROM session_nodes")).toEqual({ count: 8 });
-    expect(readRow(db, "SELECT entry_json FROM session_nodes LIMIT 1")).toEqual({
-      entry_json: JSON.stringify(entry),
-    });
-  });
-});
+  },
+);
 
 it("restores the pre-upgrade session rows and v44 shape without reverting unrelated writes", async () => {
   await archiveUndoFixture(
@@ -678,8 +678,8 @@ it("refuses the exact divergent preview v44 without changing its marker or paylo
     scope: ["schema_meta", "session_nodes"],
     seed(db) {
       const ddl = withoutAgentMemberAccess(getOpenClawAgentMigrationSchema(45));
-      expect(sha256Hex(ddl)).toBe(
-        "2a1ba60f141406d06be88e3ff45961501bade65c05b943d803c3eb935fe3e6e5",
+      expect(sha256Hex(normalizeSqlWhitespace(ddl))).toBe(
+        "af09ade2b82a92d0bd0373d5e50ae040307ab02ae9c7b548467d54df5bc9aff9",
       );
       db.exec(ddl);
       seedVersion(db, 44);

@@ -7,6 +7,7 @@ import {
   getWindowsCmdExePath,
   getWindowsPowerShellExePath,
 } from "../infra/windows-install-roots.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "./test-helpers/schtasks-base-mocks.js";
 import { installScheduledTask } from "./schtasks-install.js";
 import { resolveStartupEntryPath, resolveTaskScriptPath } from "./schtasks-layout.js";
@@ -50,10 +51,7 @@ beforeEach(() => {
   spawn.mockReset().mockImplementation(() => createSpawnChild(childUnref));
   spawnSync.mockReset().mockImplementation(() => makeSpawnSyncResult());
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeCmdScript(env: Record<string, string | undefined>) {
   const scriptPath = resolveTaskScriptPath(env);
@@ -281,7 +279,6 @@ describe("Windows Startup launcher", () => {
           }
           return makeSpawnSyncResult();
         });
-        // Inspection continues to identify the serving child, not its restart owner.
         await expect(resolveFallbackRuntime(env)).resolves.toMatchObject({ pid: 4242 });
         await expect(resolveFallbackRuntime(env, undefined, "control")).resolves.toMatchObject({
           pid: 4242,
@@ -424,7 +421,6 @@ describe("Windows Startup launcher", () => {
         const { scriptPath } = await install("18789", extension === "vbs");
         const entry = resolveStartupEntryPath(env, extension);
         if (extension === "vbs") {
-          // The single-line launcher shipped before the hidden supervisor launcher.
           await fs.writeFile(
             entry,
             Buffer.from(

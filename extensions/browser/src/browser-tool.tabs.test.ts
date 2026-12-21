@@ -11,8 +11,6 @@ const browserClientMocks = vi.hoisted(() => ({
   ),
 }));
 
-// Keep the real tool, dispatch, and external-content projection; isolate only
-// browser I/O and runtime configuration from the operator's browser state.
 vi.mock("./browser/client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./browser/client.js")>()),
   ...browserClientMocks,
