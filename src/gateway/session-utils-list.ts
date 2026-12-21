@@ -621,14 +621,12 @@ export function prepareSessionRowSelection(
       const winner = selected.get(key);
       return !winner || key === winner.key ? winner : { ...winner, storeKey: winner.key };
     },
-    getModelFacts: (key: string) => {
-      const winner = selected.get(key)!;
-      return projection.modelFacts(
-        { agentId: winner.agentId, key: winner.key, storePath: winner.storeTarget.storePath },
+    getModelFacts: (key: string) =>
+      projection.modelFacts(
+        selected.get(key)!,
         prepared?.metadataPrepared === true,
         (runtimeResolution ??= createSessionRuntimeResolution(cfg)),
-      );
-    },
+      ),
     modelSearchMayMatch: (search: string) => projection.modelSearchMayMatch(search),
   };
 }

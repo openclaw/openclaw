@@ -50,8 +50,7 @@ import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
 export function createSessionRowModelFactsReader(params: {
-  rows: () => Iterable<records.Row>;
-  lookup: (query: records.Lookup) => records.Row | undefined;
+  rows: ReadonlyMap<string, records.Row>;
   dirty: ReadonlySet<string>;
   rowsForKey: (key: string) => readonly records.Row[];
   onFactsChange: (listener: (change: records.FactsChange) => void) => void;
@@ -84,15 +83,16 @@ export function createSessionRowModelFactsReader(params: {
   };
   const searchBatches = new WeakMap<SessionRuntimeResolution, SearchModelFactsBatchCache>();
   const read = (
-    query: records.Lookup,
+    target: records.SelectionRow,
     metadataPrepared = false,
     runtimeResolution?: SessionRuntimeResolution,
   ) => {
-    const row = params.lookup(query);
-    if (!row?.entry) {
+    const id = records.identity(target);
+    const row = params.rows.get(id);
+    if (!row?.entry || row.generation !== target.generation) {
       throw new Error("Session changed while preparing search facts; retry the request");
     }
-    if (records.ready(row) && !params.dirty.has(records.identity(row))) {
+    if (records.ready(row) && !params.dirty.has(id)) {
       return row.materialized.source;
     }
     const { entry, key, agentId, preparedRuntimeOwnership, preparedAcpMeta } = row;
@@ -199,7 +199,7 @@ export function createSessionRowModelFactsReader(params: {
       ) {
         searchVocabulary = {
           dependencies,
-          matches: prepareSessionRowModelSearch({ ...state, rows: params.rows() }),
+          matches: prepareSessionRowModelSearch({ ...state, rows: params.rows.values() }),
         };
       }
       return searchVocabulary.matches(search);
