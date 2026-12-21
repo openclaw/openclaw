@@ -55,6 +55,12 @@ model-authored arguments cannot override it. The app-server request watchdog
 leaves another 30000 ms beyond the applicable tool budget for the result to reach
 Codex.
 
+For `github_publish`, the tool's deadline takes precedence over the ordinary
+timeout order and cap. It allows 180 seconds for `upload_evidence` and 600
+seconds for other actions. With 30 seconds of completion grace, the dynamic
+tool watchdog allows 210 seconds for uploads and 630 seconds for other
+actions. Stop and turn deadlines still apply.
+
 Foreground `node_exec` uses the exec tool's resolved command and node transport
 budget instead of the ordinary 90 second default or 600 second cap. An omitted
 `timeoutSeconds` inherits the exec tool's runtime, per-agent, or global default

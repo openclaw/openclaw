@@ -25,6 +25,7 @@ import {
   captureSessionEntryView,
   selectBySessionId,
 } from "../../config/sessions/session-entry-view.js";
+import { completedSilentReplyRunId } from "../../config/sessions/terminal-status.js";
 import type { TranscriptPreambleSource } from "../../config/sessions/transcript-tool-preamble.js";
 import { isTerminalSessionStatus } from "../../config/sessions/types.js";
 import {
@@ -215,6 +216,15 @@ export async function handleChatHistoryRequest({
           encodeResponse: encodeResponse && !pendingFailure,
           deflateResponse,
           includePluginSteering: controlUi,
+          includeSilentReply:
+            controlUi &&
+            isCurrentSession &&
+            !retainedTranscript &&
+            !pendingFailure &&
+            hasGatewayClientCap(
+              client?.connect.caps,
+              GATEWAY_CLIENT_CAPS.CHAT_HISTORY_SILENT_REPLY,
+            ),
           includeCommentaryLineRanges: hasGatewayClientCap(
             client?.connect.caps,
             GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
@@ -285,8 +295,18 @@ export async function handleChatHistoryRequest({
       if (knownState === undefined) {
         return projected;
       }
+      const deferCommands =
+        controlUi &&
+        projected.kind === "delta" &&
+        projected.metadata !== undefined &&
+        knownState.commands === undefined &&
+        hasGatewayClientCap(
+          client?.connect.caps,
+          GATEWAY_CLIENT_CAPS.CHAT_CURSOR_COMMANDS_ON_DEMAND,
+        );
       const stateRevision = {
-        commands: startupMetadata ? startupProjection?.commandsRevision : undefined,
+        commands:
+          startupMetadata && !deferCommands ? startupProjection?.commandsRevision : undefined,
         pendingInputs: sha256StableValue(projected.pendingInputs).digest,
         sessionInfo: projected.sessionInfo
           ? sha256StableValue({ ...projected.sessionInfo, snapshotAt: undefined }).digest
@@ -295,7 +315,8 @@ export async function handleChatHistoryRequest({
       return {
         ...projected,
         stateRevision,
-        ...(stateRevision.commands && knownState.commands === stateRevision.commands
+        ...(deferCommands ||
+        (stateRevision.commands && knownState.commands === stateRevision.commands)
           ? { metadata: { ...projected.metadata, commands: undefined } }
           : {}),
         ...(deltaCursor !== undefined && knownState?.pendingInputs === stateRevision.pendingInputs
@@ -464,6 +485,10 @@ export async function handleChatHistoryRequest({
                 maxChars: effectiveMaxChars,
                 toolResultMaxChars,
                 includePluginSteering: controlUi,
+                omitSessionSnapshot: hasGatewayClientCap(
+                  client?.connect.caps,
+                  GATEWAY_CLIENT_CAPS.CHAT_HISTORY_COMPACT_DELTA,
+                ),
                 agentId: sessionAgentId,
                 cursor: deltaCursor,
                 maxBytes: maxResponseBytes,
@@ -578,6 +603,12 @@ export async function handleChatHistoryRequest({
           maxHistoryBytes: responseHistoryBytes,
           logDebug: (message) => context.logGateway.debug(message),
         });
+      }
+      if (sessionInfo && !inFlightRun && historyPage.silentReply) {
+        const silentReplyRunId = completedSilentReplyRunId(sessionInfo, historyPage.silentReply);
+        if (silentReplyRunId) {
+          Object.assign(sessionInfo, { silentReplyRunId });
+        }
       }
       const payload = {
         sessionKey,

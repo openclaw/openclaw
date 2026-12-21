@@ -1627,12 +1627,25 @@ pub async fn quickchat_ready(
 }
 
 #[tauri::command]
-pub async fn quickchat_show_dashboard(webview: Webview, app: AppHandle) -> Result<(), String> {
+pub async fn quickchat_show_dashboard(
+    webview: Webview,
+    app: AppHandle,
+    state: State<'_, QuickChatState>,
+    run_id: Option<String>,
+) -> Result<(), String> {
     require_quickchat_webview(&webview)?;
+    let keep_reply = cfg!(target_os = "linux")
+        && run_id.is_some()
+        && state
+            .acknowledged_reply
+            .lock()
+            .map_err(|_| "Quick Chat reply is unavailable.")?
+            .as_ref()
+            .is_some_and(|run| run.side_question && run.run_id() == run_id.as_deref());
     let handle = app.clone();
     let (reply, result) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let _ = reply.send(crate::gateway_windows::show_primary(&handle));
+        let _ = reply.send(crate::gateway_windows::show_primary(&handle, !keep_reply));
     })
     .map_err(|error| error.to_string())?;
     result

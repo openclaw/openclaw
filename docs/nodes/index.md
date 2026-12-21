@@ -23,6 +23,22 @@ Nodes are **peripherals**, not gateways: they don't run the gateway service, and
 
 Troubleshooting runbook: [/nodes/troubleshooting](/nodes/troubleshooting)
 
+## Disable paired nodes
+
+Set `OPENCLAW_DISABLE_NODES=1` in the Gateway environment to refuse node connections,
+including Watch polling, and disable node commands and node-backed previews. This
+boolean defaults to `false`. Restart to apply the change. To restore nodes, unset
+it and restart. Reloading configuration does not change this setting.
+
+Local chat, terminal, Gateway Systems history, paired device records, and Gateway-host
+[Portals](/gateway/portals) remain available. Session previews (`portal.session.*`)
+require both nodes and Portals. Clients and plugins may still display unavailable controls.
+
+The Gateway pauses node-backed worker reservations and won't wake suspended workers.
+Unused reserves still retire when demand expires or you reduce capacity. You can
+suspend or release workers. Disabling nodes doesn't stop running workers or end
+provider billing.
+
 ## Node pages
 
 Set up a node:

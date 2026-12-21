@@ -16,6 +16,7 @@ import { cloneConfigWithResolutionFacts } from "../../config/resolution-facts.js
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
+import type { Model } from "../../llm/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
@@ -1171,6 +1172,48 @@ describe("model route compatibility", () => {
     expect(request.reasoning?.effort).toBe(capped && !limited ? "low" : "high");
   });
 
+  async function expectOpenRouterRequest(
+    model: Model,
+    reasoning: "off" | "high" | "xhigh" | "max",
+    expected: { model?: string; reasoning: { effort?: string; enabled?: boolean } },
+  ) {
+    const requests: unknown[] = [];
+    const host = getAiTransportHost();
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        const request = new Request(input, init);
+        if ("model" in expected) {
+          expect(new URL(request.url).pathname).toBe("/api/v1/chat/completions");
+        }
+        const payload: Record<string, unknown> = await request.json();
+        requests.push({
+          ...("model" in expected ? { model: payload.model } : {}),
+          reasoning: payload.reasoning,
+        });
+        const event = {
+          id: "synthetic-reply",
+          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+        };
+        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    try {
+      const stream = await createOpenAICompletionsTransportStreamFn()(
+        model,
+        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
+        { apiKey: "synthetic-key", reasoning, transport: "sse" },
+      );
+      const result = await stream.result();
+      expect(result.errorMessage).toBeUndefined();
+      expect(requests).toEqual([expected]);
+    } finally {
+      configureAiTransportHost(host);
+    }
+  }
+
   it.each([
     {
       name: "prepared catalog capabilities",
@@ -1336,40 +1379,10 @@ describe("model route compatibility", () => {
     expect(clampThinkingLevel(resolved.model!, testCase.requestedLevel)).toBe(
       testCase.requestedLevel,
     );
-    const requests: Array<{ model?: string; reasoning?: { effort?: string; enabled?: boolean } }> =
-      [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const request = new Request(input, init);
-        expect(new URL(request.url).pathname).toBe("/api/v1/chat/completions");
-        const payload = (await request.json()) as {
-          model?: string;
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ model: payload.model, reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
+    await expectOpenRouterRequest(resolved.model!, testCase.requestedLevel, {
+      model: id,
+      reasoning: testCase.expectedReasoning,
     });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: testCase.requestedLevel, transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ model: id, reasoning: testCase.expectedReasoning }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
   });
 
   const cases: Array<{
@@ -1465,13 +1478,17 @@ describe("model route compatibility", () => {
     });
   });
 
-  it("refreshes a catalog-derived row through the provider resolver before offering new efforts", async () => {
+  function resolveEffortModel(options: {
+    input?: Array<"text" | "image">;
+    refreshedEfforts?: string[];
+  }) {
     const providerId = "openrouter";
     const id = "acme/effort-model";
     const route = { api: "openai-completions" as const, baseUrl: "https://openrouter.ai/api/v1" };
     const catalogRow = {
       ...makeProviderModelFixture({ provider: providerId, id, ...route }),
       reasoning: true,
+      ...(options.input ? { input: options.input } : {}),
       contextWindow: 1_000_000,
       catalogReasoningEfforts: true,
       compat: {
@@ -1479,13 +1496,15 @@ describe("model route compatibility", () => {
         supportedReasoningEfforts: ["low", "medium", "high"],
       },
     };
-    const refreshedRow = {
-      ...catalogRow,
-      compat: {
-        supportsReasoningEffort: true,
-        supportedReasoningEfforts: ["xhigh", "high", "medium", "low"],
-      },
-    };
+    const refreshedRow = options.refreshedEfforts
+      ? {
+          ...catalogRow,
+          compat: {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: options.refreshedEfforts,
+          },
+        }
+      : undefined;
     const config = providerConfig(route, [], providerId);
     const metadataSnapshot = createPluginMetadataSnapshotFixture();
     const { preparedModelRuntime } = createResolutionOptions(
@@ -1493,7 +1512,7 @@ describe("model route compatibility", () => {
       { route, catalogModel: catalogRow, metadataSnapshot },
       providerId,
     );
-    const resolved = await resolveModelAsync(providerId, id, undefined, config, {
+    return resolveModelAsync(providerId, id, undefined, config, {
       preparedModelRuntime,
       skipAgentDiscovery: true,
       authProfileMode: "api_key",
@@ -1502,6 +1521,12 @@ describe("model route compatibility", () => {
         shouldPreferProviderRuntimeResolvedModel: () => false,
         runProviderDynamicModel: () => refreshedRow,
       },
+    });
+  }
+
+  it("refreshes a catalog-derived row through the provider resolver before offering new efforts", async () => {
+    const resolved = await resolveEffortModel({
+      refreshedEfforts: ["xhigh", "high", "medium", "low"],
     });
     expect(resolved.error).toBeUndefined();
     expect(extractModelCompat(resolved.model)?.supportedReasoningEfforts).toEqual([
@@ -1512,70 +1537,11 @@ describe("model route compatibility", () => {
     ]);
     expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe("xhigh");
 
-    const requests: Array<{ reasoning?: { effort?: string; enabled?: boolean } }> = [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const payload = (await new Request(input, init).json()) as {
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
-    });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: "xhigh", transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ reasoning: { effort: "xhigh" } }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
+    await expectOpenRouterRequest(resolved.model!, "xhigh", { reasoning: { effort: "xhigh" } });
   });
 
   it("keeps the prepared catalog-derived row when the provider resolver declines after a failed capability load", async () => {
-    const providerId = "openrouter";
-    const id = "acme/effort-model";
-    const route = { api: "openai-completions" as const, baseUrl: "https://openrouter.ai/api/v1" };
-    const catalogRow = {
-      ...makeProviderModelFixture({ provider: providerId, id, ...route }),
-      reasoning: true,
-      input: ["text", "image"] as Array<"text" | "image">,
-      contextWindow: 1_000_000,
-      catalogReasoningEfforts: true,
-      compat: {
-        supportsReasoningEffort: true,
-        supportedReasoningEfforts: ["low", "medium", "high"],
-      },
-    };
-    const config = providerConfig(route, [], providerId);
-    const metadataSnapshot = createPluginMetadataSnapshotFixture();
-    const { preparedModelRuntime } = createResolutionOptions(
-      config,
-      { route, catalogModel: catalogRow, metadataSnapshot },
-      providerId,
-    );
-    const resolved = await resolveModelAsync(providerId, id, undefined, config, {
-      preparedModelRuntime,
-      skipAgentDiscovery: true,
-      authProfileMode: "api_key",
-      runtimeHooks: {
-        ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
-        shouldPreferProviderRuntimeResolvedModel: () => false,
-        runProviderDynamicModel: () => undefined,
-      },
-    });
+    const resolved = await resolveEffortModel({ input: ["text", "image"] });
     expect(resolved.error).toBeUndefined();
     expect(resolved.model?.reasoning).toBe(true);
     expect(resolved.model?.contextWindow).toBe(1_000_000);
@@ -1586,35 +1552,6 @@ describe("model route compatibility", () => {
     ]);
     expect(clampThinkingLevel(resolved.model!, "high")).toBe("high");
 
-    const requests: Array<{ reasoning?: { effort?: string; enabled?: boolean } }> = [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const payload = (await new Request(input, init).json()) as {
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
-    });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: "high", transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ reasoning: { effort: "high" } }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
+    await expectOpenRouterRequest(resolved.model!, "high", { reasoning: { effort: "high" } });
   });
 });

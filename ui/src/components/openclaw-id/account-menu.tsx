@@ -390,7 +390,11 @@ export function openClawIdMenuEntries(
         card.push(renderSidebarMenuAction(COPY_LINK, t("openclawId.copyRemoteLink"), "link"));
       }
     }
-  } else {
+  } else if (
+    status.protocol?.offered !== "v2" &&
+    status.protocol?.active !== "v2" &&
+    !status.pendingSetup
+  ) {
     const blocker = makeReachableBlocker(status);
     card.push(
       renderSidebarMenuAction(MAKE_REACHABLE, t("openclawId.makeReachable"), "radio", {
@@ -509,7 +513,15 @@ function offerMakeReachable(
   account: string,
 ) {
   const loaderDomain = status?.services.loaderDomain;
-  if (!status || status.link.linked || !loaderDomain || makeReachableBlocker(status)) {
+  if (
+    !status ||
+    status.protocol?.offered === "v2" ||
+    status.protocol?.active === "v2" ||
+    status.pendingSetup ||
+    status.link.linked ||
+    !loaderDomain ||
+    makeReachableBlocker(status)
+  ) {
     showToast({ severity: "success", message: t("openclawId.signedIn", { account }) });
     return;
   }

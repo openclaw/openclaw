@@ -421,15 +421,19 @@ function* createOpenClawToolsSteps(
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");
-  const nodesToolBase = createNodesTool({
-    ...options,
-    agentId: sessionAgentId,
-    agentSessionKey: requesterSessionKey,
-  });
-  const nodesTool = applyNodesToolWorkspaceGuard(nodesToolBase, {
-    ...options,
-    workspaceDir,
-  });
+  const nodesTool = gatewaySubsystems.nodes
+    ? applyNodesToolWorkspaceGuard(
+        createNodesTool({
+          ...options,
+          agentId: sessionAgentId,
+          agentSessionKey: requesterSessionKey,
+        }),
+        {
+          ...options,
+          workspaceDir,
+        },
+      )
+    : null;
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
   const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
@@ -513,7 +517,7 @@ function* createOpenClawToolsSteps(
       ? []
       : [
           nodesTool,
-          createMobileUiTool({ idempotencyScope: options?.runId }),
+          gatewaySubsystems.nodes ? createMobileUiTool({ idempotencyScope: options?.runId }) : null,
           options?.modelHasVision === false || options?.computerTransport === null
             ? null
             : createComputerTool({

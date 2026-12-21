@@ -129,13 +129,13 @@ export function finalizeUpdatedJob(params: {
 
   const deferred = nextJob.state.admissionDeferred;
   const activeHoursChanged = !isDeepStrictEqual(job.activeHours, nextJob.activeHours);
-  const activeHoursEligibilityChanged = activeHoursChanged || job.enabled !== nextJob.enabled;
+  const oneShotEligibilityChanged =
+    nextJob.schedule.kind === "at" && (activeHoursChanged || job.enabled !== nextJob.enabled);
   if (
     (deferred || activeHoursChanged) &&
-    nextJob.schedule.kind === "at" &&
-    (activeHoursEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
+    (oneShotEligibilityChanged || (job.idleOnly && !nextJob.idleOnly))
   ) {
-    if (activeHoursEligibilityChanged) {
+    if (oneShotEligibilityChanged) {
       const sinceMs =
         deferred?.activeHoursEligibleAtMs ??
         job.state.nextRunAtMs ??

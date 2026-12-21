@@ -442,7 +442,7 @@ src/agents/subagents/registry/subagent-registry-completion-runtime.ts	4
 src/agents/subagents/registry/subagent-registry-context-cleanup.ts	3
 src/agents/subagents/registry/subagent-registry-execution-cleanup.ts	12
 src/agents/subagents/registry/subagent-registry-helpers.ts	13
-src/agents/subagents/registry/subagent-registry-lifecycle-announce-cleanup.ts	5
+src/agents/subagents/registry/subagent-registry-lifecycle-announce-cleanup.ts	3
 src/agents/subagents/registry/subagent-registry-lifecycle-bookkeeping.ts	1
 src/agents/subagents/registry/subagent-registry-lifecycle-cleanup.ts	5
 src/agents/subagents/registry/subagent-registry-lifecycle-finalize-cleanup.ts	1
@@ -595,7 +595,7 @@ src/auto-reply/reply/session-event-batch.ts	2
 src/auto-reply/reply/session-event-context.ts	1
 src/auto-reply/reply/session-event-handoff.ts	11
 src/auto-reply/reply/session-event-policy-inheritance.ts	2
-src/auto-reply/reply/session-event-target.ts	4
+src/auto-reply/reply/session-event-target.ts	1
 src/auto-reply/reply/session-initialization-admission.ts	1
 src/auto-reply/reply/session-reset-cleanup.ts	8
 src/auto-reply/reply/session-writer-delivery-authority.ts	9

@@ -27,7 +27,7 @@ function item(id: string, emoji: string, type?: string, operator_id = "") {
 function reaction(reactionId: string, emojiType: string, operatorType: string, operatorId: string) {
   return { reactionId, emojiType, operatorType, operatorId };
 }
-function page(items: ReturnType<typeof item>[] = [], more?: string | true) {
+function page(items: ReturnType<typeof item>[], more?: string | true) {
   return {
     code: 0,
     data: {

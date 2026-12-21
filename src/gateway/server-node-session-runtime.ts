@@ -5,6 +5,7 @@ import {
   resolveCurrentPairedDeviceNodeBinding,
 } from "../infra/device-pairing-node-state.js";
 import { recordPairedNodeHostStats } from "../infra/device-pairing-node.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { VoiceWakeRoutingConfig } from "../infra/voicewake-routing.js";
 import { sampleNodeHostStatsDetails } from "../node-host/host-stats.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
@@ -449,16 +450,18 @@ export function createGatewayNodeSessionRuntime(params: {
     stopGatewayHostSampling();
     await closeNodeHostStats();
   };
-  setNodeRunnerStateChangedListener(nodeRegistry, (nodeId, change) => {
-    params.onRunnerStateChanged?.(nodeId, change);
-    if (change.inventoryChanged || change.availabilityChanged) {
-      params.broadcast(
-        GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
-        { nodeId },
-        { dropIfSlow: true },
-      );
-    }
-  });
+  if (gatewaySubsystems.nodes) {
+    setNodeRunnerStateChangedListener(nodeRegistry, (nodeId, change) => {
+      params.onRunnerStateChanged?.(nodeId, change);
+      if (change.inventoryChanged || change.availabilityChanged) {
+        params.broadcast(
+          GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED,
+          { nodeId },
+          { dropIfSlow: true },
+        );
+      }
+    });
+  }
   const sessionEventSubscribers = params.sessionEventSubscribers;
   const sessionMessageSubscribers = params.sessionMessageSubscribers;
   const nodeSendEvent = (opts: {

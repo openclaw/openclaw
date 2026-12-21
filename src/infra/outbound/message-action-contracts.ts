@@ -110,7 +110,10 @@ export type MessageActionInput = Pick<
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
   /** @internal Vets the session route this send resolved; throwing stops the send before any post. */
-  checkSessionRoute?: (route: OutboundSessionRoute | null) => Promise<void>;
+  checkSessionRoute?: (
+    route: OutboundSessionRoute | null,
+    accountId: string | undefined,
+  ) => Promise<void>;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
   requireQueuePersistence?: boolean;
   /** @internal Captured conversation storage facts, excluded from plugins and durable payloads. */
@@ -209,6 +212,19 @@ export type MessageActionResult =
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;
     };
+
+export function isQueuedMessageActionPayload(payload: unknown): payload is {
+  status: "delivery_queued";
+  delivered: false;
+  message: string;
+} {
+  return (
+    isRecord(payload) &&
+    payload.status === "delivery_queued" &&
+    payload.delivered === false &&
+    typeof payload.message === "string"
+  );
+}
 
 function resolveMessageSendOutcome(
   sendResult: MessageSendResult | undefined,

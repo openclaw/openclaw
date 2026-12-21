@@ -86,7 +86,7 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   void host.sessions.reconcileMutation(agentId);
 }
 
-function flushToolStreamSync(host: ToolStreamHost) {
+export function flushToolStreamSync(host: ToolStreamHost) {
   cancelToolStreamSync(host);
   syncToolStreamMessages(host, host.toolStreamStructureChanged !== false);
 }
@@ -387,6 +387,7 @@ export function handleAgentEvent(
   host: ToolStreamHost,
   payload?: AgentEventPayload,
   source: "live" | "history" = "live",
+  onAccepted?: () => void,
 ): boolean {
   if (!payload) {
     return false;
@@ -413,6 +414,7 @@ export function handleAgentEvent(
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
+  onAccepted?.();
   if ((payload.stream === "tool" || payload.stream === "item") && payload.data.display === false) {
     return false;
   }

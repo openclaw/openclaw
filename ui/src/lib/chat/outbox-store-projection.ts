@@ -4,8 +4,9 @@ import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
-import type { ChatQueueItem } from "./chat-types.ts";
-import type { DurableChatDraftPresence } from "./composer-draft-store.runtime.ts";
+import type { ChatQueueItem, DurableChatDraftPresence } from "./chat-types.ts";
+import { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.ts";
+import { listDurableChatDraftPresence } from "./composer-draft-store.ts";
 import {
   chatOutboxAttentionOwners,
   outboxOwnerKey,
@@ -55,7 +56,6 @@ export function createStoredChatOutboxReader() {
   let generation = 0;
   let stale = true;
   let loading = false;
-  let durableStore: typeof import("./composer-draft-store.runtime.ts") | undefined;
   let unsubscribeDurable: (() => void) | undefined;
   let unsubscribeTab: (() => void) | undefined;
   let unsubscribeAttention: (() => void) | undefined;
@@ -113,18 +113,11 @@ export function createStoredChatOutboxReader() {
     const loadOwner = owner;
     const loadGeneration = generation;
     try {
-      durableStore ??= await import("./composer-draft-store.runtime.ts");
-      if (!listeners.size) {
-        return;
-      }
-      unsubscribeDurable ??= durableStore.subscribeDurableComposerDraftChanges(() => {
+      unsubscribeDurable ??= subscribeDurableComposerDraftChanges(() => {
         markStale();
         void loadPresence();
       });
-      if (loadGeneration !== generation) {
-        return;
-      }
-      const result = await durableStore.listDurableChatDraftPresence(loadOwner);
+      const result = await listDurableChatDraftPresence(loadOwner);
       if (loadGeneration !== generation) {
         return;
       }
@@ -343,8 +336,18 @@ function summarizeStoredChatOutboxes(
   }
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
-  const sessionScopeKey = (sessionKey: string) =>
-    storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
+  // The sidebar asks once per row on every projection; resolve each key once per summary.
+  const scopeKeys = new Map<string, string>();
+  const sessionScopeKey = (sessionKey: string) => {
+    let scopeKey = scopeKeys.get(sessionKey);
+    if (scopeKey === undefined) {
+      scopeKey = storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
+      scopeKeys.set(sessionKey, scopeKey);
+    }
+    return scopeKey;
+  };
+  const hasActiveDraft = [...drafts.values()].some((draft) => draft.active);
+  const hasAttention = [...idsByScope.values()].some((ids) => ids.attention.size > 0);
   return {
     signature: JSON.stringify([
       total,
@@ -365,9 +368,10 @@ function summarizeStoredChatOutboxes(
           hasComposerDraft: Boolean(drafts.get(key)?.active),
           outboxAttentionCount: attentionCount(key),
         })),
-      attentionCountForSession: (sessionKey: string) => attentionCount(sessionScopeKey(sessionKey)),
+      attentionCountForSession: (sessionKey: string) =>
+        hasAttention ? attentionCount(sessionScopeKey(sessionKey)) : 0,
       hasSessionDraft: (sessionKey: string) =>
-        Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+        hasActiveDraft && Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
     },
   };
 }

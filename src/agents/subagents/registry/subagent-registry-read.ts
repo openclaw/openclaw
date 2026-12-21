@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { matchesSessionGeneration } from "../../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
@@ -427,16 +428,22 @@ export function buildSubagentSessionListReadIndex(
   now = Date.now(),
   sessionKeys?: readonly string[],
   preparedRuns?: Map<string, SubagentRunReadRecord>,
+  requesterAgentId?: string,
 ): SubagentRunReadIndex<SubagentRunReadRecord> {
+  const cfg = getRuntimeConfigSnapshot({ capture: true });
   const runs =
     preparedRuns ??
     (sessionKeys
-      ? getSubagentSessionListRunsSnapshotForSessions(subagentRuns, sessionKeys)
+      ? getSubagentSessionListRunsSnapshotForSessions(subagentRuns, sessionKeys, {
+          cfg,
+          requesterAgentId,
+        })
       : getSubagentSessionListRunsSnapshotForRead(subagentRuns));
   return captureSubagentSessionListReadIndex(
     runs,
     now,
     sessionKeys ? undefined : subagentRuns.values(),
+    cfg,
   );
 }
 
@@ -469,15 +476,21 @@ export function getSubagentSessionListRunByChildSessionKey(
 export async function countPendingDescendantRuns(
   rootSessionKey: string,
   assertCurrent: () => void,
-  options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+  options?: {
+    excludeSettledDelivery?: boolean;
+    childSessionKeys?: readonly string[];
+    requesterAgentId?: string;
+  },
 ): Promise<number> {
   assertCurrent();
   await prepareSubagentSessionListReadCache();
   assertCurrent();
-  return buildSubagentSessionListReadIndex(Date.now(), [rootSessionKey]).countPendingDescendantRuns(
-    rootSessionKey,
-    options,
-  );
+  return buildSubagentSessionListReadIndex(
+    Date.now(),
+    [rootSessionKey],
+    undefined,
+    options?.requesterAgentId,
+  ).countPendingDescendantRuns(rootSessionKey, options);
 }
 
 export async function resolveRequesterForChildSession(
@@ -525,15 +538,18 @@ export function isSubagentSessionRunActive(
 export function listSubagentRunsForRequester(
   requesterSessionKey: string,
   options?: Parameters<typeof listRunsForRequesterFromRuns>[2],
+  runIds?: readonly string[],
 ): SubagentRunRecord[] {
   const lookup = getSubagentSessionReadLookup(subagentRuns);
   return listRunsForRequesterFromRuns(
     subagentRuns,
     requesterSessionKey,
     options,
-    lookup
-      .selectReadScope([requesterSessionKey], lookup, false)
-      .map((runId) => subagentRuns.get(runId)!),
+    runIds
+      ? runIds.map((runId) => subagentRuns.get(runId)).filter((entry) => entry !== undefined)
+      : lookup
+          .selectReadScope([requesterSessionKey], lookup, false)
+          .map((runId) => subagentRuns.get(runId)!),
   );
 }
 

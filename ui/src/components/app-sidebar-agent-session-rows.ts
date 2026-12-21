@@ -26,7 +26,7 @@ import {
   collectPromotedMainChildRows,
   collectSidebarSessionChildKeys,
 } from "./app-sidebar-session-parent.ts";
-import { projectSessionTree } from "./app-sidebar-session-tree.ts";
+import { projectSessionTree, type SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
 import {
   type SidebarSavedPinTime,
   SIDEBAR_SESSION_NO_ATTENTION,
@@ -52,6 +52,7 @@ type AgentSessionRowsHost = {
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionInvolvingMeFilterActive: boolean;
+  readonly sidebarSessionNodes?: SidebarSessionNodeCache;
 };
 
 export function sidebarSessionVisibilityOptions(
@@ -270,6 +271,7 @@ export function projectSidebarAgentSessionRows({
     compareSessions,
     resolveAttention,
     toSidebarSession: navigationState.toSidebarSession,
+    nodes: host.sidebarSessionNodes,
   });
   if (
     selectedFallback &&

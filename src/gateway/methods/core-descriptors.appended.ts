@@ -26,6 +26,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "2026.12",
     CONTROL_PLANE_WRITE,
   ],
+  ["openclawId.formerPeople", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["openclawId.reset", "openclaw-id", "operator.admin", "2026.12", CONTROL_PLANE_WRITE],
   ["chat.steerNow", "chat", "operator.write", "2026.11", OWN_SESSION_WRITE],
   ["toolUsage.status", "tool-usage", "operator.admin", "2026.11"],

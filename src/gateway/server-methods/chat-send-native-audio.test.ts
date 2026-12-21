@@ -10,6 +10,7 @@ import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { persistInboundImagesForTranscript } from "../chat-attachments.js";
 import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import {
   attachmentConfig,
   attachmentParams,
@@ -49,10 +50,7 @@ it.each(
       client: null,
       params: { ...params, attachments },
     });
-    expect(result).toMatchObject({
-      ok: false,
-      error: expect.stringMatching(/remove.*record.*again/i),
-    });
+    expectRpcFailure(result, expect.stringMatching(/remove.*record.*again/i));
   },
 );
 

@@ -41,6 +41,7 @@ type Binding = RecoveryAuthority["binding"];
 type Registration = NonNullable<RecoveryAuthority["registration"]>;
 type Grant = NonNullable<RecoveryAuthority["liveGrant"]>;
 export type ClientRecoveryTrustSource = {
+  upgradedEndpoint?: boolean;
   exclusiveRegistration?: ExclusiveRegistration;
   binding?: LocalBindingOwner;
   publication?: GrantPublisher;
@@ -468,6 +469,7 @@ export function createClientRecoveryOperations(owner: {
         await commit(
           {
             ...(current ?? emptyRecord(binding.clawId)),
+            ...(source?.upgradedEndpoint ? { upgradedEndpoint: true } : {}),
             hostname: statement.hostname,
             client_trust: next,
           },

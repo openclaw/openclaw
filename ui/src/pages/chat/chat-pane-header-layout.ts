@@ -435,6 +435,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
+          onRequestDetails: this.requestSessionDetails,
+          deferDiscovery: this.sessionDetailsDeferred,
           contentPending:
             this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,

@@ -63,19 +63,8 @@ struct ProCard<Content: View>: View {
 
 extension View {
     @ViewBuilder
-    func openClawToolbarGlyphScale() -> some View {
-        if #available(iOS 27.1, *) {
-            self.modifier(OpenClawVerticalToolbarGlyphScale())
-        } else {
-            self
-        }
-    }
-
-    @ViewBuilder
     func openClawToolbarHitTarget(preservesIntrinsicWidth: Bool = false) -> some View {
-        if #available(iOS 27.1, *) {
-            self.modifier(OpenClawToolbarHitTarget(preservesIntrinsicWidth: preservesIntrinsicWidth))
-        } else if preservesIntrinsicWidth {
+        if preservesIntrinsicWidth {
             self.frame(minHeight: 44)
         } else {
             self.frame(width: 44, height: 44)
@@ -111,40 +100,9 @@ extension View {
 }
 
 extension EnvironmentValues {
-    @Entry var openClawFloatingHeaderVerticalToolbar: Bool?
-
     var openClawHasVerticalToolbar: Bool {
-        if let override = self.openClawFloatingHeaderVerticalToolbar { return override }
         if #available(iOS 27.1, *) { return self.toolbarVerticalEdge != nil }
         return false
-    }
-}
-
-@available(iOS 27.1, *)
-private struct OpenClawVerticalToolbarGlyphScale: ViewModifier {
-    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
-
-    func body(content: Content) -> some View {
-        // Enlarge only the artwork inside its matching 52pt target. Follow
-        // the system bar's actual axis instead of guessing from screen width.
-        content.scaleEffect(
-            self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
-    }
-}
-
-@available(iOS 27.1, *)
-private struct OpenClawToolbarHitTarget: ViewModifier {
-    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
-    let preservesIntrinsicWidth: Bool
-
-    func body(content: Content) -> some View {
-        let isSideToolbar = self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone
-        let size: CGFloat = isSideToolbar ? 52 : 44
-        content.frame(
-            minWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,
-            maxWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,
-            minHeight: size,
-            maxHeight: self.preservesIntrinsicWidth && !isSideToolbar ? nil : size)
     }
 }
 
@@ -285,7 +243,6 @@ struct OpenClawSidebarControlButton: View {
         Image(uiImage: Self.chatMenuGlyph)
             .renderingMode(.template)
             .foregroundStyle(Color(uiColor: .label))
-            .openClawToolbarGlyphScale()
             .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
             .overlay(alignment: .topTrailing) {
                 if self.action.hasApprovalAttention {

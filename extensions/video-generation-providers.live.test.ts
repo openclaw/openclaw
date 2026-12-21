@@ -609,7 +609,6 @@ describeLive("video generation provider live", () => {
   if (CASES.length === 0) {
     it("skips only unfiltered runs when no video generation providers are selected", () => {
       expectSelectedVideoProvidersPresent(CASES);
-      expect(CASES).toHaveLength(0);
     });
   }
 
