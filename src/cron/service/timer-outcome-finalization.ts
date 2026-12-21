@@ -1,10 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { raceWithTimeout } from "@openclaw/retry";
+import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
+import { captureCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
@@ -54,7 +56,7 @@ function waitForExecutionSettlement(
   state: CronServiceState,
   jobId: string,
   executionSettlement: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
-) {
+): NonNullable<TimedCronRunOutcome["executionSettlement"]> {
   let expired = false;
   return raceWithTimeout(
     executionSettlement
@@ -74,6 +76,15 @@ function waitForExecutionSettlement(
   );
 }
 
+function firstSettlementEvidence(
+  cleanup: NonNullable<TimedCronRunOutcome["executionSettlement"]>,
+  effectReported: Promise<void> | undefined,
+) {
+  return effectReported
+    ? Promise.race([cleanup, effectReported.then(() => "effect" as const)])
+    : cleanup;
+}
+
 export async function finalizeCompletedCronRunOutcomes(
   state: CronServiceState,
   results: readonly TimedCronRunOutcome[],
@@ -90,10 +101,17 @@ export async function finalizeCompletedCronRunOutcomes(
     isCronActiveJobMarkerCurrent(outcome.activeJobMarker);
   const outcomes: TimedCronRunOutcome[] = [];
   for (const outcome of results) {
+    const shutdown =
+      outcome.job.payload.kind === "agentTurn" &&
+      outcome.errorClassification?.kind === "aborted" &&
+      !outcome.interruptedByRestart
+        ? state.deps.scheduler.signal
+        : undefined;
     if (
       !outcome.executionSettlement ||
       outcome.status !== "error" ||
-      outcome.hadPotentialSideEffects
+      outcome.hadPotentialSideEffects ||
+      shutdown?.aborted
     ) {
       outcomes.push(outcome);
       continue;
@@ -109,19 +127,28 @@ export async function finalizeCompletedCronRunOutcomes(
     let receipt: Promise<void> | undefined;
     const terminal = trackAsyncWork(async () => {
       const cleanup = waitForExecutionSettlement(state, outcome.jobId, executionSettlement);
-      const settled = effectReported
-        ? await Promise.race([cleanup, effectReported.then(() => "effect" as const)])
-        : await cleanup;
+      const decision = firstSettlementEvidence(cleanup, effectReported);
+      const settled = shutdown
+        ? await Promise.race([
+            decision,
+            waitForAbortSignal(shutdown, decision).then(() => "stopped" as const),
+          ])
+        : await decision;
       await finalizeCompletedCronRunOutcomes(
         state,
         [
           {
             ...result,
             runReceiptContext: result.runReceiptContext ?? context,
-            ...(settled === "effect"
-              ? { hadPotentialSideEffects: true, executionSettlement: cleanup }
+            ...(settled === "effect" || settled === "stopped"
+              ? {
+                  hadPotentialSideEffects: settled === "effect",
+                  executionSettlement: cleanup,
+                  ...(settled === "stopped" && { effectReported }),
+                }
               : {
                   sessionId: settledRestartSessionId(result, settled),
+                  usage: result.usage ?? settled?.usage,
                   hadPotentialSideEffects: settled?.hadPotentialSideEffects === true,
                 }),
           },
@@ -228,23 +255,70 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await receiptSettlement;
-          const receiptInput = {
-            ...input,
-            snapshot: {
-              ...input.snapshot,
-              receiptOnly: true,
-              outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
-            },
-          };
-          await retryContendedFinalization(
-            () =>
-              executeOpenClawStateWorker(context, {
-                type: "cron.finalizeRuns",
-                input: receiptInput,
-              }),
-            canRetry,
+          const cancelledJob =
+            !outcome.hadPotentialSideEffects &&
+            outcome.errorClassification?.kind === "aborted" &&
+            !outcome.interruptedByRestart
+              ? result.upsertedJobs.find((job) => job.id === outcome.jobId)
+              : undefined;
+          const revision = cancelledJob && captureCronJobConfigRevision(cancelledJob);
+          const finishReceipt = (
+            executionPending: boolean,
+            usage?: TimedCronRunOutcome["usage"],
+            lateEffectForRevision?: string,
+          ) =>
+            retryContendedFinalization(
+              () =>
+                executeOpenClawStateWorker(context, {
+                  type: "cron.finalizeRuns",
+                  input: {
+                    ...input,
+                    snapshot: {
+                      ...input.snapshot,
+                      receiptOnly: true,
+                      lateEffectForRevision,
+                      outcomes: [
+                        {
+                          ...input.snapshot.outcomes[index]!,
+                          executionPending,
+                          usage: outcome.usage ? undefined : usage,
+                        },
+                      ],
+                    },
+                  },
+                }),
+              canRetry,
+            );
+          const settled = await firstSettlementEvidence(
+            receiptSettlement,
+            typeof revision === "string" ? outcome.effectReported : undefined,
           );
+          const usage = settled === "effect" ? undefined : settled?.usage;
+          if (
+            typeof revision === "string" &&
+            (settled === "effect" || settled?.hadPotentialSideEffects)
+          ) {
+            const stillRunning = settled === "effect";
+            try {
+              const notifications = await locked(state, async () => {
+                const observed = getCronJobsStoreRevision(storeKey);
+                const { outcome: late } = await finishReceipt(stillRunning, usage, revision);
+                if (late.changed) {
+                  applyCronRuntimeRowsToState(state, late.upsertedJobs, [], { publish: false });
+                  noteLoadedCronStoreCommit(state, observed);
+                }
+                return late.notifications;
+              });
+              void runPostPersistCronNotifications(state, notifications);
+            } finally {
+              if (stillRunning) {
+                const completed = await receiptSettlement;
+                await finishReceipt(false, completed?.usage);
+              }
+            }
+          } else {
+            await finishReceipt(false, usage);
+          }
           wakeCronRunQueues(state);
         }).catch((error: unknown) => {
           state.deps.log.warn(
