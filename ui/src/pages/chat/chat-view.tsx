@@ -3,6 +3,7 @@ import type { Component } from "solid-js";
 import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
@@ -62,6 +63,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
+const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -93,8 +95,9 @@ function ChatFooterContent(
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
   const parentPresented = useContext(ContentPresentation);
-  const pullRequestSessionKey = () =>
+  const sessionArtifactKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const gateway = input.application && projectGateway(input.application.gateway);
   const pullRequestRows = () => ({
     pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
     branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
@@ -103,6 +106,18 @@ function ChatFooterContent(
   });
   return (
     <>
+      <Show
+        when={
+          input.presented &&
+          parentPresented() &&
+          gateway &&
+          isBrowserPanelAvailable(gateway.read().snapshot)
+        }
+      >
+        <ChatLazyBoundary>
+          <BrowserSignIn chat={input.props} sessionKey={sessionArtifactKey()} />
+        </ChatLazyBoundary>
+      </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">
           <span>{pendingInputs()?.error}</span>
@@ -138,7 +153,7 @@ function ChatFooterContent(
       <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
         <ChatImportBoundary
           identity={[
-            pullRequestSessionKey(),
+            sessionArtifactKey(),
             input.props.pullRequestsSessionId,
             input.props.pullRequestsGateway,
           ]}
@@ -154,7 +169,7 @@ function ChatFooterContent(
             {...pullRequestRows()}
             gateway={input.props.pullRequestsGateway}
             sessionId={input.props.pullRequestsSessionId}
-            sessionKey={pullRequestSessionKey()}
+            sessionKey={sessionArtifactKey()}
             presented={input.props.presented ?? true}
             status={input.props.pullRequestsStatus ?? "ready"}
             onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}

@@ -53,6 +53,7 @@ import { createOpenClawIdAuthority } from "./authority.js";
 import { clawStoreRows, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { createDiscoveryClient } from "./discovery-client.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { MEMBER_ROLE_PRESETS } from "./member-role-presets.test-support.js";
 import {
   linkedClaw,
@@ -81,13 +82,7 @@ function bobOperator(
   mail: Awaited<ReturnType<typeof bobMail>>,
   inviteId: string | null,
 ): MembershipTarget {
-  return {
-    op: "add",
-    account_id: "acct-bob",
-    role: "operator",
-    peer_keys: [mail.peerKey],
-    invite_id: inviteId,
-  };
+  return memberAddition("acct-bob", "operator", [mail.peerKey], inviteId);
 }
 
 async function registerInviteRpc(
@@ -114,13 +109,7 @@ async function registerInviteRpc(
 }
 
 function directMember(accountId: string, role: string): MembershipTarget {
-  return {
-    op: "add",
-    account_id: accountId,
-    role,
-    peer_keys: [formatIrohEndpointKey(randomBytes(32))],
-    invite_id: null,
-  };
+  return memberAddition(accountId, role, [formatIrohEndpointKey(randomBytes(32))], null);
 }
 
 function signCurrent(
@@ -538,13 +527,11 @@ it("folds an invite placeholder into its existing holder and settles reduced acc
     });
     expect(
       await authority.submit(
-        await signCurrent(claw, authority, {
-          op: "add",
-          account_id: "acct-bob",
-          role: "viewer",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await signCurrent(
+          claw,
+          authority,
+          memberAddition("acct-bob", "viewer", [mail.peerKey], invite.inviteId),
+        ),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -675,13 +662,7 @@ it("never binds an unlinked profile to an account that reports its email", async
   const { clawId } = claw;
   const mail = await redemptionMail({ clawId, ...invite, accountId: "ocid-other", email });
   await claw.authority.redeem(mail.message.payload.redemption, mail.message.from);
-  const add = {
-    op: "add" as const,
-    account_id: "ocid-other",
-    role: "operator",
-    peer_keys: [mail.peerKey],
-    invite_id: invite.inviteId,
-  };
+  const add = memberAddition("ocid-other", "operator", [mail.peerKey], invite.inviteId);
   expect(await claw.authority.submit(await claw.sign(add), "tunnel")).toMatchObject({ ok: true });
   expect(await claw.authority.resolvePeer(mail.peerKey)).toMatchObject({ kind: "member" });
   await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: "ocid-other" });
@@ -774,13 +755,7 @@ it("assigns a new invitation's role when an existing member approves another dev
     ).toMatchObject({ ok: true });
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: "repeat-member",
-          role,
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition("repeat-member", role, [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });
@@ -1065,13 +1040,7 @@ it("commits signed roles and membership together across rejection, restart, and 
     expect(
       await service.submitStatement(
         "tunnel",
-        await sign({
-          op: "add",
-          account_id: "member",
-          role: "operator",
-          peer_keys: [peer],
-          invite_id: null,
-        }),
+        await sign(memberAddition("member", "operator", [peer], null)),
       ),
     ).toMatchObject({ ok: true });
     stopped.length = 0;

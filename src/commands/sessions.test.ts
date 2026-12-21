@@ -1,6 +1,8 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { loadPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
@@ -638,7 +640,7 @@ describe("sessionsCommand", () => {
     expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
   });
 
-  it("lists only keys and stored statuses without reading model catalogs", async () => {
+  it("lists only keys and stored statuses without reading participants or model catalogs", async () => {
     const store = await writeStore({
       "agent:main:old": makeSession("old", { status: "failed", updatedAt: Date.now() - 600_000 }),
       "agent:main:done": makeSession("done", { status: "done", model: "test:opus" }),
@@ -651,9 +653,16 @@ describe("sessionsCommand", () => {
     const { runtime, logs } = makeRuntime();
     vi.mocked(loadPreparedModelCatalogSnapshot).mockClear();
 
+    recordSessionParticipant(
+      { agentId: "main", sessionKey: "agent:main:done", storePath: store },
+      { identity: { type: "profile", id: "participant" } },
+    );
+    const reads = observeSqliteReadSql(StatementSync.prototype);
+    onTestFinished(reads.restore);
     await sessionsCommand({ store, statusOnly: true, json: true, active: "5", limit: 2 }, runtime);
     await sessionsCommand({ store, statusOnly: true, json: true, limit: "all" }, runtime);
 
+    expect(reads.queries).not.toContainEqual(expect.stringMatching(/\bsession_participants\b/i));
     const newest = [
       { agentId: "main", key: "agent:main:unset" },
       { agentId: "main", key: "agent:main:done", status: "done" },

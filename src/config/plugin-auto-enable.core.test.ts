@@ -101,10 +101,7 @@ it("prepares the selected setup probes before applying auto-enable policy", asyn
 
 const env = makeIsolatedEnv();
 type ManifestPlugin = Parameters<typeof makeRegistry>[0][number];
-const plugin = (
-  id: string,
-  options: Omit<ManifestPlugin, "id" | "channels"> = {},
-): ManifestPlugin => ({
+const plugin = (id: string, options: Omit<ManifestPlugin, "id" | "channels">): ManifestPlugin => ({
   id,
   channels: [],
   ...options,

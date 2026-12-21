@@ -3,7 +3,9 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createSyntheticSourceInfo } from "../../skills/loading/skill-contract.js";
+import { parseSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
+import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { bumpSkillsSnapshotVersion } from "../../skills/runtime/refresh-state.js";
 import {
   materializeSkillResources,
@@ -16,9 +18,11 @@ import type { SkillEntry } from "../../skills/types.js";
 import { resolveWorkspaceSkillSourcePath } from "../../skills/workspace-skill-read-path.js";
 import { createOpenClawCodingToolsInternal } from "../agent-tools.js";
 import { readCodeModeSkill } from "../code-mode-skills.js";
+import { withSessionSkillResources } from "../session-placement-skill-resources.js";
 import { getTextContent } from "../test-helpers/agent-tools-fs-helpers.js";
+import { createAgentToolsSandboxContext } from "../test-helpers/agent-tools-sandbox-context.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
-import { prepareEmbeddedSkills } from "./skill-runtime.js";
+import { prepareEmbeddedSkills, preparePluginHarnessSkills } from "./skill-runtime.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
@@ -75,6 +79,103 @@ it("resolves workspace Skill resources with the source host path syntax", () => 
     ),
   ).toBe(String.raw`C:\agent\skills\guide\references\setup.md`);
 });
+
+it.each(["documentation", "delivered skills"] as const)(
+  "prepares sandbox-readable harness skills with %s resource mounts",
+  async (resourceKind) => {
+    const root = temps.make("harness-skill-resource-kind-");
+    const workspace = path.join(root, "agent");
+    const bundled = path.join(root, "bundled");
+    const skillDir = path.join(workspace, "skills", "guide");
+    await Promise.all([skillDir, bundled].map((dir) => fs.mkdir(dir, { recursive: true })));
+    vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", bundled);
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("OPENCLAW_HOME", root);
+    await fs.writeFile(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: guide\ndescription: Harness guide\n---\nGuide instructions\n",
+    );
+    const config = makeConfig();
+    const snapshot = await buildSkillSnapshot(workspace, {
+      entries: loadWorkspaceSkills(workspace, { workspaceOnly: true }),
+      config,
+      agentId: "main",
+    });
+    const sourceSkill = requireNamedSkill(snapshot.resolvedSkills ?? [], "guide");
+    const delivery = await prepareSkillResourceDelivery(snapshot, () => {}, [], workspace);
+    if (!delivery) {
+      throw new Error("missing harness skill delivery fixture");
+    }
+    const materialized = await materializeSkillResources(delivery, () => {});
+    try {
+      const skill = requireNamedSkill(materialized.snapshot.resolvedSkills, "guide");
+      const delivered = resourceKind === "delivered skills";
+      const mounts = delivered
+        ? [{ hostPath: sourceSkill.baseDir, containerPath: skill.baseDir }]
+        : [
+            {
+              hostPath: path.join(root, "docs"),
+              containerPath: "/workspace/.openclaw/sandbox-docs",
+            },
+          ];
+      const sandbox = createAgentToolsSandboxContext({
+        workspaceDir: materialized.directory,
+        agentWorkspaceDir: workspace,
+        skillsWorkspaceDir: materialized.directory,
+        workspaceAccess: "none",
+      });
+      sandbox.readOnlyResourceMounts = mounts;
+      sandbox.skillUsagePaths = [
+        {
+          skillName: skill.name,
+          skillSource: "workspace",
+          skillFile: sourceSkill.filePath,
+          readPath: skill.filePath,
+        },
+      ];
+      const prepareHarness = () =>
+        preparePluginHarnessSkills({
+          attempt: { config, bootstrapWorkspaceDir: workspace, skillsSnapshot: snapshot },
+          effectiveWorkspace: materialized.directory,
+          sandbox,
+          sessionAgentId: "main",
+        });
+      const prepared = delivered
+        ? await withSessionSkillResources(
+            {
+              source: snapshot,
+              snapshot: materialized.snapshot,
+              mounts,
+              assertCurrent: () => {},
+            },
+            prepareHarness,
+          )
+        : await prepareHarness();
+      const readPath = delivered
+        ? skill.filePath
+        : `/workspace/${path.basename(skill.baseDir)}/SKILL.md`;
+      expect(
+        parseSkillsPromptCatalog(prepared.skillsSnapshot?.prompt ?? "").map(
+          (entry) => entry.location,
+        ),
+      ).toEqual([readPath]);
+      expect(prepared.skillsSnapshot?.resolvedSkills?.map((entry) => entry.filePath)).toEqual([
+        readPath,
+      ]);
+      expect(prepared.skillReferencePaths).toEqual([
+        expect.objectContaining({
+          skillFile: sourceSkill.filePath,
+          readPath: delivered ? path.posix.join(skill.baseDir, "SKILL.md") : readPath,
+        }),
+      ]);
+      if (delivered) {
+        expect(prepared.skillsSnapshot).toBe(materialized.snapshot);
+      }
+    } finally {
+      await materialized.cleanup();
+    }
+  },
+);
 
 it("isolates equal-root opposite-host caches through final delivered bytes", async () => {
   const root = temps.make("skill-cache-host-identity-");

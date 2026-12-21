@@ -3,6 +3,7 @@ package ai.openclaw.app
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatTranscriptCache
+import ai.openclaw.app.gateway.BrowserSessionLifecycleTest
 import ai.openclaw.app.gateway.DeviceAuthPayload
 import ai.openclaw.app.gateway.DeviceAuthStore
 import ai.openclaw.app.gateway.DeviceIdentityStore
@@ -21,6 +22,9 @@ import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsProbeFailure
 import ai.openclaw.app.gateway.GatewayTlsProbeResult
 import ai.openclaw.app.gateway.GatewayTlsTestObservation
+import ai.openclaw.app.gateway.ReverseProxyBrowserSessions
+import ai.openclaw.app.gateway.admitBrowserOperator
+import ai.openclaw.app.gateway.gatewayProxyDestination
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
 import ai.openclaw.app.gateway.tlsTestCauses
 import ai.openclaw.app.node.ConnectionManager
@@ -30,7 +34,9 @@ import ai.openclaw.app.protocol.OpenClawLocationCommand
 import ai.openclaw.app.protocol.OpenClawTalkCommand
 import ai.openclaw.app.ui.GatewayConnectPlan
 import ai.openclaw.app.ui.GatewaySavedAuthAction
+import ai.openclaw.app.ui.canFinishNodeCapabilityApproval
 import ai.openclaw.app.ui.canFinishOnboarding
+import ai.openclaw.app.ui.nodeCapabilityApprovalNeedsUserAction
 import ai.openclaw.app.ui.resolveGatewayConnectConfig
 import ai.openclaw.app.ui.resolveScannedSetupCodeResult
 import ai.openclaw.app.voice.MicCaptureManager
@@ -285,6 +291,109 @@ class GatewayBootstrapAuthTest {
       }
     }
 
+  @Test fun admittedOperatorCanLeavePairingWhileOptionalNodeIsPending() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = true) { runtime, gateway, _ ->
+        withTimeout(5_000) { gateway.nodeRequested.await() }
+        withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected } }
+        assertFalse(runtime.nodeConnected.value)
+        val ready = canFinishOnboarding(runtime.gatewayConnectionDisplay.value, gateway.server.endpoint.stableId)
+        assertTrue("An admitted operator must not wait indefinitely for optional node approval", ready)
+        assertFalse(nodeCapabilityApprovalNeedsUserAction(runtime.nodeCapabilityApproval.value))
+      }
+    }
+
+  @Test fun admittedNodeCannotStandInForTheOperator() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = false) { runtime, gateway, _ ->
+        withTimeout(5_000) { gateway.operatorRequested.await() }
+        withTimeout(5_000) { runtime.nodeConnected.first { it } }
+        assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+        assertFalse(canFinishOnboarding(runtime.gatewayConnectionDisplay.value, gateway.server.endpoint.stableId))
+      }
+    }
+
+  @Test fun anotherReadySavedGatewayCannotCompleteTheOriginalTarget() =
+    runBlocking {
+      withOnboardingGateway(operatorReady = true) { runtime, original, prefs ->
+        val originalId = original.server.endpoint.stableId
+        withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.targetStableId == originalId } }
+        val second = OnboardingGateway(true)
+        try {
+          val endpoint = second.server.endpoint
+          connectOnboardingGateway(runtime, second, "synthetic-second", replaceAuth = false)
+          val display = withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.targetStableId == endpoint.stableId } }
+          assertFalse(canFinishOnboarding(display, originalId))
+          assertTrue(canFinishOnboarding(display, endpoint.stableId))
+          assertEquals(2, prefs.gatewayRegistry.entries.value.size)
+        } finally {
+          second.server.close()
+        }
+      }
+    }
+
+  private suspend fun withOnboardingGateway(
+    operatorReady: Boolean,
+    action: suspend (NodeRuntime, OnboardingGateway, SecurePrefs) -> Unit,
+  ) {
+    val (runtime, prefs) = createNeutralizedRuntime()
+    val gateway = OnboardingGateway(operatorReady)
+    try {
+      connectOnboardingGateway(runtime, gateway, "synthetic-shared", replaceAuth = true)
+      action(runtime, gateway, prefs)
+    } finally {
+      gateway.server.close()
+    }
+  }
+
+  private suspend fun connectOnboardingGateway(
+    runtime: NodeRuntime,
+    gateway: OnboardingGateway,
+    token: String,
+    replaceAuth: Boolean,
+  ) {
+    val endpoint = gateway.server.endpoint
+    val operation = checkNotNull(runtime.beginGatewayConnectionOperation { true })
+    assertTrue(
+      runtime.configureGatewayAndConnect(endpoint, auth(token = token), operation, replaceAuth, clearComposer = {}) {
+        runtime.prefs.saveGatewayCredentials(endpoint.stableId, token = token)
+        runtime.prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      },
+    )
+  }
+
+  private class OnboardingGateway(
+    operatorReady: Boolean,
+  ) {
+    val nodeRequested = CompletableDeferred<Unit>()
+    val operatorRequested = CompletableDeferred<Unit>()
+    val server =
+      GatewayWireTestServer { request ->
+        {
+          when (request.method) {
+            "connect" -> {
+              val role = request.params["role"]!!.jsonPrimitive.content
+              val scopes = request.params["scopes"]?.toString() ?: "[]"
+              if (role == "node") nodeRequested.complete(Unit) else operatorRequested.complete(Unit)
+              if ((role == "operator") == operatorReady) {
+                request.reply("""{"auth":{"deviceToken":"synthetic-$role-token","role":"$role","scopes":$scopes},"features":{"methods":["agents.list"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}""")
+              } else {
+                request.reject(ErrorShape("NOT_PAIRED", "pairing required", GatewayErrorDetails("PAIRING_REQUIRED", false, null, requestId = "synthetic-$role-request")))
+              }
+            }
+
+            "agents.list" -> {
+              request.reply("""{"agents":[{"id":"main","name":"Synthetic"}],"defaultId":"main"}""")
+            }
+
+            else -> {
+              request.reply("{}")
+            }
+          }
+        }
+      }
+  }
+
   @Test
   fun nodeFirstBootstrapBecomesReadyWhenOperatorConnects() {
     assertReadyAfterBothSessionsConnect(nodeFirst = true)
@@ -362,10 +471,10 @@ class GatewayBootstrapAuthTest {
       }
 
       fun ready(): Boolean =
-        canFinishOnboarding(
-          isConnected = runtime.gatewayConnectionDisplay.value.isConnected,
+        canFinishNodeCapabilityApproval(
+          isOperatorConnected = runtime.gatewayConnectionDisplay.value.isConnected,
           isNodeConnected = runtime.nodeConnected.value,
-          nodeCapabilityApproval = runtime.nodeCapabilityApproval.value,
+          approval = runtime.nodeCapabilityApproval.value,
         )
 
       try {
@@ -2128,6 +2237,31 @@ class GatewayBootstrapAuthTest {
       assertEquals("other-token", prefs.loadGatewayCredentials(other).token)
       assertNull(authStore.loadToken(target, deviceId, "node"))
       assertEquals("other-node-token", authStore.loadToken(other, deviceId, "node"))
+    }
+
+  @Test
+  fun browserIdentityRetirementClearsOnlyTargetOfflineChat() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication()
+      val prefs = testPrefs(app)
+      val owner = ReverseProxyBrowserSessions(prefs, BrowserSessionLifecycleTest.Profiles())
+      val transcriptCache = RecordingTranscriptCache()
+      val runtime = trackRuntime(NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture, browserSessions = owner, externalTranscriptCache = transcriptCache))
+      val target = GatewayEndpoint.manual("target.example.test", 443, tlsEnabled = true)
+      val other = GatewayEndpoint.manual("other.example.test", 443, tlsEnabled = true)
+      for (endpoint in listOf(target, other)) prefs.gatewayRegistry.upsert(gatewayRegistryEntry(endpoint, null))
+      val url = gatewayProxyDestination(target)
+      owner.admitBrowserOperator(owner.begin(url), target)
+      val registrations = prefs.gatewayRegistry.entries.value
+      val identity = DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId
+      val store = DeviceAuthStore(prefs)
+      store.saveToken(other.stableId, identity, "node", "other-principal-token")
+      drainWithMainLooper { runtime.signOutBrowserSession(url, retry = false) }
+      assertFalse(owner.hasSession(url))
+      assertEquals(listOf(target.stableId), transcriptCache.clearedGatewayIds)
+      assertEquals(registrations, prefs.gatewayRegistry.entries.value)
+      assertEquals(identity, DeviceIdentityStore.withPrefs(app, prefs).loadOrCreate().deviceId)
+      assertEquals("other-principal-token", store.loadToken(other.stableId, identity, "node"))
     }
 
   @Test

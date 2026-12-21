@@ -88,18 +88,13 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         return t("chat.queue.states.applyingSettings");
       case "submitting":
       case "waiting-idle":
+      case "sending":
         return t("chat.queue.states.waitingToSend");
       case "waiting-reconnect":
         return t(
           reconnecting()
             ? "chat.queue.states.waitingForReconnect"
             : "chat.queue.states.waitingToSend",
-        );
-      case "sending":
-        return t(
-          action()?.waitingForPlacement
-            ? "chat.queue.states.waitingToSend"
-            : "chat.queue.states.sending",
         );
     }
     return state satisfies never;
@@ -151,7 +146,7 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
             {t("chat.pendingInputs.sendNow")}
           </button>
         ) : (
-          <span role="status">{queued() || t("chat.pendingInputs.steerBlocked")}</span>
+          <span role="status">{queued() || t("chat.pendingInputs.steering")}</span>
         )}
       </div>
     </Show>

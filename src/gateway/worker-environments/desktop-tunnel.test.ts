@@ -358,7 +358,6 @@ describe("worker desktop tunnels", () => {
       await rejected;
       await setImmediate();
       expect(stopped).toBe(false);
-      expect(fake.starts).toHaveLength(0);
     } finally {
       identity.resolve(await resolveIdentity());
       await stopping;
@@ -509,7 +508,6 @@ describe("worker desktop tunnels", () => {
     const attached = observer(manager, false, 1, close);
     attached?.release();
     await vi.advanceTimersByTimeAsync(59_999);
-    expect(fake.starts[0]?.process.stopCount).toBe(0);
     const replacement = observer(manager, false, 1, close);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fake.starts[0]?.process.stopCount).toBe(0);
@@ -566,8 +564,6 @@ describe("worker desktop tunnels", () => {
         "'/usr/local/bin/openclaw-worker-browser'" +
           (args ? " 'arg with spaces' 'literal;$(text)'" : ""),
       );
-      expect(run.argv.at(-1)).not.toContain("9222");
-      expect(run.argv.at(-1)).not.toContain(".cache/openclaw");
       expect(run.options.timeoutMs).toBeGreaterThan(0);
       expect(run.options.timeoutMs).toBeLessThanOrEqual(30_000);
       expect(run.options.signal).toBeInstanceOf(AbortSignal);

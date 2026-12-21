@@ -199,9 +199,14 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   };
   const fail = (failure: unknown) => {
     const pluginId = registration?.pluginId ?? "host";
+    const page = host.kind === "pages" ? registration?.signal : undefined;
     unmount();
     setError(formatUiError(failure));
-    context?.plugins.reportError(pluginId, failure);
+    if (page) {
+      context?.plugins.reportError(pluginId, failure, page);
+    } else {
+      context?.plugins.reportError(pluginId, failure);
+    }
   };
   const update = () => {
     if (!mountAbort || !viewContext || !registration) {

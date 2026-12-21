@@ -160,7 +160,13 @@ function startRecoveryRuntime(config = configForRuntime()) {
   });
   const runtime = runtimeFor(context);
   runtime.start();
-  return { runtime, client, request, sync: () => onConnection(context.gateway.snapshot) };
+  return {
+    runtime,
+    client,
+    request,
+    snapshot: context.gateway.snapshot,
+    sync: () => onConnection(context.gateway.snapshot),
+  };
 }
 
 it("keeps the pending catalog when recovery becomes ready but replaces it on account change", async () => {
@@ -206,6 +212,138 @@ it.each([null, "review/personal"])(
     await vi.waitFor(() =>
       expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
     );
+  },
+);
+
+it.each(["account-a", "account-b"])(
+  "restores Built-in only after verifying the reconnect account (%s)",
+  async (account) => {
+    const { runtime, client, sync, snapshot } = startRecoveryRuntime();
+    client.recoveryScopeReady = true;
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
+    );
+    runtime.selectReplacement("workspace", null);
+    Object.assign(snapshot, { phase: "connecting", client: null });
+    sync();
+    client.recoveryScopeReady = false;
+    Object.assign(snapshot, { phase: "connected", client });
+    sync();
+    await vi.waitFor(() =>
+      expect(runtime.selectedReplacement("workspace")?.key).toBe("review/custom"),
+    );
+    client.recoveryScope = account;
+    client.recoveryScopeReady = true;
+    sync();
+    await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+    expect(runtime.selectedReplacement("workspace")?.key).toBe(
+      account === "account-a" ? undefined : "review/custom",
+    );
+  },
+);
+
+it("offers the page from the surviving startup catalog when recovery resolves late", async () => {
+  const client = {
+    ...clientFor(async () => catalog([pluginDescriptor()])),
+    recoveryScopeReady: false,
+    recoveryScope: "account-a",
+  };
+  const context = connectedContext(client);
+  Object.assign(context, { basePath: "" });
+  let sync = () => {};
+  context.gateway.subscribe = (listener) => {
+    sync = () => listener(context.gateway.snapshot);
+    return () => {};
+  };
+  const offer = vi.fn(async () => {});
+  const runtime = new ControlUiPluginRuntime(() => context, offer);
+  runtimes.push(runtime);
+  initializeWith((host) => {
+    host.ui.registerPage(view("page"));
+    host.navigation.openPage({ id: "page" }, { replace: true });
+  });
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("pages")).toHaveLength(1));
+  expect(offer).not.toHaveBeenCalled();
+  client.recoveryScopeReady = true;
+  sync();
+  await vi.waitFor(() => expect(offer).toHaveBeenCalledOnce());
+  expect(offer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      pathname: "/plugin",
+      signal: expect.objectContaining({ aborted: false }),
+    }),
+  );
+});
+
+it.each(["missing", "failed", "disposed", "saved", "native", "late-empty"])(
+  "offers only a live initial plugin landing (%s)",
+  async (mode) => {
+    let revision = "initial";
+    const reported = vi.fn();
+    const context = connectedContext(
+      clientFor(async (method) => {
+        if (method === "plugins.controlUi.report") {
+          reported();
+        }
+        return catalog([pluginDescriptor(revision)]);
+      }),
+    );
+    Object.assign(context, { basePath: "", replace: vi.fn() });
+    const client = Object.assign(context.gateway.snapshot.client!, {
+      recoveryScopeReady: mode !== "late-empty",
+    });
+    let sync = () => {};
+    context.gateway.subscribe = (listener) => {
+      sync = () => listener(context.gateway.snapshot);
+      return () => {};
+    };
+    if (mode === "native") {
+      Object.assign(context.gateway.snapshot.hello!, {
+        controlUiTabs: [{ pluginId: "review", id: "page", placement: "route:workboard" }],
+      });
+    }
+    const offer = vi.fn(async (_page: { signal: AbortSignal }) => {});
+    const runtime = new ControlUiPluginRuntime(() => context, offer);
+    runtimes.push(runtime);
+    initializeWith((host) => {
+      const dispose = host.ui.registerPage(view("page"));
+      if (mode === "late-empty" && revision === "initial") {
+        return;
+      }
+      host.navigation.openPage({ id: mode === "missing" ? "unknown" : "page" }, { replace: true });
+      if (mode === "failed") {
+        throw new Error("Unable to activate");
+      }
+      if (mode === "disposed") {
+        dispose();
+      }
+    });
+    runtime.start();
+    await vi.waitFor(() => expect(reported).toHaveBeenCalledOnce());
+    expect(context.replace).not.toHaveBeenCalled();
+    const offered = mode === "saved" || mode === "native";
+    expect(offer).toHaveBeenCalledTimes(offered ? 1 : 0);
+    if (mode === "native") {
+      expect(offer).toHaveBeenCalledWith(
+        expect.objectContaining({ route: "workboard", pathname: "/workboard" }),
+      );
+    }
+    if (mode === "late-empty") {
+      Object.assign(client, { recoveryScopeReady: true });
+      sync();
+    }
+    revision = "reload";
+    await runtime.refresh();
+    expect(offer).toHaveBeenCalledTimes(offered ? 1 : 0);
+    if (offered) {
+      const landing = offer.mock.calls[0]![0];
+      expect(landing.signal.aborted).toBe(false);
+      const reloaded = runtime.registrations("pages")[0]!;
+      runtime.reportError("review", new Error("Page failed"), reloaded.signal);
+      expect(landing.signal.aborted).toBe(true);
+    }
   },
 );
 

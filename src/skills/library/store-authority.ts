@@ -40,13 +40,13 @@ export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabas
   const store = owner(admission);
   const revision = store.revision;
   const profileVersion = readUserProfileVersion();
+  const isCurrent = () =>
+    stores.get(admission.coordinationKey) === store &&
+    store.revision === revision &&
+    !store.pending;
   const assertCurrent = () => {
     admission.assertCurrent();
-    if (
-      stores.get(admission.coordinationKey) !== store ||
-      store.revision !== revision ||
-      store.pending
-    ) {
+    if (!isCurrent()) {
       throw new SkillLibraryError(
         "CONFLICT",
         "Skill library access changed during preparation. Refresh and retry.",
@@ -56,6 +56,7 @@ export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabas
   assertCurrent();
   return {
     assertCurrent,
+    isCurrent,
     read(key: string): CachedReply | undefined {
       assertCurrent();
       const cached = store.reads.get(key);

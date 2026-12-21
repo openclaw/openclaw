@@ -9,6 +9,7 @@ import type {
   StreamApprovalProposal,
 } from "../../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-core.ts";
+import { beginControlUiInteraction, classifyControlUiErrorOutcome } from "./interaction-timing.ts";
 
 export type ExecApprovalRequestPayload = {
   command: string;
@@ -301,12 +302,24 @@ export async function resolveApprovalRequest(
   decision: ExecApprovalDecision,
   note?: string,
 ): Promise<void> {
-  await client.request("approval.resolve", {
-    id: approval.id,
-    kind: approval.kind,
-    decision,
-    ...(note ? { note } : {}),
-  });
+  const approvalTiming = beginControlUiInteraction("approval_resolve");
+  try {
+    await client.request("approval.resolve", {
+      id: approval.id,
+      kind: approval.kind,
+      decision,
+      ...(note ? { note } : {}),
+    });
+    approvalTiming?.finish("ok");
+  } catch (err) {
+    const outcome = classifyControlUiErrorOutcome(err);
+    if (outcome) {
+      approvalTiming?.finish(outcome);
+    } else {
+      approvalTiming?.cancel();
+    }
+    throw err;
+  }
 }
 
 export async function loadSystemAgentApprovalEvidence(

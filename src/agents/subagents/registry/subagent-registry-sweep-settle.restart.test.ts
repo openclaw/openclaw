@@ -203,9 +203,16 @@ it("recovers only the stopped run's saved answer, even after a later turn", () =
       };
       await manager.appendMessageAsync(message);
     }
-    for (const runId of ["completed", "interrupted", "checkpoint"]) {
+    for (const [runId, collect] of [
+      ["completed", false],
+      ["completed", true],
+      ["interrupted", false],
+      ["checkpoint", false],
+    ] as const) {
       const entry = restoredRunningRow({
         runId,
+        collect,
+        expectsCompletionMessage: !collect,
         execution: { status: "running", transcriptTarget: scope },
       });
       const { complete, settled } = settle(entry);

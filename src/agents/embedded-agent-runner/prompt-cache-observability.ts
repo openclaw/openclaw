@@ -61,6 +61,7 @@ type PromptCacheTracker = {
   sessionKey?: string;
   history: PromptHistoryFingerprint[];
   historyBytes: number;
+  minimumAnchorIndex: number;
   declaredRewrites?: Set<PromptHistoryRewriteReason>;
   snapshot: PromptCacheSnapshot;
   lastCacheRead: number | null;
@@ -364,8 +365,14 @@ export function beginPromptCacheObservation(
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const prefixUnchanged =
+    previous !== undefined &&
+    divergence < 0 &&
+    immediate.length === 0 &&
+    !previous.declaredRewrites?.has("compaction");
   const tracker: PromptCacheTracker = {
     sessionId: params.sessionId,
+    minimumAnchorIndex: prefixUnchanged ? previous.minimumAnchorIndex : history.length,
     sessionKey: params.sessionKey?.trim(),
     history,
     historyBytes,
@@ -418,7 +425,8 @@ export function beginPromptCacheObservation(
   }
   return {
     snapshot,
-    prefixUnchanged: previous !== undefined && divergence < 0,
+    prefixUnchanged,
+    minimumAnchorIndex: tracker.minimumAnchorIndex,
     changes: tracker.pendingChanges,
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,

@@ -66,13 +66,19 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
   assertPlatformSendAuthorized: () => void;
 };
 
-export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
+export async function processDiscordMessage(
+  ctx: DiscordMessagePreflightContext,
+  bufferedEdits?: DiscordHistoryEditWindow,
+) {
   if (
-    !ctx.isGuildMessage ||
     ctx.inboundEventKind !== "user_request" ||
-    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+    ((!ctx.isGuildMessage || ctx.historyLimit <= 0) &&
+      !resolveDiscordReferencedReplyMessage(ctx.message))
   ) {
     return await processDiscordMessageWithHistory(ctx);
+  }
+  if (bufferedEdits) {
+    return await processDiscordMessageWithHistory(ctx, bufferedEdits);
   }
   const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
   const stop = historyEdits.subscribe();
