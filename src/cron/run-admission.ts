@@ -140,12 +140,15 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                discordReadAccountFor: bindDashboardDiscordRead(
-                  params.cfg,
-                  params.agentId,
-                  scheduledToolPolicy,
-                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                ),
+                discordReadAccountFor:
+                  params.channelRequester || params.operatorAuthority?.participationCeiling
+                    ? undefined
+                    : bindDashboardDiscordRead(
+                        params.cfg,
+                        params.agentId,
+                        scheduledToolPolicy,
+                        params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                      ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),
