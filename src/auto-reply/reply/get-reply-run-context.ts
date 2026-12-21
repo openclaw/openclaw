@@ -19,6 +19,7 @@ import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
 import { normalizeMediaFacts, type MediaFact } from "../../media/media-facts.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import {
@@ -246,13 +247,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const shouldInjectGroupIntro = Boolean(
     isGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
   );
+  const event = opts?.internalEventExecution;
+  const recoveredUnansweredExec =
+    event?.execSourceRunId &&
+    !event.execRequestOwners?.length &&
+    sessionEntry?.suppressErrorNotice &&
+    (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
+    matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
   const terminalReplyExpectation =
     opts?.replyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: promptSessionCtx,
-      cfg,
-      scheduledAutomation: opts?.scheduledAutomation !== undefined,
-    });
+    (recoveredUnansweredExec
+      ? "result-required"
+      : resolveSourceReplyExpectation({
+          ctx: promptSessionCtx,
+          cfg,
+          scheduledAutomation: opts?.scheduledAutomation !== undefined,
+        }));
   const isStableGroupChat =
     stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
   const stableGroup = !isStableGroupChat

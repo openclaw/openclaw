@@ -6,7 +6,11 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type { ExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  matchesExecRequestTurn,
+  readExecRequestOwners,
+  type ExecRequestOwner,
+} from "../infra/exec-request-context.js";
 import type {
   ManagedRunStdin,
   ProcessRunActivity,
@@ -838,6 +842,35 @@ function pruneFinishedSessions(): void {
     }
   }
   scheduleSweeper();
+}
+
+export function hasPendingOrdinaryExecResult(owner: ExecRequestOwner): boolean {
+  if (!owner.identity.runId || owner.signal.aborted) {
+    return false;
+  }
+  return [...runningSessions.values(), ...finishedSessions.values()].some((session) => {
+    const owners = readExecRequestOwners(session);
+    return (
+      owners?.length === 1 &&
+      owners[0] === owner &&
+      matchesExecRequestTurn({ runId: session.startedByRunId }, { runId: owner.identity.runId }) &&
+      session.backgrounded &&
+      !session.independentService &&
+      !session.durable &&
+      session.resumesYieldedRun === undefined &&
+      !session.requiredSubagentHandoff &&
+      !session.cancellationRequested &&
+      !session.requestCancelled &&
+      !session.terminalPollObserved &&
+      !session.cleanupUncertain &&
+      !session.finalizationFailed &&
+      !owner.signal.aborted &&
+      ((!session.exited && hasExitWake(session)) ||
+        (session.exited &&
+          (session.notifyOnExitRemoval !== undefined ||
+            (session.finalizing === true && hasExitWake(session)))))
+    );
+  });
 }
 
 export function listRunningSessions() {

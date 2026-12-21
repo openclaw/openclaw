@@ -84,6 +84,7 @@ type ReplyDispatchDeliveryOutcomeTracker = {
   tracked: boolean;
   pending: boolean;
   deliveredPayload?: ReplyPayload;
+  attemptedPayload?: ReplyPayload;
 };
 
 function invokeReplyDispatcherObserver(
@@ -131,6 +132,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
   isTracked: () => boolean;
   hasPendingDelivery: () => boolean;
   getDeliveredPayload: () => ReplyPayload | undefined;
+  getAttemptedPayload: () => ReplyPayload | undefined;
 } {
   let tracker = deliveryOutcomeTrackers.get(payload);
   if (!tracker) {
@@ -146,6 +148,7 @@ export function captureReplyDispatchDeliveryOutcome(payload: ReplyPayload): {
     isTracked: () => tracker.tracked,
     hasPendingDelivery: () => tracker.pending,
     getDeliveredPayload: () => tracker.deliveredPayload,
+    getAttemptedPayload: () => tracker.attemptedPayload,
   };
 }
 
@@ -445,7 +448,16 @@ export function createReplyDispatcher(
     } catch (error) {
       const outcome = await settleFailure(error);
       await invokeReplyDispatcherObserver(() => options.onError?.(error, info));
-      return { settlement: Promise.resolve(outcome), pendingDelivery };
+      return {
+        payload:
+          deliveryStarted && deliveryInput
+            ? deliveryInput.kind === "prepared"
+              ? deliveryInput.plan.payload
+              : deliveryInput.payload
+            : undefined,
+        settlement: Promise.resolve(outcome),
+        pendingDelivery,
+      };
     }
   };
 
@@ -533,6 +545,7 @@ export function createReplyDispatcher(
         } finally {
           if (deliveryOutcomeTracker) {
             deliveryOutcomeTracker.pending = attempt?.pendingDelivery === true;
+            deliveryOutcomeTracker.attemptedPayload = attempt?.payload;
             deliveryOutcomeTracker.deliveredPayload =
               deliveryOutcome === "delivered" ? attempt?.payload : undefined;
             deliveryOutcomeTracker.resolve(deliveryOutcome);
