@@ -54,9 +54,11 @@ export type PlacementStandingGrantRuntime = {
   retain: (grant: RetainPlacementGrantInput) => boolean;
   /** @deprecated Released SDK compatibility; use validateAsync. */
   validate: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
-  consume: (
+  consume: (binding: PlacementStandingGrantMintSpec) => ConsumePlacementStandingGrantResult;
+  /** Like consume, but reports transient write contention so dispatch can revalidate first. */
+  consumeOrDefer?: (
     binding: PlacementStandingGrantMintSpec,
-    onContention?: OnDispatchContention,
+    onContention: OnDispatchContention,
   ) => ConsumePlacementStandingGrantResult;
   resolveBindingAsync?: (
     input: PlacementGrantResolutionInput,
@@ -244,7 +246,7 @@ export function createPlacementStandingGrantRuntime(params: {
     }
     return { outcome: "consumed", grant };
   };
-  const consume = (
+  const consumeOrDefer = (
     binding: PlacementStandingGrantMintSpec,
     onContention?: OnDispatchContention,
   ): ConsumePlacementStandingGrantResult => {
@@ -388,6 +390,7 @@ export function createPlacementStandingGrantRuntime(params: {
     },
     validateAsync,
     consumeAsync: validateAsync,
-    consume,
+    consume: (binding) => consumeOrDefer(binding),
+    consumeOrDefer,
   };
 }
