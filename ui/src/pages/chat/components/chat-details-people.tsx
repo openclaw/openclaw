@@ -119,7 +119,7 @@ export function ParticipantMessagePreview(props: {
           anchor = node;
         }}
         type="button"
-        class="chat-details-people__messages"
+        class="btn btn--xs btn--ghost chat-details-people__messages"
         aria-label={label()}
         aria-controls={id}
         aria-expanded="false"
@@ -131,7 +131,6 @@ export function ParticipantMessagePreview(props: {
           }
         }}
         onPointerLeave={leave}
-        onBlur={leave}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -183,7 +182,7 @@ export function ParticipantMessagePreview(props: {
                   <span class="chat-details-people__name">
                     {row().person.label || row().person.identity.id}
                   </span>
-                  <span class="chat-details-people__role">
+                  <span class="muted">
                     {row().messages === 1
                       ? t("chat.sessionDetails.oneMessage")
                       : t("chat.sessionDetails.messageCount", { count: String(row().messages) })}

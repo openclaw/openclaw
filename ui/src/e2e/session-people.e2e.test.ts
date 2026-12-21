@@ -170,6 +170,7 @@ suite.define(() => {
     await counter.hover();
     await preview.getByText("Devon", { exact: true }).click();
     await expectBrowser(people.locator("summary")).toHaveAttribute("aria-expanded", "false");
+    await expectBrowser(preview).toBeVisible();
     await preview.hover();
     await page.mouse.move(10, 10);
     await expectBrowser(preview).toBeHidden();
