@@ -39,7 +39,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       runtime,
       `Config invalid. Run \`${formatCliCommand("openclaw doctor --fix")}\` to apply supported repairs, then re-run setup.`,
     );
-    return;
+    return undefined;
   }
 
   const baseConfig: OpenClawConfig =
@@ -54,7 +54,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
         runtime,
         `--import-from is required for non-interactive migration import. Run ${formatCliCommand("openclaw migrate list")} to choose a provider.`,
       );
-      return;
+      return undefined;
     }
     const { detectSetupMigrationSources, runSetupMigrationImport } =
       await import("../wizard/setup.migration-import.js");
@@ -104,7 +104,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
       throw new Error("Non-interactive migration import cannot navigate back.");
     }
     await outcome.acknowledgePromotion?.();
-    return;
+    return undefined;
   }
 
   if (mode === "remote") {
@@ -174,7 +174,7 @@ async function runNonInteractiveSetupExclusive(opts: OnboardOptions, runtime: Ru
         `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,
       );
     }
-    return;
+    return undefined;
   }
 
   return commitNonInteractiveLocalSetup({

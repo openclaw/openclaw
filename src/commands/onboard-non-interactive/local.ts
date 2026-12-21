@@ -344,7 +344,7 @@ export async function commitNonInteractiveLocalSetup(params: {
       runtime,
       "An agent roster already exists. Use `openclaw agents team create` to add a team.",
     );
-    return;
+    return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");
   const workspaceConflict = resolveOnboardingWorkspaceConflict(
@@ -397,7 +397,7 @@ export async function commitNonInteractiveLocalSetup(params: {
       `Flags: ${inferredAuthChoice.matches.map((match) => match.label).join(", ")}`,
     ].join("\n");
     rejectOnboardingOption(opts, runtime, message);
-    return;
+    return undefined;
   }
   const authChoice = opts.authChoice ?? inferredAuthChoice?.choice ?? "skip";
 
@@ -408,7 +408,7 @@ export async function commitNonInteractiveLocalSetup(params: {
     defaultPort: resolveGatewayPort(baseConfig),
   });
   if (!gatewayResult) {
-    return;
+    return undefined;
   }
   nextConfig = gatewayResult.nextConfig;
   if (!opts.skipSkills) {
@@ -447,7 +447,7 @@ export async function commitNonInteractiveLocalSetup(params: {
       target: authTarget,
     });
     if (!nextConfigAfterAuth) {
-      return;
+      return undefined;
     }
     nextConfig = nextConfigAfterAuth;
   }
