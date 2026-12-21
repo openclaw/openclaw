@@ -53,6 +53,41 @@ type TrackedActiveSessionRun = {
   progress?: "queued" | "running";
 };
 
+function forEachTrackedActiveSessionRun(
+  params: {
+    includeTerminalPersistence?: boolean;
+    captured?: Iterable<readonly [string, RpcSourceRef]>;
+    matchesGateway: (input: RpcSourceRef["input"]) => boolean;
+    trackedRpcSourceRefs?: RpcSourceRef[];
+  },
+  onEligible: (
+    runId: string,
+    ref: RpcSourceRef,
+    progress: "queued" | "running" | undefined,
+    terminalPersistence: boolean,
+  ) => void,
+): void {
+  const includeTerminalPersistence = params.includeTerminalPersistence ?? false;
+  for (const [runId, ref] of params.captured ?? listRpcSourceEntries()) {
+    if (
+      !params.matchesGateway(ref.input) ||
+      getBackgroundSessionOperation(ref.input.claim?.operation)
+    ) {
+      continue;
+    }
+    params.trackedRpcSourceRefs?.push(ref);
+    const active = ref.adapter;
+    const terminalPersistence =
+      includeTerminalPersistence &&
+      getRpcSourceProjectSessionActive(ref) === false &&
+      active.projectSessionTerminalPending === true;
+    const progress = resolveRpcSourceSessionProgressState(ref);
+    if ((progress || terminalPersistence) && active.controlUiVisible !== false) {
+      onEligible(runId, ref, progress, terminalPersistence);
+    }
+  }
+}
+
 function collectTrackedActiveSessionRuns(
   includeTerminalPersistence = false,
   captured?: Iterable<readonly [string, RpcSourceRef]>,
@@ -62,26 +97,22 @@ function collectTrackedActiveSessionRuns(
   trackedRpcSourceRefs?: RpcSourceRef[],
 ): TrackedActiveSessionRun[] {
   const runs: TrackedActiveSessionRun[] = [];
-  for (const [runId, ref] of captured ?? listRpcSourceEntries()) {
-    if (!matchesGateway(ref.input) || getBackgroundSessionOperation(ref.input.claim?.operation)) {
-      continue;
-    }
-    trackedRpcSourceRefs?.push(ref);
-    const active = ref.adapter;
-    const terminalPersistence =
-      includeTerminalPersistence &&
-      getRpcSourceProjectSessionActive(ref) === false &&
-      active.projectSessionTerminalPending === true;
-    const progress = resolveRpcSourceSessionProgressState(ref);
-    if ((progress || terminalPersistence) && active.controlUiVisible !== false) {
+  forEachTrackedActiveSessionRun(
+    {
+      includeTerminalPersistence,
+      captured,
+      matchesGateway,
+      trackedRpcSourceRefs,
+    },
+    (runId, ref, progress, terminalPersistence) => {
       runs.push({
         runId,
         owner: ref.input.mailbox.owner,
         ...(progress ? { progress } : {}),
         ...(terminalPersistence ? { terminalPersistence: true } : {}),
       });
-    }
-  }
+    },
+  );
   return runs;
 }
 
@@ -311,35 +342,24 @@ export function createVisibleActiveSessionRunProjector(
   const trackedRpcSourceRefs: RpcSourceRef[] = [];
   const byOwner = new Map<SessionControllerEntry, TrackedActiveSessionRun[]>();
   const ownerRefsByOwner = new Map<SessionControllerEntry, RpcSourceRef[]>();
-  let allOwnersLoaded = captured !== undefined;
-  const populateAllOwners = (source?: Iterable<readonly [string, RpcSourceRef]>) => {
-    const refs: RpcSourceRef[] = [];
-    for (const run of collectTrackedActiveSessionRuns(false, source, matchesGateway, refs)) {
+  if (captured !== undefined) {
+    for (const run of collectTrackedActiveSessionRuns(
+      false,
+      captured,
+      matchesGateway,
+      trackedRpcSourceRefs,
+    )) {
       const runs = byOwner.get(run.owner) ?? [];
       runs.push(run);
       byOwner.set(run.owner, runs);
     }
-    for (const ref of refs) {
-      if (captured !== undefined) {
-        trackedRpcSourceRefs.push(ref);
-      } else {
-        const owner = ref.input.mailbox.owner;
-        const ownerRefs = ownerRefsByOwner.get(owner) ?? [];
-        ownerRefs.push(ref);
-        ownerRefsByOwner.set(owner, ownerRefs);
-      }
-    }
-    allOwnersLoaded = true;
-  };
-  if (captured !== undefined) {
-    populateAllOwners(captured);
   }
   const readOwnerState = (owner: SessionControllerEntry) => {
     let runs = byOwner.get(owner);
     if (runs !== undefined) {
       return { runs, refs: ownerRefsByOwner.get(owner) ?? [] };
     }
-    if (allOwnersLoaded) {
+    if (captured !== undefined) {
       return { runs: [], refs: ownerRefsByOwner.get(owner) ?? [] };
     }
     const refs: RpcSourceRef[] = [];
@@ -390,12 +410,7 @@ export function createVisibleActiveSessionRunProjector(
   let identities: Set<string> | undefined;
   const candidateSessionIdsOrKeys = (): ReadonlySet<string> => {
     if (!identities) {
-      if (!allOwnersLoaded) {
-        byOwner.clear();
-        ownerRefsByOwner.clear();
-        populateAllOwners();
-      }
-      identities = new Set([
+      const next = new Set([
         ...projectedAgentRunIndex.ownerlessSessionKeys.keys(),
         ...listActiveSessionRunKeys(),
         ...projectedAgentRunIndex.ownerlessSessionIds.keys(),
@@ -407,15 +422,24 @@ export function createVisibleActiveSessionRunProjector(
         projectedAgentRunIndex.sessionIds,
       ]) {
         for (const identity of source.keys()) {
-          identities.add(identity.slice(identity.indexOf("\0") + 1));
+          next.add(identity.slice(identity.indexOf("\0") + 1));
         }
       }
-      for (const owner of byOwner.keys()) {
-        for (const alias of owner.aliases) {
-          identities.add(alias);
+      if (captured !== undefined) {
+        for (const owner of byOwner.keys()) {
+          for (const alias of owner.aliases) {
+            next.add(alias);
+          }
         }
+      } else {
+        forEachTrackedActiveSessionRun({ matchesGateway }, (_runId, ref) => {
+          for (const alias of ref.input.mailbox.owner.aliases) {
+            next.add(alias);
+          }
+        });
       }
-      identities.delete("");
+      next.delete("");
+      identities = next;
     }
     return identities;
   };

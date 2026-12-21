@@ -772,6 +772,7 @@ export async function handleSendChat(
         (deliveryItem) =>
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
+            userInitiated: true,
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),

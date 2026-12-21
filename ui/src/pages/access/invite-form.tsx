@@ -42,7 +42,7 @@ export function InviteForm(props: {
   const [created, setCreated] = createSignal<(CreatedInvite & { role: MemberRole }) | null>(null);
   const [copied, setCopied] = createSignal(false);
   let emailInput!: HTMLInputElement;
-  let inviteAgain!: HTMLButtonElement;
+  let inviteAgain: HTMLButtonElement | undefined;
   const submit = async (confirmedAdmin = false) => {
     const invitedRole = selectedRole()?.name;
     if (!invitedRole || !canInvite() || props.disabled || !EMAIL.test(email().trim())) {
@@ -70,7 +70,7 @@ export function InviteForm(props: {
         setEmail("");
         setExistingProfileId("");
       });
-      onSettled(() => inviteAgain.focus());
+      onSettled(() => inviteAgain?.focus());
     }
   };
   const copy = async (url: string) => {

@@ -668,19 +668,19 @@ function renderCliPreservedTurns(
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const replayBinding =
-    binding ??
-    (freshOpening && !params.forkRequesterUserEntryId && params.cliSessionBinding?.forkNextResume
-      ? params.cliSessionBinding
-      : undefined);
+  const replayFork = freshOpening
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager && !params.cliSessionBinding && !sentImages)
+    : binding?.forkNextResume === true;
   const candidates =
-    freshOpening && !replayBinding
+    freshOpening && !replayFork
       ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
       : selectCliResumeEntries(
           entries,
           inherited && binding
             ? { ...binding, sessionId: inherited.checkpointSessionId }
-            : replayBinding,
+            : params.cliSessionBinding,
+          replayFork,
           params.sessionId,
           replies.findLast((reply) => reply.kind === "ordinary")?.index,
           eligible,
@@ -688,7 +688,7 @@ function renderCliPreservedTurns(
           modelRow,
         );
   const isImageInput =
-    replayBinding?.forkNextResume && !inherited
+    replayFork && !inherited
       ? (entry: SessionMessageEntry) => entry.message.role === "user"
       : isRequesterInput;
   const turns = candidates.flatMap((entry) => {
@@ -698,8 +698,7 @@ function renderCliPreservedTurns(
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
-  const truncatedFork =
-    replayBinding?.forkNextResume && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
+  const truncatedFork = replayFork && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
@@ -848,7 +847,6 @@ export async function loadCliSessionPromptContext(
     params.allowRawTranscriptReseed &&
     params.rawTranscriptReseedReason &&
     params.forkImageInput &&
-    (params.forkRequesterUserEntryId || params.cliSessionBinding?.forkNextResume) &&
     params.userTurnTranscriptRecorder
       ? findInheritedBranchEnd(manager, entries)
       : -1;

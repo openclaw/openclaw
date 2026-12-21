@@ -11,6 +11,7 @@ import {
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import { backgroundSessionRunIds } from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
@@ -602,6 +603,9 @@ export async function prepareEmbeddedAttemptSessionManager(
     onUserMessagePersisted: (message, runtimeMessage) => {
       latestPersistedUserMessage = message;
       latestRuntimeUserMessage = runtimeMessage;
+      if (latestUserTurnTranscriptRecorder !== attempt.userTurnTranscriptRecorder) {
+        trackSteeredRecording(attempt.replyOperation, latestUserTurnTranscriptRecorder);
+      }
       if (runtimeMessage) {
         userTranscriptContextRegistry.record(
           runtimeMessage,
@@ -625,16 +629,18 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
-  attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
-    api: attempt.model.api,
-    agentId: input.sessionAgentId,
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-    wireModelId: attempt.model.id,
-    baseUrl: attempt.model.baseUrl,
-    authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
-  });
+  attempt.promptCacheKey = attempt.sessionForkRequest?.recentHistory
+    ? undefined
+    : resolveSessionBoundaryPromptCacheKey({
+        api: attempt.model.api,
+        agentId: input.sessionAgentId,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        wireModelId: attempt.model.id,
+        baseUrl: attempt.model.baseUrl,
+        authProfileId: attempt.authProfileId,
+        promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
+      });
 
   const bootstrapStartedAt = Date.now();
   await input.withOwnedTranscriptWrite(async () => {

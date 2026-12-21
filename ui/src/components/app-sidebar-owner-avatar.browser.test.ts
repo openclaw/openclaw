@@ -31,7 +31,8 @@ async function mountOwners() {
   });
   const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
   sidebar.setSessionOwnerFilter("profile-frank");
-  await sidebar.updateComplete;
+  // The picker is lazy; its loading fallback has no trigger id.
+  await expect.poll(() => sidebar.querySelector("#sidebar-session-owner-title")).not.toBeNull();
   const trigger = sidebar.querySelector<HTMLElement>("#sidebar-session-owner-title")!;
   const avatar = () => trigger.querySelector<HTMLElement>(".viewer-avatar");
   await expect.poll(() => avatar()?.textContent).toBe("F");

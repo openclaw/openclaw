@@ -258,6 +258,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     bindSharedPluginModuleLoader({
       instance: params.instance,
       rootDir: params.rootDir,
+      sourcePath: params.source,
       preparedIdentity: params.preparedBundledIdentity,
       cache,
       loader,

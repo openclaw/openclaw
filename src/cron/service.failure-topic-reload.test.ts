@@ -204,6 +204,22 @@ const cases: TopicCase[] = [
     expected: { to: b, threadId: 77 },
   },
   {
+    name: "switch failure alerts from a webhook to the report chat",
+    initial: {
+      delivery: primary,
+      failureAlert: { mode: "webhook", to: "https://example.invalid/notify" },
+    },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+  },
+  {
+    name: "switch an inherited webhook to the report chat",
+    initial: { delivery: primary, failureAlert: { to: "https://example.invalid/notify" } },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+  },
+  {
     name: "switch to a webhook and back without retargeting the failure topic",
     initial: inherited,
     patch: { delivery: { mode: "webhook", to: "https://example.invalid/notify" } },

@@ -55,7 +55,7 @@ import {
   setActiveChatRun,
   setChatRunOwner,
 } from "./history-merge.ts";
-import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
+import { type ChatInputHistoryState, clearSubmittedChatInput } from "./input-history.ts";
 import {
   materializeVisibleStreamState,
   type ToolStreamReconciliationState,
@@ -434,10 +434,8 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     return;
   }
   if (!opts?.preserveDraft) {
-    host.chatMessage = "";
-    host.chatMentions = [];
+    clearSubmittedChatInput(host);
     host.chatReplyTarget = null;
-    resetChatInputHistoryNavigation(host);
     host.composerDraftChanged?.();
   }
   if (pendingAbort) {

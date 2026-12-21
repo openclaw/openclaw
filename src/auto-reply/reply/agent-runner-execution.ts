@@ -41,6 +41,7 @@ import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
+import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { canMoveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
 import {
@@ -499,6 +500,26 @@ async function executeAgentTurnInternalLoop(
         continue;
       }
     }
+    if (cycle.kind !== "completed" || cycle.terminalRunFailed) {
+      for (const recorder of turnInputRecorders(
+        params.replyOperation,
+        params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
+      )) {
+        if (recorder.getPersistedMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision) {
+          await recorder.waitForRuntimePersistence();
+        } else if (cycle.kind !== "aborted" || cycle.reason === "user") {
+          const revision =
+            recorder.getPendingInputMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+          if (revision && !recorder.isBlocked()) {
+            const { excludeUnsentRecording } =
+              await import("../../sessions/user-turn-transcript-updates.js");
+            await excludeUnsentRecording(recorder, revision, () =>
+              preparedRunAdmission.assertSourceCurrent(),
+            );
+          }
+        }
+      }
+    }
     if (cycle.kind === "aborted") {
       return { ...cycle, sessionWriter: fallbackCycleState.sessionWriter };
     }
@@ -617,6 +638,9 @@ async function executeAgentTurnInternalLoop(
     ? false
     : (modelPatch.captureFallbackFailure(fallbackAttempts) ?? false);
   await modelPatch.finish(!terminalRunFailed && !patchedModelNeedsRevert);
+  if (terminalRunFailed && runResult.meta.suppressErrorNotice === true) {
+    runResult.payloads = runResult.payloads?.filter((payload) => payload.isError !== true);
+  }
   const terminalFailurePayload = terminalRunFailed
     ? await resolveTerminalAgentRunFailurePayload({
         result: runResult,
