@@ -16,7 +16,6 @@ import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
-import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
@@ -279,7 +278,7 @@ class ChatCompletedWorkLayoutTest {
   }
 
   @Test
-  fun liveCommandOffersReviewOnlyWhileThisChatNeedsApproval() {
+  fun liveCommandKeepsPermanentApprovalBehindDetailsInTheRequestingChat() {
     showToolResults(emptyList())
     val inbox = ReflectionHelpers.getField<MutableStateFlow<GatewayExecApprovalInboxState>>(runtime, "mutableExecApprovalInbox")
     val approval =
@@ -287,7 +286,7 @@ class ChatCompletedWorkLayoutTest {
         id = "approval",
         sessionKey = SESSION,
         commandText = verbatimText("uptime"),
-        allowedDecisions = listOf("allow-once", "deny"),
+        allowedDecisions = listOf("allow-once", "allow-always", "deny"),
         createdAtMs = System.currentTimeMillis(),
         expiresAtMs = null,
       )
@@ -296,17 +295,24 @@ class ChatCompletedWorkLayoutTest {
       inbox.value = GatewayExecApprovalInboxState(listOf(approval))
     }
     composeRule.waitUntil { composeRule.runOnIdle { model.chatPendingToolCalls.value.size == 1 && model.execApprovalInbox.value == inbox.value } }
-    val waiting = composeRule.onNodeWithText(nativeString("Waiting for approval"))
-    waiting.assertIsDisplayed()
-    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).performClick()
+    val once = composeRule.onNodeWithText(nativeString("Allow once"))
+    val always = composeRule.onNodeWithText(nativeString("Always allow"))
+    once.assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
+    always.assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Review")).performClick()
-    assertEquals(SettingsRoute.Approvals, model.requestedSettingsRoute.value)
+    composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
+    always.assertIsDisplayed()
+
+    composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
+    composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
+    always.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
-    waiting.assertDoesNotExist()
-    composeRule.onNode(hasText("uptime") and hasClickAction()).assert(hasText(nativeString("OpenClaw is working")))
+    once.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertIsDisplayed()
   }
 
   @Test

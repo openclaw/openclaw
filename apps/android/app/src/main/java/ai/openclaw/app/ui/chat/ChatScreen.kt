@@ -69,10 +69,10 @@ import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.ui.AppModalBottomSheet
+import ai.openclaw.app.ui.ChatExecApprovalCard
 import ai.openclaw.app.ui.FoldAwareDropdownMenu
 import ai.openclaw.app.ui.FoldAwareMenuItem
 import ai.openclaw.app.ui.ProviderSignInDialog
-import ai.openclaw.app.ui.SettingsRoute
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.copyGatewayDiagnosticsReport
 import ai.openclaw.app.ui.design.ClawAgentAvatar
@@ -539,9 +539,9 @@ internal fun ChatScreen(
       providerSignIn = null
     }
   }
-  val waitingForApproval =
-    approvalInbox.approvals.any { approval ->
-      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@any false
+  val pendingApproval =
+    approvalInbox.approvals.firstOrNull { approval ->
+      val key = approval.sessionKey?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
       approval.kind == GatewayApprovalKind.Exec &&
         sidebarAttentionSessionKey(key, approval.agentId ?: effectiveGatewayDefaultAgentId) == sidebarAttentionSessionKey(sessionKey, sessionAgentId)
     }
@@ -933,7 +933,7 @@ internal fun ChatScreen(
         },
       healthOk = healthOk,
       pendingRunCount = pendingRunCount,
-      waitingForApproval = waitingForApproval,
+      waitingForApproval = pendingApproval != null,
       sessionCreating = sessionCreating,
       newChatEnabled = newChatEnabled,
       workspaceGit = workspaceGit,
@@ -979,9 +979,9 @@ internal fun ChatScreen(
     )
   }
   val conversationStatus: @Composable () -> Unit = {
-    if (waitingForApproval) {
-      ChatNotice(title = nativeString("Waiting for approval")) {
-        ClawSecondaryButton(text = nativeString("Review"), onClick = { viewModel.openSettingsRoute(SettingsRoute.Approvals) })
+    if (pendingApproval != null) {
+      key(composerOwner, pendingApproval.id) {
+        ChatExecApprovalCard(pendingApproval, viewModel.chatComposerAgentName(composerOwner), viewModel::resolveExecApproval)
       }
     }
     errorText?.takeIf { it.isNotBlank() }?.let { error ->
@@ -1057,7 +1057,7 @@ internal fun ChatScreen(
     },
     localSendAdmission = pendingSendAdmissionIds.lastOrNull(),
     activeRunCount = selectedActiveRun.count,
-    waitingForApproval = waitingForApproval,
+    waitingForApproval = pendingApproval != null,
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
@@ -3113,7 +3113,7 @@ private fun DiffStatChip(
 @Composable
 private fun ChatNotice(
   title: String,
-  body: String? = null,
+  body: String,
   trailingContent: (@Composable () -> Unit)? = null,
 ) {
   Surface(
@@ -3131,7 +3131,7 @@ private fun ChatNotice(
       Box(modifier = Modifier.size(6.dp).background(ClawTheme.colors.warning, CircleShape))
       Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(text = title, style = ClawTheme.type.section, color = ClawTheme.colors.text)
-        if (body != null) Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+        Text(text = body, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
       }
       trailingContent?.invoke()
     }

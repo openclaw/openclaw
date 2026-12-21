@@ -258,7 +258,7 @@ Open **Overview** from the sidebar's **Pages** menu to find the **Files** card. 
 
 ## Review command approvals
 
-Tap **Review** beside **Waiting for approval** in chat or open **Settings → Approvals**. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. Review the command, warnings and available decisions. Android shows the first decision from any device.
+Choose **Deny** or **Allow once** in chat. Tap the command for details and **Always allow** when available. **Settings → Approvals** lists requests. You need `operator.admin` or a paired `operator.approvals` connection targeted by the Gateway. The first decision wins.
 
 ## Answer agent questions
 
