@@ -1284,7 +1284,7 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("finishes cleanup when a retried history settlement commits but cleanup fails", async () => {
+  it("finishes committed history cleanup after failed bookkeeping and a restart drain", async () => {
     vi.useFakeTimers();
     const entry = createRunEntry({
       endedAt: Date.now() - 1_000,
@@ -1315,7 +1315,16 @@ describe("subagent registry lifecycle hardening", () => {
       await waitForLifecycleState(() => expect(bookkeeping).toHaveBeenCalledOnce());
       expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-      // The retry timer is armed once the failed cleanup unwinds.
+      // The first bookkeeping failure arms a retry. A draining Gateway refuses the
+      // next three admissions before bookkeeping can run again.
+      markGatewayRestartDraining();
+      try {
+        await vi.advanceTimersByTimeAsync(8_000);
+        expect(bookkeeping).toHaveBeenCalledOnce();
+        expect(controller.scheduledResumeTimers.size).toBe(1);
+      } finally {
+        resetGatewayWorkAdmission();
+      }
       await vi.waitFor(
         async () => {
           await vi.advanceTimersByTimeAsync(1_000);

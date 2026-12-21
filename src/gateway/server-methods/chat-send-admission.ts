@@ -16,6 +16,7 @@ import {
 import { SessionGoalOperationError } from "../../config/sessions/goals-operations.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../../config/sessions/session-transcript-projection-error.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import { formatSessionWorkStartChange } from "../../config/sessions/work-start-error.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   claimAgentRunContext,
@@ -357,7 +358,12 @@ export async function admitChatSend(
           assertExpectedLeafActive(latestSession, expectedLeafEntryId);
         }
         if (backingSessionId && latestSessionId !== backingSessionId) {
-          throw new Error(`Session "${sessionKey}" changed while starting work. Retry.`);
+          throw new Error(
+            formatSessionWorkStartChange(
+              sessionKey,
+              latestSessionId ? "session replaced" : "session removed",
+            ),
+          );
         }
         pendingAcpRead = prepareChatSendAcpRefresh(params, acp, latestSession);
         if (pendingAcpRead) {
