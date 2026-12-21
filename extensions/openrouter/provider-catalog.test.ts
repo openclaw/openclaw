@@ -346,7 +346,7 @@ describe("OpenRouter provider catalog", () => {
   );
 
   it("keeps custom provider credentials and request headers on the configured catalog origin", async () => {
-    const fetchGuard = catalogFetch([{ id: "custom/private-model" }]);
+    const fetchGuard = catalogFetch([textRow("custom/private-model", "text+image+audio->text")]);
 
     const provider = await buildOpenrouterLiveProvider({
       apiKey: "OPENROUTER_API_KEY",
@@ -358,6 +358,7 @@ describe("OpenRouter provider catalog", () => {
     const request = fetchGuard.mock.calls[0]?.[0];
     expect(request?.url).toBe("https://private.example.invalid/router/v1/models");
     expect(provider.baseUrl).toBe("https://private.example.invalid/router/v1");
+    expect(catalogModel(provider, "custom/private-model").input).toEqual(["text", "image"]);
     const headers = new Headers(request?.init?.headers);
     expect(headers.get("authorization")).toBe("Bearer synthetic-private-proxy-key");
     expect(headers.get("x-private-proxy-tenant")).toBe("synthetic-tenant");

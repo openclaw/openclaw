@@ -5,12 +5,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { expectDefined } from "@openclaw/normalization-core";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import {
-  PROVIDER_CONTEXT_HANDOFF,
-  PROVIDER_MODEL_INPUT,
-  type Model,
-  type ProviderContext,
-} from "openclaw/plugin-sdk/llm";
+import { PROVIDER_MODEL_INPUT, type Model, type ProviderContext } from "openclaw/plugin-sdk/llm";
 import { onLlmRequestActivity } from "openclaw/plugin-sdk/provider-stream-shared";
 import { withProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -134,7 +129,12 @@ function withProviderContextHandoff(
   options: Record<string, unknown>,
   handoff: () => Promise<ProviderContext>,
 ): Record<string, unknown> {
-  return { ...options, [PROVIDER_CONTEXT_HANDOFF]: handoff };
+  return new Proxy(options, {
+    get: (target, property, receiver) =>
+      typeof property === "symbol" && property.description === "providerContextHandoff"
+        ? handoff
+        : Reflect.get(target, property, receiver),
+  });
 }
 
 async function runGoogleVertexStreamResult(params: {
