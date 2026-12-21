@@ -246,10 +246,12 @@ export class TranscriptReadingPosition {
     }
     if (resized) {
       this.commitRange();
-      const before = element.scrollTop;
-      this.scrollTo("end");
-      if (streaming) {
-        this.easeGrowth(element.scrollTop - before);
+      if (!automaticEnd || command.offset !== undefined) {
+        const before = element.scrollTop;
+        this.scrollTo("end");
+        if (streaming) {
+          this.easeGrowth(element.scrollTop - before);
+        }
       }
     }
     this.reconcile();
