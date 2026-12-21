@@ -553,7 +553,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
       : {}),
-    ...(getObservedReplyDelivery() ? { observedReplyDelivery: true } : {}),
+    ...(getObservedReplyDelivery() || turnLedger.hasObservedPartialDelivery()
+      ? { observedReplyDelivery: true }
+      : {}),
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&
