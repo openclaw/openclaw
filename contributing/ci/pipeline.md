@@ -1364,6 +1364,45 @@ Use `--base-dist <directory>` to compare with an already-built base, or
 `--report-only` to report violations without failing. Missing or malformed build
 artifacts remain errors in report-only mode.
 
+## Control UI interaction budgets
+
+After the asset budget check, `control-ui-performance` runs
+`pnpm ui:check-interaction-budgets` against the built Control UI bundle in
+headless Chromium. When `ui:check-performance:base` builds a distinct base
+distribution, it exports that bundle to `.artifacts/control-ui-base-dist` for
+paired comparison; scheduled runs and identical-input PRs run candidate-only
+checks.
+
+The checker measures four core interactions from input `event.timeStamp` to
+visible paint across two animation frames: `CORE-SESSION-SWITCH`, `CORE-SEND`,
+`CORE-PALETTE-OPEN`, and `CORE-SETTINGS-OPEN`. Policy and thresholds live in
+`config/control-ui-interaction-budgets.json`:
+
+- **Blocking relative regression:** Serial ABAB comparison on the same runner
+  (`5` pairs, `1` warmup and `4` measured repetitions per arm). An interaction
+  fails only when the candidate median exceeds the base median by more than
+  `15%` and more than `10 ms` on both the initial pass and `1` automatic rerun.
+- **Advisory p95 ceiling:** `100 ms` p95 per interaction
+  (`absoluteCeilingBlocking: false` by default). Ceiling overages appear as
+  `CEILING(advisory)` in stdout and the job summary without failing the job.
+
+Summary rows report `OK`, `REGRESSED`, `CEILING(advisory)` (or `CEILING` when
+blocking), `BASE_UNAVAILABLE`, and `UNCONFIRMED`. If historical base
+preparation or its UI build exits unsuccessfully, base export hits an I/O
+error, or the baseline browser arm fails or hits its host-side timeout, CI
+records the unavailable baseline and still validates the candidate so a broken
+base cannot block its own repair. If a first-pass slowdown loses its baseline
+during the confirmation rerun, the final status stays `UNCONFIRMED` rather than
+`OK`. Interrupted processes, process-launch failures, job timeouts, and
+candidate failures remain fatal.
+
+Run locally against an existing Control UI build:
+
+```bash
+pnpm ui:check-interaction-budgets --dist dist/control-ui
+pnpm ui:check-interaction-budgets --dist dist/control-ui --base-dist <base-dist-dir>
+```
+
 ## Related
 
 - [Install overview](https://docs.openclaw.ai/install)

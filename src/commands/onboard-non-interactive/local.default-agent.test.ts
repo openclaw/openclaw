@@ -52,7 +52,7 @@ vi.mock("./local/gateway-config.js", () => ({
 }));
 
 import { runNonInteractiveSetup } from "../onboard-non-interactive.js";
-import { runNonInteractiveLocalSetup } from "./local.js";
+import { commitNonInteractiveLocalSetup, finishNonInteractiveLocalSetup } from "./local.js";
 
 afterEach(() => {
   closeOpenClawAgentDatabasesForTest();
@@ -70,17 +70,20 @@ const localOptions = {
   skipHealth: true,
 } satisfies OnboardOptions;
 
-function runLocal(
+async function runLocal(
   opts: Partial<OnboardOptions>,
   baseConfig: OpenClawConfig = {},
   sourceConfigBeforeMigrations = baseConfig,
 ) {
-  return runNonInteractiveLocalSetup({
+  const setup = await commitNonInteractiveLocalSetup({
     opts: { ...localOptions, ...opts },
     runtime,
     baseConfig,
     sourceConfigBeforeMigrations,
   });
+  if (setup) {
+    await finishNonInteractiveLocalSetup(setup);
+  }
 }
 
 function runSetup(opts: OnboardOptions) {
@@ -98,7 +101,7 @@ function expectWorkspace(agentId: string, workspace: string) {
   expect(lastOutput()).toMatchObject({ ok: true, workspace });
 }
 
-describe("runNonInteractiveLocalSetup default-agent ownership", () => {
+describe("non-interactive local setup default-agent ownership", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.applyAuthChoice.mockImplementation(

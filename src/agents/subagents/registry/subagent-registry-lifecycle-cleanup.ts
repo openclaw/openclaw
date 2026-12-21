@@ -169,6 +169,16 @@ export function scheduleResumeSubagentRun(
   context.scheduledResumeTimers.set(runtimeKey, scheduled);
 }
 
+export function assertSubagentCleanupGeneration(
+  context: SubagentLifecycleCleanupContext,
+  entry: SubagentRunRecord,
+  cleanupGeneration: number,
+): void {
+  if (!context.isCleanupGenerationCurrent(entry, cleanupGeneration)) {
+    throw new Error("Subagent cleanup generation changed before persistence.");
+  }
+}
+
 export function runDetachedCleanupAttempt(
   context: SubagentLifecycleCleanupContext,
   entry: SubagentRunRecord,
@@ -192,11 +202,7 @@ export function runDetachedCleanupAttempt(
       params.resumedRuns.delete(identity);
     }
   };
-  const assertCurrent = () => {
-    if (!context.isCleanupGenerationCurrent(entry, cleanupGeneration)) {
-      throw new Error("Subagent cleanup generation changed before persistence.");
-    }
-  };
+  const assertCurrent = () => assertSubagentCleanupGeneration(context, entry, cleanupGeneration);
   runWithoutOwnedSessionTranscriptWrites(() => {
     const execute = async (releasePreparation: () => void) => {
       try {

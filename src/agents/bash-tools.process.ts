@@ -12,7 +12,11 @@ import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.j
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
 import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
+import {
+  cancelBackgroundExecSession,
+  isConfirmedRequestedStop,
+  isExecExitWakeQueueFull,
+} from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
 import {
   acknowledgeNotifyOnExitFrom,
@@ -32,6 +36,7 @@ import {
 import { createProcessToolScope } from "./bash-process-scope.js";
 import { describeProcessTool } from "./bash-tools.descriptions.js";
 import {
+  EXEC_BUSY_WAKE_FOLLOW_UP,
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
   renderExecDroppedOutputNote,
   appendExecTimeoutRetryGuidance,
@@ -553,11 +558,15 @@ export function createProcessTool(
             !defaults?.scopeKey || scopedSession.scopeKey === defaults.scopeKey;
           const exitWake =
             hasNewOutput || !wakesThisSession ? undefined : describeExitWake(scopedSession);
+          const repeated = poll && poll.emptyPolls >= 2;
+          const count = repeated ? ` Nothing new in ${poll.emptyPolls} polls in a row.` : "";
           const exitWakeHint = !exitWake
             ? ""
-            : poll && poll.emptyPolls >= 2
-              ? ` Nothing new in ${poll.emptyPolls} polls in a row. ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
-              : ` ${exitWake} instead of polling.`;
+            : isExecExitWakeQueueFull(scopedSession)
+              ? `${count} ${EXEC_BUSY_WAKE_FOLLOW_UP}`
+              : repeated
+                ? `${count} ${exitWake} now instead of polling; further polls of this command return nothing new until it prints or exits.`
+                : ` ${exitWake} instead of polling.`;
           const text =
             aggregateOutputNote +
             retainedOutputNote +

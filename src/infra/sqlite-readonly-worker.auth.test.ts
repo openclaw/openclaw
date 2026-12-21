@@ -34,6 +34,7 @@ import * as directoryWatch from "./directory-watch-host.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { withSqliteAuthReaderReuse } from "./sqlite-readonly-worker-context.js";
 import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
   createSqliteReadOnlyWorkerScope,
@@ -249,6 +250,22 @@ function read(
     signal,
   });
 }
+
+it("queues detached CLI auth reads without sharing rows or cancelling other reads", async () => {
+  const first = createAuthDatabase("first-key");
+  const second = createAuthDatabase("second-key");
+  await withSqliteAuthReaderReuse(async () => {
+    const firstRead = runInDetachedAsyncContext(() => read(first.source, "canonical"));
+    const abort = new AbortController();
+    const cancelled = read(first.source, "canonical", abort.signal);
+    const secondRead = runInDetachedAsyncContext(() => read(second.source, "canonical"));
+    const reason = new Error("cancel this read only");
+    abort.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(Promise.all([firstRead, secondRead])).resolves.toEqual([first.rows, second.rows]);
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+});
 
 it.each(["delete", "drained-wal", "journal"])(
   "reads custodied auth rows without bypassing journal recovery (%s)",
