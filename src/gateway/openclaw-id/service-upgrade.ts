@@ -86,6 +86,7 @@ export async function describeProtocol(
 }
 
 export async function stageUpgrade(params: {
+  lifetime: AbortSignal;
   owner: OpenClawIdAuthority;
   config: GatewayOpenClawIdConfig;
   stateDir: string;
@@ -138,7 +139,7 @@ export async function stageUpgrade(params: {
       eligible.delete(accountId);
     }
   };
-  const production = createProductionAuthority(config, stateDir, undefined, {
+  const production = createProductionAuthority(config, stateDir, params.lifetime, undefined, {
     hostname: original.hostname,
     accountId: ownerAccountId,
     async prepare(guard) {

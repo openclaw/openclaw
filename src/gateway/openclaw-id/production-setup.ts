@@ -73,6 +73,7 @@ export function createProductionSetup(
   audience: string,
   domain: string,
   live: () => Live | undefined,
+  lifetime: AbortSignal,
   upgrade?: UpgradeSetup,
 ) {
   const accounts = new WeakMap<object, Pick<OpenClawIdAccount, "sub" | "exp">>();
@@ -129,6 +130,7 @@ export function createProductionSetup(
         }
         const params = parsed.data;
         const assertCurrent = () => {
+          lifetime.throwIfAborted();
           guard();
           if (account(connection) !== accountId) {
             throw new Error("OpenClaw ID sign-in changed");
@@ -229,7 +231,7 @@ export function createProductionSetup(
         ) {
           return null;
         }
-        const signal = AbortSignal.any([connection, AbortSignal.timeout(30_000)]);
+        const signal = AbortSignal.any([connection, lifetime, AbortSignal.timeout(30_000)]);
         const code = params.enrollmentCode;
         const clawId = approval.request.initial.clawId;
         confirming = true;

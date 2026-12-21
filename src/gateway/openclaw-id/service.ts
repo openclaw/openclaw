@@ -144,7 +144,7 @@ export function createOpenClawIdService(params: {
       }
     })());
   };
-  const switchLifetime = new AbortController();
+  let authorityLifetime = new AbortController();
   let upgradeHold: string | undefined;
   let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
   let staging: ReturnType<typeof import("./service-upgrade.js").stageUpgrade> | undefined;
@@ -242,6 +242,7 @@ export function createOpenClawIdService(params: {
   };
 
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
+    const lifetime = authorityLifetime.signal;
     await selectProtocol();
     if (authority) {
       return authority;
@@ -261,6 +262,7 @@ export function createOpenClawIdService(params: {
               production = createProductionAuthority(
                 params.getConfig(),
                 stateDir,
+                lifetime,
                 params.onOwnerAttention,
               );
               inputs = production.inputs;
@@ -273,7 +275,7 @@ export function createOpenClawIdService(params: {
             const owner = await createLiveAuthority(
               inputs,
               stateDir,
-              enabled,
+              () => !lifetime.aborted && enabled(),
               onReduced,
               scheduler,
               initialRead,
@@ -342,7 +344,7 @@ export function createOpenClawIdService(params: {
             const stored = await owner.load();
             if (stored?.upgrade && !("change" in stored.upgrade)) {
               const { discardAttempt } = await import("./service-upgrade.js");
-              await discardAttempt(owner, stored, () => switchLifetime.signal.throwIfAborted());
+              await discardAttempt(owner, stored, () => lifetime.throwIfAborted());
               resumingPredecessor = true;
             }
             return owner;
@@ -545,6 +547,7 @@ export function createOpenClawIdService(params: {
   };
 
   const recoverUpgrade = async (owner: OpenClawIdAuthority, initial: boolean) => {
+    const lifetime = authorityLifetime.signal;
     clearTimeout(recoveryTimer);
     stopLocalAuthority();
     lifecycle.abort();
@@ -563,7 +566,7 @@ export function createOpenClawIdService(params: {
         if (!initial && predecessor?.upgrade?.state === "switching") {
           const { stopPredecessorRuns } = await import("./upgrade-retirement.js");
           upgradeHold = await stopPredecessorRuns(predecessor, params.resetScheduler?.(), () =>
-            switchLifetime.signal.throwIfAborted(),
+            lifetime.throwIfAborted(),
           );
         }
       } catch {
@@ -576,7 +579,7 @@ export function createOpenClawIdService(params: {
       const result = await advanceUpgrade(
         owner,
         upgradeHold ? "blocked" : initial ? "initial" : "recovery",
-        switchLifetime.signal,
+        lifetime,
         params.getStateDir(),
         params.resetScheduler?.(),
         getEffects,
@@ -608,6 +611,7 @@ export function createOpenClawIdService(params: {
   };
 
   const retireAuthority = async () => {
+    authorityLifetime.abort();
     clearTimeout(recoveryTimer);
     if (!closed && loadingAuthority && !authority) {
       await Promise.allSettled([loadingAuthority]);
@@ -626,6 +630,9 @@ export function createOpenClawIdService(params: {
     localOnly = undefined;
     initialRead = undefined;
     selection = undefined;
+    if (!closed) {
+      authorityLifetime = new AbortController();
+    }
     v2 = params.v2;
     lastPublish = undefined;
     rebindPublication.hold(undefined);
@@ -1234,13 +1241,14 @@ export function createOpenClawIdService(params: {
         : null;
     },
     async localSetup() {
+      const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
       }
       await selectProtocol();
       if (v2 === "production") {
         await getAuthority();
-        return enabled() ? production?.setup : null;
+        return !lifetime.aborted && enabled() ? production?.setup : null;
       }
       const config = params.getConfig();
       if (v2 || config?.protocol !== "v2" || unconfiguredProductionStatus(config)) {
@@ -1253,6 +1261,7 @@ export function createOpenClawIdService(params: {
       const { stageUpgrade } = await import("./service-upgrade.js");
       if (!staging) {
         const pending: ReturnType<typeof stageUpgrade> = stageUpgrade({
+          lifetime,
           owner,
           config,
           scheduler: () => params.resetScheduler?.(),
@@ -1261,7 +1270,12 @@ export function createOpenClawIdService(params: {
             upgradeHold = reason;
           },
           stateDir: params.getStateDir(),
-          current: () => authority === owner && remoteEnabled() && !v2 && staging === pending,
+          current: () =>
+            !lifetime.aborted &&
+            authority === owner &&
+            remoteEnabled() &&
+            !v2 &&
+            staging === pending,
           discard: async () => {
             if (staging === pending) {
               staging = undefined;
@@ -1545,7 +1559,7 @@ export function createOpenClawIdService(params: {
 
     stop(): Promise<void> {
       closed = true;
-      switchLifetime.abort();
+      authorityLifetime.abort();
       clearTimeout(recoveryTimer);
       stopRoleChanges();
       const stop = async () => {

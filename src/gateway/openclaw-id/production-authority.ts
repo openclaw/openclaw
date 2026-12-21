@@ -35,6 +35,7 @@ async function endpointKey(stateDir: string, bound?: IrohEndpointKey): Promise<I
 export function createProductionAuthority(
   config: GatewayOpenClawIdConfig | undefined,
   stateDir: string,
+  lifetime: AbortSignal,
   onAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void | Promise<boolean>,
   upgrade?: UpgradeSetup,
 ) {
@@ -52,7 +53,7 @@ export function createProductionAuthority(
   let serverKey: IrohEndpointKey | null = null;
   let lease: ReturnType<typeof createRegistrationLease> | undefined;
   const current = () => owner?.authority.current()?.client_trust;
-  const setup = createProductionSetup(audience, loaderDomain, () => owner, upgrade);
+  const setup = createProductionSetup(audience, loaderDomain, () => owner, lifetime, upgrade);
   const request: typeof fetch = (url, init) =>
     fetch(url, {
       ...init,
@@ -171,6 +172,7 @@ export function createProductionAuthority(
           : stateDir,
         bound,
       );
+      lifetime.throwIfAborted();
       owner = live;
       if (!upgrade) {
         lease?.start();

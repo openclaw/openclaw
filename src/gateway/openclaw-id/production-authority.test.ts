@@ -8,6 +8,7 @@ import {
   prepareClawBinding,
   proveOwnership,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
@@ -320,13 +321,22 @@ it("requires local sign-in and account confirmation for the exact binding before
   }
 });
 
-it("lets only a local admin resume interrupted first publication after restart", async ({
-  state,
-}) => {
+const interruptions = ["restart", "confirmation", "publication", "resume"];
+it.for(interruptions)("handles interrupted v2 setup: %s", async (interruption, { state }) => {
   const hostname = "studio-abcde.example.test";
   const account = { sub: "owner", exp: Date.now() / 1000 + 600, name: null, email: null };
   const guard = () => {};
-  let owner = service(state.stateDir, v2);
+  const settings = { ...v2, enabled: true };
+  let owner = service(state.stateDir, settings);
+  const gate = createEnteredGate();
+  const toggle = async () => {
+    await gate.entered;
+    settings.enabled = false;
+    await owner.reconcileRuntimePolicy();
+    settings.enabled = true;
+    await owner.reconcileRuntimePolicy();
+    gate.release();
+  };
   let resumed = false;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const pathname = new URL(input instanceof Request ? input.url : input).pathname;
@@ -339,12 +349,18 @@ it("lets only a local admin resume interrupted first publication after restart",
     }
     if (pathname === "/v2/claws/confirm") {
       expect(JSON.parse(typeof init?.body === "string" ? init.body : "")).toMatchObject({ code });
+      if (interruption === (resumed ? "resume" : "confirmation")) {
+        await gate.hold();
+      }
       return new Response(null, { status: 204 });
     }
     if (pathname === "/v2/claws") {
       expect(JSON.parse(typeof init?.body === "string" ? init.body : "")).toMatchObject({ code });
       if (!resumed) {
-        throw new Error("publication interrupted");
+        if (interruption !== "publication") {
+          throw new Error("publication interrupted");
+        }
+        await gate.hold();
       }
       return Response.json((await readStoredClaw())?.client_trust?.delivery?.pending?.target, {
         status: 201,
@@ -381,23 +397,33 @@ it("lets only a local admin resume interrupted first publication after restart",
       throw new Error("missing approval");
     }
     const plan = await prepareClawBinding(approval.request);
-    await expect(
-      setup.run(
-        first.signal,
-        {
-          action: "setup_commit",
-          confirmed: true,
-          bindingDigest: plan.bindingDigest,
-          ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
-          idToken: "first-id",
-          enrollmentCode: "first-code",
-        },
-        guard,
-      ),
-    ).rejects.toThrow("publication interrupted");
+    const committing = setup.run(
+      first.signal,
+      {
+        action: "setup_commit",
+        confirmed: true,
+        bindingDigest: plan.bindingDigest,
+        ownerProof: await proveOwnership(issued.kit, plan.owner, nativeRecoveryMlDsa87),
+        idToken: "first-id",
+        enrollmentCode: "first-code",
+      },
+      guard,
+    );
+    if (interruption === "confirmation" || interruption === "publication") {
+      await toggle();
+      await expect(committing).rejects.toMatchObject({ name: "AbortError" });
+      if (interruption === "confirmation") {
+        expect(await readStoredClaw()).toBeUndefined();
+        expect(await owner.linkSummary()).toEqual({ version: 2, linked: false });
+        return;
+      }
+      expect((await readStoredClaw())?.client_trust?.delivery?.accepted).toBeNull();
+    } else {
+      await expect(committing).rejects.toThrow("publication interrupted");
+      await owner.stop();
+      owner = service(state.stateDir, settings);
+    }
     first.abort();
-    await owner.stop();
-    owner = service(state.stateDir, v2);
     const status = await requestStatus(owner, v2, undefined, true);
     expect(status).toMatchObject({
       protocol: { active: "v2" },
@@ -414,7 +440,7 @@ it("lets only a local admin resume interrupted first publication after restart",
       expect(JSON.stringify(restricted)).not.toContain(plan.bindingDigest);
     }
     const next = new AbortController();
-    const fresh = (await owner.localSetup())!;
+    let fresh = (await owner.localSetup())!;
     const resume = {
       action: "setup_resume",
       confirmed: true,
@@ -425,6 +451,15 @@ it("lets only a local admin resume interrupted first publication after restart",
     expect(await fresh.run(next.signal, resume, guard)).toBeNull();
     fresh.signedIn(next.signal, account);
     resumed = true;
+    if (interruption === "resume") {
+      const resuming = fresh.run(next.signal, resume, guard);
+      await toggle();
+      await expect(resuming).rejects.toMatchObject({ name: "AbortError" });
+      expect((await readStoredClaw())?.client_trust?.delivery?.accepted).toBeNull();
+      expect(owner.pendingSetup()).toEqual(status.pendingSetup);
+      fresh = (await owner.localSetup())!;
+      fresh.signedIn(next.signal, account);
+    }
     expect(await fresh.run(next.signal, resume, guard)).toEqual({
       published: true,
       clawId: context.clawId,
