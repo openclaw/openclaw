@@ -2138,7 +2138,7 @@
     "proof": "node --import ./scripts/tsx.mjs scripts/proof.mts",
     "prompt:snapshots:check": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --check",
     "prompt:snapshots:gen": "node --import ./scripts/tsx.mjs scripts/generate-prompt-snapshots.ts --write",
-    "protocol:check": "pnpm protocol-registry:check && pnpm protocol:gen && node scripts/prepare-native-protocol.mjs --check && node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts",
+    "protocol:check": "node --import ./scripts/tsx.mjs scripts/check-protocol.mts",
     "protocol:check:kotlin": "node scripts/prepare-native-protocol.mjs --language kotlin --check",
     "protocol:check:swift": "node scripts/prepare-native-protocol.mjs --language swift --check",
     "protocol:gen": "node --import ./scripts/tsx.mjs scripts/protocol-gen.ts",

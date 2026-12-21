@@ -159,7 +159,7 @@ it("publishes each committed assistant before a later mirror append can stall", 
   try {
     await reachedSecond.promise;
     expect(await readMirrorMessages(target)).toEqual([{ role: "assistant", text: "first" }]);
-    expectPublished({ assistantItemIds: ["first"], messageSeq: 1 });
+    expectPublished({ assistantItemIds: ["first"], anchor: { displaySeq: 1 } });
   } finally {
     releaseSecond.resolve();
     await mirror;
@@ -234,7 +234,7 @@ it("adopts a competing indexed user without duplicating writes or slowing assist
   expectPublished({
     lifecycleRevision: "committed-mirror-lifecycle",
     message: { role: "assistant" },
-    messageSeq: 2,
+    anchor: { displaySeq: 2 },
   });
 });
 

@@ -17,6 +17,7 @@ import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
+  isRecordedAudioFact,
   isImageMediaFact,
   isVideoMediaFact,
   normalizeMediaFacts,
@@ -53,6 +54,7 @@ import {
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
+  audioUploadText,
   mediaFactToImageRef,
   isOpenClawCliImageCachePath,
   resolveMediaFactLocalRef,
@@ -599,6 +601,10 @@ async function materializeAudioFact(
   current: boolean,
 ): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
+    const upload = audioUploadText(fact);
+    if (upload) {
+      return { type: "text", text: upload };
+    }
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
@@ -630,7 +636,9 @@ async function materializeAudioFact(
   ) {
     if (current) {
       throw new Error(
-        "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
+        fact.audioUpload
+          ? "This upload is unavailable. Attach the original audio file again."
+          : "Unable to load the recording. Choose Record audio to record a new clip, then send it again.",
       );
     }
     return { type: "text", text: "(audio omitted: recording unavailable)" };
@@ -731,7 +739,11 @@ async function materializePromptMediaMessages(
         (block): block is TextContent =>
           block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
-      if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
+      if (
+        !options.provider &&
+        !options.supportsNativeAudio &&
+        resolvedMedia.some(isRecordedAudioFact)
+      ) {
         projected.push(unsupportedAudio);
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {

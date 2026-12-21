@@ -46,6 +46,7 @@ import {
 } from "./control-ui.http.test-support.js";
 import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
 
@@ -961,18 +962,11 @@ it("sets least-privilege route-bound cookies for multiple external plugin tabs",
 it("rejects paired device-token bootstrap when team roles cannot bind a durable person", async () => {
   await withPairedOperatorDeviceToken(async (operatorToken) => {
     vi.spyOn(configIo, "getRuntimeConfig").mockReturnValue({
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              sessions: { others: "view" },
-              agents: ["guest"],
-              scopes: ["operator.read"],
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        sessions: { others: "view" },
+        agents: ["guest"],
+        scopes: ["operator.read"],
+      }),
     });
     const reply = await runBootstrapConfigRequest({
       auth: sharedAuth,

@@ -24,6 +24,7 @@ import {
 } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
 import {
   copySubagentRunRuntimeOwner,
+  getSubagentRunRuntimeKey,
   isSameSubagentRunOwner,
 } from "../agents/subagents/registry/subagent-run-generation.js";
 import {
@@ -44,6 +45,7 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
@@ -128,7 +130,7 @@ export async function prepareRestartCompletionCustody(
     }
   };
   assertCurrent();
-  const entriesByKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
+  const entriesByKey = new Map(entries.map((summary) => [summary.sessionKey, summary]));
   const recovered: SubagentRunRecord[] = [];
   let settledWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
@@ -157,18 +159,14 @@ export async function prepareRestartCompletionCustody(
       `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
     );
   }
-  const recoveredByRunId = new Map<string, SubagentRunRecord[]>();
+  const recoveredByRuntimeKey = new Map<object, SubagentRunRecord[]>();
   for (const owner of recovered) {
-    const alias = owner.collect ? owner.swarmRunId : undefined;
-    for (const runId of alias !== undefined && alias !== owner.runId
-      ? [owner.runId, alias]
-      : [owner.runId]) {
-      const owners = recoveredByRunId.get(runId);
-      if (owners) {
-        owners.push(owner);
-      } else {
-        recoveredByRunId.set(runId, [owner]);
-      }
+    const key = getSubagentRunRuntimeKey(owner);
+    const owners = recoveredByRuntimeKey.get(key);
+    if (owners) {
+      owners.push(owner);
+    } else {
+      recoveredByRuntimeKey.set(key, [owner]);
     }
   }
   return {
@@ -187,7 +185,12 @@ export async function prepareRestartCompletionCustody(
       const parent = entriesByKey.get(row.session_key);
       const sourceSessionKey = message.provenance.sourceSessionKey;
       if (
-        parent?.sessionId === row.session_id &&
+        parent &&
+        matchesSessionTranscriptRef(
+          { sessionKey: parent.sessionKey, sessionId: parent.entry.sessionId },
+          row.session_key,
+          row.session_id,
+        ) &&
         (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id))
       ) {
         for (const entry of runs) {
@@ -198,7 +201,7 @@ export async function prepareRestartCompletionCustody(
             entry.requesterAgentId === agentId &&
             entry.requesterOperatorSource !== undefined &&
             entry.childSessionKey === sourceSessionKey &&
-            matchesCorrectionRequester(entry, parent, target.storePath)
+            matchesCorrectionRequester(entry, parent.entry, target.storePath)
           ) {
             return true;
           }
@@ -215,14 +218,8 @@ export async function prepareRestartCompletionCustody(
         ) {
           continue;
         }
-        const matchesOwner = (owner: SubagentRunRecord) => isSameSubagentRunOwner(entry, owner);
-        const alias = entry.collect ? entry.swarmRunId : undefined;
-        if (
-          !recoveredByRunId.get(entry.runId)?.some(matchesOwner) &&
-          (alias === undefined ||
-            alias === entry.runId ||
-            !recoveredByRunId.get(alias)?.some(matchesOwner))
-        ) {
+        const owners = recoveredByRuntimeKey.get(getSubagentRunRuntimeKey(entry));
+        if (!owners?.some((owner) => isSameSubagentRunOwner(entry, owner))) {
           continue;
         }
         runsById ??= new Map(Array.from(runs, (run) => [run.runId, run]));

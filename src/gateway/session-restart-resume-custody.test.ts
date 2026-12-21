@@ -37,6 +37,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
@@ -291,6 +292,11 @@ it.each([
               ),
             ).toBe(false);
             expect(custody.ownsInput(row, "other-agent")).toBe(false);
+            if (correction) {
+              expect(
+                custody.ownsInput({ ...row, session_id: "other-transcript" }, target.agentId),
+              ).toBe(false);
+            }
             const foreignSource = JSON.parse(row.message_json);
             foreignSource.provenance.sourceSessionKey = "agent:main:subagent:unrelated";
             expect(
@@ -368,18 +374,11 @@ it.each([
               await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
             } else {
               current.setConfig({
-                gateway: {
-                  roles: {
-                    default: "reader",
-                    definitions: {
-                      reader: {
-                        scopes: ["operator.read"],
-                        agents: "*",
-                        sessions: { others: "none" },
-                      },
-                    },
-                  },
-                },
+                gateway: gatewayWithRole("reader", {
+                  scopes: ["operator.read"],
+                  agents: "*",
+                  sessions: { others: "none" },
+                }),
               });
               await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
             }
@@ -426,6 +425,7 @@ it.each([
               const otherWake = {
                 ...child,
                 runId: "unowned-child",
+                swarmRunId: child.runId,
                 childSessionKey: "agent:main:subagent:unowned-child",
                 requesterSettleWake: {
                   ...child.requesterSettleWake,
@@ -440,6 +440,13 @@ it.each([
                 using compareOwner = vi.spyOn(runGeneration, "isSameSubagentRunOwner");
                 expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(true);
                 expect(compareOwner).toHaveBeenCalledTimes(1);
+                const nextGeneration = runGeneration.copySubagentRunRuntimeOwner(rekeyed, {
+                  ...rekeyed,
+                  generation: (rekeyed.generation ?? 0) + 1,
+                });
+                subagentRuns.set(acceptedRunId, nextGeneration);
+                expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(false);
+                subagentRuns.set(acceptedRunId, rekeyed);
                 subagentRuns.retireCompletionAuthority(rekeyed);
                 expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(false);
               } finally {
