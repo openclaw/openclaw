@@ -153,7 +153,7 @@ export async function runEmbeddedReleasePrefixScenario(
           input?: number;
           cacheRead?: number;
           cacheWrite?: number;
-          changes?: Array<{ code?: string }>;
+          changes?: Array<{ code?: string; detail?: string }> | null;
           systemPromptSeries?: string;
         };
       }>
@@ -408,10 +408,21 @@ export async function runEmbeddedReleasePrefixScenario(
         ).toBeGreaterThanOrEqual(Math.floor(previousPromptTokens * 0.8));
       }
       previousPromptTokens = promptTokens;
-      expect(
-        usage?.changes?.map((change) => change.code) ?? [],
-        "tracked cache input changes",
-      ).toEqual(rebuild ? ["systemPrompt"] : []);
+      // Anthropic cleanup clears the comparison tracker before every turn. Only
+      // OpenAI retains a baseline at refresh. Diagnostic redaction masks `code`;
+      // the digest detail still distinguishes the system prompt from its suffix.
+      expect(usage?.changes, "tracked cache input changes").toEqual(
+        rebuild && provider === "openai"
+          ? [
+              {
+                code: "***",
+                detail: expect.stringMatching(
+                  /^system prompt digest changed(?: \(sections: [^()]+\))?$/u,
+                ),
+              },
+            ]
+          : null,
+      );
     }
   } catch (error) {
     throw wireFailure ?? toErrorObject(error, "Live prefix scenario failed");
