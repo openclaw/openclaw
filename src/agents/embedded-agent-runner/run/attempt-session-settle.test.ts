@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { collectAgentCleanupMetrics } from "../../../infra/agent-cleanup-metrics.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { readGlobalSingleton } from "../../../shared/global-singleton.js";
@@ -116,8 +117,8 @@ it("releases prompt payloads while completed attempts' resource owners remain re
   const createRetainedReview = (release: boolean) => {
     const owner = createEmbeddedAttemptSessionResources(new AbortController().signal);
     const lease = retainEmbeddedSessionPromptState(`retained-review-${sequence++}`);
-    lease.state.removedRuntimeContextKeys = new PromptPayload(["runtime-context"]);
-    payloads.push(new WeakRef(lease.state.removedRuntimeContextKeys));
+    lease.state.toolResults.frozen = new PromptPayload(["tool-result"]);
+    payloads.push(new WeakRef(lease.state.toolResults.frozen));
     owner.resources.promptStateLease = lease;
     if (release) {
       owner.takeForCleanup();
@@ -319,6 +320,33 @@ it.each([
     timestamp: 1,
   });
   session.agent.state.messages = sessionManager.buildSessionContext().messages;
+  const completedMessages: WeakRef<object>[] = [];
+  const prompt = "Synthetic current-turn retention probe";
+  const unsubscribe = session.agent.subscribe((event) => {
+    if (event.type === "agent_end") {
+      completedMessages.push(new WeakRef(event.messages));
+      const currentMessage = event.messages.find(
+        (message) =>
+          message.role === "user" &&
+          (typeof message.content === "string"
+            ? message.content === prompt
+            : message.content.some((block) => block.type === "text" && block.text === prompt)),
+      );
+      if (currentMessage) {
+        completedMessages.push(new WeakRef(currentMessage));
+      }
+    }
+  });
+  streamMocks.streamSimple.mockImplementation((model) =>
+    createAssistantResultStream(createAssistant(model, "Synthetic completed reply")),
+  );
+  try {
+    await session.prompt(prompt);
+  } finally {
+    unsubscribe();
+  }
+  streamMocks.streamSimple.mockClear();
+  expect(completedMessages).toHaveLength(2);
   const historyLength = sessionManager.getBranch().length;
   const history = sessionManager
     .getBranch()
@@ -338,7 +366,6 @@ it.each([
       : { beginCleanup: async () => {}, dispose: async () => {} },
   });
 
-  // The session and manager stay referenced here, as they do from callbacks that outlive a turn.
   expect(session.messages).toHaveLength(drained ? 0 : 1);
   expect(sessionManager.getSessionId()).toBeTypeOf("string");
   if (!owned || !drained) {
@@ -351,53 +378,81 @@ it.each([
   expect(() =>
     sessionManager.appendMessage({ role: "user", content: "Late write", timestamp: 2 }),
   ).toThrow(released);
-  await expectCollected(...history);
+  await expectCollected(...history, ...completedMessages);
+  expect(session.agent.state.messages).toEqual([]);
 });
 
-it("releases after an accepted write outlives the cleanup budget without invalidating that write", async () => {
-  const { session, sessionManager } = await createTestSession();
-  const lifecycle = createEmbeddedAttemptTranscriptLifecycle({});
-  const entered = deferred();
-  const finish = deferred();
-  const write = lifecycle.withTranscriptWrite(async () => {
-    entered.resolve();
-    await finish.promise;
-    return await sessionManager.appendMessageAsync({
-      role: "user",
-      content: "Accepted before cleanup",
-      timestamp: 1,
+it.each([false, true])(
+  "releases after a late accepted write (idle rejection: %s)",
+  async (idleRejection) => {
+    const { session, sessionManager } = await createTestSession();
+    session.agent.state.messages = [{ role: "user", content: "pending", timestamp: 1 }];
+    const lifecycle = createEmbeddedAttemptTranscriptLifecycle({});
+    const entered = deferred();
+    const finish = deferred();
+    const write = lifecycle.withTranscriptWrite(async () => {
+      entered.resolve();
+      await finish.promise;
+      return await sessionManager.appendMessageAsync({
+        role: "user",
+        content: "Accepted before cleanup",
+        timestamp: 1,
+      });
     });
-  });
-  await entered.promise;
-  vi.useFakeTimers();
-  const cleanup = cleanupEmbeddedAttemptSessionPhase({
-    attempt: { sessionId: sessionManager.getSessionId(), runId: "late-drain" },
-    session,
-    sessionManager,
-    ownsSessionManager: true,
-    trajectoryRecorder: null,
-    trajectoryEndRecorded: false,
-    buildAbortSettlePromise: () => null,
-    state: { terminal: { kind: "ok" }, beforeAgentRunBlockedBy: undefined },
-    transcriptLifecycle: lifecycle,
-  });
-  try {
-    await vi.advanceTimersByTimeAsync(30_000);
-    await cleanup;
-    expect(() => sessionManager.getBranch()).not.toThrow();
-    finish.resolve();
-    await expect(write).resolves.toBeTypeOf("string");
-    // The lifecycle callback runs after the accepted writer's own continuation.
-    await lifecycle.beginCleanup();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(() => sessionManager.getBranch()).toThrow("Session transcript view was released");
-  } finally {
-    finish.resolve();
-    await write;
-    await cleanup;
-    vi.useRealTimers();
-  }
-});
+    await entered.promise;
+    vi.useFakeTimers();
+    const metrics = collectAgentCleanupMetrics();
+    const cleanup = cleanupEmbeddedAttemptSessionPhase({
+      attempt: { sessionId: sessionManager.getSessionId(), runId: "late-drain" },
+      session,
+      sessionManager,
+      ownsSessionManager: true,
+      trajectoryRecorder: null,
+      trajectoryEndRecorded: false,
+      buildAbortSettlePromise: () => null,
+      state: { terminal: { kind: "ok" }, beforeAgentRunBlockedBy: undefined },
+      transcriptLifecycle: lifecycle,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      await cleanup;
+      expect(() => sessionManager.getBranch()).not.toThrow();
+      expect(metrics.read()?.waits).toEqual([
+        { reason: "transcript_drain", sessions: 1, messages: 1 },
+        { reason: "streaming_idle", sessions: 0, messages: 0 },
+      ]);
+      const idle = Promise.withResolvers<void>();
+      if (idleRejection) {
+        vi.spyOn(session, "isStreaming", "get").mockReturnValue(true);
+        vi.spyOn(session.agent, "waitForIdle").mockReturnValue(idle.promise);
+        session.agent.state.messages.push({ role: "user", content: "second", timestamp: 2 });
+      }
+      finish.resolve();
+      await expect(write).resolves.toBeTypeOf("string");
+      await lifecycle.beginCleanup();
+      await vi.advanceTimersByTimeAsync(0);
+      if (idleRejection) {
+        expect(metrics.read()?.waits).toEqual([
+          { reason: "transcript_drain", sessions: 0, messages: 0 },
+          { reason: "streaming_idle", sessions: 1, messages: 2 },
+        ]);
+        idle.reject(new Error("idle failed"));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(metrics.read()?.waits).toEqual([
+        { reason: "transcript_drain", sessions: 0, messages: 0 },
+        { reason: "streaming_idle", sessions: 0, messages: 0 },
+      ]);
+      expect(() => sessionManager.getBranch()).toThrow("Session transcript view was released");
+    } finally {
+      finish.resolve();
+      await write;
+      await cleanup;
+      metrics.stop();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("keeps the transcript readable through terminal listeners when abort settlement exceeds its budget", async () => {
   const { session, sessionManager } = await createTestSession();
@@ -421,6 +476,7 @@ it("keeps the transcript readable through terminal listeners when abort settleme
   const prompt = session.prompt("Synthetic unsettled terminal probe");
   await entered.promise;
   vi.useFakeTimers();
+  const metrics = collectAgentCleanupMetrics();
   const cleanup = cleanupEmbeddedAttemptSessionPhase({
     attempt: { sessionId: sessionManager.getSessionId(), runId: "late-agent-idle" },
     session,
@@ -440,10 +496,19 @@ it("keeps the transcript readable through terminal listeners when abort settleme
     await cleanup;
     expect(session.isStreaming).toBe(true);
     expect(() => sessionManager.getBranch()).not.toThrow();
+    expect(session.messages.length).toBeGreaterThan(0);
+    expect(metrics.read()?.waits).toEqual([
+      { reason: "transcript_drain", sessions: 0, messages: 0 },
+      { reason: "streaming_idle", sessions: 1, messages: session.messages.length },
+    ]);
     finishStream();
     await prompt;
     await session.agent.waitForIdle();
     expect(terminalListener).toHaveBeenCalledOnce();
+    expect(metrics.read()?.waits).toEqual([
+      { reason: "transcript_drain", sessions: 0, messages: 0 },
+      { reason: "streaming_idle", sessions: 0, messages: 0 },
+    ]);
     expect(() => sessionManager.getBranch()).toThrow("Session transcript view was released");
     expect(session.agent.state.messages).toEqual([]);
   } finally {
@@ -451,6 +516,7 @@ it("keeps the transcript readable through terminal listeners when abort settleme
     await prompt;
     await cleanup;
     unsubscribe();
+    metrics.stop();
     vi.useRealTimers();
   }
 });

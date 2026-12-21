@@ -1,23 +1,42 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Match, Show, Switch } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  For,
+  lazy,
+  Loading,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+} from "solid-js";
 import {
   isProviderAuthFailureReason,
   resolveProviderAuthRecovery,
 } from "../../../../src/plugins/provider-auth-failure.js";
+import {
+  isStaleChunkImportError,
+  retryStaleChunkReloadWhenReachable,
+} from "../../app/stale-chunk-reload.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import "../../components/modal-dialog.tsx";
-import { WizardStepControls } from "../../components/wizard-step-controls.tsx";
+import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
-import { formatUiExternalText } from "../../lib/format-error.ts";
+import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import type { ModelSetupWizardState } from "./state.ts";
 import { WIZARD_COPY } from "./wizard-copy.ts";
 
 registerModelSetupEnglish();
+
+const WizardStepControls = lazy(() => import("../../components/wizard-step-controls.tsx"), {
+  export: "WizardStepControls",
+});
 
 export type WizardViewProps = {
   onDialogRef?: (element: import("../../components/modal-dialog.tsx").OpenClawModalDialog) => void;
@@ -32,20 +51,22 @@ export type WizardViewProps = {
   doneAction?: { label: string; disabled?: boolean; onClick: () => void };
   cancellationNotice?: string | null;
   cancellationFeedback?: JSX.Element;
+  browserSignIn?: boolean;
   signInIcon?: JSX.Element;
   value: unknown;
   onValueChange: (value: unknown) => void;
   onAnswer: (value: unknown, includeValue?: boolean) => void;
   onCancel: () => void;
   onClose: () => void;
-  /** Provider sign-in recovery for a typed failure; without it the error offers only Close. */
   recovery?: { onRetry: () => void; onOpenSettings: () => void };
 };
 
 export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   let focusTargets = new Set<HTMLElement>();
+  const [focusRevision, setFocusRevision] = createSignal(0);
   const autofocusRef = (element: HTMLElement) => {
     focusTargets.add(element);
+    setFocusRevision((revision) => revision + 1);
   };
   const initialFocus = () =>
     [...focusTargets]
@@ -55,14 +76,16 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       )[0] ?? null;
   const displayPhase = () =>
     props.admissionPending && props.state.phase === "idle" ? "starting" : props.state.phase;
-  // Focus the committed wizard step after its identity or completion actions change.
   createPendingFocus(
-    () =>
+    () => [
       props.state.phase === "step"
         ? `${props.state.step.id}:${props.busy || props.state.busy ? "busy" : "ready"}:${props.state.validationError ?? ""}`
         : `${displayPhase()}:${Boolean(props.doneAction)}`,
+      focusRevision(),
+    ],
     {
       requested: () => true,
+      ready: () => initialFocus() !== null,
       focus: () => {
         focusTargets = new Set([...focusTargets].filter((element) => element.isConnected));
         initialFocus()?.focus({ preventScroll: true });
@@ -72,7 +95,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
   const copy = () => WIZARD_COPY[props.mode];
   const canCancel = () => displayPhase() === "starting" || displayPhase() === "step";
   const stepState = () => (props.state.phase === "step" ? props.state : undefined);
-  // Cancel sits beside a primary action. Alone in a footer it would only repeat the close button.
   const stepHasPrimary = () => {
     const current = stepState();
     if (!current) {
@@ -88,18 +110,22 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
       (type === "select" && (options?.length ?? 0) <= 2)
     );
   };
-  // A retiring step still renders action settlement before its controls dispose.
   const retainedStep = createMemo(
     (previous: ReturnType<typeof stepState>) => stepState() ?? previous,
   );
-  // Browser sign-in steps carry their own provider heading and corner cancel control.
+  const browserHandoff = () => {
+    const step = stepState()?.step;
+    return (
+      props.browserSignIn &&
+      (displayPhase() === "starting" || (step?.type === "progress" && step.executor === "gateway"))
+    );
+  };
   const signInStep = () => {
     const step = stepState()?.step;
-    return Boolean(step && (step.externalUrl || step.deviceCode));
+    return browserHandoff() || Boolean(step && (step.externalUrl || step.deviceCode));
   };
   const errorState = () =>
     props.state.phase === "error" || props.state.phase === "cancelled" ? props.state : undefined;
-  // Core owns the recovery for each typed sign-in failure; the dialog shows its one action.
   const recovery = () => {
     const reason = props.state.phase === "error" ? props.state.reason : undefined;
     return props.recovery && isProviderAuthFailureReason(reason)
@@ -124,7 +150,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             },
           ]}
         >
-          {/* The modal adopts this container; replace completion contents inside its stable parent. */}
+          {}
           <Show when={displayPhase() === "done" ? "done" : "active"} keyed>
             <Show when={signInStep()}>
               <button
@@ -173,6 +199,16 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
               </For>
               {props.cancellationFeedback}
               <Switch>
+                <Match when={browserHandoff()}>
+                  <ModelSetupSignIn
+                    step={stepState()?.step}
+                    waiting
+                    browserHandoff
+                    icon={props.signInIcon}
+                    providerLabel={props.state.authLabel}
+                    onAutofocusRef={autofocusRef}
+                  />
+                </Match>
                 <Match when={displayPhase() === "starting"}>
                   <div class="wizard-step__progress" role="status" aria-busy="true">
                     <span class="wizard-step__spinner" aria-hidden="true" />
@@ -232,9 +268,6 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 <Match when={displayPhase() === "step"}>
                   <Show when={retainedStep()}>
                     {(state) => {
-                      // A rejected answer, else why the open sign-in has not finished yet (a
-                      // browser refusal or a busy callback port). The waiting sign-in shows
-                      // that reason itself.
                       const fieldError = () =>
                         state().validationError ??
                         (state().step.reason &&
@@ -244,7 +277,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                           : null);
                       return (
                         <>
-                          {/* A pasted-address sign-in shows its error under the field. */}
+                          {}
                           <Show when={!state().externalAuthInput && fieldError()}>
                             <InlineAlert
                               tone="danger"
@@ -254,37 +287,87 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                               {fieldError()}
                             </InlineAlert>
                           </Show>
-                          <WizardStepControls
-                            presentation="model-setup"
-                            step={state().step}
-                            externalAuthInput={state().externalAuthInput}
-                            signInIcon={props.signInIcon}
-                            brandId={props.state.authBrandId}
-                            providerLabel={props.state.authLabel}
-                            value={props.value}
-                            busy={props.busy || state().busy}
-                            inputId="model-setup-wizard-text-input"
-                            validationErrorId={
-                              fieldError() ? "model-setup-wizard-validation-error" : undefined
-                            }
-                            validationError={fieldError()}
-                            confirmAffirmativeLabel={
-                              props.mode === "prepare" && state().step.type === "confirm"
-                                ? t("modelSetup.wizard.continue")
-                                : undefined
-                            }
-                            leadingAction={
-                              (signInStep() && !state().externalAuthInput) ||
-                              !stepHasPrimary() ? undefined : (
-                                <button type="button" class="btn" onClick={() => props.onCancel()}>
-                                  {t("common.cancel")}
-                                </button>
-                              )
-                            }
-                            onValueChange={(value) => props.onValueChange(value)}
-                            onAnswer={(value) => props.onAnswer(value)}
-                            onAutofocusRef={autofocusRef}
-                          />
+                          <Errored
+                            fallback={(error, retry) => {
+                              let active = true;
+                              onSettled(() => () => {
+                                active = false;
+                              });
+                              return (
+                                <InlineAlert
+                                  tone="danger"
+                                  role="alert"
+                                  action={
+                                    <button
+                                      type="button"
+                                      class="btn"
+                                      onClick={() =>
+                                        isStaleChunkImportError(error())
+                                          ? void retryStaleChunkReloadWhenReachable({
+                                              canReload: () => active,
+                                            })
+                                          : retry()
+                                      }
+                                    >
+                                      {t(
+                                        isStaleChunkImportError(error())
+                                          ? "common.reload"
+                                          : "common.retry",
+                                      )}
+                                    </button>
+                                  }
+                                >
+                                  {isStaleChunkImportError(error())
+                                    ? t("modelSetup.wizard.controlsLoadFailed")
+                                    : formatUiError(error())}
+                                </InlineAlert>
+                              );
+                            }}
+                          >
+                            <Loading
+                              fallback={
+                                <div role="status" aria-busy="true">
+                                  {t("common.loading")}
+                                </div>
+                              }
+                            >
+                              <WizardStepControls
+                                presentation="model-setup"
+                                step={state().step}
+                                externalAuthInput={state().externalAuthInput}
+                                signInIcon={props.signInIcon}
+                                brandId={props.state.authBrandId}
+                                providerLabel={props.state.authLabel}
+                                value={props.value}
+                                busy={props.busy || state().busy}
+                                inputId="model-setup-wizard-text-input"
+                                validationErrorId={
+                                  fieldError() ? "model-setup-wizard-validation-error" : undefined
+                                }
+                                validationError={fieldError()}
+                                confirmAffirmativeLabel={
+                                  props.mode === "prepare" && state().step.type === "confirm"
+                                    ? t("modelSetup.wizard.continue")
+                                    : undefined
+                                }
+                                leadingAction={
+                                  (signInStep() && !state().externalAuthInput) ||
+                                  !stepHasPrimary() ? undefined : (
+                                    <button
+                                      type="button"
+                                      class="btn"
+                                      onClick={() => props.onCancel()}
+                                    >
+                                      {t("common.cancel")}
+                                    </button>
+                                  )
+                                }
+                                onValueChange={(value) => props.onValueChange(value)}
+                                onAnswer={(value) => props.onAnswer(value)}
+                                onAutofocusRef={autofocusRef}
+                              />
+                            </Loading>
+                          </Errored>
                           <Show
                             when={
                               (props.busy || state().busy) &&

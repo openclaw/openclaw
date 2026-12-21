@@ -10,310 +10,217 @@ read_when:
 
 ## Concurrency
 
-Each spawning session has its own in-process queue for ordinary sub-agents. The setting
-`agents.defaults.subagents.maxConcurrent` limits concurrent child runs for that
-session (default `8`). Independent sessions have independent budgets, so one
-busy session does not consume another session's sub-agent slots. A nested
-orchestrator's children use that orchestrator's budget, not its parent's.
+Each spawning session has its own queue for ordinary sub-agents. The budget
+belongs to the child's immediate spawning session: independent sessions do not
+share slots, a nested orchestrator's children use that orchestrator's budget,
+and changing where a completion is delivered does not move the child to another
+budget. Accepted runs above the limit wait for a free slot.
 
-The budget belongs to the child's immediate spawning/controller session.
-Changing where a child's completion is delivered does not move its execution
-to another session's budget. Accepted runs above the execution limit queue until
-a slot is available.
+| Key                                             | Default | Limit                                                                             |
+| ----------------------------------------------- | ------- | --------------------------------------------------------------------------------- |
+| `agents.defaults.subagents.maxConcurrent`       | `8`     | Concurrent ordinary child runs per spawning session.                              |
+| `agents.defaults.subagents.maxChildrenPerAgent` | `5`     | Active children per session (range `1-100`). Separate from execution concurrency. |
+| `agents.defaults.subagents.maxSpawnDepth`       | `5`     | Recursive spawn depth (range `1-5`).                                              |
+| `tools.swarm.maxConcurrent`                     | `32`    | Concurrent [Swarm](/tools/swarm) collectors per group.                            |
+| `tools.swarm.maxChildrenPerGroup`               | `50`    | Live collector children per group.                                                |
+| `tools.swarm.maxTotalPerGroup`                  | `200`   | Lifetime collector spawns per group.                                              |
 
-[Swarm](/tools/swarm) collector children (`collect: true`) instead use a dedicated
-`subagent:swarm:<schedulerGroupKey>` lane. Its cap is the group's resolved
-`tools.swarm.maxConcurrent` (default `32`), independent of the parent's ordinary
-`subagent:<immediate session>` lane. An ordinary spawn from the same parent can
-start while its Swarm lane is full. Ordinary children spawned by a collector use
-that collector's own session lane. Each running collector costs one model stream
-and one Code Mode worker isolate; tune the Swarm cap for the Gateway's resources.
+Swarm collector children (`collect: true`) run in a dedicated
+`subagent:swarm:<schedulerGroupKey>` lane, separate from the parent's ordinary
+`subagent:<immediate session>` lane, so an ordinary spawn can start while the
+Swarm lane is full. Ordinary children spawned by a collector use the collector's
+own lane. Each running collector costs one model stream and one Code Mode worker
+isolate, so size the Swarm cap for the Gateway's resources. Raising execution
+concurrency does not raise any admission limit.
+[Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler and
+limits.
 
-`maxChildrenPerAgent` is a separate admission limit on active children per
-session (default `5`); increasing execution concurrency does not raise that
-limit. Collector admission instead uses Swarm's `maxChildrenPerGroup` (default
-`50`) and `maxTotalPerGroup` (default `200`); raising execution concurrency does
-not raise either group limit. [Codex-native subagents](/plugins/codex-harness) use Codex's own scheduler
-and limits independently of these OpenClaw queues.
+When a session reaches its active sub-agent limit, web chat shows the count on
+the launch row and asks you to wait for a sub-agent to finish.
 
-Suspended completion deliveries do not block new work. Native subagents, ACP
-sessions, and visible sessions retain their normal active-run limits and
-authorization checks independently of the delivery backlog.
+### Delivery backlog
 
-If a completed child's ownership changes while a reply reactivates it, that
-continuation ends with a normal error before the model starts. Your message stays
-in the child session's history, and the current child owner remains unchanged.
-Inspect the session before sending another instruction.
+Suspended completion deliveries do not block new work or change active-run
+limits. OpenClaw warns when the delivery backlog reaches 25, and again when the
+count changes at or above that threshold. The backlog never discards results.
 
-OpenClaw warns when the delivery backlog reaches 25. Within a Gateway process,
-unchanged backlog counts do not repeat the warning every sweep. A count change
-at or above 25, or a return to that threshold after recovery, produces a new
-warning. The backlog size does not discard results or change their retention.
+When delivery fails because the requester is busy, the result is handed to a
+later requester wake; if that wake also fails, the delivery is marked failed and
+the result is kept. A suspended delivery expires after seven days. Expiry ends
+automatic delivery, logs the run and session ids, the original error, and the
+suspension time, and posts a visible failure notice in the requester
+conversation for required completions. The child's run still counts as
+successful.
 
-When completion delivery expires while the requester is busy, OpenClaw hands
-the result to a later requester wake. If that wake also ends without delivering
-it, the delivery is recorded as failed right away instead of staying suspended;
-the result and the earlier blocked-delivery notice are kept.
-
-A suspended delivery expires after seven days. The warning records its run and
-session identifiers, original delivery error, and suspension time. Expiry ends
-automatic delivery; it does not turn a successful child execution into a failure.
-A required parent completion that expires also records the visible failure notice
-in the requester conversation, so ending delivery is never silent.
-For a retained run, `/subagents info <runId>` shows the captured result, discarded
+For a retained run, `/subagents info <runId>` shows the captured result,
 delivery status, and original error, even after the run leaves the recent list.
-Inspect that result or available child session history and ask the requester to
-continue. Cleanup and retention still apply: `cleanup: "delete"` can remove the
-run, and hidden session cleanup can remove its transcript. Expiry does not promise
-that deleted results remain recoverable.
+`cleanup: "delete"` and hidden session cleanup can still remove the run or its
+transcript.
+
+If a completed child's ownership changes while a reply reactivates it, that turn
+ends with an error before the model starts. Your message stays in the child's
+history. Inspect the session before sending another instruction.
 
 ## Liveness and recovery
 
-OpenClaw does not treat `endedAt` absence as permanent proof that a
-sub-agent is still alive. When the reading process can verify a current
-execution owner or an exact queued collector reservation, an unended run keeps
-counting regardless of age. Persisted metadata alone does not establish that
-ownership in another process. Other unended runs stop counting as active/pending
-after the stale-run window
-(2 hours, or the configured run timeout plus a short grace period,
-whichever is longer). These retained counts govern `/subagents list`,
-status summaries, descendant completion gating, and per-session concurrency
-checks; they are not proof that an executor is live.
+A run without `endedAt` is not assumed to be alive forever. Unless OpenClaw can
+verify a current execution owner, an unended run stops counting as active after
+the stale-run window: 2 hours, or the run timeout plus a short grace period,
+whichever is longer. These counts drive `/subagents list`, status summaries,
+descendant completion gating, and concurrency checks.
 
-Normal completion uses that execution's wait or lifecycle result, then follows
-completion delivery and retry. A collector that yields retains its terminal timing
-and reply even if a later turn advances the child session. Retained routing
-metadata does not keep the child running.
+When a hidden sub-agent's task ends (finishes, fails, times out, or is stopped),
+OpenClaw stops its remaining processes: `yieldMs` commands, `background: true`
+services, and processes its commands left running. A sub-agent waiting in
+`sessions_yield` keeps the commands it waits on. Start a service from the parent
+session to keep it after the sub-agent ends. Visible spawned sessions keep their
+processes until reset, delete, or archive.
 
-When a hidden sub-agent's task ends (it finishes, fails, times out or is stopped),
-OpenClaw stops the processes it still runs: `yieldMs` commands, `background: true`
-services and processes its commands left running. A sub-agent waiting in
-`sessions_yield` keeps the commands it waits on. Use `durable: true`, or start the
-service from the parent session, to keep a service after the sub-agent ends.
-Visible spawned sessions keep their processes until reset, delete or archive.
+Archiving a session also archives its supervised sub-agents and their
+descendants, including children in another agent's session store. Sessions opened
+with `sessions_create` do not cascade. Restoring a session restores only that
+session. Automatic archiving skips running or protected sub-agents and retries
+missed cascades later. Doctor reports active sub-agents whose parent is missing
+but does not archive them.
 
-A graceful Gateway shutdown records the top-level requesters of running children,
-then cancels the children through the ordinary abort path. Children that owe a
-completion retain their error outcome for delivery after startup, including when
-their requester has already finished its turn. A shutdown interruption does not count as
-an intentional cancellation by the requester. Root requesters with interrupted work
-receive the standard resume input; children are not independently resumed.
-Recorded spawn ancestry includes visible spawned coordinators and workers: their
-running descendants contribute to the original root even after its own turn ends.
-An ordinary conversation contacted through `sessions_send` keeps its own restart
-recovery; receiving a message does not make it a spawned child.
+### Gateway restart
 
-Startup also repairs pending `Gateway stopped` completions written by older
-Gateways as quiet kills. These interrupted runs retain an error notice for the
-requester; an explicit Stop or an already delivered outcome is not reopened.
+On a graceful shutdown, each running child is cancelled and marked for resume.
+At startup it resumes under its requester's current authority, and the parent is
+woken once when the run ends. If the resume is refused (for example, the
+requester's sign-in was not saved) or fails, the run ends as interrupted and the
+parent is woken once. Ordinary background commands report that they were lost; a
+durable `background: true` service can still be polled by id, and a sub-agent
+waiting on it in `sessions_yield` resumes when the service exits.
 
-Completion turns retain processing receipts so a transient failure before the
-requester consumes the outcome can retry. An intentional Stop or a completed
-receipt still prevents replay.
+A shutdown is not a requester cancellation: a live child is recorded as killed,
+or as timed out if its deadline had already passed. Running descendants of
+visible spawned coordinators and workers count toward the original root. A
+conversation contacted through `sessions_send` keeps its own recovery and is not
+a spawned child. Pending `Gateway stopped` completions from older Gateways are
+delivered as interrupted-run notices.
 
-The parent uses its transcript and the existing sub-agent tools to inspect prior
-work, then can send a fresh instruction to a retained child or spawn a replacement.
+After a crash or `SIGKILL`, a running child is not resumed. If it had saved a
+final answer, the Gateway marks the run complete and delivers that answer.
+Otherwise it closes the run and wakes the parent with an interruption notice:
+the status line shows `status=interrupted; execution=unknown`, and for a
+collector `agents_wait` returns `interrupted`. The child is not rerun and partial
+output is not delivered. An eligible root requester can still resume.
+
+An external worker can keep running or finish while the Gateway is down. Check
+`/subagents info <runId>` and `/subagents log <runId> 20`. If the result is
+missing, check the worker and any changes it made before repeating the task. A
+replacement does not inherit workspace or publication ownership. If the root
+cannot resume, send a new message to continue. See
+[Restart recovery](/gateway/restart-recovery).
+
+When the parent continues, it can use its transcript and the sub-agent tools to
+inspect earlier work, then instruct a retained child or spawn a replacement.
 Check whether files or external actions already changed before repeating work.
-New execution uses current authority and the session's current tool policy.
+New execution uses current authority and tool policy.
 
-Finished results route to the current requester agent and session key, even if the
-recorded session store path changed. Delivery retains live same-source operator
-custody when available; missing, revoked, or mixed custody uses the System
-write-only baseline instead of refusing the result. A temporary Gateway
-access-policy outage still leaves delivery owed for retry. Explicit Stop and
-requester deletion still retire the selected completion obligations.
+### Late corrections
 
-If a requester wake is refused because the child's completion owner changed,
-that attempt yields to the current owner. The completion stays owed and the registry
-re-evaluates its retained wake. The same requester and wake generation can still
-record a result already delivered after child cleanup. A yielded
-child's pause notice also settles if a resumed sibling changes the batch's run IDs;
-the notice belongs to that child, while the batch still waits for final results.
-The registry owns recovery of unconsumed requester-settle results, including markers
-for an earlier cohort or retry. Startup clears those restart markers instead of
-starting a competing requester turn under the old run's operator authority. Once
-the result is committed to the requester transcript, the Gateway owns restarting
-that interrupted turn from its saved conversation; the registry does not replay
-the completion input.
-Completions from different operator invocations use separate settle wakes, each
-with its own retained authority. Sandbox setup failures and an unavailable Gateway
-leave uncommitted results owed for retry. Results already committed to the
-requester transcript are not replayed.
+A retained private child can finish after its parent already reviewed a watchdog
+failure. If the child's automatic continuation saves a successful answer for that
+task, OpenClaw delivers one separate correction to the parent, including after a
+restart. Stop, a replaced session, revoked access, or a newer assignment cancel
+the correction. The parent reviews it privately and may reply through an
+already-permitted message tool; the raw child report is not published.
 
-A crash or `SIGKILL` cannot write a shutdown marker. Startup can still resume an
-eligible root requester from its persisted run identity in the immediately preceding
-Gateway lifetime. Children do not resume independently. After any restart, a child
-that was still running in the previous Gateway is recorded as failed with an
-interruption error, and its requester receives that failure through the normal
-completion path, so a waiting parent wakes instead of waiting indefinitely.
-The terminal notice waits for fresh requester authority after startup; it cannot
-use the previous Gateway's retired custody. Inspect their saved work
-before sending a fresh instruction to the same retained child session. A stopped
-execution is not a yielded pause, and a replacement does not inherit workspace or
-publication ownership. If the root cannot resume, send a new message to continue.
-Reversible suspension does not mark or cancel children.
-See [Restart recovery](/gateway/restart-recovery).
+Finished results route to the current requester agent and session, even if the
+session store path changed. A temporary Gateway access-policy outage leaves
+delivery pending for retry; an explicit Stop or requester deletion cancels it.
 
-Registry hydration, resource cleanup, and normal retention remain separate from
-execution resumption. Persisted records alone do not prove a live executor, grant
-permissions, or launch another model turn. Already-produced outbound messages and
-media keep their delivery queue.
+### Cleanup and spawn errors
 
-When shutdown begins, an active retention sweep finishes its current cleanup
-instead of draining the entire expired backlog. Remaining run records stay saved
-for cleanup after restart, including partially cleaned collector groups.
+When a detached cleanup logs `subagent cleanup finalize failed`, it retries with
+backoff in the current Gateway process. If retries run out, the run stays
+recorded with incomplete cleanup; read the warning to find the failing step.
+Cleanup retries are separate from [completion delivery](/tools/subagents/announce).
 
-Large eligible backlogs yield to other Gateway work between batches of runs.
-Each run's ownership is rechecked before acting; completion, cancellation, and
-retention decisions keep their normal order and deadlines.
-
-When a detached cleanup attempt logs `subagent cleanup finalize failed`, its
-retries use bounded backoff in the current Gateway process. If those retries are
-exhausted, the run remains recorded with incomplete cleanup; inspect the warning
-to identify the failing operation. Unrelated
-sub-agent completions do not restart failed cleanup or reset its retry budget.
-Descendant completion still wakes the current requester ancestors waiting on that
-work. These cleanup retries are separate from [completion delivery](/tools/subagents/announce).
-
-When required registration has an unknown outcome or retained registry state
-forbids deleting the child session, a Gateway-hosted ordinary spawn's error keeps
-the child's session and run identifiers. If the first cancellation attempt also
-fails, the error reports unconfirmed termination and whether Gateway cleanup was
-scheduled. The Gateway makes at most one tracked follow-up cancellation attempt,
-rechecking the exact run owner before dispatch. If termination still cannot be
-confirmed, it logs a warning and keeps the child's admission slot until the
-child controller retires or Gateway shutdown takes over. The child session stays
-intact. Provisional cleanup runs once; a failed collector launch keeps its FIFO
-slot when its failure cannot be settled, until shutdown.
-Cleanup already in progress remains joined. Inspect the retained child and
-cleanup error before retrying the spawn.
+If a spawn's registration outcome is unknown, the error keeps the child's session
+and run ids. If cancellation cannot be confirmed, the error says so, the Gateway
+tries once more, and the child keeps its admission slot until it ends or the
+Gateway shuts down. Inspect the retained child and cleanup error before retrying
+the spawn.
 
 <Note>
 If a sub-agent spawn fails with Gateway `PAIRING_REQUIRED` /
-`scope-upgrade`, check the RPC caller before editing pairing state.
-Internal `sessions_spawn` coordination dispatches in process when the
-caller is already running inside the gateway request context, so it does
-not open a loopback WebSocket or depend on the CLI's paired-device scope
-baseline. Callers outside the gateway process still use the WebSocket
-fallback as `client.id: "gateway-client"` with `client.mode: "backend"`
-over direct loopback shared-token/password auth. Remote callers, explicit
-`deviceIdentity`, explicit device-token paths, and browser/node clients
-still need normal device approval for scope upgrades.
+`scope-upgrade`, check the RPC caller before editing pairing state. In-process
+`sessions_spawn` calls inside the Gateway do not open a loopback WebSocket or
+depend on the CLI's paired-device scopes. Callers outside the Gateway process
+use the WebSocket fallback as `client.id: "gateway-client"` with
+`client.mode: "backend"` over direct loopback shared-token/password auth. Remote
+callers, explicit `deviceIdentity`, explicit device-token paths, and
+browser/node clients need normal device approval for scope upgrades.
 </Note>
 
 ## Stopping
 
-An explicit Stop targeting a parent run cancels the children associated with that
-run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
-collectors. Successful cancellation keeps selected queued collectors from
-starting while running children stop. Exact-run cancellation does not cancel
-unrelated turns or clear unrelated session-wide queues.
-Cancelling a queued follow-up by its `runId` removes only that follow-up; the
-active run and other queued follow-ups in the same session continue.
+Stopping a parent cancels its hidden sub-agents and [Swarm](/tools/swarm)
+collectors in the selected scope, and keeps queued collectors from starting. The
+cascade stops at an interactive child chat (`visible: true`): that chat keeps
+working, including its own hidden helpers, and you stop it with Stop in that
+chat. A stopped child keeps the text it already streamed (see
+[Stop semantics](/concepts/session-controller#stop-semantics)).
 
-Every new registration records its selected owning agent as `childAgentId`,
-including agent-qualified child keys, and the original child session identity.
-If a visible spawn's creation receipt omits that identity, the spawn reports an
-error with the child and run identifiers instead of accepting an undeliverable
-child. Inspect that retained child before retrying; do not spawn a replacement.
+| Action                                   | Scope                                                                                                                                                                           |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stop on a run, `chat.abort` with `runId` | That run and its hidden children. Unrelated turns and queues are untouched. Cancelling a queued follow-up by `runId` removes only that follow-up.                               |
+| `sessions.abort` with `runId`            | That run. For a recovered run without a chat controller, children are cancelled only if the active parent accepts Stop.                                                         |
+| `chat.abort` without `runId`             | The runs it stops and their children, including an invited participant's runs.                                                                                                  |
+| `/stop` in the requester chat            | All requester session work, its queues, and all its hidden sub-agents, including helpers started by earlier finished turns. Work that starts after the Stop needs its own Stop. |
+| Session-wide `sessions.abort`            | Same sub-agent scope as `/stop`. Queued follow-ups still run next unless you pass `clearQueued: true`.                                                                          |
 
-After a completed task, an ordinary human turn in the same retained child starts
-a new task using the child identity admitted for that execution, including after
-an administrator resets the session. Input acknowledgement alone does not replace the task owner.
-Previous tasks retain their original identity; paused and interrupted task
-continuations keep their existing task custody.
+All of these keep their normal authorization checks. The caller's authority is
+checked once, when Stop selects its runs; after that the Stop finishes even if
+the caller loses access. A session reset, rotation, or removal after Stop starts
+does not cancel it, and it never stops a successor run.
 
-Historical records with a valid agent-qualified key retain that recorded
-ownership without migration. An explicit
-owner must agree with the key's namespace. Current defaults and the requester's
-agent never supply missing child ownership.
+What Stop does to children:
 
-Child-session mutation requires both recorded ownership and the original child
-session incarnation. An explicitly selected run whose owner is unresolved or whose
-recorded incarnation conflicts with the current session
-returns `found: true`, `killed: false`, and an explanation without touching child
-work. Bulk cancellation reports unresolved members and continues independently
-authorized siblings. Inspect the retained run and original execution evidence;
-do not bind it to whichever session currently occupies the same key. Unresolved
-child-session cleanup obligations are not guessed after ordinary cleanup deadlines.
-Child authority has three states: verified, legacy-unverified, or mismatch.
-Legacy-unverified records have resolvable child and requester owners but lack the
-original session identity or lifecycle revision. They can settle, deliver,
-finish cleanup bookkeeping, resume, and stop under the authorized requester.
-Legacy Stop cancels the exact task and its registered execution, when available;
-it does not guess which current session or successor to interrupt.
-OpenClaw suppresses child-session mutations, including
-deletion, reset, and transcript cleanup. Missing historical identity is never
-backfilled. A conflicting recorded identity remains a mismatch, not a legacy exception.
+- A tool call left without a result is answered with a note saying who stopped
+  the run, that its commands were ended, and that the agent should not resume
+  the work unless a newer message asks. Whether the call took effect is reported
+  as unknown. A restart or crash keeps the generic interrupted-call result.
+- Pending completion deliveries for the selected work are cancelled, even for
+  finished children, so retries cannot restart them. Captured results stay
+  available.
+- Ordinary commands left by stopped native children are drained. Commands
+  started with `background: true` keep running. A `sessions_yield` wait is
+  cancelled, and the service's exit cannot restart the stopped task.
+- Stopped children never report back, so `/stop`, session-wide
+  `sessions.abort`, and exact-run `chat.abort`/`sessions.abort` queue one system
+  notice for the parent naming the cancelled sub-agents. The parent reads it on
+  its next turn.
 
-Registry child lookups use recorded ownership when agents share a raw key.
-Terminal events and session timing updates use that same child owner.
-Raw-key lookups require an explicit owner. Unknown records remain inspectable by
-run ID but cannot supersede an owned run or authorize child operations.
+Incomplete cancellation is reported as an error. `/stop` reports stopped and
+failed child counts. Inspect the remaining runs with `subagents` and retry their
+cancellation.
 
-Explicitly owned raw-key children still deliver completion and wake their
-requesters. Their recorded agent also scopes browser cleanup, so successful
-cleanup completes the same bookkeeping as an agent-qualified child key.
+If a run's child ownership cannot be resolved, or its recorded session no longer
+matches the current one, Stop returns `found: true`, `killed: false`, and an
+explanation without touching the child. Bulk cancellation reports those runs and
+continues with the rest. Older records without a saved session identity can
+still settle, deliver, resume, and stop under the requester, but OpenClaw does
+not delete, reset, or clean up their child sessions. If a visible spawn cannot
+record the child's identity, the spawn returns an error with the child and run
+ids; inspect that child instead of spawning a replacement.
 
-Stop also retires pending completion continuations for the selected work, even
-when a child has already finished. Cancelling a completion turn retires its
-matching child batch, so automatic delivery retries cannot start it again under
-a new run ID. Captured child results and their execution outcomes remain intact;
-you can inspect them or send a new instruction afterward.
-
-A parent Stop also drains ordinary commands retained by its selected native
-children, even after their model execution has completed. Completed child results
-remain completed; command cleanup does not add canceled model runs to the result.
-Commands deliberately started with `background: true` remain independent.
-A live command continuation retains the original request's child ownership when
-it runs in another session. Stop selects only that request's bound native children,
-leaving newer human work and replacement child generations alone.
-A fresh session Stop can still select those children after the continuation has
-completed and its notification has been consumed. It uses the current original
-session's authority and generation; a historical exact-run Stop does not regain
-authority after that request's active, process, and event ownership has ended.
-
-For Gateway callers, `chat.abort` with a `runId` uses this exact-parent scope.
-`sessions.abort` with a `runId` also targets that run. When it resolves a recovered
-native run without a chat controller, it cancels children only if the captured
-active parent accepts Stop; a declined or no-active-run result, including an
-already-finalizing parent, leaves those children alone.
-
-Sending `/stop` in the requester chat has broader scope: it aborts requester
-session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation; clearing queued follow-ups
-requires `clearQueued: true`. Ordinary `chat.abort` without a `runId` does not
-cascade to children. These operations retain their normal authorization checks.
-
-A typed `/stop` sent through `chat.send` stops the work of the chat as it is
-when the Gateway receives it. It does not compare the sender's leaf or session id.
-Work that starts after the Stop, including a replacement conversation and its
-children, is not cancelled and needs its own Stop request.
-The cancellation result waits for pending child-session metadata writes before
-checking that the original session still owns the outcome.
-
-Incomplete cancellation is reported as an error, not a clean success. `/stop`
-reports actual stopped and failed child counts. A committed child cancellation
-remains in the stopped count if later cleanup fails or the parent is replaced.
-The cleanup error remains visible; a replacement run requires its own Stop
-request. Inspect the remaining native subagent runs with `subagents` and retry
-their cancellation; request acknowledgment does not mean all runtime cleanup is
-instantaneous.
-
-Accepted children remain independent after ordinary parent completion, yield, or
-timeout. Those events do not automatically cancel them.
+Accepted children keep running after ordinary parent completion, yield, or
+timeout.
 
 ## Limitations
 
-- Direct announce attempts are best-effort. Stored task records and results survive, but an execution or completion turn is not replayed after restart; the root requester reconciles them.
-- Sub-agents still share the same Gateway process resources; concurrency caps apply per spawning session or Swarm group, not to total Gateway concurrency.
+- Direct announce attempts are best-effort. Stored task records and results survive, but a completion turn is not replayed after restart. Only a child running at a graceful restart resumes its own execution.
+- Sub-agents share the Gateway process resources; concurrency caps apply per spawning session or Swarm group, not to total Gateway concurrency.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
-- Sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents follow the same boundary through native `AGENTS.md` discovery, while parent-only persona, identity, and user files are injected as turn-scoped collaboration instructions so children do not clone them.
+- OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.
 - Recursive spawning is enabled through depth `5` by default. Set `maxSpawnDepth` from `1` through `5` to lower the boundary.
-- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-20`).
+- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-100`).
 
-Subagent lifecycle warnings retain the error name, message, code, and full stack
-in file logs; console output includes the first six stack lines. Direct announce
-and requester-settle retry warnings
-also include the requester and delivery idempotency key so retries can be traced
-without logging message content.
+Sub-agent lifecycle warnings keep the error name, message, code, and full stack
+in file logs; the console shows the first six stack lines. Announce and
+requester-settle retry warnings include the requester and delivery idempotency
+key, without message content.

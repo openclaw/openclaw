@@ -1,8 +1,7 @@
-// Shared TypeScript AST and source-file helpers for guard scripts.
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
+import { isDirectRunUrl } from "./direct-run.mjs";
 import { createNativeTypeScriptParser, type NativeTypeScriptParser } from "./native-typescript.mts";
 
 const baseTestSuffixes = [".test.ts", ".test-utils.ts", ".test-harness.ts", ".e2e-harness.ts"];
@@ -105,9 +104,6 @@ async function collectTypeScriptFiles(
   return out;
 }
 
-/**
- * Collects TypeScript files from multiple roots, ignoring missing roots by default.
- */
 export async function collectTypeScriptFilesFromRoots(
   sourceRoots: string[],
   options: Omit<CollectTypeScriptFilesOptions, "ignoreMissing"> = {},
@@ -129,7 +125,6 @@ export async function collectFileViolations<Violation extends object>(
 
   const violations: Array<Violation & { path: string }> = [];
   using parser = createNativeTypeScriptParser({ cwd: params.repoRoot });
-  // Native snapshots reload their root list. Bound retained trees while amortizing that reload.
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const sources: Array<{ fileName: string; text: string }> = [];
@@ -161,9 +156,6 @@ export async function collectFileViolations<Violation extends object>(
   return violations;
 }
 
-/**
- * Returns the one-based source line for a TypeScript AST node.
- */
 export function toLine(sourceFile: ts.SourceFile, node: ts.Node) {
   return sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1;
 }
@@ -175,7 +167,6 @@ type ModuleSpecifierKind =
   | "commonjs-require"
   | "import-meta-url";
 
-/** Visit static and dynamic module specifiers in the caller's parsed source. */
 export function visitModuleSpecifiers(
   sourceFile: ts.SourceFile,
   visit: (reference: {
@@ -266,9 +257,6 @@ export function visitModuleSpecifiers(
   walk(sourceFile);
 }
 
-/**
- * Extracts text from identifier, string, or numeric property names.
- */
 export function getPropertyNameText(name: ts.PropertyName) {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)) {
     return name.text;
@@ -276,9 +264,6 @@ export function getPropertyNameText(name: ts.PropertyName) {
   return null;
 }
 
-/**
- * Removes harmless expression wrappers before AST shape checks.
- */
 export function unwrapExpression(expression: ts.Expression) {
   let current = expression;
   while (true) {
@@ -295,7 +280,6 @@ export function unwrapExpression(expression: ts.Expression) {
   }
 }
 
-/** Walk literal spans and scanned gaps without interpreting literal text as trivia. */
 export function walkTypeScriptTokens(
   sourceFile: ts.SourceFile,
   onToken: (kind: ts.SyntaxKind, pos: number, end: number) => void,
@@ -329,8 +313,6 @@ export function walkTypeScriptTokens(
     }
   };
   let end = 0;
-  // Scan punctuation gaps too: AST child traversal omits comments before closing delimiters.
-  // Literal spans come from the parser so regexp and template text cannot invent comments.
   for (const literal of literals.toSorted((left, right) => left.pos - right.pos)) {
     scanGap(end, literal.pos);
     onToken(literal.kind, literal.pos, literal.end);
@@ -354,9 +336,6 @@ export function collectTypeScriptCommentRanges(
   return comments;
 }
 
-/**
- * Collects one-based line numbers for call expressions selected by a callback.
- */
 export function collectCallExpressionLines(
   sourceFile: ts.SourceFile,
   resolveLineNode: (call: ts.CallExpression) => ts.Node | null | undefined,
@@ -375,11 +354,8 @@ export function collectCallExpressionLines(
   return lines;
 }
 
-/**
- * Runs a script main function only when the module is the direct entrypoint.
- */
 export function runAsScript(importMetaUrl: string, main: () => Promise<unknown>) {
-  if (!process.argv[1] || path.resolve(process.argv[1]) !== fileURLToPath(importMetaUrl)) {
+  if (!isDirectRunUrl(process.argv[1], importMetaUrl)) {
     return;
   }
   main().catch((error: unknown) => {

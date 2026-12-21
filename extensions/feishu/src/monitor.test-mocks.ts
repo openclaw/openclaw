@@ -1,4 +1,3 @@
-// Feishu plugin module implements monitor mocks behavior.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";

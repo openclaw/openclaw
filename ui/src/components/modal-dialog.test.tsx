@@ -24,7 +24,6 @@ function expectClosed(modal: Modal) {
 }
 beforeEach(() => {
   restoreDialogPolyfill = installDialogPolyfill();
-  // A sibling may already have loaded the bridge, so stub the native host itself.
   vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
   container = document.createElement("div");
   document.body.append(container);
@@ -82,7 +81,10 @@ it.each(["initial", "reopened"])("rejects disconnected %s layers", async (state)
 it("occludes native tabs through nesting, closing animations, and removal", async () => {
   const changes = vi.fn(),
     modalChanges: boolean[] = [];
-  const unsubscribe = subscribeNativeOverlayOcclusion(changes, () => null);
+  const unsubscribe = subscribeNativeOverlayOcclusion(
+    (value) => changes(value !== "live"),
+    () => null,
+  );
   const onModalState = (event: Event) => {
     modalChanges.push((event as CustomEvent<{ open: boolean }>).detail.open);
   };
@@ -107,7 +109,6 @@ it("occludes native tabs through nesting, closing animations, and removal", asyn
     modal.hide();
     await commit(modal);
     expectClosed(modal);
-    // Native views remain hidden until the dialog leaves the top layer.
     check([true, false], [false, true]);
     await hidden;
     expect(changes.mock.calls).toEqual([[false], [true], [false]]);
@@ -187,7 +188,6 @@ it.each(
         return;
       }
       const video = container.querySelector<HTMLVideoElement>("video")!;
-      // Input targets slotted content only after the open attribute commits.
       video.dispatchEvent(
         interaction === "pointer"
           ? new PointerEvent("pointerdown", { bubbles: true, composed: true })
@@ -221,7 +221,6 @@ it.each(["hide", "remove"] as const)(
     document.body.append(shell);
     try {
       const { modal } = await renderModal();
-      // Keep the toast active through the cold lazy import.
       showToast({ severity: "success", message: "Saved", durationMs: 60_000 });
       await commit(appHost);
       await vi.dynamicImportSettled();

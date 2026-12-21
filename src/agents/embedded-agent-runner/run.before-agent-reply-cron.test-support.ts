@@ -102,7 +102,7 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
     const params = {
       ...(await prepareHookSession(scenario.sessionKey)),
       jobId: "cron-job-123",
-      prompt: "__openclaw_memory_core_short_term_promotion_dream__",
+      prompt: "Run the scheduled check.",
     };
     let requestAuthority: (() => void) | undefined;
     let claimAuthority: (() => void) | undefined;
@@ -151,7 +151,9 @@ describe("runEmbeddedAgent before_agent_reply seam", () => {
     expect(result.meta.providerStarted).toBe(false);
     expect(effect).toHaveBeenCalledOnce();
     expect(mockedRunEmbeddedAttempt).not.toHaveBeenCalled();
-    expect(() => requestAuthority?.()).toThrow("Guarded request authority is no longer active");
+    expect(() => requestAuthority?.()).toThrow(
+      "The guarded request ended. Start a new request to retry.",
+    );
     expect(() => claimAuthority?.()).toThrow();
   });
 

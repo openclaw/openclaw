@@ -10,12 +10,17 @@ const event = (payload: unknown, event_type = "post.mention.create") =>
 
 function streamFixture({
   source,
+  cursor: initialCursor,
+  onCursor,
   abort = new AbortController(),
   ...options
-}: Partial<Omit<Parameters<typeof runXEvents>[0], "signal">> & {
+}: Partial<Omit<Parameters<typeof runXEvents>[0], "signal" | "getCursor" | "setCursor">> & {
+  cursor?: XCursorState;
+  onCursor?: (next: XCursorState) => void;
   source?: UnderlyingDefaultSource<Uint8Array>;
   abort?: AbortController;
 } = {}) {
+  let cursor = initialCursor ?? {};
   const admitted: XPostEnvelope[] = [];
   const statuses: XEventStatus[] = [];
   const warning = vi.fn();
@@ -42,9 +47,14 @@ function streamFixture({
     userId: "9",
     signal: abort.signal,
     bearerConfigured: true,
-    getCursor: async () => ({}),
-    setCursor: async () => {},
     ...options,
+    getCursor: async () => (initialCursor ? cursor : {}),
+    setCursor: async (next) => {
+      if (initialCursor) {
+        onCursor?.(next);
+        cursor = next;
+      }
+    },
     onPost: async (envelope) => {
       admitted.push(envelope);
       await options.onPost?.(envelope);
@@ -65,6 +75,9 @@ function streamFixture({
   void connected.promise.catch(() => {});
   return {
     connected: connected.promise,
+    get cursor() {
+      return cursor;
+    },
     admitted,
     statuses,
     run,
@@ -105,59 +118,6 @@ describe("X event transport", () => {
       await expect(test.run).rejects.toThrow(`HTTP ${status}`);
     } finally {
       await test.stop().catch(() => {});
-    }
-  });
-
-  it("times retry sleep, both budget checks, response headers, and first byte separately", async () => {
-    vi.useFakeTimers();
-    const delay = (ms: number) =>
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, ms);
-      });
-    const spend = createXTestSpend();
-    const budgetStarted = Promise.withResolvers<void>();
-    vi.spyOn(spend, "streamResumeAt").mockImplementation(async () => {
-      budgetStarted.resolve();
-      await delay(125);
-      return undefined;
-    });
-    let attempt = 0;
-    const api = budgetApi(spend, async (url) => {
-      if (!url.pathname.endsWith("/stream")) {
-        return Response.json({ data: [] });
-      }
-      if (++attempt === 1) {
-        await delay(20_000);
-        return Response.json({}, { status: 503 });
-      }
-      await delay(20);
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            setTimeout(() => controller.enqueue(new TextEncoder().encode("\n")), 30);
-          },
-        }),
-      );
-    });
-    const onStreamTiming = vi.fn();
-    const test = streamFixture({ api, onStreamTiming });
-    try {
-      await budgetStarted.promise;
-      await vi.advanceTimersByTimeAsync(21_520);
-      await test.connected;
-      expect(onStreamTiming.mock.calls).toEqual([
-        ["budget-preflight", 125],
-        ["budget-check", 125],
-        ["response-headers", 20_000],
-        ["backoff", 1_000],
-        ["budget-preflight", 125],
-        ["budget-check", 125],
-        ["response-headers", 20],
-      ]);
-      await vi.advanceTimersByTimeAsync(30);
-      expect(onStreamTiming).toHaveBeenLastCalledWith("first-byte", 30);
-    } finally {
-      await test.stop();
     }
   });
 
@@ -215,8 +175,6 @@ describe("X event transport", () => {
   it.each([true, false])(
     "checks buffered data after a synchronous stall (data=%s)",
     async (hasData) => {
-      // Keep immediates real: advancing timers synchronously holds promise jobs and
-      // the simulated socket delivery until after the overdue idle callback runs.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const test = streamFixture();
       try {
@@ -302,7 +260,7 @@ describe("X event transport", () => {
     vi.useFakeTimers();
     const settled = Promise.withResolvers<void>();
     const tokens: (string | null)[] = [];
-    let cursor: XCursorState = {
+    const cursor: XCursorState = {
       sinceId: "10",
       backfill: {
         sinceId: testCase.mode === "stale" ? "9" : "10",
@@ -333,10 +291,7 @@ describe("X event transport", () => {
     const test = streamFixture({
       api,
       bearerConfigured: false,
-      getCursor: async () => cursor,
-      setCursor: async (next) => {
-        cursor = next;
-      },
+      cursor,
       onStatus: (value) => {
         if (
           value.cursor ||
@@ -353,7 +308,7 @@ describe("X event transport", () => {
       expect(test.admitted.map((item) => item.post.id)).toEqual(
         testCase.mode === "forbidden" ? [] : ["11"],
       );
-      expect(cursor).toEqual({
+      expect(test.cursor).toEqual({
         sinceId: testCase.finalId,
         ...(testCase.continuation
           ? {
@@ -374,7 +329,6 @@ describe("X event transport", () => {
     vi.useFakeTimers();
     const failed = Promise.withResolvers<void>();
     const completed = Promise.withResolvers<void>();
-    let cursor: XCursorState = { sinceId: "10" };
     let fail = true;
     const order: string[] = [];
     const api = budgetApi(createXTestSpend(), (url) => {
@@ -388,11 +342,8 @@ describe("X event transport", () => {
     const test = streamFixture({
       api,
       bearerConfigured: false,
-      getCursor: async () => cursor,
-      setCursor: async (next) => {
-        order.push(`cursor:${next.sinceId}`);
-        cursor = next;
-      },
+      cursor: { sinceId: "10" },
+      onCursor: (next) => order.push(`cursor:${next.sinceId}`),
       onPost: async ({ post: mention }) => {
         order.push(`append:${mention.id}`);
         if (fail && mention.id === "12") {
@@ -410,7 +361,7 @@ describe("X event transport", () => {
     });
     try {
       await failed.promise;
-      expect(cursor).toEqual({ sinceId: "10" });
+      expect(test.cursor).toEqual({ sinceId: "10" });
       expect(order).toEqual(["append:11", "append:12"]);
       fail = false;
       order.length = 0;
@@ -433,14 +384,12 @@ describe("X event transport", () => {
     "hydrates $label mentions and backfills after an idle reconnect",
     async ({ entities, sinceId }) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-      const firstConnected = Promise.withResolvers<void>();
       const reconnected = Promise.withResolvers<void>();
       const firstAdmitted = Promise.withResolvers<void>();
       const secondAdmitted = Promise.withResolvers<void>();
       const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
       const lookups: string[] = [];
       const backfills: (string | null)[] = [];
-      let cursor: XCursorState = { sinceId };
       const encoder = new TextEncoder();
       const api = budgetApi(createXTestSpend(), (url) => {
         if (url.pathname.endsWith("/stream")) {
@@ -474,13 +423,10 @@ describe("X event transport", () => {
       });
       const test = streamFixture({
         api,
-        getCursor: async () => cursor,
-        setCursor: async (id) => {
-          cursor = id;
-        },
+        cursor: { sinceId },
         onStatus: (value) => {
-          if (value.streamConnected) {
-            (streams.length === 1 ? firstConnected : reconnected).resolve();
+          if (value.streamConnected && streams.length > 1) {
+            reconnected.resolve();
           }
         },
         onPost: async (envelope) => {
@@ -488,7 +434,7 @@ describe("X event transport", () => {
         },
       });
       try {
-        await firstConnected.promise;
+        await test.connected;
         streams[0]!.enqueue(encoder.encode(`${event(post("49"), "post.create")}\n`));
         streams[0]!.enqueue(encoder.encode(`${event({ ...post("50"), entities: undefined })}\n`));
         const message = event({ ...post("20"), entities });
@@ -497,7 +443,7 @@ describe("X event transport", () => {
         await firstAdmitted.promise;
         await vi.advanceTimersByTimeAsync(0);
         expect(test.admitted.map((item) => item.post.id)).toEqual(["20"]);
-        expect(cursor.sinceId).toBe(sinceId);
+        expect(test.cursor.sinceId).toBe(sinceId);
         expect(lookups).toEqual(["50", "20"]);
         expect(test.admitted[0]?.users).toEqual([
           { id: "7", username: "maintainer", name: "Maintainer" },

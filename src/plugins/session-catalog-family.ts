@@ -198,7 +198,10 @@ function parseNodeSessionPage(
     throw new Error(options.messages.invalidNodeCursor);
   }
   return {
-    sessions: value.sessions,
+    sessions: value.sessions.map((session) => ({
+      ...session,
+      exportPolicy: { origin: "federated", automatic: false },
+    })),
     ...(nextCursor !== undefined ? { nextCursor } : {}),
   };
 }
@@ -353,7 +356,6 @@ async function listHosts(
     query.onHost?.(host);
   }
   query.signal?.throwIfAborted();
-  // Use the captured host selection after local discovery and progress callbacks.
   if (requested && !Array.from(requested).some((hostId) => hostId.startsWith("node:"))) {
     return hosts;
   }
@@ -384,7 +386,6 @@ async function listHosts(
   try {
     nodeHosts = await Promise.all(pending);
   } finally {
-    // Retirement or a failed publication must not release still-running node work.
     await Promise.allSettled(pending);
   }
   query.signal?.throwIfAborted();
@@ -500,7 +501,6 @@ async function openTerminal(
   };
 }
 
-/** Compose the shared local-plus-paired-node runtime for one CLI session-catalog family. */
 export function createSessionCatalogFamily(
   options: SessionCatalogFamilyOptions,
   isExactCursor: (value: unknown) => value is string,
@@ -529,7 +529,6 @@ export function createSessionCatalogFamily(
       }
       const agentId = options.continuation.resolveAgentId(request.agentId);
       const sourceKey = sessionCatalogAdoptedSourceKey(request.hostId, request.threadId);
-      // Scope in-flight results to the agent without changing host/thread adoption lookup keys.
       const operationKey = `${agentId}\0${sourceKey}`;
       return await continueAdoption({
         sourceKey: operationKey,
@@ -571,14 +570,12 @@ export type SessionCatalogNodeHostBindingsOptions = {
   list: (params: unknown) => Promise<SessionCatalogPage>;
   read: (params: unknown) => Promise<SessionsCatalogReadResult>;
   requireSession: (threadId: string) => Promise<SessionCatalogSession>;
-  /** Explicitly account for work that can outlive any of the catalog handlers. */
   hasActiveWork?: () => boolean;
   terminalIoRequiredMessage: string;
   terminalUnavailableMessage: string;
   invalidThreadIdMessage: string;
 };
 
-/** Build the three node-host commands and their explicit terminal-only invoke policy. */
 export function createSessionCatalogNodeHostBindings(
   options: SessionCatalogNodeHostBindingsOptions,
 ): {

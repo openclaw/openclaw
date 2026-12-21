@@ -30,7 +30,7 @@ function createConfiguredPropagator(warn: (message: string) => void): TextMapPro
         return [new B3Propagator({ injectEncoding: B3InjectEncoding.MULTI_HEADER })];
       case "jaeger":
         warn(
-          'The Jaeger propagator is deprecated and will be removed in a future release. Use the W3C TraceContext propagator ("tracecontext") instead.',
+          "The Jaeger propagator is deprecated. Migrate all peers to tracecontext,baggage before removing jaeger from OTEL_PROPAGATORS.",
         );
         return [new JaegerPropagator()];
       default:
@@ -55,8 +55,6 @@ export function registerOwnedSdkRuntime(warn: (message: string) => void): (() =>
   if (!ownsContext && !ownsPropagation) {
     return null;
   }
-  // Preloaded globals stay external. Replacing these globals while the service
-  // is running is best effort; stop this service before installing another SDK.
   return () => {
     if (ownsPropagation) {
       propagation.disable();

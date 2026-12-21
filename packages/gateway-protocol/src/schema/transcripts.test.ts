@@ -1,20 +1,21 @@
-import { Value } from "typebox/value";
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 import {
   validateTranscriptsGetParams,
   validateTranscriptsListParams,
 } from "../validator-registry.js";
+import { accepts, rejects, acceptsParams, rejectsParams } from "./schema.test-support.js";
 import { TranscriptsListResultSchema } from "./transcripts.js";
 
 describe("meeting transcript contracts", () => {
   it("validates additive read inputs and rejects unrelated keys", () => {
-    expect(validateTranscriptsListParams({})).toBe(true);
-    expect(validateTranscriptsListParams({ limit: 200, providerId: "voice" })).toBe(true);
-    expect(
-      validateTranscriptsGetParams({ selector: "date/meeting", includeUtterances: true }),
-    ).toBe(true);
-    expect(validateTranscriptsGetParams({ selector: "" })).toBe(false);
-    expect(validateTranscriptsGetParams({ selector: "meeting", sessionId: "meeting" })).toBe(false);
+    acceptsParams(validateTranscriptsListParams, {});
+    acceptsParams(validateTranscriptsListParams, { limit: 200, providerId: "voice" });
+    acceptsParams(validateTranscriptsGetParams, {
+      selector: "date/meeting",
+      includeUtterances: true,
+    });
+    rejectsParams(validateTranscriptsGetParams, { selector: "" });
+    rejectsParams(validateTranscriptsGetParams, { selector: "meeting", sessionId: "meeting" });
   });
   it("closes the locator boundary and bounds overview previews", () => {
     const session = {
@@ -32,20 +33,14 @@ describe("meeting transcript contracts", () => {
       participants: [],
       hasSummary: false,
     };
-    expect(
-      Value.Check(TranscriptsListResultSchema, { sessions: [session], nextCursor: null }),
-    ).toBe(true);
-    expect(
-      Value.Check(TranscriptsListResultSchema, {
-        nextCursor: null,
-        sessions: [{ ...session, source: { ...session.source, private: "hidden" } }],
-      }),
-    ).toBe(false);
-    expect(
-      Value.Check(TranscriptsListResultSchema, {
-        nextCursor: null,
-        sessions: [{ ...session, overview: "x".repeat(281) }],
-      }),
-    ).toBe(false);
+    accepts(TranscriptsListResultSchema, { sessions: [session], nextCursor: null });
+    rejects(TranscriptsListResultSchema, {
+      nextCursor: null,
+      sessions: [{ ...session, source: { ...session.source, private: "hidden" } }],
+    });
+    rejects(TranscriptsListResultSchema, {
+      nextCursor: null,
+      sessions: [{ ...session, overview: "x".repeat(281) }],
+    });
   });
 });

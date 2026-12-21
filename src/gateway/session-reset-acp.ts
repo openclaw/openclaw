@@ -83,7 +83,11 @@ export async function closeAcpRuntimeForSession(params: {
       reason: params.reason,
       assertActive: params.assertCurrent,
     };
-    for (const step of ["cancel", "runtime close"] as const) {
+    const runtimeClosed =
+      params.reason === "session-reset" &&
+      acpMeta.mode === "oneshot" &&
+      acpMeta.state !== "running";
+    for (const step of runtimeClosed ? [] : (["cancel", "runtime close"] as const)) {
       params.assertCurrent?.();
       const outcome = await runAcpCleanupStep(async () => {
         if (step === "cancel") {
@@ -109,7 +113,20 @@ export async function closeAcpRuntimeForSession(params: {
       }
       if (outcome.status === "error") {
         if (isAcpOwnerRepairRequired(outcome.error)) {
-          return errorShape(ErrorCodes.UNAVAILABLE, String(outcome.error));
+          if (params.reason !== "session-delete") {
+            return errorShape(ErrorCodes.UNAVAILABLE, String(outcome.error));
+          }
+          await resetControls.forceDiscardSessionRuntime({
+            ...target,
+            isCurrent: ownership.isCurrent,
+            assertCurrent: params.assertCurrent,
+            skipRuntimeClose: true,
+          });
+          params.assertCurrent?.();
+          logVerbose(
+            `sessions.session-delete: ACP ${step} owner-repair verdict for ${params.sessionKey}; deleting local metadata without further backend effects`,
+          );
+          break;
         }
         logVerbose(
           `sessions.${params.reason}: ACP ${step} failed for ${params.sessionKey}: ${String(outcome.error)}`,
@@ -142,7 +159,6 @@ export async function closeAcpRuntimeForSession(params: {
         return undefined;
       }
 
-      // Ownership repair failures must reach the caller before metadata is cleared.
       await tryPrepareFreshManagerRuntimeSession({
         deps: { getRuntimeBackend: getAcpRuntimeBackend },
         cfg: params.cfg,
@@ -181,8 +197,6 @@ export async function closeChildAcpRuntimesForParent(params: {
   reason: "session-reset" | "session-delete";
   assertCurrent?: () => void;
 }): Promise<void> {
-  // ACP children may belong to another agent. Keep each canonical owner while
-  // enumerating metadata; combining stores by bare key would collapse owners.
   let children: Array<{ sessionKey: string; agentId?: string }>;
   try {
     params.assertCurrent?.();
@@ -222,13 +236,6 @@ export async function closeChildAcpRuntimesForParent(params: {
     );
     return;
   }
-  // Close only direct ACP-backed children of the session being mutated; the
-  // parent itself is closed separately by the caller. Without this, child ACP
-  // sessions spawned via sessions_spawn are orphaned on parent reset/delete.
-  // Close children concurrently so total latency is bounded by a single ACP
-  // cleanup timeout window rather than scaling with the number of stuck
-  // children; per-child failures are logged best-effort and never propagated,
-  // so a stuck child cannot block or fail the parent mutation.
   params.assertCurrent?.();
   await Promise.allSettled(
     children.map(({ sessionKey, agentId }) =>

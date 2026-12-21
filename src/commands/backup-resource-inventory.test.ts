@@ -37,7 +37,6 @@ it.each(["plan", "inventory"] as const)(
         return originalLstatSync(target, options);
       });
 
-      // A protected child keeps its excluded parent traversable, with one filesystem scan.
       expect(policy.isTraversable(parent)).toBe(true);
       expect(markerProbes).toBe(1);
       expect(policy.isIncluded(parent)).toBe(false);

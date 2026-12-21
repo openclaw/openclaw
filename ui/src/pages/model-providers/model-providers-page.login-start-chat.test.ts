@@ -14,6 +14,51 @@ import {
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
+it.each([
+  { provider: "audit-provider", id: "audit-provider" },
+  { provider: "minimax-portal", id: "minimax" },
+  { provider: "minimax-portal", id: "minimax-portal" },
+])("opens $provider as $id before a sibling sharing its auth owner", async ({ provider, id }) => {
+  const { context } = loginHarness({
+    capabilities: [
+      {
+        provider: id,
+        apiKeySupported: true,
+        quickApiKeySetup: true,
+        loginOptions: [
+          loginOption(
+            "audit-team-login",
+            id === "minimax-portal" ? "minimax" : `${id}-team`,
+            "Audit Team API key",
+            "secret",
+            {
+              groupLabel: "A Shared Team",
+            },
+          ),
+          loginOption("audit-login", id, "Audit Provider API key", "secret", {
+            groupLabel: "Audit Provider",
+          }),
+        ],
+      },
+      { provider: "unrelated", apiKeySupported: true, quickApiKeySetup: true },
+    ],
+  });
+  const page = appendPage(context);
+  page.routeData = { ...createEmptyModelProvidersRouteData(context), connect: true, provider };
+  await waitForSolid(() =>
+    expect(page.querySelector(".model-provider-login h2")?.textContent).toContain("Audit Provider"),
+  );
+  expect(page.querySelector("[data-models-login-search]")).toBeNull();
+  expect(page.querySelector(".model-provider-login")?.textContent).toContain(
+    "Audit Provider API key",
+  );
+  expect(page.querySelector(".model-provider-login")?.textContent).not.toContain(
+    "Audit Team API key",
+  );
+  expect(page.querySelector(".model-provider-login")?.textContent).not.toContain("unrelated");
+  expect(context.runtimeConfig.patch).not.toHaveBeenCalled();
+});
+
 it("opens the plugin-owned sign-in and offers a chat model without changing the default", async () => {
   const { context, request, answer } = loginHarness({
     capabilities: [
@@ -87,13 +132,14 @@ it("opens the plugin-owned sign-in and offers a chat model without changing the 
 it.each([
   { recommended: false, delayed: false },
   { recommended: true, delayed: true },
-  { recommended: false, delayed: false, verified: true },
+  { recommended: false, delayed: false, verified: true, welcome: "declined" },
+  { recommended: true, delayed: false, welcome: "saved" },
+  { recommended: true, delayed: false, welcome: "rejected" },
   { recommended: true, delayed: false, cancel: true },
-  // The Gateway's own routing is not a choice: Start Chat must not pin it on the session.
   { recommended: true, delayed: false, runtimeSource: "implicit" as const },
 ])(
   "Model choice defaults to the first available recommendation or model (recommended: $recommended, delayed: $delayed, runtime: $runtimeSource)",
-  async ({ recommended, delayed, verified, cancel, runtimeSource = "model" as const }) => {
+  async ({ recommended, delayed, verified, cancel, welcome, runtimeSource = "model" as const }) => {
     const { context, request, answer, publishEvent } = loginHarness();
     const originalRequest = request.getMockImplementation()!;
     let available = !delayed;
@@ -115,7 +161,12 @@ it.each([
               model("second"),
             ],
           } satisfies ModelCatalogResult)
-        : originalRequest(method, ...args),
+        : method === "openclaw.setup.welcome"
+          ? {
+              sessionKey: welcome === "declined" ? null : "agent:writer:dashboard:welcome",
+              agentId: "writer",
+            }
+          : originalRequest(method, ...args),
     );
     const creation = deferred<null>();
     let signal: AbortSignal | undefined;
@@ -128,8 +179,17 @@ it.each([
       }
       return creation.promise;
     });
-    Object.assign(context, { sessions: { create, state: {} } });
+    const patch = vi.fn(async () => {
+      if (welcome === "rejected") {
+        throw new Error("Model not allowed");
+      }
+      return { ok: true };
+    });
+    Object.assign(context, { sessions: { create, patch, state: {} } });
     const page = appendPage(context);
+    if (welcome) {
+      page.routeData = { ...page.routeData!, firstRun: true };
+    }
     const startChat = () => page.querySelector<HTMLButtonElement>("[data-login-start-chat]");
     await openLogin(page);
     await submitCredential(page);
@@ -140,7 +200,7 @@ it.each([
     });
     await waitForSolid(() =>
       expect(page.querySelector(".model-setup-wizard")?.textContent).toContain(
-        "Example API key is ready",
+        "Example API key connected",
       ),
     );
     if (delayed) {
@@ -160,6 +220,41 @@ it.each([
       expect(startChat()?.textContent).toBe("Start a new chat with Example best"),
     );
     startChat()!.click();
+    if (welcome === "rejected") {
+      await waitForSolid(() =>
+        expect(page.querySelector(".model-setup-wizard")?.textContent).toMatch(
+          /Model not allowed|Couldn’t complete the request/,
+        ),
+      );
+      expect(patch).toHaveBeenCalledTimes(1);
+      expect(create).not.toHaveBeenCalled();
+      expect(context.navigate).not.toHaveBeenCalledWith("chat", expect.anything());
+      expect(startChat()?.disabled).toBe(false);
+      startChat()!.click();
+      await waitForSolid(() => expect(patch).toHaveBeenCalledTimes(2));
+      expect(create).not.toHaveBeenCalled();
+      unmountPage(page);
+      return;
+    }
+    if (welcome === "saved") {
+      await waitForSolid(() =>
+        expect(context.navigate).toHaveBeenCalledWith("chat", {
+          pathname: "/chat/writer/dashboard/welcome",
+          search: "?__openclawComposerFocus=1",
+        }),
+      );
+      expect(request.mock.calls.filter(([method]) => method === "openclaw.setup.welcome")).toEqual([
+        ["openclaw.setup.welcome", {}],
+      ]);
+      expect(create).not.toHaveBeenCalled();
+      expect(patch).toHaveBeenCalledExactlyOnceWith(
+        "agent:writer:dashboard:welcome",
+        { model: "example/best", agentRuntime: "openclaw" },
+        expect.objectContaining({ agentId: "writer" }),
+      );
+      unmountPage(page);
+      return;
+    }
     await waitForSolid(() =>
       expect(create).toHaveBeenCalledWith(
         {
@@ -170,6 +265,10 @@ it.each([
         { signal: expect.any(AbortSignal) },
       ),
     );
+    const welcomeCalls = request.mock.calls.filter(
+      ([method]) => method === "openclaw.setup.welcome",
+    );
+    expect(welcomeCalls).toHaveLength(welcome === "declined" ? 1 : 0);
     const button = startChat()!;
     await waitForSolid(() => expect(button.disabled).toBe(true));
     button.click();

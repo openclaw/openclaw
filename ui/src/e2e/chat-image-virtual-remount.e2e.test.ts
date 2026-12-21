@@ -113,12 +113,10 @@ suite.define(() => {
       const withdrawn = await observeAppearance(thread, 'img[alt="Remounted image"]');
       revoked = true;
       if (change === "sharing") {
-        // Revoked readers receive the redacted catalog invalidation, not a private row.
         await gateway.emitGatewayEvent("sessions.changed", { reason: "sharing" });
       } else if (change === "role definition") {
         await gateway.emitGatewayEvent("config.changed", {});
       } else {
-        // users.setRole closes the named reader through the Gateway policy owner.
         const sockets = await gateway.getSocketCount();
         await gateway.closeLatest(4001, "operator role changed");
         await expect.poll(() => gateway.getSocketCount()).toBeGreaterThan(sockets);

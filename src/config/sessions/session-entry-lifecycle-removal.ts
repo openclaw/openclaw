@@ -22,7 +22,6 @@ export function shouldRemoveSessionEntry(
   ) {
     return false;
   }
-  // Null requires an entry without a physical ID; undefined leaves the ID unconstrained.
   if (
     removal.expectedSessionId !== undefined &&
     (removal.expectedSessionId === null

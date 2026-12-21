@@ -1,5 +1,3 @@
-// Owner device certificate validity windows (OCF-278): a certificate that is expired or
-// issued in the future grants no admission and no owner authority, and cannot be enrolled.
 import { describe, expect, it } from "vitest";
 import { fingerprint } from "../keys.js";
 import { signStatement } from "../statements/envelope.js";
@@ -20,7 +18,6 @@ const tunnel = { channel: "tunnel" as const, now: WORLD_NOW };
 
 type World = Awaited<ReturnType<typeof buildWorld>>;
 
-// Applies a setup write and fails loudly if it is refused.
 async function apply(state: AuthorityState, statement: unknown, context: WriteContext = local) {
   const result = await submitStatement(state, statement, context);
   if (!result.ok) {
@@ -29,8 +26,6 @@ async function apply(state: AuthorityState, statement: unknown, context: WriteCo
   return result.state;
 }
 
-// A claw whose owner device-1 is root-certified with `window`, plus device-2
-// approved by device-1 without expiry.
 async function clawWith(window: { issued_at?: number; expires_at: number | null }) {
   const world = await buildWorld();
   const linked = linkClaw(

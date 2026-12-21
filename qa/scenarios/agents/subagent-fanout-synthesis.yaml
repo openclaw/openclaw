@@ -16,7 +16,7 @@ scenario:
     - Final answer synthesizes both worker outputs in one reply.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/subagents/spawn/subagent-spawn.ts
     - src/agents/system-prompt.ts
@@ -89,7 +89,7 @@ flow:
                               - sessionKey:
                                   ref: sessionKey
                                 message:
-                                  expr: "`${prompt}\nQA parent correlation: ${sessionKey}`"
+                                  ref: prompt
                                 timeoutMs:
                                   expr: liveTurnTimeoutMs(env, 30000)
                           - call: waitForAgentHistoryReply

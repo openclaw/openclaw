@@ -20,6 +20,7 @@ import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import * as sentinel from "../../infra/update-control-plane-sentinel.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import * as ledger from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
@@ -47,7 +48,6 @@ vi.mock("../../infra/gateway-lock.js", async (importOriginal) => ({
   readActiveGatewayLockPort: async () => 19101,
 }));
 
-// Only unrelated plugin/native work is mocked; terminal state stays real.
 vi.mock("./update-command-convergence.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./update-command-convergence.js")>()),
   convergeUpdatePlugins: async (params: { result: unknown }) => ({
@@ -104,7 +104,6 @@ async function journaledFixture(root: string) {
     runtimeProcessEntrypoints.updateMigratedFinalize.distWorkerPath,
   );
   await fs.mkdir(path.dirname(worker), { recursive: true });
-  // Exercise the candidate's real capability probe through the compiled test closure.
   await fs.writeFile(
     worker,
     `import(${JSON.stringify(resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.updateMigratedFinalize).href)});\n`,
@@ -120,9 +119,6 @@ function createRun(): Run {
     runId: ledger.createUpdateRun({ trigger: "cli" }, { env: process.env }).runId,
     env: { ...process.env },
   };
-}
-function reportPath(run: Run) {
-  return path.join(run.env!.OPENCLAW_STATE_DIR!, "update-reports", `${run.runId}.md`);
 }
 function expectUnpublished(onResult: ReturnType<typeof vi.fn>) {
   expect(jsonOutput).toEqual([]);
@@ -156,9 +152,6 @@ function expectPublication(anchor: string) {
     "publication-complete",
   );
 }
-function readReport(run: Run) {
-  return syncFs.readFileSync(reportPath(run), "utf8");
-}
 async function beforeRelease(run: Run, fixture: Fixture, anchor: string) {
   return {
     sentinel: await readRestartSentinelReadOnly(run.env),
@@ -171,7 +164,6 @@ function releasedState(run: Run, anchor: string) {
   return {
     run: readRun(run),
     journal: readJournal(anchor),
-    report: syncFs.existsSync(reportPath(run)) ? readReport(run) : undefined,
   };
 }
 function expectPublished(onResult: ReturnType<typeof vi.fn>, result: object) {
@@ -211,12 +203,10 @@ it.skipIf(process.platform === "win32")(
           return;
         }
         injected = true;
-        // Retiring the journal must not admit a successor before terminal release.
         try {
           before = await beforeRelease(run, fixture, anchor);
           contenderFailure = await publishNext().catch((error: unknown) => error);
         } catch (error) {
-          // Sentinel notification is best-effort; surface fixture failures outside that catch.
           injectionFailure = error;
         }
         notification.resolve();
@@ -246,8 +236,6 @@ it.skipIf(process.platform === "win32")(
         }).catch((error: unknown) => error);
         expect(createManagedHandoffLeaseStore().read(fixture.packageRoot).kind).toBe("absent");
         expectUnpublished(onResult);
-        // Publication cannot reuse released update authority after a successor.
-        // Optional cleanup must acquire its own state custody and only add diagnostics.
         await publishNext();
         expectPublication(anchor);
         afterRelease = releasedState(run, anchor);
@@ -296,7 +284,6 @@ it.skipIf(process.platform === "win32")(
     expect(collectNestedErrorCandidates(failure)).toContain(cancellation);
     expectUnpublished(onResult);
     expect(afterRelease?.run).toEqual(before?.run);
-    expect(afterRelease?.report).toBeUndefined();
     expect(readRun(run)).toEqual(afterRelease?.run);
     expect(rename.mock.calls).toHaveLength(postReleaseRenames);
     expect(await readRestartSentinelReadOnly(run.env)).toEqual(before?.sentinel);
@@ -321,7 +308,6 @@ it
     let originalFailure: unknown;
     let journal: Buffer | undefined;
     let settledRecord: ReturnType<typeof readRun>;
-    let preparedReport: string | undefined;
     let postReleaseRead: { mockRestore: () => void } | undefined;
     const failure = await withTerminalResult(
       async (registerRun) => {
@@ -343,7 +329,6 @@ it
           );
           if (prepared) {
             if (childFailed) {
-              // Join before refusal; retain the settlement error for terminal preparation.
               await expect(
                 withChild(run.executorFence, fixture.packageRoot, async () => {
                   throw childFailure;
@@ -379,11 +364,15 @@ it
             status: childFailed ? "failed" : "skipped",
             reason,
           });
-          preparedReport = readReport(run);
           if (childFailed) {
             expect(collectNestedErrorCandidates(originalFailure)).toContain(childFailure);
-            expect(preparedReport).toContain("Package manager admission refused");
-            expect(preparedReport).toContain(childFailure.message);
+            expect(settledRecord?.steps).toContainEqual(
+              expect.objectContaining({
+                detail: expect.stringContaining("Package manager admission refused"),
+              }),
+            );
+            expect(settledRecord?.origin.nextAction).toContain(childFailure.message);
+            expect(renderUpdateRunSummary(settledRecord!)).toContain(childFailure.message);
           }
         } else {
           expect(settledRecord).toEqual(original);
@@ -410,14 +399,12 @@ it
         result: { status, reason },
       });
       expectPublished(onResult, { status, reason });
-      expect(readReport(run)).toBe(preparedReport);
     } else {
       expect(failure).toBeInstanceOf(results.UpdateCommandPendingRecoveryFailure);
       expect(failure).toMatchObject({
         cause: originalFailure,
         result: { reason: "fixture-preflight-refusal" },
       });
-      expect(syncFs.existsSync(reportPath(run))).toBe(false);
       expectUnpublished(onResult);
     }
     expect(postReleaseRead).not.toHaveBeenCalled();

@@ -29,8 +29,6 @@ async function retainedBaseline(spelling: "alias" | "state-alias" | "case" = "al
   const recordedConfig = path.join(recordedState, "openclaw.json");
   const runId = "retained-baseline";
   const installRoot = path.join(root, "install");
-  // A sealed older-producer fixture, not the current capture writer: that writer
-  // would canonicalize away the historical spelling this reader must accept.
   const manifest = {
     schemaVersion: 2,
     kind: "update-recovery",
@@ -79,7 +77,6 @@ async function retainedBaseline(spelling: "alias" | "state-alias" | "case" = "al
       env: selected,
       ref,
       installRoot,
-      // Explicit admitted references do not require an implicit ledger lookup.
       readContinuation: () => undefined,
       assertCurrent: () => {},
     });
@@ -144,8 +141,6 @@ it.each(["symlink", "hardlink"] as const)(
     } else {
       await fs.link(target, fixture.configPath);
     }
-    // Identity admission does not restore or read live config content. The same
-    // recorded entry remains selected, even if its live file kind has changed.
     await expectRetained(fixture);
     await expect(fixture.read({ ...fixture.env, OPENCLAW_CONFIG_PATH: target })).rejects.toThrow(
       "another selected state or configuration",

@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, Errored, For, isPending, latest, Loading, Show } from "solid-js";
+import { foldSearchCase } from "../../../src/shared/search-case.js";
 import { registerFilePreviewEnglish } from "../i18n/locales/en-file-preview.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { elementRef } from "../lib/reactive/element-ref.ts";
@@ -56,7 +57,6 @@ function FilePreviewContent(props: FilePreviewModalProps, host: OpenClawFilePrev
       targets.set(element, target);
       return () => targets.delete(element);
     });
-  // Keyed rows can move without remounting; navigation follows their committed DOM order.
   const ordered = (target: Target) =>
     [...targets]
       .filter(([, kind]) => kind === target)
@@ -66,15 +66,16 @@ function FilePreviewContent(props: FilePreviewModalProps, host: OpenClawFilePrev
       );
   const activeItem = () => ordered("item").find((node) => node.classList.contains("is-active"));
   const filteredFiles = createMemo(() => {
-    const query = props.layout === "files" ? props.query.trim().toLowerCase() : "";
+    const query = props.layout === "files" ? foldSearchCase(props.query.trim()) : "";
     return query
-      ? props.files.filter((file) => `${file.path}\n${file.contents}`.toLowerCase().includes(query))
+      ? props.files.filter((file) =>
+          foldSearchCase(`${file.path}\n${file.contents}`).includes(query),
+        )
       : props.files;
   });
   const activeFile = createMemo(
     () => filteredFiles().find((file) => file.path === props.activePath) ?? filteredFiles()[0],
   );
-  // Sibling responses must not replace the settled leaf for the same request.
   const inventoryRequest = createMemo(() => ({ request: props.inventoryRequest() }), {
     equals: (previous, next) => previous.request === next.request,
   });
@@ -151,7 +152,6 @@ function FilePreviewContent(props: FilePreviewModalProps, host: OpenClawFilePrev
     }
   };
   createScrollPosition(() => ({
-    // A sibling inventory read must not move the document being read.
     reset: {
       identity: [
         props.layout,
@@ -282,7 +282,7 @@ function FilePreviewContent(props: FilePreviewModalProps, host: OpenClawFilePrev
               {props.notice}
             </p>
           </Show>
-          {/* Owners initialize reads to null before opening; these probes keep the shell mounted. */}
+          {}
           <div
             class={["body", { tree: props.layout === "document" }]}
             aria-busy={
@@ -297,7 +297,7 @@ function FilePreviewContent(props: FilePreviewModalProps, host: OpenClawFilePrev
                   {props.listLabel || t("filePreview.listLabel")} · {filteredFiles().length}
                 </div>
               </Show>
-              {/* Request accessors bypass held bridge props; keyed Show requires a callback argument. */}
+              {}
               <Show when={latest(inventoryRequest)} keyed>
                 {(_request) => (
                   <Errored fallback={() => null}>

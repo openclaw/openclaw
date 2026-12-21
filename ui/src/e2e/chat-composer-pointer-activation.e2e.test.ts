@@ -1,4 +1,4 @@
-import type { Locator, Page } from "playwright";
+import { devices, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -25,8 +25,7 @@ async function withComposer(
 ): Promise<void> {
   return suite.withPage(
     {
-      hasTouch: mobile,
-      isMobile: mobile,
+      ...(mobile && { hasTouch: true, isMobile: true, userAgent: devices["Pixel 7"].userAgent }),
       serviceWorkers: "block",
       viewport: wide ? { width: 1280, height: 900 } : { width: 393, height: 852 },
     },
@@ -57,7 +56,6 @@ async function expectComposerFocus(page: Page): Promise<void> {
 }
 
 async function expectSafeArea(page: Page): Promise<void> {
-  // Keep the composer above the injected safe area without fixing its visual gap.
   await expect
     .poll(() =>
       page
@@ -117,7 +115,7 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const runId = await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
+    await streamReply(gateway, touch ? undefined : () => expectComposerFocus(page));
     const stop = page.getByRole("button", { name: "Stop", exact: true });
     await expect.poll(() => stop.isVisible()).toBe(true);
     await textarea.focus();
@@ -128,8 +126,8 @@ async function narrowSendAndStop(touch: boolean): Promise<void> {
     if (touch) {
       await expectComposerFocus(page);
     }
-    const abortRequest = await gateway.waitForRequest("chat.abort");
-    expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+    const abortRequest = await gateway.waitForRequest("sessions.abort");
+    expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     if (touch) {
       await expect.poll(() => stop.count()).toBe(0);
     } else {
@@ -161,9 +159,6 @@ async function installPointerTrace(button: Locator): Promise<void> {
     for (const type of ["pointerdown", "pointerup", "click"]) {
       target.addEventListener(type, record);
     }
-    // Android dismisses the software-keyboard focus as an action button is
-    // activated. Model that transition explicitly because desktop Chromium
-    // normally keeps a textarea focused for a synthetic touch tap.
     target.addEventListener(
       "pointerdown",
       (event) => {
@@ -225,8 +220,6 @@ suite.define(() => {
       const touch = await page.context().newCDPSession(page);
       await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       await expectComposerFocus(page);
-      // Desktop Chromium has no software keyboard. Supply its viewport change,
-      // but let Chromium hit-test and dispatch the rest of the real tap.
       await page.evaluate(() => {
         Object.defineProperty(visualViewport!, "height", { configurable: true, value: 480 });
         visualViewport!.dispatchEvent(new Event("resize"));
@@ -260,12 +253,12 @@ suite.define(() => {
         })
         .toBe(true);
       await keyboardSend.press("Enter");
-      const runId = await streamReply(gateway);
+      await streamReply(gateway);
       const stop = page.getByRole("button", { name: "Stop", exact: true });
       await stop.focus();
       await stop.press("Space");
-      const abortRequest = await gateway.waitForRequest("chat.abort");
-      expect(abortRequest.params).toMatchObject({ runId, sessionKey: "agent:main:main" });
+      const abortRequest = await gateway.waitForRequest("sessions.abort");
+      expect(abortRequest.params).toEqual({ key: "agent:main:main", userInitiated: true });
     });
   });
 

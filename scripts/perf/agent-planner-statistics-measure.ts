@@ -1,14 +1,3 @@
-/**
- * Synthetic growing agent DB through the published periodic WAL worker owner.
- * --prepare --root PATH seeds a new fixture (refuses existing directories).
- * Defaults: 5500 sessions x 1000 ~6 KiB events, 980000 cache rows (>30 GiB).
- * Repeat with --root PATH [--revision BASE] [--label LABEL] for A/A and AB pairs.
- * Acceptance: missing/stale statistics refresh off the main thread; old query
- * plans become selective; report first/steady writer hold, CPU, IO, and heap deltas.
- * Use --mode allocation or --mode profile in separate passes. --ioHelper accepts
- * the compiled scripts/perf/backup-verify-rusage.c for macOS physical-read bytes.
- * Heap deltas are retained-memory observations; sampledBytes measures allocation.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";

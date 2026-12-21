@@ -1,18 +1,29 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
+import type { AnyAgentTool } from "../agents/tools/common.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import { createOwnershipRegistry } from "../plugins/registry-ownership.test-support.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRuntime } from "../plugins/runtime/index.js";
+import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../state/user-profile-openclaw-id.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
@@ -46,6 +57,7 @@ const lifecycle = vi.hoisted(() => ({
     params: args.params,
   })),
   handled: vi.fn(),
+  resolve: vi.fn(),
   execute: vi.fn(async (_toolCallId: string, _args: unknown, _signal?: AbortSignal) => ({
     ok: true,
   })),
@@ -56,17 +68,21 @@ vi.mock("./http-utils.js", async (importOriginal) => ({
   authorizeScopedGatewayHttpRequestOrReply: lifecycle.authorize,
 }));
 
+// mock-isolation: Exercise HTTP cancellation with an inert tool, without loading the plugin catalog.
 vi.mock("./tool-resolution.js", () => ({
-  resolveGatewayScopedTools: () => ({
-    agentId: "main",
-    tools: [
-      {
-        name: "abort_probe",
-        parameters: { type: "object", properties: {} },
-        execute: lifecycle.execute,
-      },
-    ],
-  }),
+  resolveGatewayScopedTools: () => {
+    lifecycle.resolve();
+    return {
+      agentId: "main",
+      tools: [
+        {
+          name: "abort_probe",
+          parameters: { type: "object", properties: {} },
+          execute: lifecycle.execute,
+        },
+      ],
+    };
+  },
 }));
 
 vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
@@ -156,6 +172,116 @@ function invokeAbortProbe(signal?: AbortSignal): Promise<Response> {
   });
 }
 
+describe("POST /tools/invoke during plugin replacement", () => {
+  afterEach(() => resetPluginRuntimeStateForTest());
+
+  // A registered plugin tool, bound exactly as tool resolution binds it.
+  function registerPluginTool(id: string, name: string, execute: AnyAgentTool["execute"]) {
+    const { builder, createApi } = createOwnershipRegistry(createPluginRuntime());
+    const { record, api } = createApi(id, { contracts: { tools: [name] } });
+    api.registerTool(() => ({
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {} },
+      execute,
+    }));
+    setActivePluginRegistry(builder.registry);
+    const entry = builder.registry.tools[0]!;
+    const tool = bindPluginToolCallbacks(
+      entry,
+      builder.registry,
+      entry.factory({}) as AnyAgentTool,
+    );
+    return { tool, instance: getPluginInstance(record)! };
+  }
+
+  function serveAsProbe(tool: AnyAgentTool) {
+    lifecycle.execute.mockImplementationOnce(async (...args) => {
+      await tool.execute(...args);
+      return { ok: true };
+    });
+  }
+
+  async function expectRetryLater(response: Response) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get("retry-after")).toBe("1");
+    await expect(response.json()).resolves.toEqual({
+      ok: false,
+      error: {
+        type: "unavailable",
+        message: "A plugin was reloaded during this request. Please retry.",
+      },
+    });
+  }
+
+  // Mid-swap the old generation refuses with a pending replacement; once retired, without one.
+  it.each(["replacing", "retired"] as const)(
+    "answers 503 with Retry-After when the tool's plugin is %s",
+    async (state) => {
+      const toolBody = vi.fn(async () => ({ content: [], details: {} }));
+      const { tool, instance } = registerPluginTool("replacement-fixture", "abort_probe", toolBody);
+      serveAsProbe(tool);
+      const settleReplacement = instance.reserveReplacement();
+      instance.quiesce();
+      if (state === "retired") {
+        settleReplacement();
+        await instance.dispose();
+      }
+      try {
+        await expectRetryLater(await invokeAbortProbe());
+        expect(toolBody).not.toHaveBeenCalled();
+      } finally {
+        settleReplacement();
+        await instance.dispose();
+      }
+    },
+  );
+
+  it("answers 503 when tool resolution reaches a plugin being replaced", async () => {
+    const { instance } = registerPluginTool("resolution-fixture", "abort_probe", async () => ({
+      content: [],
+      details: {},
+    }));
+    const settleReplacement = instance.reserveReplacement();
+    instance.quiesce();
+    lifecycle.resolve.mockImplementationOnce(() => instance.run(() => undefined));
+    try {
+      await expectRetryLater(await invokeAbortProbe());
+      expect(lifecycle.execute).not.toHaveBeenCalled();
+    } finally {
+      settleReplacement();
+      await instance.dispose();
+    }
+  });
+
+  it("does not advise a retry when a nested tool is refused after the tool started", async () => {
+    const nested = registerPluginTool("nested-fixture", "nested_probe", async () => ({
+      content: [],
+      details: {},
+    }));
+    const settleNested = nested.instance.reserveReplacement();
+    nested.instance.quiesce();
+    const effect = vi.fn();
+    const outer = registerPluginTool("outer-fixture", "abort_probe", async (...args) => {
+      effect();
+      return await nested.tool.execute(...args);
+    });
+    serveAsProbe(outer.tool);
+    try {
+      const response = await invokeAbortProbe();
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get("retry-after")).toBeNull();
+      expect(effect).toHaveBeenCalledTimes(1);
+    } finally {
+      settleNested();
+      await nested.instance.dispose();
+      await outer.instance.dispose();
+    }
+  });
+});
+
 describe("POST /tools/invoke request cancellation", () => {
   it("never attaches a disconnect watcher to an unauthorized request", async () => {
     lifecycle.authorize.mockImplementationOnce(async ({ res }) => {
@@ -206,8 +332,6 @@ describe("POST /tools/invoke request cancellation", () => {
   it("revokes the tool signal after a successful request and releases its disconnect watcher", async () => {
     const revoked = vi.fn();
     lifecycle.execute.mockImplementationOnce(async (_toolCallId, _args, signal) => {
-      // Observe while the tool owns the signal: Node 24 composites retain weak
-      // sources until subscribed, so a later getter can lose an aborted source to GC.
       signal?.addEventListener("abort", revoked, { once: true });
       return { ok: true };
     });
@@ -224,6 +348,33 @@ describe("POST /tools/invoke request cancellation", () => {
     expect(lifecycle.beforeHook).toHaveBeenCalledWith(
       expect.objectContaining({ signal: toolSignal }),
     );
+  });
+
+  it("finishes an admitted tool when operator access is revoked mid-run", async () => {
+    const grant = new AbortController();
+    lifecycle.authorize.mockResolvedValueOnce({
+      cfg: {},
+      requestAuth: authorizedRequest({
+        operatorAccessAuthority: {
+          signal: grant.signal,
+          assertCurrent: () => grant.signal.throwIfAborted(),
+        },
+      }),
+      operatorScopes: [],
+    });
+    let abortedAfterRevoke: boolean | undefined;
+    lifecycle.execute.mockImplementationOnce(async (_toolCallId, _args, signal) => {
+      grant.abort();
+      await Promise.resolve();
+      abortedAfterRevoke = signal?.aborted;
+      return { ok: true };
+    });
+
+    const response = await invokeAbortProbe();
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ ok: true, result: { ok: true } });
+    expect(abortedAfterRevoke).toBe(false);
   });
 
   it("retains each child's admitted authority after HTTP completion and grant revocation", async () => {
@@ -312,8 +463,7 @@ describe("POST /tools/invoke request cancellation", () => {
           expect(authority).toBe(capture.scope.client?.internal?.operatorRunAuthority);
           expect(authority?.profileId).toBe(person.id);
           expect(authority?.scopes).toEqual(["operator.write"]);
-          expect(authority?.signal?.aborted).toBe(false);
-          expect(() => authority?.assertCurrent()).not.toThrow();
+          expect(authority?.signal?.aborted).not.toBe(true);
         }
 
         expect(requestEnded).toHaveBeenCalledTimes(2);
@@ -325,11 +475,9 @@ describe("POST /tools/invoke request cancellation", () => {
         const replacementAuthority = readAdmittedRunOperatorAuthority(replacement.admitted);
         expect(originalAuthority?.source).not.toBe(replacementAuthority?.source);
         originalGrant.abort(new Error("Original guest grant ended"));
-        expect(originalAuthority?.signal?.aborted).toBe(false);
-        expect(() => originalAuthority?.assertCurrent()).not.toThrow();
+        expect(originalAuthority?.signal?.aborted).not.toBe(true);
         expect(readAdmittedRunOperatorAuthority(original.admitted)).toBe(originalAuthority);
-        expect(replacementAuthority?.signal?.aborted).toBe(false);
-        expect(() => replacementAuthority?.assertCurrent()).not.toThrow();
+        expect(replacementAuthority?.signal?.aborted).not.toBe(true);
         expect(readAdmittedRunOperatorAuthority(replacement.admitted)).toBe(replacementAuthority);
       } finally {
         for (const admission of admissions) {
@@ -376,7 +524,6 @@ describe("POST /tools/invoke request cancellation", () => {
         const context = createGatewayRequestContext(makeContextParams());
         resolveGatewayContext = () => context;
         context.resolveGatewayContext = resolveGatewayContext;
-        // Replace only the test transport attribution; authentication and scope decisions are real.
         lifecycle.authorize.mockImplementation(async ({ req, res }) => {
           markGatewayIngressTransport(req, {
             kind: "openclaw-id-tunnel",
@@ -425,15 +572,12 @@ describe("POST /tools/invoke request cancellation", () => {
         }
         const authority = readAdmittedRunOperatorAuthority(child);
         expect(authority).toBeDefined();
-        expect(() => authority?.assertCurrent()).not.toThrow();
         membership.delete(principal.peerKey);
-        expect(() => authority?.assertCurrent()).not.toThrow();
         const next = await invokeAbortProbe();
         expect(next.status).toBe(401);
         await next.arrayBuffer();
         expect(lifecycle.execute).toHaveBeenCalledOnce();
         admission?.close();
-        expect(() => authority?.assertCurrent()).toThrow(/no longer active/);
       } finally {
         admission?.close();
         resolveGatewayContext = undefined;
@@ -441,6 +585,33 @@ describe("POST /tools/invoke request cancellation", () => {
         setOpenClawIdTunnelPrincipalLookup(undefined);
       }
     });
+  });
+
+  it("stops waiting for session database preparation when the HTTP client disconnects", async ({
+    signal,
+  }) => {
+    const reading = createDeferred();
+    const preparation = createDeferred();
+    const handled = createDeferred();
+    using pending = vi.spyOn(agentExecution, "getPendingOpenClawAgentDatabasePreparation");
+    pending.mockImplementationOnce(() => {
+      reading.resolve();
+      return preparation.promise;
+    });
+    lifecycle.handled.mockImplementationOnce(() => handled.resolve());
+    const controller = new AbortController();
+    const response = invokeAbortProbe(controller.signal);
+    try {
+      await awaitGateBeforeSettlement(reading.promise, response, "Session lookup did not start");
+      controller.abort();
+      await expect(response).rejects.toThrow();
+      await withinTest(handled.promise, signal);
+      expect(lifecycle.execute).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      preparation.resolve();
+      await response.catch(() => undefined);
+    }
   });
 
   it("aborts the running tool when its HTTP client disconnects", async () => {

@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type * as CronActiveJobs from "../../cron/active-jobs.js";
+import type * as CronActiveRunCancellation from "../../cron/service/active-run-cancellation.js";
 import type { HostedGatewayStop } from "../../daemon/hosted-stop.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../../infra/supervisor-markers.js";
 import { captureEnv, deleteTestEnvValue } from "../../test-utils/env.js";
-import type { GatewayRestartResult } from "../daemon-cli/restart-health.types.js";
+import type { waitForGatewayHttpReadiness } from "../daemon-cli/restart-health-probe.js";
 import {
   createCloseMock,
   createGatewayLogger,
@@ -39,7 +41,6 @@ vi.mock("node:child_process", async () => {
 });
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
-  // Foreground fixtures must not inherit the runner's systemd service or filesystem timing.
   const readFile = (...args: Parameters<typeof actual.readFile>) =>
     args[0] === "/proc/self/cgroup" ? readCgroup() : actual.readFile(...args);
   return { ...actual, readFile, default: { ...actual, readFile } };
@@ -48,7 +49,6 @@ vi.mock("node:fs/promises", async (original) => {
 type ManagedUpdateOwner = NonNullable<GatewayRestartIntent["successorOwner"]>;
 type ManagedHandoff = typeof import("../../infra/update-managed-service-handoff.js");
 type RestartIntent = typeof import("../../infra/restart-intent.js");
-type RestartSentinel = typeof import("../../infra/restart-sentinel.js");
 const gatewayLog = createGatewayLogger();
 const cancelShutdownHardExitWatchdog = vi.fn(async () => {});
 const resettableMocks = {
@@ -66,6 +66,7 @@ const resettableMocks = {
     ReturnType<RestartIntent["prepareGatewayRestartIntentConsumption"]>
   >(async () => null),
   consumeGatewayRestartIntent: vi.fn<() => GatewayRestartIntent | null>(() => null),
+  recordUpdateRestartFence: vi.fn(async (_runId: string, _atMs: number) => {}),
   cancelManagedServiceUpdateHandoff: vi.fn<
     (_identity: ManagedUpdateOwner) => Promise<false | "restored-in-process" | "restart-after-exit">
   >(async () => "restored-in-process"),
@@ -95,12 +96,7 @@ const resettableMocks = {
   respawnGatewayProcessForUpdate: vi.fn<
     (_opts?: { env?: NodeJS.ProcessEnv }) => UpdateRespawnResultFixture
   >(() => ({ mode: "disabled", detail: "OPENCLAW_NO_RESPAWN" })),
-  writeRestartSentinelIfUnchanged: vi.fn<RestartSentinel["writeRestartSentinelIfUnchanged"]>(
-    async () => null,
-  ),
-  readRestartSentinelReadOnly: vi.fn<RestartSentinel["readRestartSentinelReadOnly"]>(),
-  waitForGatewayHealthyRestart:
-    vi.fn<typeof import("../daemon-cli/restart-health.js").waitForGatewayHealthyRestart>(),
+  waitForGatewayHttpReadiness: vi.fn<typeof waitForGatewayHttpReadiness>(),
   hasManagedProviderLocalServices: vi.fn(() => false),
   stopManagedProviderLocalServices: vi.fn(async () => {}),
 };
@@ -131,12 +127,6 @@ const m = {
   })),
   scheduleGatewayRestart: vi.fn((_opts?: { delayMs?: number; reason?: string }) => ({
     ok: true,
-    pid: process.pid,
-    signal: "SIGUSR2" as const,
-    delayMs: 0,
-    mode: "emit" as const,
-    coalesced: false,
-    cooldownMsApplied: 0,
   })),
   advanceCronActiveJobGeneration: vi.fn(),
   resetCronActiveJobs: vi.fn(),
@@ -165,7 +155,6 @@ async function drainedCronWork(_timeoutMs?: number) {
   return { drained: true, active: 0 };
 }
 
-// Delay registry access until invocation: hoisted module factories can run before m initializes.
 function forward<A extends unknown[], R>(get: () => (...args: A) => R) {
   return (...args: A) => get()(...args);
 }
@@ -186,9 +175,9 @@ vi.mock("../../process/kill-tree.js", async (original) => ({
   ...(await original<typeof import("../../process/kill-tree.js")>()),
   killProcessTree,
 }));
-vi.mock("../daemon-cli/restart-health.js", async (original) => ({
-  ...(await original<typeof import("../daemon-cli/restart-health.js")>()),
-  waitForGatewayHealthyRestart: forward(() => m.waitForGatewayHealthyRestart),
+vi.mock("../daemon-cli/restart-health-probe.js", async (original) => ({
+  ...(await original<typeof import("../daemon-cli/restart-health-probe.js")>()),
+  waitForGatewayHttpReadiness: forward(() => m.waitForGatewayHttpReadiness),
 }));
 vi.mock("../../infra/gateway-lock.js", async (original) => ({
   ...(await original<typeof import("../../infra/gateway-lock.js")>()),
@@ -245,22 +234,26 @@ vi.mock("../../infra/process-respawn.js", async (original) => ({
 }));
 // mock-isolation: Restart sentinel receipts must not read or write the runner's state.
 vi.mock("../../infra/restart-sentinel.js", () => ({
-  readRestartSentinelReadOnly: () => m.readRestartSentinelReadOnly(),
   markUpdateRestartSentinelFailure: forward(() => m.markUpdateRestartSentinelFailure),
-  writeRestartSentinelIfUnchanged: forward(() => m.writeRestartSentinelIfUnchanged),
+}));
+// mock-isolation: Update restart fences must not write the runner's update ledger.
+vi.mock("../../infra/update-run-trial.js", () => ({
+  recordUpdateRestartFence: forward(() => m.recordUpdateRestartFence),
 }));
 vi.mock("../../infra/restart-handoff.js", async (original) => ({
   ...(await original<typeof import("../../infra/restart-handoff.js")>()),
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),
 }));
 // mock-isolation: Run-loop retirement must not reset process-global cron job tracking.
-vi.mock("../../cron/active-jobs.js", () => ({
+vi.mock("../../cron/active-jobs.js", async (original) => ({
+  ...(await original<typeof CronActiveJobs>()),
   advanceCronActiveJobGeneration: () => m.advanceCronActiveJobGeneration(),
   resetCronActiveJobs: () => m.resetCronActiveJobs(),
   waitForActiveCronJobs: forward(() => m.waitForActiveCronJobs),
 }));
 // mock-isolation: Cancellation and drain gates must not touch real cron task runs.
-vi.mock("../../cron/service/active-run-cancellation.js", () => ({
+vi.mock("../../cron/service/active-run-cancellation.js", async (original) => ({
+  ...(await original<typeof CronActiveRunCancellation>()),
   abortActiveCronTaskRuns: (reason?: string) => m.abortActiveCronTaskRuns(reason),
   retireActiveCronTaskRunTracking: () => m.retireActiveCronTaskRunTracking(),
   waitForActiveCronTaskRuns: forward(() => m.waitForActiveCronTaskRuns),
@@ -353,26 +346,11 @@ function expectRestartHandoffCall(expected: {
     ),
   });
 }
-const respawnHealth = (overrides: Partial<GatewayRestartResult> = {}): GatewayRestartResult => ({
-  runtime: { status: "running", pid: 7777 },
-  portUsage: { port: 18789, status: "busy", listeners: [{ pid: 7777 }], hints: [] },
-  healthy: true,
-  outcome:
-    overrides.waitOutcome === "still-starting"
-      ? "starting"
-      : overrides.healthy === false
-        ? "failed"
-        : "ready",
-  waitOutcome: "healthy",
-  staleGatewayPids: [],
-  ...overrides,
-});
 let gatewayWorkAdmissionActual: typeof import("../../process/gateway-work-admission.js");
 let supervisorEnvSnapshot: ReturnType<typeof captureEnv> | undefined;
 beforeEach(async () => {
   vi.useRealTimers();
   vi.clearAllMocks();
-  // mockReset restores vi.fn's initial implementation and drops queued one-shot results.
   Object.values(resettableMocks).forEach((mock) => mock.mockReset());
   spawnProcess
     .mockReset()
@@ -391,8 +369,7 @@ beforeEach(async () => {
   supervisorEnvSnapshot = captureEnv(supervisorEnv);
   supervisorEnv.forEach(deleteTestEnvValue);
   m.consumeGatewaySuspendHandoff.mockReturnValue({ ok: true, value: false });
-  m.waitForGatewayHealthyRestart.mockResolvedValue(respawnHealth());
-  m.readRestartSentinelReadOnly.mockResolvedValue(null);
+  m.waitForGatewayHttpReadiness.mockResolvedValue({ healthz: 200, readyz: 200 });
   gatewayWorkAdmissionActual = await vi.importActual("../../process/gateway-work-admission.js");
   gatewayWorkAdmissionActual.resetGatewayWorkAdmission();
   m.completeForegroundUpdateHandoffAfterClose.mockResolvedValue({ respawn: true });
@@ -416,7 +393,6 @@ export const runLoopFixture = {
   gatewayLog,
   killProcessTree,
   readCgroup,
-  respawnHealth,
   runLoopWithStart,
   spawnProcess,
   withRunningGateway,

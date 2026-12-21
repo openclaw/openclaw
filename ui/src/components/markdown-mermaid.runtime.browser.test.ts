@@ -39,7 +39,6 @@ G --> S`;
   expect(root.textContent).toContain("Gateway:");
   expect(root.textContent).toContain("lifecycle");
   expect(root.textContent).toContain("Commands");
-  // Pele draws arrowheads as passive paths rather than SVG marker references.
   const bidirectional = Array.from(root.querySelectorAll("g")).find(
     (group) => group.querySelectorAll(":scope > path").length === 3,
   );
@@ -72,8 +71,6 @@ G --> S`;
     canvas.height = 100;
     const context = canvas.getContext("2d")!;
     context.drawImage(image, 0, 0, 200, 100);
-    // Exclude antialiasing at fractional SVG viewport edges. The interior
-    // must not let the underlying chat show through expanded labels.
     const pixels = context.getImageData(1, 1, 198, 98).data;
     expect(pixels.every((value, index) => index % 4 !== 3 || value === 255)).toBe(true);
   } finally {
@@ -154,7 +151,6 @@ it("preserves diagram-specific mindmap and swimlane layouts", async () => {
     };
     const origin = center(diagramNode(mindmap, "OpenClaw"));
     const children = ["Gateway", "Runtime"].map((label) => center(diagramNode(mindmap, label)));
-    // Balanced branches may run horizontally or vertically, but must straddle the root.
     expect(
       (children.some((point) => point.x < origin.x) &&
         children.some((point) => point.x > origin.x)) ||
@@ -217,7 +213,6 @@ click B "https://example.invalid/mermaid-link"`;
   expect(svg).not.toContain("javascript:");
   expect(getComputedStyle(document.body).opacity).toBe(opacity);
 
-  // Class diagrams accept CSS functions; flowchart classDef grammar rejects them.
   const remote = await renderMermaidSvg(
     "classDiagram\nclass Remote:::remote\nclassDef remote fill:url(https://example.invalid/mermaid-paint.svg#paint)",
     theme,

@@ -1,7 +1,7 @@
 import { createMemo, Show } from "solid-js";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { AttachmentPreview } from "../chat/components/chat-attachments.tsx";
-import type { ChatCommentAction } from "../chat/components/chat-selection-annotations.tsx";
+import type { ChatCommentAction } from "../chat/components/chat-comment-action.ts";
 import { ConnectMachineDialog } from "./connect-machine-dialog-view.tsx";
 import { NewSessionModelControlView } from "./model-control-view.tsx";
 import type { PaletteSessionDraft } from "./palette-session-draft.ts";
@@ -17,7 +17,6 @@ export function PaletteSessionControls(props: DraftProps) {
   return <Show when={view()}>{(settings) => <PaletteSessionSettingsView {...settings()} />}</Show>;
 }
 
-/** The existing New Session model picker; effort keeps following ordinary defaults. */
 export function PaletteSessionModel(props: DraftProps) {
   const view = createMemo(() => {
     void props.revision;

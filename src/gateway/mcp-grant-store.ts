@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import {
   getAdmittedRunDelegatedAuthority,
   type AdmittedRunContext,
@@ -9,7 +10,10 @@ import type { ExecElevatedDefaults } from "../agents/bash-tools.exec-types.js";
 import type { DelegationCapability } from "../agents/delegation-capability.js";
 import type { ExecPolicyOverrides, ExecSessionDefaults } from "../agents/exec-defaults.js";
 import type { PreparedQuestionAnswerAuthority } from "../agents/harness/host-private-capabilities.js";
+import type { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
+import type { OpenClawSharedToolsOptions } from "../agents/openclaw-tools.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
+import type { SandboxContext } from "../agents/sandbox/types.js";
 import type { ScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "../agents/subagents/announce/subagent-announce-handoff.js";
 import type { PreparedSessionPermissionPolicy } from "../agents/tool-fs-policy.types.js";
@@ -28,6 +32,7 @@ import type { GroupToolPolicyConfig } from "../config/types.tools.js";
 import type { CronScheduledToolCallerOrigin } from "../cron/scheduled-tool-policy.js";
 import type { AgentRunDelegatedAuthority } from "../infra/agent-run-registry.js";
 import type { ExecMode } from "../infra/exec-approvals.js";
+import { bindExecRequestTurn } from "../infra/exec-request-context.js";
 import type {
   PluginHookChannelContext,
   PluginHookToolRequesterContext,
@@ -39,48 +44,43 @@ import type { InputProvenance } from "../sessions/input-provenance.js";
 import type { ReplyTurnParticipants } from "../sessions/session-controller.contracts.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
+import type { SkillSnapshot } from "../skills/types.js";
 import type { CronCreatorAuthorityGrant } from "./cron-creator-authority-grant.types.js";
 
-/** Set by MCP authentication; caller-token conversation headers cannot select a binding. */
 export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" | "caller-token";
 
 export type McpLoopbackRequestContext = {
-  /** Host-captured tool-policy identity; never supplied by MCP clients. */
   requester?: PluginHookToolRequesterContext;
-  /** Host-captured requester facts; child MCP input cannot supply or replace them. */
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   chatType?: ChatType;
-  /** Recorded requester boundary captured by the host; never read from request headers. */
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
-  /** Host-prepared channel policy; never sourced from MCP request headers. */
   conversationToolPolicy?: GroupToolPolicyConfig;
-  /** Host-verified completion context; never read from MCP request headers. */
   trustedInternalHandoff?: Omit<TrustedSubagentCompletionHandoff, "settleBatch">;
   inputProvenance?: InputProvenance;
+  recordedInputProvenance?: InputProvenance;
   sessionKey: string;
   runtimePolicySessionKey?: string;
-  /** Agent whose execution policy applies when it differs from the durable session owner. */
   runtimePolicyAgentId?: string;
   agentId?: string;
   sessionId?: string;
   runId?: string;
-  /** Server-selected roots for mediated coding tools in this CLI run. */
   workspaceDir?: string;
   cwd?: string;
   modelProvider?: string;
   modelId?: string;
   webSearchModelSelection?: import("../plugins/web-provider-types.js").WebSearchProviderToolExecutionContext["modelSelection"];
-  /** Prepared current-turn identity supplied only by the Gateway-launched run owner. */
   requesterModel?: ProviderModelRef;
   modelHasVision?: boolean;
   messageProvider?: string;
   clientCaps?: string[];
   gatewayUiCommandTarget?: import("./ui-command-target.types.js").GatewayUiCommandTarget;
-  /** Host-selected pinned authoring capability; never sourced from MCP request headers. */
   pinnedWidgetAuthoring?: boolean;
+  progressCardVisibleInChat?: boolean;
   currentChannelId?: string;
+  nativeChannelId?: string;
   currentThreadTs?: string;
   currentMessageId?: string;
   currentConversationOrigin?: McpCurrentConversationOrigin;
@@ -89,44 +89,28 @@ export type McpLoopbackRequestContext = {
   accountId?: string;
   inboundEventKind?: InboundEventKind;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  /** Immutable completion-only authority; never sourced from MCP request headers. */
   sourceReplyOnly?: boolean;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
-  /**
-   * Per-run allowlist of gateway tool names for this grant. When set, the
-   * loopback surface lists and executes only these tools; CLI-side flags such
-   * as `--allowedTools` are advisory under bypass permission modes, so the
-   * grant is where restricted one-shot runs (e.g. active-memory recall) get
-   * hard enforcement. Unset keeps the full session-scoped surface.
-   */
   toolsAllow?: string[];
-  /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
+  toolsAllowCatalogOnly?: true;
+  /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
+  localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
-  /** Canonical observed native authority; null awaits this turn's initialization. */
+  excludedToolNames?: string[];
+  toolSurfacePresentation?: AgentToolSurfacePresentation;
+  toolBindings?: Readonly<Record<string, unknown>>;
+  nativeSpawnToolAllowlist?: string[];
   nativeCronCreatorToolAllowlist?: string[] | null;
-  /**
-   * Host-minted for native control operations (manual compaction): the grant lists the
-   * session's tools so the request prefix matches its turns, but no tool call runs.
-   */
-  toolCallsRefused?: true;
-  /**
-   * Attempt-local authority to start or redirect delegated work, stamped into
-   * the grant so a fallback completion-report turn running on a CLI backend
-   * gets the same gate as an embedded attempt. The loopback surface enforces
-   * it on both tools/list and tools/call, so CLI-side advisory flags cannot
-   * reopen it. Unset keeps the full delegation surface.
-   */
+  toolExecutionAllow?: string[];
   delegationCapability?: DelegationCapability;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
-  /** Host-owned creator origin; child MCP request fields cannot widen it. */
   cronCreatorCallerOrigin?: CronScheduledToolCallerOrigin;
   senderIsOwner: boolean;
-  /** Host-verified Git credit only; never sourced from MCP headers or used as authority. */
   gitContributorProfileId?: string;
-  /** Capability minted only for Gateway-launched CLI backends. */
   nodeExecAllowed?: boolean;
   execSession?: ExecSessionDefaults;
+  sessionProjectMoveEligible?: boolean;
   execOverrides?: ExecPolicyOverrides & { mode?: ExecMode };
   bashElevated?: ExecElevatedDefaults;
   trigger?: string;
@@ -142,22 +126,15 @@ export type McpLoopbackRequestContext = {
 };
 
 interface McpAttachGrant {
-  /** Opaque bearer presented as `Authorization: Bearer <token>`. */
   readonly token: string;
-  /** The openclaw session this grant is bound to; tool scope is resolved for this key. */
   readonly sessionKey: string;
-  /** Explicit agent owner for canonical global sessions, whose key cannot encode one. */
   readonly agentId?: string;
-  /** Absolute expiry (ms epoch). */
   readonly expiresAtMs: number;
-  /** Absolute mint time (ms epoch). */
   readonly issuedAtMs: number;
 }
 
 interface McpLoopbackClientGrant {
-  /** Opaque bearer presented as `Authorization: Bearer <token>`. */
   readonly token: string;
-  /** Gateway-selected request context; child-process headers cannot widen it. */
   readonly context: McpLoopbackRequestContext;
 }
 
@@ -168,61 +145,52 @@ type McpLoopbackToolAuth = {
 
 type McpLoopbackClientGrantOwner = { bearerToken: string };
 
-// The minted turn keeps its identity when a warm process keeps the bearer.
+export const MCP_WORKSPACE_BINDING_ARGUMENT = "__openclaw_workspace_binding";
+
+type McpWorkspace = Readonly<{ workspaceDir: string; cwd: string; isCurrent: () => boolean }>;
+type McpWorkspaceBinding = McpWorkspace & { rows: WeakMap<object, object> };
+
+export type McpWorkspaceBindingOwner = Readonly<{ binding: string; revoke: () => void }>;
+
 const mintedClientGrantOwners = new WeakMap<McpLoopbackClientGrant, McpLoopbackClientGrantOwner>();
 
 type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   owner: McpLoopbackClientGrantOwner;
   runtimeOwnerToken: string;
-  /** Prepared execution configuration, retained only in the host-owned grant. */
   toolPolicyConfig: OpenClawConfig;
-  /** Originating turn policy, independent of the bridge-only executable catalog. */
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
-  /** Exact host admission retained outside the child-visible request context. */
+  sessionEventSteerEligible?: true;
+  sessionEventSteerNarrowed?: true;
   admittedRunContext?: AdmittedRunContext;
-  /** Live reply participants remain host-owned across CLI fallback and HTTP callbacks. */
   personalToolParticipants?: ReplyTurnParticipants;
-  /** The minting run's Gateway request scope; the process-owned listener has none of its own. */
+  withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
   requestScope?: PluginRuntimeGatewayRequestScope;
-  /** Trusted source-turn authority retained only by the host. */
   messageActionTurnCapability?: string;
-  /** Host-minted memory audience for the admitted CLI turn; its owner releases it at run end. */
   memoryAudience?: MemoryAudience;
-  /** Original native creator scope, kept outside all child-visible context. */
+  observeMemoryImport?: MemoryScribeWork["observe"];
   cronRequesterGrantIssuer?: (
     authority: AgentRunDelegatedAuthority,
     signal?: AbortSignal,
     isCurrent?: () => boolean,
   ) => CronCreatorAuthorityGrant;
-  /** Exact Cron management scope for construction after native CLI admission. */
   withCronManagementToolConstruction?: <T>(run: () => T) => T;
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
-  /** Original CLI policy, rebound only to this stored row's exact lifetime. */
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
-  /** Configured MCP tools owned by the minting CLI run; disposed with that run. */
+  skillsSnapshot?: SkillSnapshot;
   bundledTools?: readonly AnyAgentTool[];
+  preparedSandbox?: SandboxContext;
   activeCaptureKey?: string;
-  /** Effective attempt authority, including plugin-owned timeout and cancellation. */
+  workspaceBindings?: Map<string, McpWorkspaceBinding>;
+  userTurnEntryId?: string;
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
   assertCaptureCurrent?: () => void;
+  admissionClosed?: AbortSignal;
   toolAuth?: McpLoopbackToolAuth;
 };
 
-type McpLoopbackClientGrantRevocation = {
-  token: string;
-  runtimeOwnerToken: string;
-};
-
-const clientGrantRevocationListeners = new Set<(event: McpLoopbackClientGrantRevocation) => void>();
-
-function notifyMcpLoopbackClientGrantRevoked(event: McpLoopbackClientGrantRevocation): void {
-  for (const listener of clientGrantRevocationListeners) {
-    listener(event);
-  }
-}
-
-const DEFAULT_TTL_MS = 60 * 60 * 1000; // 1h
+const DEFAULT_TTL_MS = 60 * 60 * 1000;
 const MAX_TTL_MS = 12 * 60 * 60 * 1000;
 
 const grantsByToken = resolveGlobalMap<string, McpAttachGrant>(
@@ -253,7 +221,6 @@ export function mintAttachGrant(params: {
   }
   const agentId = sessionKey === "global" ? params.agentId?.trim() || undefined : undefined;
   const nowMs = params.nowMs ?? Date.now();
-  // Mint sweeps stale entries so abandoned grants do not accumulate.
   sweepExpiredAttachGrants(nowMs);
   const grant: McpAttachGrant = {
     token: crypto.randomBytes(32).toString("hex"),
@@ -285,7 +252,6 @@ export function revokeAttachGrant(token: string): boolean {
   return grantsByToken.delete(token);
 }
 
-/** Revokes every attach grant minted for one session. Returns the count removed. */
 export function revokeAttachGrantsForSession(sessionKey: string): number {
   const key = sessionKey.trim();
   let removed = 0;
@@ -309,7 +275,15 @@ function sweepExpiredAttachGrants(nowMs: number = Date.now()): void {
 export function mintMcpLoopbackClientGrant(
   params: Omit<
     StoredMcpLoopbackClientGrant,
-    "token" | "owner" | "activeCaptureKey" | "assertCaptureCurrent" | "toolPolicyConfig"
+    | "token"
+    | "owner"
+    | "activeCaptureKey"
+    | "workspaceBindings"
+    | "assertCaptureCurrent"
+    | "admissionClosed"
+    | "toolPolicyConfig"
+    | "withExecRequestTurn"
+    | "skillsSnapshot"
   > & { toolPolicyConfig?: OpenClawConfig },
 ): McpLoopbackClientGrant {
   const sessionKey = params.context.sessionKey.trim();
@@ -328,11 +302,16 @@ export function mintMcpLoopbackClientGrant(
     runtimeOwnerToken,
     toolPolicyConfig: captureRuntimeConfig(params.toolPolicyConfig ?? readRuntimeConfig()),
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+    sessionEventSteerEligible: params.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
+    preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
     requestScope: getPluginRuntimeGatewayRequestScope(),
+    withExecRequestTurn: bindExecRequestTurn(params.context),
     messageActionTurnCapability: params.messageActionTurnCapability || undefined,
     memoryAudience: params.memoryAudience,
+    observeMemoryImport: params.observeMemoryImport,
     cronRequesterGrantIssuer: params.cronRequesterGrantIssuer,
     withCronManagementToolConstruction: params.withCronManagementToolConstruction,
     abortSignal: params.abortSignal,
@@ -350,11 +329,6 @@ export function mintMcpLoopbackClientGrant(
 
 function replaceMcpLoopbackClientGrant(grant: StoredMcpLoopbackClientGrant): void {
   clientGrantsByToken.set(grant.token, grant);
-  // Cached tools capture a row's authority even when token and capture strings stay unchanged.
-  notifyMcpLoopbackClientGrantRevoked({
-    token: grant.token,
-    runtimeOwnerToken: grant.runtimeOwnerToken,
-  });
 }
 
 function isMcpLoopbackClientGrantCurrent(
@@ -370,7 +344,6 @@ function isMcpLoopbackClientGrantCurrent(
   } catch {
     return false;
   }
-  // Caller assertions can revoke or replace the row while checking their own owner.
   return (
     getAdmittedRunDelegatedAuthority(grant.admittedRunContext) === authority &&
     !grant.abortSignal?.aborted &&
@@ -378,11 +351,11 @@ function isMcpLoopbackClientGrantCurrent(
   );
 }
 
-/** Attaches the exact late CLI admission before the grant can execute tools. */
 export function bindMcpLoopbackClientGrantAdmission(params: {
   token: string;
   runtimeOwnerToken: string;
   admittedRunContext: AdmittedRunContext;
+  skillsSnapshot?: SkillSnapshot;
 }): boolean {
   const grant = clientGrantsByToken.get(params.token);
   if (
@@ -392,17 +365,28 @@ export function bindMcpLoopbackClientGrantAdmission(params: {
   ) {
     return false;
   }
-  replaceMcpLoopbackClientGrant({ ...grant, admittedRunContext: params.admittedRunContext });
+  replaceMcpLoopbackClientGrant({
+    ...grant,
+    admittedRunContext: params.admittedRunContext,
+    skillsSnapshot: params.skillsSnapshot,
+  });
   return true;
 }
 
-/** Bind the active execution attempt's capture before its child process starts. */
 export function activateMcpLoopbackClientGrantCapture(params: {
   token: string;
   runtimeOwnerToken: string;
   captureKey: string;
+  userTurnEntryId?: string;
+  getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
+  admissionClosed?: AbortSignal;
   assertCurrent?: () => void;
-}): false | { captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean } {
+}):
+  | false
+  | {
+      captureNativeToolAuthority: (toolNames: readonly string[] | null) => boolean;
+      prepareWorkspaceBinding: () => (workspace: McpWorkspace) => McpWorkspaceBindingOwner;
+    } {
   const captureKey = params.captureKey.trim();
   if (!captureKey) {
     throw new Error("activateMcpLoopbackClientGrantCapture: captureKey is required");
@@ -414,7 +398,11 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   let activeGrant = {
     ...grant,
     activeCaptureKey: captureKey,
+    workspaceBindings: new Map<string, McpWorkspaceBinding>(),
+    userTurnEntryId: params.userTurnEntryId,
+    getCurrentUserMessages: params.getCurrentUserMessages,
     assertCaptureCurrent: params.assertCurrent,
+    admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
       ...(grant.context.nativeCronCreatorToolAllowlist !== undefined
@@ -425,10 +413,27 @@ export function activateMcpLoopbackClientGrantCapture(params: {
   replaceMcpLoopbackClientGrant(activeGrant);
   const admission = grant.admittedRunContext;
   const authority = admission && getAdmittedRunDelegatedAuthority(admission);
+  const assertWorkspaceEligible = () => {
+    if (!authority || !isMcpLoopbackClientGrantCurrent(activeGrant, authority)) {
+      throw new Error("This task cannot bind another workspace. Start a new turn.");
+    }
+    if (activeGrant.preparedSandbox) {
+      throw new Error(
+        "This task’s sandbox cannot use a host worktree. Use OpenClaw’s managed worktree action.",
+      );
+    }
+  };
   return {
+    prepareWorkspaceBinding: () => {
+      assertWorkspaceEligible();
+      return (workspace) => {
+        assertWorkspaceEligible();
+        const binding = crypto.randomUUID();
+        activeGrant.workspaceBindings.set(binding, { ...workspace, rows: new WeakMap() });
+        return { binding, revoke: () => activeGrant.workspaceBindings.delete(binding) };
+      };
+    },
     captureNativeToolAuthority: (toolNames) => {
-      // The closure owns this exact activation, including across warm-process turns.
-      // Rebinding, deactivation, or admission closure fences retained observers.
       if (
         !authority ||
         !admission ||
@@ -444,14 +449,12 @@ export function activateMcpLoopbackClientGrantCapture(params: {
           nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames],
         },
       };
-      // Discovery can precede native initialization; discard its earlier cap snapshot.
       replaceMcpLoopbackClientGrant(activeGrant);
       return true;
     },
   };
 }
 
-/** Release only the attempt that still owns this grant's active capture. */
 export function deactivateMcpLoopbackClientGrantCapture(params: {
   token: string;
   runtimeOwnerToken: string;
@@ -467,14 +470,17 @@ export function deactivateMcpLoopbackClientGrantCapture(params: {
   }
   const {
     activeCaptureKey: _activeCaptureKey,
+    workspaceBindings: _workspaceBindings,
+    userTurnEntryId: _userTurnEntryId,
+    getCurrentUserMessages: _getCurrentUserMessages,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveGrant
   } = grant;
   replaceMcpLoopbackClientGrant(inactiveGrant);
   return true;
 }
 
-/** Move one prepared turn onto the bearer already held by a warm CLI child. */
 export function transferMcpLoopbackClientGrant(params: {
   sourceToken: string;
   targetToken: string;
@@ -492,12 +498,11 @@ export function transferMcpLoopbackClientGrant(params: {
   if (params.sourceToken === params.targetToken) {
     return true;
   }
-  // The child cannot replace its bearer after launch. Turn cleanup may already
-  // have revoked that bearer, so recreate it only from this fresh admitted grant.
-  // An existing bearer owned by another runtime is never replaceable.
   const {
     activeCaptureKey: _activeCaptureKey,
+    workspaceBindings: _workspaceBindings,
     assertCaptureCurrent: _assertCaptureCurrent,
+    admissionClosed: _admissionClosed,
     ...inactiveSource
   } = source;
   clientGrantsByToken.set(params.targetToken, {
@@ -506,17 +511,6 @@ export function transferMcpLoopbackClientGrant(params: {
   });
   clientGrantsByToken.delete(params.sourceToken);
   source.owner.bearerToken = params.targetToken;
-  // Both tokens may own cached server projections. Evict them only after the
-  // map swap so a request can observe either the old grant or the new grant,
-  // never a partially updated authority.
-  notifyMcpLoopbackClientGrantRevoked({
-    token: params.targetToken,
-    runtimeOwnerToken: params.runtimeOwnerToken,
-  });
-  notifyMcpLoopbackClientGrantRevoked({
-    token: params.sourceToken,
-    runtimeOwnerToken: params.runtimeOwnerToken,
-  });
   return true;
 }
 
@@ -529,20 +523,34 @@ export function resolveMcpLoopbackClientGrant(params: {
       context: McpLoopbackRequestContext;
       toolPolicyConfig: OpenClawConfig;
       captureKey: string;
+      userTurnEntryId?: string;
+      getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
+      sessionEventSteerEligible?: true;
+      sessionEventSteerNarrowed?: true;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
+      withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
       messageActionTurnCapability?: string;
       memoryAudience?: MemoryAudience;
+      observeMemoryImport?: MemoryScribeWork["observe"];
       mintCronRequesterGrant?: (signal?: AbortSignal) => CronCreatorAuthorityGrant;
       abortSignal?: AbortSignal;
       withCronManagementToolConstruction?: <T>(run: () => T) => T;
       questionAnswerAuthority?: PreparedQuestionAnswerAuthority;
       skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
+      skillsSnapshot?: SkillSnapshot;
       bundledTools?: readonly AnyAgentTool[];
+      preparedSandbox?: SandboxContext;
       isCurrent: () => boolean;
+      resolveWorkspace: (
+        binding: string,
+      ) =>
+        | { context: McpLoopbackRequestContext; row: object; isCurrent: () => boolean }
+        | undefined;
       toolAuth?: McpLoopbackToolAuth;
+      row: object;
     }
   | undefined {
   const { token, runtimeOwnerToken, captureKey } = params;
@@ -555,12 +563,12 @@ export function resolveMcpLoopbackClientGrant(params: {
     grant.runtimeOwnerToken !== runtimeOwnerToken ||
     !admittedRunContext ||
     !delegatedAuthority ||
+    grant.admissionClosed?.aborted ||
     !grant.activeCaptureKey ||
     grant.activeCaptureKey !== captureKey
   ) {
     return undefined;
   }
-  // Every bind, capture change, and transfer replaces the row, fencing even same-reference reuse.
   const isCurrent = () => isMcpLoopbackClientGrantCurrent(grant, delegatedAuthority);
   if (!isCurrent()) {
     return undefined;
@@ -572,18 +580,30 @@ export function resolveMcpLoopbackClientGrant(params: {
   });
   const issueCronRequesterGrant = grant.cronRequesterGrantIssuer;
   const withCronManagementToolConstruction = grant.withCronManagementToolConstruction;
-  // Cached tools and OAuth refreshes must share the prepared store for this
-  // grant; cloning on each request would discard refreshed credentials.
   return {
     context: structuredClone(grant.context),
     toolPolicyConfig: grant.toolPolicyConfig,
     captureKey: grant.activeCaptureKey,
+    userTurnEntryId: grant.userTurnEntryId,
+    getCurrentUserMessages: grant.getCurrentUserMessages,
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
+    sessionEventSteerEligible: grant.sessionEventSteerEligible,
+    sessionEventSteerNarrowed: grant.sessionEventSteerNarrowed,
+    preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,
     requestScope: grant.requestScope,
+    withExecRequestTurn: grant.withExecRequestTurn
+      ? <T>(run: () => Promise<T>): Promise<T> => {
+          if (!isCurrent()) {
+            throw new Error("MCP exec request grant ended");
+          }
+          return grant.withExecRequestTurn!(run);
+        }
+      : undefined,
     messageActionTurnCapability: grant.messageActionTurnCapability || undefined,
     memoryAudience: grant.memoryAudience,
+    observeMemoryImport: grant.observeMemoryImport,
     abortSignal: grant.abortSignal,
     withCronManagementToolConstruction: withCronManagementToolConstruction
       ? <T>(run: () => T): T => {
@@ -603,25 +623,58 @@ export function resolveMcpLoopbackClientGrant(params: {
       : undefined,
     questionAnswerAuthority,
     skillLibraryAuthoring: grant.skillLibraryAuthoring,
+    skillsSnapshot: grant.skillsSnapshot,
     ...(grant.bundledTools ? { bundledTools: grant.bundledTools } : {}),
     isCurrent,
-
+    resolveWorkspace: (binding) => {
+      const workspace = grant.workspaceBindings?.get(binding);
+      if (!workspace || !isCurrent()) {
+        return undefined;
+      }
+      const workspaceIsCurrent = () => {
+        if (!isCurrent() || grant.workspaceBindings?.get(binding) !== workspace) {
+          return false;
+        }
+        if (!workspace.isCurrent()) {
+          grant.workspaceBindings?.delete(binding);
+          return false;
+        }
+        return true;
+      };
+      if (!workspaceIsCurrent()) {
+        return undefined;
+      }
+      let row = workspace.rows.get(grant);
+      if (!row) {
+        row = {};
+        workspace.rows.set(grant, row);
+      }
+      return {
+        context: structuredClone({
+          ...grant.context,
+          workspaceDir: workspace.workspaceDir,
+          cwd: workspace.cwd,
+          ...(grant.context.sessionPermissionPolicy
+            ? {
+                sessionPermissionPolicy: {
+                  ...grant.context.sessionPermissionPolicy,
+                  root: workspace.workspaceDir,
+                },
+              }
+            : {}),
+          sessionProjectMoveEligible: false,
+        }),
+        row,
+        isCurrent: workspaceIsCurrent,
+      };
+    },
     ...(grant.toolAuth ? { toolAuth: grant.toolAuth } : {}),
+    row: grant,
   };
 }
 
-/** Registers cleanup tied to the exact lifetime of loopback client grants. */
-export function registerMcpLoopbackClientGrantRevocationListener(
-  listener: (event: McpLoopbackClientGrantRevocation) => void,
-): () => void {
-  clientGrantRevocationListeners.add(listener);
-  return () => clientGrantRevocationListeners.delete(listener);
-}
-
-/** Revoke only this minted turn, including after transfer to a warm process. */
 export function revokeMintedMcpLoopbackClientGrant(grant: McpLoopbackClientGrant): boolean {
   const owner = mintedClientGrantOwners.get(grant);
-  // A delayed predecessor cleanup must never revoke the next turn on the same bearer.
   if (!owner || clientGrantsByToken.get(owner.bearerToken)?.owner !== owner) {
     return false;
   }
@@ -629,14 +682,7 @@ export function revokeMintedMcpLoopbackClientGrant(grant: McpLoopbackClientGrant
 }
 
 export function revokeMcpLoopbackClientGrant(token: string): boolean {
-  const grant = clientGrantsByToken.get(token);
-  if (!grant || !clientGrantsByToken.delete(token)) {
-    return false;
-  }
-  // Revocation must also release server-owned projections whose closures retain
-  // this grant's prepared credentials.
-  notifyMcpLoopbackClientGrantRevoked({ token, runtimeOwnerToken: grant.runtimeOwnerToken });
-  return true;
+  return clientGrantsByToken.delete(token);
 }
 
 export function revokeMcpLoopbackClientGrantsForRuntime(runtimeOwnerToken: string): number {

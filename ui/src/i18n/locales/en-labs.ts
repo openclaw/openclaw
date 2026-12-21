@@ -3,19 +3,10 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
-    swarm: {
-      groupTitle: "Parallel tasks",
-      progress: "{complete} of {total}",
-      active: "{running} running · {queued} queued · {failed} failed or stopped",
-      finished: "{done} completed · {failed} failed or stopped",
-      completed: "{done} completed",
-      failedOrStopped: "Failed or stopped",
-      childOutcome: "Subagents finished. Check the conversation for the final reply.",
-      childOutcomeProcessing: "Subagents finished. The parent agent is processing their results.",
-      details: "Subagent details",
-      detailsUnavailable:
-        "Subagent details are unavailable. Counts include all accepted subagents.",
-      otherGroups: "{count} more active groups",
+    audioRecordings: {
+      title: "Audio recordings",
+      description:
+        "Use the microphone in Chat and New Session to send your voice to an audio-capable model instead of dictating text.",
     },
     decisionAssistance: {
       title: "Decision assistance",
@@ -66,9 +57,7 @@ const enLabs = {
 
 export const registerLabsEnglish = Object.assign(
   () => {
-    const { swarm, ...labsPage } = enLabs.labsPage;
-    Object.assign(en.labsPage, labsPage);
-    Object.assign(en.labsPage.swarm, swarm);
+    Object.assign(en.labsPage, enLabs.labsPage);
   },
   { catalog: enLabs },
 );

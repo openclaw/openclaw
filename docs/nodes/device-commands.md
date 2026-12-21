@@ -18,11 +18,10 @@ openclaw nodes canvas navigate "/__openclaw__/canvas/documents/<document-id>/ind
 
 Notes:
 
-- `canvas present` accepts the existing optional target plus
+- `canvas present` accepts an optional target plus
   `--x/--y/--width/--height` placement arguments.
 - `canvas navigate` accepts a hosted widget-document path or an app-local
-  Canvas URL. The macOS app resolves hosted paths through its current scoped
-  Canvas capability URL.
+  Canvas URL.
 - The agent-facing path is [`show_widget`](/tools/show-widget) with
   `presentation.target: "node_panel"`; use the CLI helpers for direct operator
   control.
@@ -49,7 +48,7 @@ openclaw nodes camera clip --node <idOrNameOrIp> --duration 3000 --no-audio
 Notes:
 
 - The node must be **foregrounded** for `camera.*` (background calls return `NODE_BACKGROUND_UNAVAILABLE`).
-- Nodes clamp clip duration to keep the base64 payload manageable (see [Camera capture](/nodes/camera) for exact per-platform limits). The `nodes` agent tool additionally caps requested `durationMs` at 300000 (5 minutes) before forwarding the call; the node itself enforces the tighter limit.
+- Nodes clamp clip duration (see [Camera capture](/nodes/camera) for per-platform limits). The `nodes` agent tool also caps `durationMs` at 300000 (5 minutes).
 - Android will prompt for `CAMERA`/`RECORD_AUDIO` permissions when possible; denied permissions fail with `*_PERMISSION_REQUIRED`.
 
 ## Screen recordings (nodes)
@@ -103,7 +102,7 @@ For read-only SMS search, opt in explicitly in `openclaw.json`:
 }
 ```
 
-Add `sms.send` separately only when the node should also be able to send messages. Android permission and Gateway command authorization are independent; granting the phone permission does not edit Gateway policy.
+Add `sms.send` separately only when the node should also send messages. Granting the Android permission does not change Gateway policy.
 
 Low-level invoke:
 
@@ -130,13 +129,13 @@ Available families:
 - `photos.latest` — iOS, Android.
 - `contacts.search` — iOS, Android (read-only default); `contacts.add` is dangerous and needs `gateway.nodes.commands.allow`.
 - `calendar.events` — iOS, Android (read-only default); `calendar.add` is dangerous and needs `gateway.nodes.commands.allow`.
-- `reminders.list` — iOS, Android (read-only default); `reminders.add` is dangerous and needs `gateway.nodes.commands.allow`.
+  On iOS, a nonblank `calendarId` selects the destination. If the device cannot resolve that ID, the command fails even when `calendarTitle` matches another calendar. Retry with a current ID. To select by name, omit `calendarId` and pass `calendarTitle`. Omit both to use the default calendar.
+- `reminders.list`, `reminders.add` — iOS only. `reminders.list` is read-only and allowed by default; `reminders.add` is dangerous and needs `gateway.nodes.commands.allow`.
 - `callLog.search` — Android only.
 - `motion.activity`, `motion.pedometer` — iOS, Android; capability-gated by available sensors.
 
-The `nodes` agent tool's `invoke` action accepts `invokeTimeoutMs` for the node
-invocation. Unless `timeoutMs` is explicitly set, Gateway transport receives that
-budget plus 30 seconds for forwarding and the response.
+The `nodes` agent tool's `invoke` action accepts `invokeTimeoutMs`. Unless
+`timeoutMs` is set, the Gateway transport timeout is that budget plus 30 seconds.
 
 Example invokes:
 

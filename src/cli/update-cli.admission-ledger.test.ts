@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { VERSION } from "../version.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 import {
@@ -68,8 +69,9 @@ describe("update-cli", () => {
         },
       ]);
       await update.invokeUpdateCli({ dryRun: true, restart: false });
-      expect(getLogOutput()).toContain(`Current version: ${installedVersion ?? VERSION}`);
-      expect(getLogOutput()).toContain("Target version: unresolved");
+      const outputText = stripAnsi(getLogOutput());
+      expect(outputText).toContain(`Current version: ${installedVersion ?? VERSION}`);
+      expect(outputText).toContain("Target version: unresolved");
       expectNoMutation(
         update.runDaemonInstall,
         update.runDaemonRestart,

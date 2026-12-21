@@ -1,4 +1,4 @@
-import { createMemo, lazy, Show } from "solid-js";
+import { createMemo, lazy } from "solid-js";
 import { COMMAND_PALETTE_DIALOG_STYLE } from "../components/command-palette-contract.ts";
 import { CommandPaletteDock, CommandPaletteInput } from "../components/command-palette-input.tsx";
 import { t } from "../lib/reactive/i18n.ts";
@@ -13,7 +13,6 @@ export function CommandPaletteLoading(props: {
   retryStale?: (canReload: () => boolean) => Promise<boolean>;
 }) {
   let initialInput!: HTMLTextAreaElement;
-  // An unrelated shell refresh must not rewrite the live field's selection.
   const value = createMemo(() => props.state.value());
   return (
     <ShellComponentBoundary
@@ -23,12 +22,13 @@ export function CommandPaletteLoading(props: {
     >
       <ModalDialog
         initialFocus={() => initialInput}
+        nativeBrowserBackdrop
         class="cmd-palette-overlay palette"
         label={t("palette.placeholder")}
         style={COMMAND_PALETTE_DIALOG_STYLE}
         onModal-cancel={() => props.onClose()}
       >
-        {/* The same stack as the loaded palette, so the handoff moves nothing. */}
+        {}
         <div class="cmd-palette-stack">
           <div
             id="cmd-palette-panel"
@@ -60,11 +60,6 @@ export function CommandPaletteLoading(props: {
               onPaste={(event) => props.state.handlePaste(event)}
               readOnly={props.state.submitRequested()}
             />
-            <Show when={props.state.mode() === "search"}>
-              <div class="cmd-palette__empty" role="status">
-                {t("common.loading")}
-              </div>
-            </Show>
           </div>
           <CommandPaletteDock
             mode={props.state.mode()}

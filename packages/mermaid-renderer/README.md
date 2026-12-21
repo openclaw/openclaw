@@ -5,6 +5,15 @@ sandbox, and SVG sanitizer. `renderMermaidSvg` renders in an opaque iframe and r
 sanitized SVG. The host never inserts diagram-controlled HTML and accepts native
 results only from its trusted top-level document.
 
+The opaque frame is not controlled by the page's Service Worker, so in the
+Control UI the page fetches the two renderer scripts itself and inlines them
+into the frame document. The build records their SHA-256 hashes in
+`index.html` (`openclaw-sandbox-script-hashes`); the Gateway adds exactly those
+hashes to the page's `script-src`, which the frame inherits, and the frame's own
+policy lists the same hashes. The frame therefore makes no network requests,
+including over OpenClaw ID remote access. Native hosts and the Vite dev server
+have no declared hashes and load the scripts by URL.
+
 ## Native assets
 
 From the repository root:

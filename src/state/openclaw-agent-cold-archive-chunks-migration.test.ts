@@ -17,7 +17,6 @@ const withFixture = migrationFixture({ seed, predecessor, target, scope });
 const table = "session_transcript_cold_archive_chunks";
 
 function seed(database: DatabaseSync, sourceVersion = predecessor): void {
-  // SQLite 31–36 retired the revision triggers and otherwise kept the v30 layout.
   seedAgentV30Schema(database, sourceVersion);
   database.exec(`
     DROP TRIGGER memory_index_sources_revision_after_insert;
@@ -60,8 +59,6 @@ it.each([
       scope,
     });
     await withSource("cold-chunks.sqlite", async ({ database, migrate }) => {
-      // The fixture checks every undeclared table's typed contents and schema,
-      // including retained hot/cold history, plugin data, and populated statistics.
       const witness = agentWitness(database);
       await migrate(outcome);
       expect(assertOpenClawMigrationWitnessPreserved(witness, agentWitness(database))).toEqual({

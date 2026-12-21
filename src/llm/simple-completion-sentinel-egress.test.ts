@@ -54,7 +54,7 @@ function prepareProvider(source: Model, createStreamFn: (model: Model) => Stream
   return (runtimeModel = prepared, options?: Parameters<StreamFn>[2]) =>
     apiRegistry
       .getApiProvider(prepared.api)!
-      .streamSimple({ ...runtimeModel, api: prepared.api }, { messages: [] }, options);
+      .streamSimple({ ...prepared, ...runtimeModel, api: prepared.api }, { messages: [] }, options);
 }
 
 afterEach(resetSecretRedactionRegistryForTest);

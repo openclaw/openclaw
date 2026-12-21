@@ -1,3 +1,4 @@
+import type { SessionCatalogProfileRelation } from "../../../packages/gateway-protocol/src/index.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import {
   DEFAULT_SIDEBAR_ENTRIES,
@@ -47,14 +48,13 @@ export type AppSidebarProps = {
   storedOutboxes: SidebarOutboxSummary | undefined;
   terminalAvailable: boolean;
   catalogOpenTarget: CatalogOpenTarget;
-  canPairDevice: boolean;
   sessionKey: string;
   sidebarEntries: readonly string[];
   navigationVisible: boolean;
   connectionPending?: boolean;
   navigationView: SidebarNavigationView;
   navigationCollapsed: boolean;
-  /** The saved collapse choice; a page without a sidebar reads as collapsed without it. */
+  sidebarAlongsidePage: boolean;
   navigationCollapsedByChoice?: boolean;
   sidebarAgentsMode: "chip" | "roster";
   newSessionInRail: boolean;
@@ -70,7 +70,6 @@ export type AppSidebarProps = {
   onExitSettings: (() => void) | undefined;
   onOpenNewSession: ((agentId: string, target?: NewSessionTarget) => void) | undefined;
   onUpdateSidebarEntries: ((entries: string[]) => void) | undefined;
-  onPairMobile: (() => void) | undefined;
   onNavigate: SidebarRouteView["onNavigate"];
 };
 
@@ -91,13 +90,13 @@ export const appSidebarProperties = {
   storedOutboxes: { default: undefined, attribute: false },
   terminalAvailable: { default: false, attribute: false },
   catalogOpenTarget: { default: "viewer", attribute: false },
-  canPairDevice: { default: false, attribute: false },
   sessionKey: { default: "", attribute: false },
   sidebarEntries: { default: DEFAULT_SIDEBAR_ENTRIES, attribute: false },
   navigationVisible: { default: true, attribute: false },
   connectionPending: { default: false, attribute: false },
   navigationView: { default: "sessions", attribute: false },
   navigationCollapsed: { default: false, type: Boolean },
+  sidebarAlongsidePage: { default: false, attribute: false },
   navigationCollapsedByChoice: { default: undefined, attribute: false },
   sidebarAgentsMode: { default: "chip", attribute: false },
   newSessionInRail: { default: false, attribute: false },
@@ -113,7 +112,6 @@ export const appSidebarProperties = {
   onExitSettings: { default: undefined, attribute: false },
   onOpenNewSession: { default: undefined, attribute: false },
   onUpdateSidebarEntries: { default: undefined, attribute: false },
-  onPairMobile: { default: undefined, attribute: false },
   onNavigate: { default: undefined, attribute: false },
 } satisfies {
   [Key in keyof AppSidebarProps]: {
@@ -123,7 +121,6 @@ export const appSidebarProperties = {
   };
 };
 
-/** Synchronous sidebar state and native attachment; Solid owns its DOM. */
 export abstract class AppSidebarBase {
   declare basePath: AppSidebarProps["basePath"];
   declare activeRouteId: AppSidebarProps["activeRouteId"];
@@ -141,13 +138,13 @@ export abstract class AppSidebarBase {
   declare storedOutboxes: AppSidebarProps["storedOutboxes"];
   declare terminalAvailable: AppSidebarProps["terminalAvailable"];
   declare catalogOpenTarget: AppSidebarProps["catalogOpenTarget"];
-  declare canPairDevice: AppSidebarProps["canPairDevice"];
   declare sessionKey: AppSidebarProps["sessionKey"];
   declare sidebarEntries: AppSidebarProps["sidebarEntries"];
   declare navigationVisible: AppSidebarProps["navigationVisible"];
   declare connectionPending: AppSidebarProps["connectionPending"];
   declare navigationView: AppSidebarProps["navigationView"];
   declare navigationCollapsed: AppSidebarProps["navigationCollapsed"];
+  declare sidebarAlongsidePage: AppSidebarProps["sidebarAlongsidePage"];
   declare navigationCollapsedByChoice: AppSidebarProps["navigationCollapsedByChoice"];
   declare sidebarAgentsMode: AppSidebarProps["sidebarAgentsMode"];
   declare newSessionInRail: AppSidebarProps["newSessionInRail"];
@@ -163,7 +160,6 @@ export abstract class AppSidebarBase {
   declare onExitSettings: AppSidebarProps["onExitSettings"];
   declare onOpenNewSession: AppSidebarProps["onOpenNewSession"];
   declare onUpdateSidebarEntries: AppSidebarProps["onUpdateSidebarEntries"];
-  declare onPairMobile: AppSidebarProps["onPairMobile"];
   declare onNavigate: AppSidebarProps["onNavigate"];
   get ownerDocument(): Document {
     return this.hostElement.ownerDocument;
@@ -229,7 +225,6 @@ export abstract class AppSidebarBase {
     this.finishUpdate = undefined;
   }
   get isConnected(): boolean {
-    // The bridge delays disposal across moves; detached hosts cannot admit new work.
     return this.attached && this.hostElement.isConnected;
   }
   readonly subscribe = this.listeners.subscribe;
@@ -264,6 +259,14 @@ export abstract class AppSidebarBase {
   protected willUpdate(): void {}
   protected updated(): void {}
 
+  get sessionOwnerFilterPending(): boolean {
+    return !this.sidebarSnapshot && this.sessionOwnerFilter.awaitingProfile;
+  }
+
+  get sessionOwnerSelfId(): string | undefined {
+    return this.sessionOwnerFilter.selfUserId;
+  }
+
   get sessionInvolvingMeFilterActive(): boolean {
     return this.sidebarSnapshot?.involvingMe ?? this.sessionOwnerFilter.read().involvingMe;
   }
@@ -282,11 +285,22 @@ export abstract class AppSidebarBase {
 
   setSessionOwnerFilter = (ownerId: string | null, involvingMe = false) => {
     this.sessionOwnerFilter.set(ownerId, involvingMe);
-    if (this.sidebarSnapshot) {
-      // Keep the cached rows, but let explicit intent select the replacement query.
+    const snapshot = this.sidebarSnapshot;
+    if (snapshot) {
       const selected = this.sessionOwnerFilter.read();
-      this.sidebarSnapshot.ownerId = selected.ownerId;
-      this.sidebarSnapshot.involvingMe = selected.involvingMe;
+      this.sidebarSnapshot = {
+        ...snapshot,
+        ownerId: selected.ownerId,
+        involvingMe: selected.involvingMe,
+        pinnedSessions:
+          selected.involvingMe && !snapshot.involvingMe
+            ? snapshot.pinnedSessions.map((pin) => ({
+                ...pin,
+                children: [],
+                childLoadParentKeys: [],
+              }))
+            : snapshot.pinnedSessions,
+      };
     }
   };
 
@@ -300,7 +314,6 @@ export abstract class AppSidebarBase {
   }
 
   public getRouteSessionKey(): string {
-    // A provisional row owns only presentation, never the saved Gateway selection.
     return this.pendingSessionCreate()?.creation.sessionKey || this.sessionKey.trim();
   }
 
@@ -314,8 +327,12 @@ export abstract class AppSidebarBase {
     });
   }
 
-  prepareSessionNavigation(sessionKey: string, pathname: string): void {
-    prepareSessionNavigationHandoff(this.context.gateway, pathname, sessionKey);
+  prepareSessionNavigation(
+    sessionKey: string,
+    pathname: string,
+    profileRelation?: SessionCatalogProfileRelation,
+  ): void {
+    prepareSessionNavigationHandoff(this.context.gateway, pathname, sessionKey, profileRelation);
   }
 
   protected sessionMainKey(): string {
@@ -326,10 +343,11 @@ export abstract class AppSidebarBase {
   }
 
   readNewSessionAccess(): SessionMethodAccess {
-    return this.readSessionMutationAccess({
+    return readSessionMethodAccess(this.connected ? this.context.gateway.snapshot : null, {
       method: "sessions.create",
       params: {},
       sessionScope: true,
+      missingScopeReasonKey: "sessionsView.createPermissionDenied",
     });
   }
 

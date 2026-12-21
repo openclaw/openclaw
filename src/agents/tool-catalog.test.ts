@@ -10,11 +10,8 @@ import {
   resolveCoreToolProfilePolicy,
   resolveCoreToolProfiles,
 } from "./tool-catalog.js";
-import {
-  filterToolsByPolicy,
-  isToolAllowedByPolicies,
-  isToolAllowedByPolicyName,
-} from "./tool-policy-match.js";
+import { filterToolsByPolicy } from "./tool-operation-policy.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 
 function expectAccess(
   tool: string,
@@ -98,6 +95,16 @@ describe("tool-catalog", () => {
       expectAccess("openclaw", [policy, { deny: [group] }], false);
       expectAccess("exec", [policy, { deny: ["exec"] }], false);
     }
+  });
+
+  it("removes only GitHub tools by group:github and keeps group:sessions policies' meaning", () => {
+    const coding = resolveCoreToolProfilePolicy("coding");
+    for (const tool of ["github_publish", "github_identity_status"]) {
+      expectAccess(tool, [coding, { deny: ["group:sessions"] }], false);
+      expectAccess(tool, [coding, { deny: ["group:github"] }], false);
+      expectAccess(tool, [{ allow: ["group:sessions"] }]);
+    }
+    expectAccess("sessions_spawn", [coding, { deny: ["group:github"] }]);
   });
 
   it("lets operators configure run-dependent tools without granting restricted profiles", () => {

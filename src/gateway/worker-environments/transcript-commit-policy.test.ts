@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { SessionMessageEntry } from "../../agents/sessions/session-manager-types.js";
@@ -69,12 +70,7 @@ function fixture(scenario = "same run") {
           messages,
           runId: scenario === "missing run" ? undefined : scenario === "null run" ? null : RUN_ID,
           recoverPersistedBatch,
-          scope: {
-            agentId: "main",
-            sessionId: SESSION_ID,
-            sessionKey: "agent:main:test",
-            storePath: "/fixture/sessions.json",
-          },
+          scope: mainSessionTarget(SESSION_ID, "agent:main:test", "/fixture/sessions.json"),
           lifecycleRevision: "fixture",
           requestedBaseLeafId: "base",
           cwd: "/fixture",

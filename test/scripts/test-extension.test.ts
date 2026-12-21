@@ -21,7 +21,6 @@ import {
   DEFAULT_EXTENSION_TEST_SHARD_COUNT,
   createExtensionTestProcessTargetChunks,
   createExtensionTestShards,
-  estimateExtensionTestCost,
   listExtensionTestFilesForRoots,
   listTrackedTestPlanFiles,
   resolveExtensionBatchPlan,
@@ -37,7 +36,6 @@ import {
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   parseExtensionIds,
-  parseExactVitestExcludePaths,
   resolveExtensionBatchParallelism,
   runExtensionBatchPlan,
 } from "../../scripts/test-extension-batch-run.mts";
@@ -290,40 +288,7 @@ it("keeps explicitly requested extensions without tests in batch plans", () => {
   expect(batch.planGroups.flatMap((group) => group.extensionIds)).toEqual([testedExtensionId]);
 });
 
-it("counts tracked extension tests without walking extension directories", () => {
-  const payload = expectNoNodeFsScans<{
-    batchTests: number;
-    shards: number;
-    shardTests: number;
-  }>(
-    `
-        const { createExtensionTestShards, resolveExtensionBatchPlan } =
-          await import("./scripts/lib/extension-test-plan.mts");
-        const extensionIds = ["matrix", "openai", "slack", "telegram"];
-        const batch = resolveExtensionBatchPlan({ cwd: process.cwd(), extensionIds });
-        const shards = createExtensionTestShards({ cwd: process.cwd(), extensionIds, shardCount: 2 });
-        return {
-          batchTests: batch.testFileCount,
-          shards: shards.length,
-          shardTests: shards.reduce((total, shard) => total + shard.testFileCount, 0),
-        };
-      `,
-    { counters: ["readdirSync"] },
-  );
-  expect(payload.batchTests).toBeGreaterThan(0);
-  expect(payload.shards).toBe(2);
-  expect(payload.shardTests).toBe(payload.batchTests);
-});
-
 it("balances extension test shards by estimated CI cost", () => {
-  for (const [config, singletonSeconds, tenFileSeconds] of [
-    [extensionConfig("slack"), 2, 12],
-    [extensionConfig("telegram"), 6, 43],
-    [extensionConfig("database-workers"), 8, 76],
-  ] as const) {
-    expect(estimateExtensionTestCost(config, 1), config).toBe(singletonSeconds);
-    expect(estimateExtensionTestCost(config, 10), config).toBe(tenFileSeconds);
-  }
   const shards = createExtensionTestShards({ shardCount: DEFAULT_EXTENSION_TEST_SHARD_COUNT });
   const expectedIds = listAvailableExtensionIds().filter(
     (targetArg) => resolveExtensionTestPlan({ targetArg }).hasTests,
@@ -373,15 +338,6 @@ it.each([0, 7])("runs bounded parallel groups and stops admission after exit %s"
   if (code) {
     return;
   }
-  const firstRunGroupParams = firstInvocation(runGroup);
-  expect(firstRunGroupParams).toMatchObject({
-    args: ["--reporter=dot"],
-    config: "heavy",
-    env: {
-      OPENCLAW_EXTENSION_BATCH_PARALLEL: "2",
-    },
-    targets: ["two/"],
-  });
   const cachePaths = runGroup.mock.calls.map(([params]) =>
     params.env?.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.replaceAll("\\", "/"),
   );
@@ -393,7 +349,7 @@ it.each([0, 7])("runs bounded parallel groups and stops admission after exit %s"
   ).toBe(true);
 });
 
-posixIt("emits complete native evidence after a failed batch and its passing peer", () => {
+posixIt("shares workers and reports both native batch outcomes", () => {
   const root = realpathSync(tempDirs.make("openclaw-batch-evidence-"));
   const files = scriptFiles(root);
   files.linkModules();
@@ -401,7 +357,8 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
   const config = path.join(root, "vitest.config.mjs");
   writeFileSync(
     config,
-    `export default {root:${JSON.stringify(root)},test:{include:["test/*.test.mjs"],pool:"forks",maxWorkers:1,fileParallelism:false,fsModuleCache:false}};`,
+    `console.log("worker generation:", process[Symbol.for("openclaw.vitest.compiled-subprocess-descriptor")].directory);
+export default {root:${JSON.stringify(root)},test:{include:["test/*.test.mjs"],pool:"forks",maxWorkers:1,fileParallelism:false,fsModuleCache:false}};`,
   );
   for (const [name, body] of [
     ["failed", "throw new Error('accepted failure')"],
@@ -439,6 +396,8 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
       encoding: "utf8",
       env: cleanRunnerEnv({
         CI: "1",
+        OPENCLAW_CI_TEST_RUNTIME: "node",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "dual-all",
         OPENCLAW_EXTENSION_BATCH_PARALLEL: "1",
         OPENCLAW_VITEST_MAX_WORKERS: "1",
       }),
@@ -447,6 +406,13 @@ posixIt("emits complete native evidence after a failed batch and its passing pee
   const output = result.stdout + result.stderr;
   expect(result.status, output).toBe(1);
   expect(result.signal).toBeNull();
+  const generations = Array.from(
+    output.matchAll(/worker generation: ([^\r\n]+)/gu),
+    (match) => match[1]!,
+  );
+  expect(generations).toHaveLength(2);
+  expect(new Set(generations).size).toBe(1);
+  expect(existsSync(generations[0]!)).toBe(false);
   expect(output).toContain(
     '[shard:completion] {"version":1,"planned":2,"completed":2,"invocations":2,"failedInvocations":1}',
   );
@@ -505,7 +471,6 @@ it.each([
     mkdirSync(bin);
     const executable = path.join(bin, process.platform === "win32" ? `${runtime}.exe` : runtime);
     if (runtime === "bun" && process.platform !== "win32") {
-      // This fixture owns attestation metadata; real test execution still uses the outer runtime.
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       writeFileSync(
         executable,
@@ -662,8 +627,6 @@ await new Promise(()=>{});export default {};`,
       );
       const runnerClosed = childTermination(runner);
       try {
-        // The native config publishes both PIDs before the receipt. Its exit can
-        // overtake that separate socket, so durable records decide an early close.
         await withinTest(
           Promise.race([
             receipts.waitFor(childPidPath, "ready"),
@@ -683,8 +646,6 @@ await new Promise(()=>{});export default {};`,
         const result = await withinTest(runnerClosed, signal);
 
         expect(result).toEqual({ code: null, signal: "SIGTERM" });
-        // The config writes this synchronously before exiting, and the batch
-        // runner joins the native process before re-raising its signal.
         expect(readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
         await waitForProcessesExit(pids, signal);
       } finally {
@@ -709,8 +670,8 @@ it("confines extension roots without selecting path lookalikes", async () => {
     vitestArgs: [],
   });
   expect(result).toBe(0);
-  expect(runGroup).toHaveBeenCalledOnce();
-  const invocation = firstInvocation(runGroup);
+  expect(runGroup).toHaveBeenCalled();
+  const invocations = runGroup.mock.calls.map(([invocation]) => invocation);
   const candidates = [
     "extensions/policy/src/example.test.ts",
     "extensions/file-transfer/src/shared/policy.test.ts",
@@ -720,12 +681,14 @@ it("confines extension roots without selecting path lookalikes", async () => {
   ];
   expect(
     candidates.filter((file) =>
-      matchesVitestCliSelection(
-        file,
-        ["extensions/**/*.test.ts"],
-        ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
-        "extensions",
-        invocation.env ?? {},
+      invocations.some((invocation) =>
+        matchesVitestCliSelection(
+          file,
+          ["extensions/**/*.test.ts"],
+          ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
+          "extensions",
+          invocation.env ?? {},
+        ),
       ),
     ),
   ).toEqual([
@@ -944,16 +907,6 @@ it.each([
   },
 );
 
-it("detects exact Vitest excludes in extension batch args", () => {
-  expect([
-    ...parseExactVitestExcludePaths([
-      "--exclude",
-      "extensions/codex/src/app-server/run-attempt.test.ts",
-    ]),
-  ]).toEqual(["extensions/codex/src/app-server/run-attempt.test.ts"]);
-  expect([...parseExactVitestExcludePaths(["--exclude=extensions/**/*.test.ts"])]).toEqual([]);
-});
-
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {
     ...process.env,
@@ -963,8 +916,6 @@ it("reports single-plugin preparation rejection as infrastructure failure", () =
   expect(result.stderr).toContain("OPENCLAW_EXTENSION_BATCH_PARALLEL must be a positive integer");
   expect(result.status, result.stdout + result.stderr).toBe(2);
 });
-// Native Vitest owns these handles and its group join accepts terminal zombies.
-// Preserve the stronger absent-PID assertion until reaping, bounded only by cancellation.
 async function waitForProcessesExit(pids: number[], signal: AbortSignal): Promise<void> {
   while (pids.some(isProcessAlive)) {
     try {

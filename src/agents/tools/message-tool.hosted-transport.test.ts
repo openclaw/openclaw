@@ -82,8 +82,6 @@ function gatewayPlugin(
   };
 }
 
-// Real routing proves hosted actions do not connect to either configured endpoint.
-// Provider receipt and pre-I/O authority checks remain in server-methods/send.test.ts.
 it("dispatches a hosted message action without connecting to either Gateway endpoint", async () => {
   const listeners: WebSocketServer[] = [];
   const operationalRunInstance = createOperationalRunInstanceRef("hosted-transport-run");
@@ -96,7 +94,6 @@ it("dispatches a hosted message action without connecting to either Gateway endp
     ...run,
     sessionKey,
     assertDashboardReadCurrent,
-    expiresWithRun: true,
   });
   try {
     const openListener = async () => {
@@ -148,8 +145,11 @@ it("dispatches a hosted message action without connecting to either Gateway endp
           sessionKey,
           operationalRunInstance,
           gatewayContextResolver: () => context,
-          receiptAuthority: () =>
-            runs.getActiveAgentRunDelegatedAuthority(operationalRunInstance) === authority,
+          receiptAuthority: () => {
+            if (runs.getActiveAgentRunDelegatedAuthority(operationalRunInstance) !== authority) {
+              throw new Error("agent tool caller authority is no longer active");
+            }
+          },
         },
         () =>
           selectedTool.execute("hosted-reaction", {
@@ -201,7 +201,6 @@ it("retains scheduled invocation config through bound Gateway dispatch after pre
   const sessionKey = `agent:ops:cron:${jobId}:run:${runId}`;
   const run = { agentId: "ops", runId, sessionId };
   const policy = { version: 1, mode: "trusted" } as const;
-  // Only runtime config changes here; canonical job revocation has its own owner tests.
   const marker = cron.markCronJobActive(jobId);
   const entered = createDeferred<OpenClawConfig>();
   const release = createDeferred();

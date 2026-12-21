@@ -13,10 +13,8 @@ import {
   parseCanonicalSessionPeerShape,
 } from "./session-chat-type-shared.js";
 
-/** Session send-policy decision after config and per-session overrides are evaluated. */
 export type SessionSendPolicyDecision = "allow" | "deny";
 
-/** Normalizes raw send-policy text into a decision. */
 export function normalizeSendPolicy(raw?: string | null): SessionSendPolicyDecision | undefined {
   const value = normalizeOptionalLowercaseString(raw);
   return value === "allow" || value === "deny" ? value : undefined;
@@ -27,7 +25,6 @@ function stripAgentSessionKeyPrefix(key?: string): string | undefined {
     return undefined;
   }
   const parts = key.split(":");
-  // Canonical agent session keys: agent:<agentId>:<sessionKey...>
   if (parts[0] === "agent") {
     if (parts.length < 3 || !parts[1] || !parts[2]) {
       return undefined;
@@ -48,7 +45,6 @@ function deriveChatTypeFromKey(normalizedKey: string): SessionChatType | undefin
       if (firstToken) {
         ids.add(firstToken);
       }
-      // Historical WhatsApp group keys can be bare JIDs without a channel prefix.
       if (scopedSessionKey.includes("@g.us")) {
         ids.add("whatsapp");
       }
@@ -66,7 +62,6 @@ function deriveChatTypeFromKey(normalizedKey: string): SessionChatType | undefin
   return derivedChatType !== "unknown" ? derivedChatType : undefined;
 }
 
-/** Resolves whether a session send is allowed by entry override and config rules. */
 export function resolveSendPolicy(params: {
   cfg: OpenClawConfig;
   entry?: SessionEntry;
@@ -87,8 +82,6 @@ export function resolveSendPolicy(params: {
   const strippedSessionKey = stripAgentSessionKeyPrefix(rawSessionKey) ?? "";
   const rawSessionKeyNorm = normalizeLowercaseStringOrEmpty(rawSessionKey);
   const strippedSessionKeyNorm = normalizeLowercaseStringOrEmpty(strippedSessionKey);
-  // The legacy key grammar cannot distinguish a peer-kind-shaped account id
-  // from a channel peer. Never let that ambiguity satisfy an allow policy.
   if (strippedSessionKeyNorm && hasAmbiguousCanonicalSessionPeerShape(strippedSessionKeyNorm)) {
     return "deny";
   }

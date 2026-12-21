@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { PackageUpdateTransaction } from "../infra/package-update-swap-contract.js";
 import { resolveGlobalInstallTarget } from "../infra/update-global.js";
+import { finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
+import { readUpdateRunStatus } from "../infra/update-run-status.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createCommandResult as commandResult } from "../test-utils/npm-spec-install-test-helpers.js";
@@ -23,8 +25,10 @@ import {
   serviceStart,
 } from "./update-cli-mocks.test-support.js";
 import {
+  createUpdateRun,
   defaultRuntime,
   ExitError,
+  listUpdateRuns,
   replaceConfigFile,
   updateCommand,
   updateGitRelease,
@@ -78,9 +82,9 @@ describe("update-cli", () => {
   );
 
   it.each([true, false])(
-    "keeps %s explicit dev selection at the existing Git conversion owner",
+    "routes the first dev switch to the resident updater (explicit channel: %s)",
     async (explicit) => {
-      await mockPackageInstallAtCaseDir();
+      const root = await mockPackageInstallAtCaseDir();
       const config = await channelConfig.readUpdateChannelConfig(false);
       vi.spyOn(channelConfig, "readUpdateChannelConfig").mockResolvedValue({
         ...config,
@@ -91,10 +95,25 @@ describe("update-cli", () => {
         .mockResolvedValue(undefined);
       const runRelease = vi.spyOn(release, "runReleaseUpdateCli").mockResolvedValue(undefined);
 
-      await updateCommand({ yes: true, channel: explicit ? "dev" : undefined });
+      await updateCommand({
+        yes: true,
+        channel: explicit ? "dev" : undefined,
+        reapplyLocalOverrides: true,
+      });
 
-      expect(resolveLegacyTarget).toHaveBeenCalledOnce();
-      expect(runRelease).not.toHaveBeenCalled();
+      expect(runRelease).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          runningRoot: root,
+          channel: explicit ? "dev" : undefined,
+          storedChannel: explicit ? undefined : "dev",
+          firstDevSwitch: expect.objectContaining({
+            devTarget: undefined,
+            reapplyLocalOverrides: true,
+          }),
+        }),
+      );
+      expectNoSideEffects(resolveLegacyTarget, updateGitRelease);
+      expect(packageInstallCommandCall()).toBeUndefined();
     },
   );
 
@@ -114,20 +133,31 @@ describe("update-cli", () => {
     );
   });
 
-  it("refuses local packaged-code replay before release preparation with manual recovery guidance", async () => {
+  it.each([
+    {
+      option: { reapplyLocalOverrides: true },
+      guidance: "update without this flag, then reapply the overrides by hand",
+    },
+    {
+      option: { fullIntegrityCheck: true },
+      guidance: "openclaw doctor --fix --full-integrity-check",
+    },
+  ])("refuses unsupported $option before release preparation", async ({ option, guidance }) => {
     await mockPackageInstallAtCaseDir();
     const runRelease = vi.spyOn(release, "runReleaseUpdateCli").mockResolvedValue(undefined);
+    const runsBefore = listUpdateRuns();
 
-    await expect(updateCommand({ yes: true, reapplyLocalOverrides: true })).rejects.toThrow(
-      "update without this flag, then reapply the overrides by hand",
-    );
+    await expect(updateCommand({ yes: true, json: true, ...option })).rejects.toThrow(guidance);
 
     expect(packageInstallCommandCall()).toBeUndefined();
     expect(runRelease).not.toHaveBeenCalled();
+    expect(listUpdateRuns()).toEqual(runsBefore);
   });
 
-  it("refuses --tag main before dry-run package resolution", async () => {
+  it("refuses --tag main without replacing the last real update with a failed preview", async () => {
     mockPackageInstallStatus(createCaseDir("openclaw-update-main-refusal"));
+    const previous = createUpdateRun({ trigger: "cli" });
+    finishUpdateRun(previous.runId, { status: "succeeded" });
 
     await expect(
       updateCommand({ dryRun: true, json: true, tag: "main", yes: true }),
@@ -154,6 +184,16 @@ describe("update-cli", () => {
     expectNoSideEffects(resolveGlobalManager, replaceConfigFile, updateGitRelease);
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
     expect(getErrorOutput()).toContain("openclaw update --channel dev");
+    expect(await readUpdateRunStatus()).toMatchObject({ lastRun: { runId: previous.runId } });
+    const preview = getUpdateRun(requireValue(result?.runId, "preview run ID"));
+    expect(preview).toMatchObject({
+      status: "skipped",
+      reason: "dry-run",
+      origin: { nextAction: expect.stringContaining("--tag main") },
+    });
+    expect(preview?.steps).toContainEqual(
+      expect.objectContaining({ step: "unsupported-package-target", status: "failed" }),
+    );
   });
 
   it("retains the exact package and launchers for explicit rollback after managed Doctor fails", async () => {

@@ -37,12 +37,8 @@ bundled, official external, and source-only plugins, see
     openclaw plugins search "calendar"
     ```
 
-    ClawHub is the default install source and primary discovery surface for
-    community plugins. Ordinary package specs install from ClawHub unless they
-    are bare bundled or official plugin ids without a version or tag. Scoped
-    package names, including `@openclaw/*`, always select ClawHub by default.
-    Use an explicit source prefix
-    when you need one source specifically.
+    ClawHub is the default install source. See
+    [Choose an install source](#choose-an-install-source) for how specs resolve.
 
   </Step>
 
@@ -62,12 +58,10 @@ bundled, official external, and source-only plugins, see
     openclaw plugins install --link ./my-plugin
     ```
 
-    Treat plugin installs like running code. Prefer pinned versions for
-    reproducible production installs. ClawHub packages and OpenClaw's
-    bundled/official catalog are trusted sources. New arbitrary npm, git,
-    local path/archive, `npm-pack:`, or marketplace sources require
-    `--force` in noninteractive installs after you
-    review and trust the source.
+    Treat plugin installs like running code, and pin versions in production.
+    ClawHub and OpenClaw's bundled/official catalog are trusted sources. Other
+    npm, git, local path/archive, `npm-pack:`, or marketplace sources need
+    `--force` in noninteractive installs after you review them.
 
   </Step>
 
@@ -79,24 +73,18 @@ bundled, official external, and source-only plugins, see
     openclaw plugins enable <plugin-id>
     ```
 
-    If `plugins.allow` is set, the installed plugin id must be in that list
-    before the plugin can load. `openclaw plugins install` adds the installed
-    id to an existing `plugins.allow` list and removes the same id from
-    `plugins.deny` so the explicit install can load.
+    `openclaw plugins install` adds the id to an existing `plugins.allow` list
+    and removes it from `plugins.deny`.
 
   </Step>
 
   <Step title="Apply the changes">
     <a id="let-the-gateway-reload" />
     Plugin-management commands apply changes to a running local Gateway without
-    restarting it. If the Gateway is stopped, start it to load the saved changes.
-    See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
-
-    With the default hybrid reload mode, ordinary plugin config edits also
-    apply automatically. By default, the Gateway replaces the affected plugin instance;
-    a plugin's explicit restart policy can still require a Gateway restart.
-    Inspect registration next, then verify the running Gateway with an actual
-    hook event or tool call.
+    a restart; a stopped Gateway loads them when it starts. With the default
+    hybrid reload mode, plugin config edits also apply automatically, unless the
+    plugin's restart policy requires a Gateway restart. See
+    [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
 
   </Step>
 
@@ -105,11 +93,10 @@ bundled, official external, and source-only plugins, see
     openclaw plugins inspect <plugin-id> --runtime --json
     ```
 
-    `--runtime` loads the plugin in the inspecting CLI process and reports
-    registered tools, hooks, services, Gateway methods, and plugin-owned CLI
-    commands. Plain `inspect` is a cold manifest and registry check only.
-    Neither proves an already-running Gateway has loaded the same code. Trigger
-    the hook or capability and verify its actual effect.
+    `--runtime` loads the plugin in the CLI process and reports its tools,
+    hooks, services, Gateway methods, and CLI commands; plain `inspect` checks
+    only the manifest and registry. Neither proves the running Gateway loaded
+    the same code, so trigger a hook or tool and check the effect.
 
   </Step>
 </Steps>
@@ -126,48 +113,38 @@ bundled, official external, and source-only plugins, see
 | local path  | You are developing or testing a plugin on the same machine                     | `openclaw plugins install --link ./my-plugin`                  |
 | marketplace | You are installing a Claude-compatible marketplace plugin                      | `openclaw plugins install <plugin> --marketplace <source>`     |
 
-Bare plugin ids without a version or tag are shortcuts: an id that matches a
-bundled plugin uses that bundled source, and an official external plugin id uses
-the official package catalog. All package names, including `@openclaw/*`, and
-versioned or tagged specs install through ClawHub, with no automatic npm fallback.
-Use `npm:@openclaw/<plugin>@<version>` to install directly from npm. Use `clawhub:`, `npm:`,
-`git:`, or `npm-pack:` to select the source explicitly. See
-[`openclaw plugins`](/cli/plugins#install) for the full command contract.
+An unscoped bare name uses the local path if it exists, then a bundled plugin
+id, then an official external plugin id. Other specs, including scoped names
+like `@openclaw/discord`, install from ClawHub with no npm fallback. Prefix
+`clawhub:`, `npm:`, `git:`, or `npm-pack:` to pick a source, for example
+`npm:@openclaw/<plugin>@<version>`. See
+[Sources and locators](/cli/plugins/install#sources-and-locators).
 
-For npm installs, unpinned specs and `@latest` choose the newest stable
-package that advertises compatibility with this OpenClaw build. If npm's
-current latest release declares a newer `openclaw.compat.pluginApi` or
-`openclaw.install.minHostVersion` than this build supports, OpenClaw scans
-older stable versions and installs the newest one that fits. Exact versions
-and explicit channel tags such as `@beta` stay pinned to the selected package
-and fail when incompatible.
+For npm, unpinned specs and `@latest` install the newest stable version whose
+`openclaw.compat.pluginApi` and `openclaw.install.minHostVersion` fit this
+build. Exact versions and tags such as `@beta` stay pinned and fail when
+incompatible.
 
 ### Operator install policy
 
-Configure `security.installPolicy` to run a trusted local policy command
-before a plugin install or update proceeds. The policy receives metadata plus
-the staged source path and can allow, warn, or block the install. It covers both CLI
-and Gateway-backed install/update paths. CLI plugin and skill commands can
-acknowledge a warning interactively by typing the target name with the same
-copy as suspicious ClawHub releases; policy is then re-evaluated. Reviewed
-non-interactive direct CLI commands can use `--acknowledge-install-policy-warning`.
-That flag approves every warning for the command invocation; each warning is
-still re-evaluated before the install continues.
-The Control UI shows the structured warning and offers **Install anyway**. That
-action resends the same plugin request with `acknowledgeInstallPolicyWarning:
-true`, approving every warning encountered during that install invocation;
-each warning is still re-evaluated before installation continues. Other
-Gateway-backed and automatic installs remain blocked when they have no
-operator-confirmation flow. When an equivalent direct plugin or skill command
-exists, use that command to review and approve the warning. Otherwise, change
-`security.installPolicy` to return `allow` for the reviewed request, then retry
-the managed flow. Neither `--force` nor the deprecated plugin
-install/update flag `--dangerously-force-unsafe-install` approves a policy
-warning. Plugin
-`before_install` hooks run later, and only in OpenClaw processes where plugin
-hooks are loaded, so use `security.installPolicy` for operator-owned install
-decisions instead. The flag does not override a block or policy failure.
-It also does not bypass `before_install` hook blocks.
+Configure `security.installPolicy` to run a trusted local policy command before
+any CLI or Gateway plugin install or update. It receives metadata and the staged
+source path and can allow, warn, or block.
+
+To accept a warning:
+
+- CLI: type the target name when prompted, or pass
+  `--acknowledge-install-policy-warning` in reviewed non-interactive commands.
+- Control UI: choose **Install anyway** (sends
+  `acknowledgeInstallPolicyWarning: true`).
+
+Both approve every warning for that invocation, and policy is re-evaluated
+before installing. Other Gateway and automatic installs stay blocked on a
+warning; use the equivalent CLI command or make the policy return `allow`.
+Neither `--force` nor the deprecated `--dangerously-force-unsafe-install`
+approves a warning, and nothing overrides a block, a policy failure, or a
+`before_install` hook block. Use `security.installPolicy`, not plugin
+`before_install` hooks, for operator install decisions.
 
 See [Skills config](/tools/skills-config#operator-install-policy-security-installpolicy)
 for the shared `security.installPolicy` exec schema used by both skills and
@@ -194,64 +171,46 @@ The common plugin config shape is:
 
 Key policy rules:
 
-- `plugins.enabled: false` disables all plugins and skips discovery/load
-  work. Stale plugin references stay inert while this is active; re-enable
-  plugins before running doctor cleanup if you want stale ids removed.
-- `plugins.deny` wins over allow and per-plugin enablement.
-- A non-empty `plugins.allow` restricts which plugins can load, with activation
-  exceptions for the selected memory plugin, context-engine plugins whose id
-  matches the selected engine id, and explicitly enabled bundled chat channels. Plugin-owned tools outside the allowlist stay unavailable even
-  when `tools.allow` includes `"*"`; plugin activation and tool availability
-  are separate policy decisions.
-- `plugins.entries.<id>.enabled: false` disables one plugin while keeping its
-  config.
-- `plugins.load.paths` adds explicit local plugin files or directories.
-  Managed `plugins install` local paths must be plugin directories or
-  archives; use `plugins.load.paths` for standalone plugin files.
-- Workspace-origin plugins are disabled by default; explicitly enable or
-  allowlist them before using local workspace code.
-- Bundled plugins follow their built-in default-on/default-off metadata
-  unless config explicitly overrides it.
-- `plugins.slots.<slot>` (`memory` or `contextEngine`) picks one plugin for an
-  exclusive category. Selecting a memory plugin counts as explicit activation
-  and enables it even when `plugins.allow` omits it or it would otherwise be
-  opt-in. Context-engine selection has the same allowlist exception only when
-  the plugin id matches the selected engine id; a differently named owner must
-  be independently enabled or allowlisted and included in any non-empty
-  `plugins.allow` list. The memory exception includes the implicit `memory-core`
-  selection when `plugins.slots.memory` is unset. To turn off
-  memory plugins, set `plugins.slots.memory: "none"`; to block `memory-core`
-  specifically, use `plugins.deny: ["memory-core"]` or
-  `plugins.entries.memory-core.enabled: false`. Global disable, deny, explicit
-  per-plugin disable, and workspace-origin trust checks still apply.
-- Bundled opt-in plugins can auto-activate when config names one of their
-  owned surfaces, such as a provider/model ref, channel config, CLI backend,
-  or agent harness runtime.
-- OpenAI-family Codex routing keeps provider and runtime plugin boundaries
-  separate: legacy Codex model refs are legacy config that doctor repairs,
-  while the bundled `codex` plugin owns Codex app-server runtime for
-  current `openai/*` agent refs, explicit `agentRuntime.id: "codex"`, and
-  legacy `codex/*` refs.
+| Key                            | Effect                                                                                                                                                                                                                                                           |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugins.enabled`              | `false` disables all plugins and skips discovery. Re-enable before running Doctor cleanup of stale ids.                                                                                                                                                          |
+| `plugins.deny`                 | Wins over allow and per-plugin enablement.                                                                                                                                                                                                                       |
+| `plugins.allow`                | When non-empty, only these plugins load, except the selected memory plugin, a context-engine plugin whose id matches the selected engine, and explicitly enabled bundled chat channels. Plugin tools outside it stay unavailable even with `tools.allow: ["*"]`. |
+| `plugins.entries.<id>.enabled` | `false` disables one plugin and keeps its config.                                                                                                                                                                                                                |
+| `plugins.load.paths`           | Extra local plugin files or directories. `plugins install` local paths must be directories or archives; use this for standalone files.                                                                                                                           |
+| `plugins.slots.<slot>`         | `memory` or `contextEngine`: picks one plugin for an exclusive category (see below).                                                                                                                                                                             |
 
-When `plugins.allow` is unset and non-bundled plugins are auto-discovered from
-the workspace or global plugin roots, startup logs
-`plugins.allow is empty; discovered non-bundled plugins may auto-load: ...`
-with the discovered plugin ids and, for short lists, a minimal `plugins.allow`
-snippet. Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
-or [`openclaw plugins inspect <id>`](/cli/plugins#inspect) on the listed
-plugin id before copying trusted plugins into `openclaw.json`. The same
-trust-pinning applies when diagnostics say a plugin loaded
-`without install/load-path provenance`: inspect that plugin id, then pin it in
-`plugins.allow` or reinstall from a trusted source so OpenClaw records install
-provenance.
+- Workspace-origin plugins are disabled by default; enable or allowlist them
+  explicitly.
+- Bundled plugins follow their default-on/default-off metadata unless config
+  overrides it. Opt-in bundled plugins auto-activate when config names one of
+  their surfaces, such as a provider/model ref, channel config, CLI backend, or
+  agent harness runtime.
+- Selecting a memory plugin (including the implicit `memory-core` when
+  `plugins.slots.memory` is unset) enables it even if `plugins.allow` omits it.
+  A context-engine plugin gets the same exception only when its id matches the
+  engine id. Set `plugins.slots.memory: "none"` to turn off memory plugins, or
+  block `memory-core` with `plugins.deny: ["memory-core"]` or
+  `plugins.entries.memory-core.enabled: false`. Disable, deny, and
+  workspace-trust checks still apply.
+- The bundled `codex` plugin owns the Codex app-server runtime for `openai/*`
+  agent refs, `agentRuntime.id: "codex"`, and legacy `codex/*` refs; Doctor
+  repairs legacy Codex model refs.
 
-Run `openclaw doctor` or `openclaw doctor --fix` when config validation
-reports stale plugin ids, allowlist/tool mismatches, or legacy bundled plugin
-paths. If removing stale ids empties a restrictive `plugins.allow` list, Doctor
-retains already enabled channels and selected plugins as explicit allowed IDs.
-It disables plugins only when none remain. Review the retained list when changing
-channels or plugin slots. Legacy ID collisions require an explicit policy choice;
-see [config migrations](/gateway/doctor/config-migrations).
+When `plugins.allow` is unset and non-bundled plugins are discovered, startup
+logs `plugins.allow is empty; discovered non-bundled plugins may auto-load: ...`
+with their ids. A non-empty `plugins.allow` also restricts bundled plugins, so
+include the bundled ids you want to keep. Check listed ids with
+[`openclaw plugins list --enabled --verbose`](/cli/plugins#list) or
+[`openclaw plugins inspect <id>`](/cli/plugins#inspect) before enabling them.
+When diagnostics say a plugin loaded `without install/load-path provenance`, pin
+it in `plugins.allow` or reinstall it from a trusted source.
+
+Run `openclaw doctor --fix` when validation reports stale plugin ids,
+allowlist/tool mismatches, or legacy bundled plugin paths. If removing stale ids
+would empty a restrictive `plugins.allow`, Doctor keeps enabled channels and
+selected plugins in it. Legacy ID collisions need an explicit choice; see
+[config migrations](/gateway/doctor/config-migrations).
 
 ## Understand plugin formats
 
@@ -283,25 +242,15 @@ block/cancel behavior, use typed hooks. If it just reacts to `command:new`,
 `command:reset`, `message:sent`, or similar coarse events, `api.registerHook`
 is fine.
 
-Plugin-managed internal hooks show up in `openclaw hooks list` with
-`plugin:<id>`. You cannot enable or disable them through `openclaw hooks`;
-enable or disable the plugin instead.
+Plugin-managed internal hooks show up in `openclaw hooks list` as
+`plugin:<id>`; enable or disable the plugin, not the hook.
 
-Hook registration also depends on Gateway startup selection. For a hook-only
-plugin, declare `activation.onCapabilities: ["hook"]` in
-`openclaw.plugin.json`, then enable the plugin and include it in
-`plugins.allow` when that allowlist is configured. The manifest hint does not
-bypass global disable, deny, or per-plugin enablement policy.
-
-An explicit hook policy is also startup intent. For example,
-`plugins.entries.<id>.hooks.allowConversationAccess: true` both authorizes
-non-bundled conversation hooks and selects that configured plugin for Gateway
-startup; normal plugin policy still applies. Run `openclaw plugins reload <id>`
-after changing the plugin manifest or source. With the default hybrid reload
-mode, hook policy changes hot-reload the plugin runtime. Inspect registration with
-`openclaw plugins inspect <id> --runtime --json`, then trigger an event to verify
-the running process. See [Plugin hooks](/plugins/hooks#quick-start) for a complete
-example.
+For a hook-only plugin, declare `activation.onCapabilities: ["hook"]` in
+`openclaw.plugin.json`, enable the plugin, and add it to `plugins.allow` if set.
+`plugins.entries.<id>.hooks.allowConversationAccess: true` authorizes
+non-bundled conversation hooks and also loads the plugin at Gateway startup.
+Hook policy changes hot-reload; run `openclaw plugins reload <id>` after manifest
+or source changes. See [Plugin hooks](/plugins/hooks#quick-start).
 
 ## Verify the active Gateway
 
@@ -317,11 +266,9 @@ openclaw plugins inspect <plugin-id> --runtime --json
 openclaw plugins reload <plugin-id>
 ```
 
-Plugin Reload refreshes the selected plugin in the running Gateway. Use it after
-source or manifest edits, or after correcting a failed activation. Successful
-install, update, enable, disable, and uninstall commands already apply their
-changes; they do not need an extra reload. See [Reload](/cli/plugins#reload) for
-compiled bundled code and cleanup limitations.
+Reload refreshes the plugin in the running Gateway after source or manifest
+edits or a failed activation. Install, update, enable, disable, and uninstall
+already apply their changes. See [Reload](/cli/plugins#reload) for limits.
 
 ## Troubleshooting
 
@@ -335,25 +282,18 @@ compiled bundled code and cleanup limitations.
 | `OPENCLAW_NIX_MODE=1` blocks lifecycle commands                | Confirm the install is managed by Nix                                                                                                      | Change plugin selection in the Nix source instead of using plugin mutator commands                                               |
 | Dependency import fails at runtime                             | Check whether the plugin was installed through npm/git/ClawHub or loaded from a local path                                                 | Run `openclaw plugins update <id>`, reinstall the source, or install local plugin dependencies yourself                          |
 
-When an enabled managed plugin fails payload verification during Gateway
-startup, OpenClaw quarantines that exact installed plugin root for the boot and
-continues serving other plugins. `openclaw status --all`, `openclaw health`,
-and `openclaw doctor` report it as `configured-unavailable`. Fix or reinstall
-the plugin, then restart the Gateway. A healthy explicit `plugins.load.paths`
-override with the same plugin id is not quarantined by a stale broken install.
+A managed plugin that fails payload verification at startup is skipped for that
+boot and reported as `configured-unavailable` by `openclaw status --all`,
+`openclaw health`, and `openclaw doctor`. Fix or reinstall it, then restart the
+Gateway.
 
-When stale plugin config still names a no-longer-discoverable channel plugin,
-config validation downgrades that channel key to a warning instead of a hard
-failure, so Gateway startup can still serve every other channel. Run
-`openclaw doctor --fix` to remove stale plugin and channel entries. Unknown
-channel keys without stale-plugin evidence still fail validation so typos
-stay visible.
+Config for a channel whose plugin is no longer installed is a warning, not an
+error, so other channels still start; `openclaw doctor --fix` removes it.
+Unknown channel keys otherwise fail validation.
 
-For intentional channel replacement, the preferred plugin should declare
-`channelConfigs.<channel-id>.preferOver` with the legacy or lower-priority
-plugin id. If both plugins are explicitly enabled, OpenClaw keeps that request
-and reports duplicate channel/tool diagnostics instead of silently choosing
-one owner.
+To replace a channel plugin intentionally, declare
+`channelConfigs.<channel-id>.preferOver` with the other plugin id. If both are
+explicitly enabled, OpenClaw reports duplicate diagnostics instead of choosing.
 
 If an installed package reports that it `requires compiled runtime output for
 TypeScript entry ...`, the package was published without the JavaScript files
@@ -364,11 +304,8 @@ compiled JavaScript, or disable/uninstall the plugin until then.
 
 ### Plugin runtime trust refused
 
-Every loaded plugin can use its own keyed and blob state and channel ingress
-queues, including local paths and linked installs. Trust remains required for
-hook agent turns and Gateway scope elevation.
-Provenance warnings and `plugins inspect` still report unverified sources;
-they do not block plugin-scoped storage or queues.
+Any loaded plugin can use its own state and channel ingress queues. Hook agent
+turns and Gateway scope elevation require trust.
 
 If a plugin fails with `dispatchHookAgentTurn is only available for trusted plugins`,
 compare the error's `registryPath` with `plugin.trust.registryPath` from:
@@ -378,15 +315,10 @@ openclaw plugins inspect <plugin-id> --runtime --json
 openclaw doctor
 ```
 
-Inspection and the Gateway report the trust decision recorded during plugin
-loading, including `reason`, `origin`, `installSource`, and `installSpec`.
-Matching executable versions and config files does not establish matching
-registry databases. Inspection loads into the CLI process, so compare both paths.
-Doctor also checks the installed service environment when a local Gateway is
-unreachable; if that environment cannot be verified, it says so.
-
-If the plugin needs a trust-gated capability, use the applicable remedy below.
-`--link` and `--force` do not grant trust for those capabilities.
+Both report the trust decision with `reason`, `origin`, `installSource`, and
+`installSpec`. The CLI and Gateway can use different registry databases even with
+matching versions and config, so compare both paths. `--link` and `--force` do
+not grant trust.
 
 | Reason                  | Remedy                                                                                                                                                                                                               |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -398,43 +330,35 @@ If the plugin needs a trust-gated capability, use the applicable remedy below.
 | `provenance-invalid`    | Reinstall from the official source; conflicting or partial provenance is not automatically trusted.                                                                                                                  |
 | `third-party-npm`       | The npm install record is consistent, but the plugin is not official. Reinstalling the same package cannot grant trust-gated capabilities; use an official package if you need them.                                 |
 
-`bundled` and `trusted-official` identify accepted sources. Legacy npm records
-with a consistent official package spec remain valid without extra resolution
-fields. Doctor repairs provenance in the existing install ledger; the runtime
-does not fall back to trusting package-authored metadata.
+`bundled` and `trusted-official` are accepted sources. Package-authored metadata
+never grants trust.
 
 ### Blocked plugin path ownership
 
 If diagnostics say
 `blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or root)`
-and validation follows with `plugin present but blocked`, OpenClaw found
-plugin files owned by a different Unix user than the process loading them.
-Keep the plugin config in place; fix the filesystem ownership or run OpenClaw
-as the same user that owns the state directory.
+and `plugin present but blocked`, the plugin files belong to a different Unix
+user than the OpenClaw process. Keep the config; fix ownership or run OpenClaw as
+the owner of the state directory.
 
-For Docker installs, the official image runs as `node` (uid `1000`), so the
-host bind-mounted OpenClaw config and workspace directories should normally be
-owned by uid `1000`:
+The official Docker image runs as `node` (uid `1000`), so bind-mounted config and
+workspace directories should be owned by uid `1000`:
 
 ```bash
 sudo chown -R 1000:1000 /path/to/openclaw-config /path/to/openclaw-workspace
 ```
 
-If you intentionally run OpenClaw as root, repair the managed plugin root to
-root ownership instead:
+If you run OpenClaw as root, give the managed plugin root to root instead:
 
 ```bash
 sudo chown -R root:root /path/to/openclaw-config/npm
 ```
 
-After fixing ownership, rerun `openclaw doctor --fix` or
-`openclaw plugins registry --refresh` so the persisted plugin registry
-matches the repaired files.
+Then run `openclaw doctor --fix` or `openclaw plugins registry --refresh`.
 
 ### Slow plugin tool setup
 
-If agent turns appear to stall while preparing tools, enable trace logging
-and check for plugin tool factory timing lines:
+If agent turns stall while preparing tools, enable trace logging:
 
 ```bash
 openclaw config set logging.level trace
@@ -447,31 +371,19 @@ Look for:
 [trace:plugin-tools] factory timings ...
 ```
 
-The summary lists total factory time and the slowest plugin tool factories,
-including plugin id, declared tool names, result shape, and whether the tool
-is optional. Slow lines are promoted to warnings when a single factory takes
-at least 1s or total plugin tool factory prep takes at least 5s.
-
-OpenClaw caches successful plugin tool factory results for repeated
-resolutions with the same effective request context. The cache key includes
-the effective runtime config, workspace and agent id, sandbox policy, browser
-settings, delivery context, requester identity, and ownership state, so
-factories that depend on those trusted fields re-run when the context
-changes. If timings stay high, the plugin may be doing expensive work before
-returning its tool definitions.
-
-If one plugin dominates the timing, inspect its runtime registrations:
+The summary lists total time and the slowest factories with plugin id, tool
+names, result shape, and whether the tool is optional. It becomes a warning when
+one factory takes at least 1s or all take at least 5s. Results are cached per
+request context (config, workspace, agent, sandbox, delivery, requester), so
+persistently high timings mean the plugin does expensive work before returning
+its tools. Inspect it:
 
 ```bash
 openclaw plugins inspect <plugin-id> --runtime --json
 ```
 
-Then update, reinstall, or disable that plugin. Plugin authors should move
-expensive dependency loading behind the tool execution path instead of doing
-it inside the tool factory.
-
-For dependency roots, package metadata validation, registry records, startup
-reload behavior, and legacy cleanup, see
+Then update, reinstall, or disable it. Plugin authors should load heavy
+dependencies when the tool runs, not in the factory. See also
 [Plugin dependency resolution](/plugins/dependency-resolution).
 
 ## Related
