@@ -50,32 +50,44 @@ it.each(["page", "full", "other"])(
   },
 );
 
-it.each(["array", "map", "wrong root", "no replies", "sealed"])(
-  "checks the root before using top-level %s replies on a full post",
-  async (kind) => {
-    const row = { memo: { author: "~bus", sent: 88, content: [{ inline: ["previous"] }] } };
-    const conflicting = { "r-reply": { set: { ...row, seal: { parent: "1.235" } } } };
-    const replies = kind === "array" ? [row, conflicting] : { "1.101": row, "1.102": conflicting };
-    const scry = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("page unavailable"))
-      .mockResolvedValueOnce({
-        seal: {
-          id: kind === "wrong root" ? "1235" : "1.234",
-          meta: { replyCount: kind === "no replies" ? 0 : 2 },
-          ...(kind === "sealed" ? { replies: {} } : {}),
-        },
-        replies,
-      });
-    const entries = await fetchThreadHistory({ scry }, "chat/~host/general", "1234");
-    expect(scry).toHaveBeenNthCalledWith(
-      2,
-      "/channels/v4/chat/~host/general/posts/post/id/1.234.json",
-    );
-    expect(entries).toEqual(
-      kind === "array" || kind === "map"
-        ? [{ author: "~bus", content: "previous", timestamp: 88 }]
-        : [],
-    );
-  },
-);
+describe("Tlon full post history", () => {
+  const reply = (text: string) => ({
+    memo: { author: "~bus", sent: 88, content: [{ inline: [text] }] },
+  });
+  const row = reply("previous");
+  const conflicting = { "r-reply": { set: { ...row, seal: { parent: "1.235" } } } };
+  const replies = { "1.101": row, "1.102": conflicting };
+  const seal = { id: "1.234", meta: { replyCount: 2 } };
+  it.each([
+    { kind: "array", seal, replies: [row, conflicting], expected: "previous" },
+    { kind: "map", seal, replies, expected: "previous" },
+    { kind: "empty map", seal: { ...seal, replies: {} }, replies, expected: "previous" },
+    { kind: "empty array", seal: { ...seal, replies: [] }, replies, expected: "previous" },
+    {
+      kind: "sealed",
+      seal: { ...seal, replies: { "1.103": reply("sealed") } },
+      replies,
+      expected: "sealed",
+    },
+    { kind: "conflicting seal", seal: { ...seal, replies: [conflicting] }, replies },
+    { kind: "wrong root", seal: { ...seal, id: "1235" }, replies },
+    { kind: "missing root", seal: { meta: seal.meta }, replies },
+    { kind: "no replies", seal: { ...seal, meta: { replyCount: 0 } }, replies },
+  ])(
+    "uses only verified full post replies for $kind",
+    async ({ seal: postSeal, replies: topLevel, expected }) => {
+      const scry = vi
+        .fn()
+        .mockRejectedValueOnce(new Error("page unavailable"))
+        .mockResolvedValueOnce({ seal: postSeal, replies: topLevel });
+      const entries = await fetchThreadHistory({ scry }, "chat/~host/general", "1234");
+      expect(scry).toHaveBeenNthCalledWith(
+        2,
+        "/channels/v4/chat/~host/general/posts/post/id/1.234.json",
+      );
+      expect(entries).toEqual(
+        expected ? [{ author: "~bus", content: expected, timestamp: 88 }] : [],
+      );
+    },
+  );
+});

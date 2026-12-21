@@ -207,7 +207,9 @@ Set `channels.tlon.requireMentionInBotThreads: false` to accept unmentioned repl
 this account's ship authored the thread root, including the first reply. Setting it to `true`
 requires a fresh mention in those threads even after the bot has participated. Omit it to keep
 the existing participation policy. The root author is read from the authenticated ship API;
-an unavailable or foreign root leaves the normal mention policy in place.
+an unavailable or foreign root leaves the normal mention policy in place. If the response
+names the bot but lacks a matching post ID, it cannot waive a mention. With
+the strict setting, earlier participation cannot waive it either.
 
 Named accounts can override it with `accounts.<id>.requireMentionInBotThreads`. A per-channel
 `authorization.channelRules.<nest>.requireMentionInBotThreads` overrides the account default,

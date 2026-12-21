@@ -39,8 +39,8 @@ export async function prepareTlonGroupAdmission(params: {
     !mentioned && parentId && (configuredThreadMention !== undefined || botParticipatedInThread)
       ? await fetchThreadRootAuthor(params.api, channelNest, parentId, runtime)
       : null;
-  const isBotOwnedThread = Boolean(
-    threadRootAuthor && normalizeShip(threadRootAuthor) === botShipName,
+  const botAuthor = Boolean(
+    threadRootAuthor && normalizeShip(threadRootAuthor.ship) === botShipName,
   );
   const resolveCurrentAdmission = () => {
     const authorization = resolveChannelAuthorization(cfg, channelNest, params.getSettings());
@@ -53,14 +53,18 @@ export async function prepareTlonGroupAdmission(params: {
       channel: "tlon",
       accountId: account.accountId,
     });
+    const requireMentionInBotThreads =
+      authorization.requireMentionInBotThreads ?? account.requireMentionInBotThreads;
+    // An unverified bot author cannot relax mention requirements in either
+    // direction. Recheck the policy even when it changed during the lookup.
+    const unverifiedBot = botAuthor && !threadRootAuthor?.verified;
     const threadPolicy = resolveBotThreadMentionPolicy({
-      isBotOwnedThread,
-      requireMentionInBotThreads:
-        authorization.requireMentionInBotThreads ?? account.requireMentionInBotThreads,
+      isBotOwnedThread: botAuthor && threadRootAuthor?.verified === true,
+      requireMentionInBotThreads,
       requireMention: true,
       implicitMentionKinds: implicitMentionKindWhen(
         "bot_thread_participant",
-        botParticipatedInThread,
+        botParticipatedInThread && !(requireMentionInBotThreads && unverifiedBot),
       ),
     });
     const decision = resolveInboundMentionDecision({

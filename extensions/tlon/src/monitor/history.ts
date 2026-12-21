@@ -101,15 +101,25 @@ export function createChannelHistoryCache() {
 function readThreadPost(data: unknown, root: string) {
   const post = asRecord(data);
   const seal = asRecord(post?.seal);
-  if (normalizeTlonPostId(seal?.id) !== root) {
-    return undefined;
+  return { post, seal, verified: normalizeTlonPostId(seal?.id) === root };
+}
+
+function readReplyRows(rows: unknown): unknown[] {
+  return Array.isArray(rows) ? rows : Object.values(asRecord(rows) ?? {});
+}
+
+function readFullPostReplies(data: unknown, root: string): unknown[] {
+  const { post, seal, verified } = readThreadPost(data, root);
+  if (!verified) {
+    return [];
   }
-  // A full post can carry replies outside its seal. Only the verified
-  // post's positive count authorizes reading that second collection.
+  // An empty seal can accompany a populated full post. Never replace
+  // a populated collection after filtering out replies for other parents.
+  const sealed = readReplyRows(seal?.replies);
   const count = asRecord(seal?.meta)?.replyCount;
-  const replies =
-    seal?.replies ?? (typeof count === "number" && count > 0 ? post?.replies : undefined);
-  return { essay: asRecord(post?.essay), replies };
+  return !sealed.length && typeof count === "number" && count > 0
+    ? readReplyRows(post?.replies)
+    : sealed;
 }
 
 export async function fetchThreadRootAuthor(
@@ -117,14 +127,15 @@ export async function fetchThreadRootAuthor(
   channelNest: string,
   parentId: string,
   runtime?: RuntimeEnv,
-): Promise<string | null> {
+): Promise<{ ship: string; verified: boolean } | null> {
   const target = threadTarget(channelNest, parentId);
   if (!target) {
     return null;
   }
   try {
-    const post = readThreadPost(await api.scry(`${target.path}.json`), target.root);
-    return readTlonShip(post?.essay?.author) || null;
+    const { post, verified } = readThreadPost(await api.scry(`${target.path}.json`), target.root);
+    const ship = readTlonShip(asRecord(post?.essay)?.author);
+    return ship ? { ship, verified } : null;
   } catch (error: unknown) {
     runtime?.log?.(`[tlon] Could not identify thread root author: ${formatErrorMessage(error)}`);
     return null;
@@ -142,19 +153,19 @@ export async function fetchThreadHistory(
     return [];
   }
   const { root, path } = target;
-  let rows: unknown;
+  let replies: unknown[];
   try {
     const data = await api.scry(`${path}/replies/newest/20.json`);
-    rows = asRecord(data)?.replies ?? data;
+    replies = readReplyRows(asRecord(data)?.replies ?? data);
   } catch (error: unknown) {
     runtime?.log?.(`[tlon] Error fetching thread history: ${formatErrorMessage(error)}`);
     try {
-      rows = readThreadPost(await api.scry(`${path}.json`), root)?.replies;
+      replies = readFullPostReplies(await api.scry(`${path}.json`), root);
     } catch (altError: unknown) {
       runtime?.log?.(`[tlon] Alternate path also failed: ${formatErrorMessage(altError)}`);
+      return [];
     }
   }
-  const replies: unknown[] = Array.isArray(rows) ? rows : Object.values(asRecord(rows) ?? {});
   return replies.flatMap((item) => {
     const record = asRecord(item);
     const reply = asRecord(asRecord(record?.["r-reply"])?.set) ?? record;

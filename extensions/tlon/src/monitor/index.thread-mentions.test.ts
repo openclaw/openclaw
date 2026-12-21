@@ -62,75 +62,89 @@ async function checkCitationCase(sourceNest: string, row: CitationCase) {
   }
 }
 describe("monitorTlonProvider bot-owned thread mention policy", () => {
-  it("binds the admitted post root in the final host context only for replies", async () => {
-    const nest = "chat/~host/general";
-    configureTlon({
-      ownerShip: "~nec",
-      groupChannels: [nest],
-      authorization: { channelRules: { [nest]: { mode: "open" } } },
-    });
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      await withRegisteredChannelIngress(
-        { plugin: tlonPlugin, config: realUrbitFixture.config ?? {}, setRuntime: setTlonRuntime },
-        async ({ channel }) => {
-          inboundRuntimeMock.resolveStable.mockImplementation(
-            channel.inbound.ingress.resolveStable,
-          );
-          inboundRuntimeMock.buildContext.mockImplementation(channel.inbound.buildContext);
-          await runMonitor(async () => {
-            const subscription = getSubscription("channels");
-            const essay = messageEssay("~nec", "~zod /whoami");
-            sseClientMock.scry.mockResolvedValue({
-              replies: [{ memo: messageEssay("~bus", "context only") }],
-            });
-            const reply = {
-              id: "5678",
-              "r-reply": { set: { memo: essay, seal: { "parent-id": "1234" } } },
-            };
-            await subscription.event({
-              nest,
-              response: { post: { id: "1.234", "r-post": { reply } } },
-            });
-            await subscription.event({
-              nest,
-              response: { post: { id: "9012", "r-post": { set: { essay } } } },
-            });
-            await getSubscription("chat").event({
-              whom: "~nec",
-              id: "~nec/3456",
-              response: { add: { essay } },
-            });
-            const contexts = inboundRuntimeMock.dispatch.mock.calls.map(
-              ([call]) => call.ctxPayload,
+  it.each(["open", "restricted"] as const)(
+    "binds the admitted post root in the final host context only for replies (%s)",
+    async (mode) => {
+      const nest = "chat/~host/general";
+      configureTlon({
+        ownerShip: "~nec",
+        groupChannels: [nest],
+        authorization: { channelRules: { [nest]: { mode, allowedShips: ["~nec"] } } },
+      });
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        await withRegisteredChannelIngress(
+          { plugin: tlonPlugin, config: realUrbitFixture.config ?? {}, setRuntime: setTlonRuntime },
+          async ({ channel }) => {
+            inboundRuntimeMock.resolveStable.mockImplementation(
+              channel.inbound.ingress.resolveStable,
             );
-            expect(contexts).toHaveLength(3);
-            for (const context of contexts) {
-              expect(
-                consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
-              ).toMatchObject({
-                ingressState: "present",
-                decisionCoverage: "enforced",
+            inboundRuntimeMock.buildContext.mockImplementation(channel.inbound.buildContext);
+            await runMonitor(async () => {
+              const subscription = getSubscription("channels");
+              const essay = messageEssay("~nec", "~zod /whoami");
+              sseClientMock.scry.mockResolvedValue({
+                replies: [{ memo: messageEssay("~bus", "context only") }],
               });
-            }
-            const [thread, post, dm] = contexts;
-            expect(thread).toMatchObject({
-              MessageSid: "5678",
-              CommandBody: "/whoami",
-              MessageThreadId: "1234",
-              ReplyToId: "1234",
-              ThreadParentId: nest,
+              const reply = {
+                id: "5678",
+                "r-reply": { set: { memo: essay, seal: { "parent-id": "1234" } } },
+              };
+              await subscription.event({
+                nest,
+                response: { post: { id: "1.234", "r-post": { reply } } },
+              });
+              await subscription.event({
+                nest,
+                response: { post: { id: "9012", "r-post": { set: { essay } } } },
+              });
+              await getSubscription("chat").event({
+                whom: "~nec",
+                id: "~nec/3456",
+                response: { add: { essay } },
+              });
+              const contexts = inboundRuntimeMock.dispatch.mock.calls.map(
+                ([call]) => call.ctxPayload,
+              );
+              expect(contexts).toHaveLength(3);
+              for (const context of contexts) {
+                // An open group records the sender without checking an allowlist.
+                // The owner DM and a restricted group both enforce the sender match.
+                expect(
+                  consumeChannelAdmissionEvidence(readChannelContextAdmissionEvidence(context)),
+                ).toMatchObject({
+                  ingressState: "present",
+                  invoker: {
+                    state: "present",
+                    kind: "person",
+                    rawPrincipalRef: JSON.stringify(["tlon", "default", "~nec"]),
+                  },
+                  decisionCoverage:
+                    mode === "open" && context.ChatType === "group"
+                      ? "attribution-only"
+                      : "enforced",
+                });
+              }
+              const [thread, post, dm] = contexts;
+              expect(thread).toMatchObject({
+                MessageSid: "5678",
+                ChatType: "group",
+                CommandBody: "/whoami",
+                MessageThreadId: "1234",
+                ReplyToId: "1234",
+                ThreadParentId: nest,
+              });
+              expect(post).toMatchObject({ MessageSid: "9012", ChatType: "group" });
+              expect(dm.ChatType).toBe("direct");
+              for (const context of [post, dm]) {
+                expect(context.MessageThreadId).toBeUndefined();
+                expect(context.ThreadParentId).toBeUndefined();
+              }
             });
-            expect(post).toMatchObject({ MessageSid: "9012", ChatType: "group" });
-            expect(dm.ChatType).toBe("direct");
-            for (const context of [post, dm]) {
-              expect(context.MessageThreadId).toBeUndefined();
-              expect(context.ThreadParentId).toBeUndefined();
-            }
-          });
-        },
-      );
-    });
-  });
+          },
+        );
+      });
+    },
+  );
 
   it("uses the selected Tlon post for queued replies, direct delivery and participation", async () => {
     const nest = "chat/~host/general";
@@ -394,6 +408,12 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
     { sealId: "1235" },
     { sealId: null },
     { lookupFails: true },
+    { policy: true, participate: true },
+    { policy: true, participate: true, sealId: null },
+    { policy: true, participate: true, sealId: "1235" },
+    { policy: true, participate: true, rootAuthor: "~bus", admitted: true },
+    { policy: true, participate: true, lookupFails: true, admitted: true },
+    { policy: undefined, participate: true, sealId: null, pauseAt: "ingress", latePolicy: true },
     { channelPolicy: true, settingsRule: { mode: "open" }, participate: true },
     { channelPolicy: false, settingsRule: { allowedShips: [] } },
     { revokeDuringLookup: true },
