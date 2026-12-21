@@ -41,11 +41,12 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
+import { deriveSessionTitle } from "./session-utils-core.js";
 import {
   resolveGatewaySessionDisplayName,
   resolveGatewaySessionKind,
 } from "./session-utils-display.js";
+import type { ProjectedSessionRowChildLinks } from "./session-utils-projection.js";
 import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
@@ -89,7 +90,7 @@ export function createSessionRowModelFactsReader(params: {
   ) => {
     const id = records.identity(target);
     const row = params.rows.get(id);
-    if (!row?.entry || row.generation !== target.generation) {
+    if (!row?.entry || !records.isCurrentGeneration(target, row)) {
       throw new Error("Session changed while preparing search facts; retry the request");
     }
     if (records.ready(row) && !params.dirty.has(id)) {
@@ -400,7 +401,7 @@ export function readResidentSessionRow(
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
     physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
-    links: readonly SessionChildLink[];
+    links: ProjectedSessionRowChildLinks;
     readSourceEntry: (key: string) => records.Row["storedEntry"];
     databaseFacts?: records.PreparedSessionRowDatabaseFacts;
     repositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;

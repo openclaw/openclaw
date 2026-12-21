@@ -625,15 +625,35 @@ For initial owner setup use `issueOwnerKit`, not a caller-selected pin. The lowe
 `issueClientRecoveryKit(context)` issues recovery material against an existing pin, not
 an ownership registration. Supply
 `role` (`owner` or `member`), `accountId`, `clawId`, `generation` and `rootPin` as nonblank
-strings of at most 256 UTF-16 code units each. The artifact is exact JCS text (at most 8192
-code units) of those fields plus `v: 2`, `kind: "client-recovery"`, a fresh 32-byte `secret`
-and `checksum`. The checksum is SHA-256 of UTF-8 JCS without `checksum`; both binary values
-use unpadded base64url. It catches damage, not forgery. Preserve the exact text.
+strings of at most 256 UTF-16 code units each. Kits carry only a fresh 32-byte
+`secret`; recovery always supplies the context from trusted state.
 
-`withClientRecoverySeed(text, expected, consume)` reconstructs the artifact against the
-expected context before calling the client-side consumer. HKDF-SHA-256 uses the secret,
+The recovery code is `OCK2-` for owner kits or `OCM2-` for member kits, followed by
+Crockford base32 of `secret || checksum`. `checksum` is the first three bytes of SHA-256 of
+UTF-8 `openclaw/client-recovery-code/v2`, a zero byte, the four-character prefix, then
+`secret`. The 56 payload characters are written in hyphen-separated groups of four. Readers
+accept any case, spaces, hyphens, line breaks and the Crockford aliases O, I and L. They find
+the code inside a longer kit document, accept the same code repeated, and reject two
+different codes. The checksum catches typos, not forgery. The prefix names the role, so a kit
+for the other role, a v1 `OCK1`/`OCM1` code or a truncated code fails with a specific error
+before any secret is used.
+
+`clientRecoveryKitLines` formats the kit document: the code, optional kit ID and account
+label, claw address, creation date, `Account ID` and `Claw ID` lines, and a warning. The two
+ID lines let `clientRecoveryKitSubject` route sign-in before the kit is checked. They are not
+trusted.
+
+Kits issued before the code existed are exact JCS text (at most 8192 code units) of the
+context fields plus `v: 2`, `kind: "client-recovery"`, `secret` and `checksum`. The checksum
+is SHA-256 of UTF-8 JCS without `checksum`; both binary values use unpadded base64url.
+Readers still accept that artifact, after trimming surrounding whitespace, only when it
+rebuilds exactly against the expected context. The code and the artifact derive the same
+keys from the same secret.
+
+`withClientRecoverySeed(text, expected, consume)` reads the code or legacy artifact and binds
+it to the expected context before calling the client-side consumer. HKDF-SHA-256 uses the secret,
 UTF-8 salt `openclaw/client-recovery/v2` and UTF-8 JCS of the context plus `v` and `kind`
-as info. The 32-byte output is cleared when the callback settles. Never send the artifact
+as info. The 32-byte output is cleared when the callback settles. Never send the kit
 or seed to the Gateway. Strings and copies made by a consumer cannot be cleared by the codec.
 
 ## Browser client recovery enrollment (local proposal)

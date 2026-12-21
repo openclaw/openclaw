@@ -1291,16 +1291,18 @@ export function createOpenClawIdService(params: {
 
   return {
     refreshBrowserChannels,
-    async protocolStatus(includeMembers = false) {
+    async protocolStatus(includeMembers = false, checkDiscovery = false) {
       const { describeProtocol } = await import("./service-upgrade.js");
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
+      const config = params.getConfig();
       return describeProtocol(
         record,
-        params.getConfig()?.protocol ?? "v1",
+        config?.protocol ?? "v1",
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
+        checkDiscovery ? config?.discoveryUrl : undefined,
       );
     },
     async formerPeople(dismiss: boolean, guard: () => void) {
