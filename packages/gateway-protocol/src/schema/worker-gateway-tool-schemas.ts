@@ -130,7 +130,8 @@ export const WorkerToolSurfaceSchema = closedObject({
         ),
       }),
     }),
-    { maxItems: 256 },
+    // The worker compacts the model surface, but dispatches against the full issued catalog.
+    { maxItems: 4_096 },
   ),
   policy: closedObject({
     execDefaults: Type.Optional(

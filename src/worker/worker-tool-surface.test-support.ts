@@ -19,6 +19,7 @@ import {
   WorkerToolSurfaceSchema,
   WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
   type WorkerGatewayToolInvokeParams,
+  type WorkerGatewayToolResult,
   type WorkerToolSurface,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { WorkerInferenceStartParams } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -39,6 +40,7 @@ import {
   PLACED_SESSIONS_SPAWN_DESCRIPTION,
 } from "../agents/tools/sessions-placement-tool-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ToolResultMessage } from "../llm/types.js";
 import { createWorkerComputerTool } from "./computer-runtime.js";
 import { buildWorkerConnectParams, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import { runWorkerCommand } from "./worker-command.runtime.js";
@@ -272,6 +274,8 @@ type WorkerGatewayToolFixture = {
       acceptedTranscriptRequests: WorkerTranscriptCommitParams[];
       connectionCount: number;
       toolSurface: () => WorkerToolSurface;
+      denyToolIds?: ReadonlySet<string>;
+      handleToolResult?: (request: WorkerGatewayToolInvokeParams) => WorkerGatewayToolResult;
     };
     launch: WorkerLaunchDescriptor;
     workspaceDir: string;
@@ -355,6 +359,91 @@ export function registerWorkerGatewayToolAvailabilityTests({ setup }: WorkerGate
       ).toEqual([mode === "direct" ? undefined : "gateway-fetch"]);
     },
   );
+
+  it("admits 257 tools and preserves deferred search, description, dispatch, and denial", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: [
+        toolCall("tool_search", "search-target", { query: "target", limit: 5 }),
+        toolCall("tool_describe", "describe-target", { id: "target_tool" }),
+        toolCall("dispatch_action", "dispatch-target", {
+          id: "target_tool",
+          args: { value: "allowed" },
+        }),
+        toolCall("dispatch_action", "dispatch-denied", { id: "tool_256", args: {} }),
+        "text",
+      ],
+    });
+    const surface = gateway.toolSurface();
+    surface.presentation = createToolSurfacePresentationForTest({
+      tools: { toolSearch: { enabled: true, mode: "directory" } },
+    });
+    const target: WorkerToolSurface["tools"][number] = {
+      id: "target_tool",
+      execution: "gateway",
+      definition: {
+        name: "target_tool",
+        label: "Target tool",
+        description: "Deferred worker target tool.",
+        parameters: { type: "object", properties: { value: { type: "string" } } },
+      },
+    };
+    launch.assignment.toolAuthority.allowedToolNames = [];
+    gateway.denyToolIds = new Set(["tool_256"]);
+    gateway.handleToolResult = () => ({
+      content: [{ type: "text", text: "target accepted" }],
+      details: { accepted: true },
+    });
+    gateway.toolSurface = () => ({
+      ...surface,
+      tools: [
+        target,
+        ...Array.from({ length: 256 }, (_, index): WorkerToolSurface["tools"][number] => ({
+          id: `tool_${index + 1}`,
+          execution: "gateway",
+          definition: {
+            name: `tool_${index + 1}`,
+            label: `Tool ${index + 1}`,
+            description: `Deferred worker tool ${index + 1}.`,
+            parameters: { type: "object", properties: {} },
+          },
+        })),
+      ],
+    });
+
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "completed" });
+
+    expect(gateway.inferenceRequests[0]?.context.tools?.map((tool) => tool.name)).toEqual([
+      "tool_search",
+      "tool_describe",
+      "dispatch_action",
+    ]);
+    const results = gateway.inferenceRequests
+      .flatMap((request) => request.context.messages ?? [])
+      .filter((message): message is ToolResultMessage => message.role === "toolResult");
+    expect(
+      JSON.stringify(results.find((message) => message.toolCallId === "search-target")),
+    ).toContain("target_tool");
+    expect(
+      JSON.stringify(results.find((message) => message.toolCallId === "describe-target")),
+    ).toContain("Deferred worker target tool.");
+    expect(results.find((message) => message.toolCallId === "dispatch-denied")).toMatchObject({
+      isError: true,
+    });
+    expect(gateway.gatewayToolRequests).toEqual([
+      {
+        generation: surface.generation,
+        toolId: "target_tool",
+        toolCallId: expect.stringContaining("dispatch-target"),
+        arguments: { value: "allowed" },
+      },
+      {
+        generation: surface.generation,
+        toolId: "tool_256",
+        toolCallId: expect.stringContaining("dispatch-denied"),
+        arguments: {},
+      },
+    ]);
+  });
 
   it("allows a contained write after exec refusal and still refuses a later workspace escape", async () => {
     const { gateway, workspaceDir, launch } = await setup({
