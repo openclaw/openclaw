@@ -35,9 +35,11 @@ suite.define(() => {
             agentRuntime: { id: "codex", source: "model" },
             updatedAt: 1,
           };
+          const reply = "I’ll keep working while you change permissions.";
           const gateway = await installMockGateway(page, {
             sessions: [session],
             sessionKey: session.key,
+            historyMessages: [{ role: "assistant", content: reply, timestamp: 1000 }],
             methodResponses: {
               "sessions.list": {
                 cases: [
@@ -48,7 +50,16 @@ suite.define(() => {
           });
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
           const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
-          const trigger = pane.locator("[data-chat-permission-select]");
+          const composer = pane.locator(".agent-chat__composer-shell");
+          const editor = composer.locator("textarea");
+          const trigger = composer.locator("[data-chat-permission-select]");
+          const message = pane.getByText(reply, { exact: true });
+          await message.click();
+          if (width === 400) {
+            await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
+          }
+          await editor.click();
+          await expect.poll(() => composer.getAttribute("data-composer-resting")).toBeNull();
           await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("guarded");
           await trigger.click();
           await pane.locator('[data-chat-permission-option="full"]').click();
@@ -57,28 +68,35 @@ suite.define(() => {
           });
           await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("full");
           await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
-          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const frame = await takeControlUiScreenshotFrame(page, pane, [trigger], {
-              elements: [trigger],
-              animations: "disabled",
-            });
-            await writeFile(
-              path.join(suite.artifactDir, `permission-timing-${width}.png`),
-              frame.png,
-            );
-          }
           const timing = trigger.locator("[data-chat-permission-next-turn]");
-          await expect.poll(() => timing.isVisible()).toBe(true);
-          expect(await timing.textContent()).toBe("Changes may apply next turn.");
-          const [triggerBox, timingBox] = await Promise.all([
-            trigger.boundingBox(),
-            timing.boundingBox(),
-          ]);
-          expect(triggerBox).not.toBeNull();
-          expect(timingBox).not.toBeNull();
-          expect(timingBox!.x + timingBox!.width).toBeLessThanOrEqual(
-            triggerBox!.x + triggerBox!.width,
-          );
+          const checkTiming = async () => {
+            await expect.poll(() => timing.isVisible()).toBe(true);
+            expect(await timing.textContent()).toBe("Changes may apply next turn.");
+            const [button, note] = await Promise.all([trigger.boundingBox(), timing.boundingBox()]);
+            expect(note!.x).toBeGreaterThanOrEqual(button!.x);
+            expect(note!.x + note!.width).toBeLessThanOrEqual(button!.x + button!.width);
+            expect(button!.x).toBeGreaterThanOrEqual(0);
+            expect(button!.x + button!.width).toBeLessThanOrEqual(width);
+          };
+          const capture = async (state: string) => {
+            if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+              const frame = await takeControlUiScreenshotFrame(page, pane, [editor, message], {
+                animations: "disabled",
+              });
+              await writeFile(
+                path.join(suite.artifactDir, `permission-timing-${width}-${state}.png`),
+                frame.png,
+              );
+            }
+          };
+          await capture("closed");
+          await checkTiming();
+          await message.click();
+          if (width === 400) {
+            await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
+          }
+          await capture("unfocused");
+          await checkTiming();
           await gateway.setSessionsListResponse(
             chatSessionListResponse([
               { ...session, permissionMode: "full", hasActiveRun: false, updatedAt: 2 },
@@ -93,6 +111,10 @@ suite.define(() => {
             updatedAt: 2,
           });
           await expect.poll(() => timing.count()).toBe(0);
+          if (width === 400) {
+            await expect.poll(() => trigger.isVisible()).toBe(false);
+            expect(await editor.isVisible()).toBe(true);
+          }
         },
       );
     },

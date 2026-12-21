@@ -3056,11 +3056,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     width: var(--chat-composer-control-size);
     justify-content: center;
     padding-inline: 0;
-
-    &.chat-controls__permission-trigger--next-turn {
-      width: auto;
-      padding-inline: var(--chat-composer-chip-padding-inline, 8px);
-    }
   }
 
   .agent-chat__input--mobile-toolbar
