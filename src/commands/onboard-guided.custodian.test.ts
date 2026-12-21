@@ -265,7 +265,8 @@ describe("runGuidedOnboarding", () => {
       workspace: "/tmp/work",
       surface: "cli",
       runtime,
-      prompter,
+      // Provider setup gets a step prompter that can go back to the provider picker.
+      prompter: expect.objectContaining({ disableBackNavigation: expect.any(Function) }),
       onCommitStarted: expect.any(Function),
     });
     expect(prompter.text).not.toHaveBeenCalled();

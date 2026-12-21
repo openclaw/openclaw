@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
-import type { WizardSelectParams } from "../wizard/prompts.js";
+import { WizardNavigationError, type WizardSelectParams } from "../wizard/prompts.js";
 import { runManualStage } from "./onboard-guided-manual.js";
 
 vi.mock("../agents/auth-profiles.runtime.js", () => ({
@@ -155,5 +155,51 @@ describe("guided provider catalog", () => {
     expect(activate).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "provider-auth", authChoice: "fixture-api-key" }),
     );
+  });
+
+  it("returns to the provider picker when back is pressed on the provider's first question", async () => {
+    const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
+    activate
+      .mockImplementationOnce(async ({ prompter: stepPrompter }) => {
+        if (!stepPrompter) {
+          throw new Error("provider setup needs a prompter");
+        }
+        await stepPrompter.text({ message: "Paste the sign-in page address" });
+        throw new Error("unreachable");
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        lines: ["Connected"],
+        latencyMs: 1,
+        modelRef: "fixture/default",
+      });
+    const prompter = createWizardPrompter({}, { selectValues: ["fixture", "fixture"] });
+    vi.mocked(prompter.text).mockImplementation(async ({ navigation }) => {
+      if (navigation?.canGoBack) {
+        throw new WizardNavigationError("back");
+      }
+      return "pasted";
+    });
+    await expect(
+      runManualStage({
+        detection: {
+          candidates: [],
+          unavailableCandidates: [],
+          manualProviders: [],
+          authOptions: [],
+          recommendedInstalls: [],
+          workspace: "/tmp/fixture-workspace",
+          setupComplete: false,
+        },
+        config: {},
+        workspace: "/tmp/fixture-workspace",
+        runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() as never },
+        prompter,
+        activate,
+      }),
+    ).resolves.toContain("Connected");
+    expect(activate).toHaveBeenCalledTimes(2);
+    expect(prompter.select).toHaveBeenCalledTimes(2);
+    expect(prompter.note).not.toHaveBeenCalled();
   });
 });

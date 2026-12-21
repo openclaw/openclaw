@@ -14,6 +14,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "./i18n/index.js";
+import { runWizardStepWithBackFromFirstPrompt } from "./navigation-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "./prompts.js";
 import { readSetupConfigAuthority } from "./setup.shared.js";
 
@@ -308,23 +309,42 @@ export async function runSetupModelAuthStep(params: {
     let authResult: PreparedAuthChoiceResult;
     try {
       assertCurrent?.();
-      authResult = await prepareAuthChoice({
-        authChoice,
-        config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
-        prompter,
-        runtime,
-        agentId: target.agentId,
-        agentDir: params.agentDir ?? target.agentDir,
-        workspaceDir: target.workspaceDir,
-        setDefaultModel: true,
-        preserveExistingDefaultModel: true,
-        env,
-        assertCurrent,
-        opts: {
-          ...opts,
-          token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
-        },
-      });
+      const selectedAuthChoice = authChoice;
+      const prepare = async (
+        authPrompter: WizardPrompter,
+        beforePersistentEffect?: () => Promise<void>,
+      ) =>
+        await prepareAuthChoice({
+          authChoice: selectedAuthChoice,
+          config: agentScopedModels ? prepareAgentModelDefaults(nextConfig, target) : nextConfig,
+          prompter: authPrompter,
+          runtime,
+          agentId: target.agentId,
+          agentDir: params.agentDir ?? target.agentDir,
+          workspaceDir: target.workspaceDir,
+          setDefaultModel: true,
+          preserveExistingDefaultModel: true,
+          env,
+          assertCurrent,
+          ...(beforePersistentEffect ? { beforePersistentEffect } : {}),
+          opts: {
+            ...opts,
+            token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,
+          },
+        });
+      if (authChoiceFromPrompt) {
+        // Back on the provider's first question returns to the provider picker.
+        const outcome = await runWizardStepWithBackFromFirstPrompt(
+          prompter,
+          async (authPrompter, lockBack) => await prepare(authPrompter, async () => lockBack()),
+        );
+        if (outcome.status === "back") {
+          continue;
+        }
+        authResult = outcome.value;
+      } else {
+        authResult = await prepare(prompter);
+      }
     } catch (error) {
       if (
         error instanceof WizardCancelledError ||

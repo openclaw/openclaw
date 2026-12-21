@@ -9,6 +9,7 @@ import type {
   SetupInferenceFailureStatus,
 } from "../system-agent/setup-inference.js";
 import { t } from "../wizard/i18n/index.js";
+import { runWizardStepWithBackFromFirstPrompt } from "../wizard/navigation-prompter.js";
 import type { WizardPrompter } from "../wizard/prompts.js";
 import type { AuthChoiceGroup } from "./auth-choice-options.static.js";
 
@@ -114,17 +115,26 @@ export async function runManualStage(params: {
         modelRef = ref.provider + "/" + modelId.trim();
       }
     }
-    const result = await withConsoleSubsystemsSuppressed(() =>
-      params.activate({
-        kind: candidate?.kind ?? "provider-auth",
-        ...(modelTarget ? { modelTarget } : {}),
-        ...(candidate ? { modelRef } : { authChoice: choice }),
-        workspace: params.workspace,
-        surface: "cli",
-        runtime: params.runtime,
-        prompter: params.prompter,
-      }),
+    // Back on the provider's first question returns to the provider picker.
+    const outcome = await runWizardStepWithBackFromFirstPrompt(
+      params.prompter,
+      async (stepPrompter) =>
+        await withConsoleSubsystemsSuppressed(() =>
+          params.activate({
+            kind: candidate?.kind ?? "provider-auth",
+            ...(modelTarget ? { modelTarget } : {}),
+            ...(candidate ? { modelRef } : { authChoice: choice }),
+            workspace: params.workspace,
+            surface: "cli",
+            runtime: params.runtime,
+            prompter: stepPrompter,
+          }),
+        ),
     );
+    if (outcome.status === "back") {
+      continue;
+    }
+    const result = outcome.value;
     if (result.ok) {
       return [
         ...result.lines,

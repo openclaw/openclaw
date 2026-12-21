@@ -270,6 +270,34 @@ export async function runWizardWithPromptNavigationScope<T>(
   }).run(runner);
 }
 
+// Back on the step's first question leaves the step. Any answer locks back again, for steps that
+// cannot be replayed: a provider sign-in, for one, cannot reuse its one-time code.
+export async function runWizardStepWithBackFromFirstPrompt<T>(
+  basePrompter: WizardPrompter,
+  runner: (prompter: WizardPrompter, lockBack: () => void) => Promise<T>,
+): Promise<WizardPromptNavigationScopeOutcome<T>> {
+  return await runWizardWithPromptNavigationScope(basePrompter, async (scopedPrompter) => {
+    const lockBack = () => scopedPrompter.disableBackNavigation?.();
+    const lockAfter = async <R>(answer: Promise<R>) => {
+      const value = await answer;
+      lockBack();
+      return value;
+    };
+    return await runner(
+      {
+        ...scopedPrompter,
+        select: async <V>(params: WizardSelectParams<V>) =>
+          await lockAfter(scopedPrompter.select(params)),
+        multiselect: async <V>(params: WizardMultiSelectParams<V>) =>
+          await lockAfter(scopedPrompter.multiselect(params)),
+        text: async (params) => await lockAfter(scopedPrompter.text(params)),
+        confirm: async (params) => await lockAfter(scopedPrompter.confirm(params)),
+      },
+      lockBack,
+    );
+  });
+}
+
 export async function runWizardWithPromptNavigation(
   basePrompter: WizardPrompter,
   runner: (prompter: WizardPrompter) => Promise<void>,

@@ -15,7 +15,7 @@ import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { WizardCancelledError } from "./prompts.js";
+import { WizardCancelledError, WizardNavigationError, type WizardPrompter } from "./prompts.js";
 import { agentConfig, authCandidate as candidate } from "./setup.credentials.test-support.js";
 import { runSetupModelAuthStep } from "./setup.model-auth.js";
 import {
@@ -322,6 +322,52 @@ describe("runSetupModelAuthStep", () => {
     promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
     applyAuthChoice.mockRejectedValueOnce(new WizardCancelledError());
     await expect(runStep()).rejects.toThrow(WizardCancelledError);
+  });
+
+  it("returns to the provider picker when back is pressed on a provider's first question", async () => {
+    const text = vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+      if (params.navigation?.canGoBack) {
+        throw new WizardNavigationError("back");
+      }
+      return "pasted";
+    });
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: text as unknown as WizardPrompter["text"],
+    });
+    const config: OpenClawConfig = {};
+    promptAuthChoiceGrouped
+      .mockResolvedValueOnce("google-plan")
+      .mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice
+      .mockImplementationOnce(async (args) => {
+        await args.prompter.text({ message: "Paste the sign-in page address" });
+        throw new Error("unreachable");
+      })
+      .mockResolvedValueOnce(candidate(config));
+    await runStep({ config, prompter });
+    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+    expect(applyAuthChoice).toHaveBeenLastCalledWith(
+      expect.objectContaining({ authChoice: "anthropic-cli" }),
+    );
+    expect(prompter.note).not.toHaveBeenCalledWith(expect.anything(), "Provider setup failed");
+  });
+
+  it("keeps provider questions without back when the auth choice came from a flag", async () => {
+    const navigation: Array<boolean | undefined> = [];
+    const prompter = createWizardPrompter({
+      disableBackNavigation: vi.fn(),
+      text: vi.fn(async (params: { navigation?: { canGoBack: boolean } }) => {
+        navigation.push(params.navigation?.canGoBack);
+        return "answer";
+      }) as unknown as WizardPrompter["text"],
+    });
+    applyAuthChoice.mockImplementationOnce(async (args) => {
+      await args.prompter.text({ message: "Paste the sign-in page address" });
+      return candidate({});
+    });
+    await runStep({ opts: { authChoice: "google-plan" }, prompter });
+    expect(navigation).toEqual([undefined]);
   });
 
   it.each([
