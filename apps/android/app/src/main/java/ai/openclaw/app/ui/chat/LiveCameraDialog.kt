@@ -2,6 +2,9 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
+import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.node.CameraCaptureManager
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
@@ -92,6 +95,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.IOException
 
 private const val LIVE_CAMERA_ORIGIN = "https://appassets.androidplatform.net"
 private const val LIVE_CAMERA_URL = "$LIVE_CAMERA_ORIGIN/assets/live-camera/index.html"
@@ -343,7 +347,13 @@ internal fun LiveCameraDialog(
                               throw failure
                             } catch (failure: Exception) {
                               if (session === owner) {
-                                error = failure.message ?: nativeString("Could not connect live camera.")
+                                error =
+                                  when (failure) {
+                                    is GatewayRequestOutcomeUnknown -> nativeString("Live camera stopped because the Gateway did not confirm the call. Reconnect the Gateway, then close and try again.")
+                                    is GatewayRequestRejected -> nativeString("The Gateway could not start live camera. Check Talk settings and OpenAI Platform model access, then close and try again.")
+                                    is IOException, is GatewayRequestNotEnqueued -> nativeString("Live camera could not connect. Check your connection, reconnect the Gateway, then close and try again.")
+                                    else -> nativeString("Live camera could not connect. Update the app and Gateway, then close and try again.")
+                                  }
                                 stop()
                               }
                             }

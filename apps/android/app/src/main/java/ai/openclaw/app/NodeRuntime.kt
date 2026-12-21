@@ -3875,14 +3875,22 @@ class NodeRuntime internal constructor(
   ): ai.openclaw.app.voice.LiveCameraSession {
     val lease = requireLiveCameraTransport(target)
     check(setCameraAudioCaptureActive(true)) { "Microphone is busy. Stop other recording and try again." }
-    return ai.openclaw.app.voice
-      .LiveCameraSession(
+    lateinit var owner: ai.openclaw.app.voice.LiveCameraSession
+    owner =
+      ai.openclaw.app.voice.LiveCameraSession(
         lease = lease,
         target = target,
         isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
-        releaseMicrophone = { setCameraAudioCaptureActive(false) },
+        releaseMicrophone = {
+          if (liveCameraSession === owner) {
+            liveCameraSession = null
+            setCameraAudioCaptureActive(false)
+          }
+        },
         onCleanupFailure = onCleanupFailure,
-      ).also { liveCameraSession = it }
+      )
+    liveCameraSession = owner
+    return owner
   }
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
