@@ -344,7 +344,7 @@ describe("sendGoogleChatMessage", () => {
     const result = await send({ thread: "spaces/AAA/threads/xyz", cardsV2 });
 
     const url = fetchMock.mock.calls[0]?.[0];
-    expect(String(url)).toContain("messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD");
+    expect(String(url)).toContain("messageReplyOption=REPLY_MESSAGE_OR_FAIL");
     expect(requestBody(fetchMock)).toEqual({
       text: "hello",
       thread: { name: "spaces/AAA/threads/xyz" },
@@ -360,17 +360,17 @@ describe("sendGoogleChatMessage", () => {
   it.each([
     ["a bare id", "113887189178345237288721356"],
     ["a thread from a different space", "spaces/BBB/threads/xyz"],
+    ["a message resource", "spaces/AAA/messages/xyz"],
+    ["an empty thread", ""],
   ])(
-    "drops an invalid thread resource name (%s) and posts to the space",
+    "rejects an invalid explicit thread (%s) before posting to the space",
     async (_label, badThread) => {
-      const fetchMock = stubSuccessfulSend("spaces/AAA/messages/126");
-
-      const result = await send({ thread: badThread });
-
-      const url = fetchMock.mock.calls[0]?.[0];
-      expect(String(url)).not.toContain("messageReplyOption=");
-      expect(requestBody(fetchMock).thread).toBeUndefined();
-      expect(result).toEqual({ messageName: "spaces/AAA/messages/126" });
+      const onPlatformSendDispatch = vi.fn(async () => undefined);
+      await expect(send({ thread: badThread, onPlatformSendDispatch })).rejects.toThrow(
+        "--thread-id",
+      );
+      expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+      expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     },
   );
 

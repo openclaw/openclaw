@@ -46,6 +46,7 @@ import type {
 import { warnAppPrincipalMisconfiguration } from "./monitor-webhook.js";
 import { getGoogleChatRuntime } from "./runtime.js";
 import { isGoogleChatGroupSpace } from "./targets.js";
+import { resolveGoogleChatThread } from "./thread-target.js";
 import type { GoogleChatAttachment, GoogleChatEvent } from "./types.js";
 
 setGoogleChatWebhookEventProcessor(processGoogleChatEvent);
@@ -242,7 +243,9 @@ async function processGoogleChatEvent(
     body: bodyForAgent,
   });
 
-  const replyThreadName = isGroup ? message.thread?.name : undefined;
+  const replyThreadName = isGroup
+    ? resolveGoogleChatThread(spaceId, undefined, message.thread?.name)
+    : undefined;
   const ctxPayload = core.channel.inbound.buildContext({
     channelIngress: access.channelIngress,
     channel: "googlechat",
@@ -324,6 +327,7 @@ async function processGoogleChatEvent(
         space: spaceId,
         text: `_${botName} is typing..._`,
         thread: effectiveReplyThreadName,
+        allowThreadFallback: true,
       });
       if (result?.messageName) {
         typingMessage = createGoogleChatTypingMessage({
@@ -388,6 +392,7 @@ async function processGoogleChatEvent(
           delivery: {
             durable: (payload, info) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
+                space: spaceId,
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
@@ -407,6 +412,7 @@ async function processGoogleChatEvent(
             },
             deliver: async (payload) => {
               const normalizedPayload = normalizeGoogleChatReplyTarget({
+                space: spaceId,
                 payload,
                 sourceMessageName: message.name,
                 replyThreadName: effectiveReplyThreadName,
@@ -486,6 +492,7 @@ async function processGoogleChatEvent(
                     account,
                     space: spaceId,
                     text: chunk,
+                    allowThreadFallback: true,
                     thread: deliveryThreadName,
                   }),
                 );

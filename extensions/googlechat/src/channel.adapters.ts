@@ -6,7 +6,6 @@ import type {
 import { missingTargetError } from "openclaw/plugin-sdk/channel-feedback";
 import { identityEntryAuthenticationClassifier } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
-  createMessageReceiptFromOutboundResults,
   defineChannelMessageAdapter,
   type ChannelMessageSendTextContext,
 } from "openclaw/plugin-sdk/channel-outbound";
@@ -36,11 +35,18 @@ import {
 } from "./format.js";
 import { resolveGoogleChatGroupRequireMention } from "./group-policy.js";
 import { googleChatIngressIdentity } from "./ingress-identity.js";
+import { googleChatSendResult } from "./send-result.js";
 import {
   isGoogleChatUserTarget,
+  normalizeGoogleChatParentTarget,
   normalizeGoogleChatTarget,
   resolveGoogleChatOutboundSpace,
 } from "./targets.js";
+import {
+  readGoogleChatThreadId,
+  requireGoogleChatThread,
+  resolveGoogleChatThread,
+} from "./thread-target.js";
 
 const loadGoogleChatChannelRuntime = createLazyRuntimeNamedExport(
   () => import("./channel.runtime.js"),
@@ -110,6 +116,45 @@ export const googlechatSecurityAdapter = {
 };
 
 export const googlechatThreadingAdapter = {
+  threadAddressing: "address" as const,
+  resolveCurrentChannelId: ({ to }: { to: string }) => normalizeGoogleChatParentTarget(to),
+  deliveryThreadIds: {
+    send(args: Readonly<Record<string, unknown>>) {
+      const id = readGoogleChatThreadId(args.threadId ?? args.thread_id);
+      if (!id) {
+        return undefined;
+      }
+      return (to: string) => {
+        const parent = normalizeGoogleChatParentTarget(to);
+        return parent && isGoogleChatUserTarget(parent)
+          ? id
+          : requireGoogleChatThread(parent ?? "", id);
+      };
+    },
+  },
+  operations: {
+    reply: {
+      action: "send" as const,
+      resolveTarget({
+        target,
+        threadId,
+        replyTo,
+      }: {
+        target: string;
+        threadId?: string;
+        replyTo?: string;
+      }) {
+        const space = normalizeGoogleChatTarget(target);
+        if (!space || !space.startsWith("spaces/")) {
+          throw new Error("Target the named Google Chat space that owns the thread.");
+        }
+        if (threadId && replyTo && threadId !== replyTo) {
+          throw new Error("Use the same Google Chat thread for --thread-id and --reply-to.");
+        }
+        return { target: space, threadId: requireGoogleChatThread(space, threadId ?? replyTo) };
+      },
+    },
+  },
   scopedAccountReplyToMode: {
     resolveAccount: adaptScopedAccountAccessor(resolveGoogleChatAccount),
     resolveReplyToMode: (account: ResolvedGoogleChatAccount, _chatType?: string | null) =>
@@ -128,8 +173,14 @@ export const googlechatThreadingAdapter = {
     hasRepliedRef?: { value: boolean };
   }): ChannelThreadingToolContext => {
     const currentChannelId = normalizeGoogleChatTarget(context.To);
-    const replyToId =
-      normalizeOptionalString(context.ReplyToIdFull) ?? normalizeOptionalString(context.ReplyToId);
+    const replyToId = currentChannelId
+      ? resolveGoogleChatThread(
+          currentChannelId,
+          undefined,
+          normalizeOptionalString(context.ReplyToIdFull) ??
+            normalizeOptionalString(context.ReplyToId),
+        )
+      : undefined;
 
     return {
       currentChannelId,
@@ -213,42 +264,27 @@ export const googlechatOutboundAdapter = {
         cfg,
         accountId,
       });
+      if (!account.enabled) {
+        throw new Error("Enable the selected Google Chat account before sending.");
+      }
+      const explicitThread = readGoogleChatThreadId(threadId);
       const space = await resolveGoogleChatOutboundSpace({
         account,
         target: to,
         assertDirectAdapterHandoff,
       });
-      const thread =
-        typeof threadId === "number" ? String(threadId) : (threadId ?? replyToId ?? undefined);
+      const thread = resolveGoogleChatThread(space, explicitThread, replyToId);
       const { sendGoogleChatMessage } = await loadGoogleChatChannelRuntime();
       const result = await sendGoogleChatMessage({
         account,
         space,
         text,
         thread,
+        allowThreadFallback: explicitThread === undefined,
         assertDirectAdapterHandoff,
         onPlatformSendDispatch,
       });
-      const messageId = result?.messageName ?? "";
-      const receiptMessageId = messageId.trim();
-      return {
-        messageId,
-        chatId: space,
-        receipt: createMessageReceiptFromOutboundResults({
-          results: receiptMessageId
-            ? [
-                {
-                  channel: "googlechat",
-                  messageId: receiptMessageId,
-                  chatId: space,
-                  conversationId: space,
-                },
-              ]
-            : [],
-          threadId: result?.threadName ?? thread,
-          kind: "text",
-        }),
-      };
+      return googleChatSendResult(space, result);
     },
   },
 };
