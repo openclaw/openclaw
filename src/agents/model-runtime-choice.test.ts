@@ -27,6 +27,7 @@ import {
 } from "./prepared-model-runtime-auth.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import { resolveSubagentModelAndThinkingPlan } from "./subagents/spawn/subagent-spawn-plan.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
@@ -264,6 +265,34 @@ describe("prepared model support admission", () => {
   ])("$name", async ({ current, config, request, expected }) => {
     publish(() => current, config);
     await expectChoice(config, request).toMatchObject(expected);
+  });
+
+  it("starts an automatic child on the first usable account for the same model", async () => {
+    const model = {
+      primary: "fixture/new-model@fixture:missing",
+      fallbacks: ["fixture/new-model@fixture:offline", "fixture/new-model@fixture:account"],
+    };
+    const config = {
+      ...cfg,
+      ...configFor("fixture", "https://custom.invalid/v1", {
+        api: "openai-completions",
+        models: [modelDefinition("new-model", { compat: { supportsTools: false } })],
+      }),
+      agents: { defaults: { subagents: { model } } },
+    };
+    publish(() => true, config);
+    const request = { cfg: config, targetAgentId: "main" };
+    await expect(resolveSubagentModelAndThinkingPlan(request)).resolves.toMatchObject({
+      status: "ok",
+      resolvedModel: "fixture/new-model",
+      initialSessionPatch: { authProfileOverride: "fixture:account" },
+    });
+    await expect(
+      resolveSubagentModelAndThinkingPlan({ ...request, requiresTools: true }),
+    ).resolves.toMatchObject({
+      status: "error",
+      error: expect.stringContaining("requires a tool-capable target model"),
+    });
   });
 
   it("rejects an unsupported explicit selection even with a viable fallback", async () => {
