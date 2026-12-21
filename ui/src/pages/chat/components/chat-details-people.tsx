@@ -1,4 +1,4 @@
-import { createMemo, createUniqueId, For, onCleanup, Show } from "solid-js";
+import { createMemo, createUniqueId, For, onSettled, Show } from "solid-js";
 import type {
   SessionParticipant,
   SessionParticipantIdentity,
@@ -105,7 +105,7 @@ export function ParticipantMessagePreview(props: {
   let timer: number | undefined;
   let pinned = false;
   const cancel = () => window.clearTimeout(timer);
-  onCleanup(cancel);
+  onSettled(() => cancel);
   const leave = () => {
     cancel();
     if (!pinned) {
