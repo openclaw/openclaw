@@ -572,11 +572,12 @@ export class ChatPageRetainedSessions {
       }
       const selected = areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
       const holdingOutgoing = !selected && activeHold?.source === pane;
+      const holdingIncoming = selected && activeHold !== undefined && activeHold.source !== pane;
       const presented = this.bindings.presented() && visible && selected;
+      const interactive = presented && !holdingIncoming;
       const keepPainted = this.bindings.presented() && visible && (selected || holdingOutgoing);
       const wasVisible = pane.classList.contains("chat-pane-cache__pane--visible");
       pane.classList.toggle("chat-pane-cache__pane--visible", selected);
-      const holdingIncoming = selected && activeHold !== undefined && activeHold.source !== pane;
       pane.toggleAttribute("data-switch-incoming", Boolean(holdingIncoming));
       if (selected && !holdingIncoming && !wasVisible) {
         this.markPaneSwitchRevealed(pane);
@@ -586,8 +587,8 @@ export class ChatPageRetainedSessions {
         pane.toggleAttribute("inert", true);
         continue;
       }
-      pane.toggleAttribute("inert", !presented);
-      pane.setAttribute("aria-hidden", presented ? "false" : "true");
+      pane.toggleAttribute("inert", !interactive);
+      pane.setAttribute("aria-hidden", interactive ? "false" : "true");
       pane.presented = keepPainted;
     }
   }
@@ -671,15 +672,22 @@ export class ChatPageRetainedSessions {
         this.switchHold = undefined;
       }
       source.removeAttribute("data-switch-outgoing");
+      const canInteract =
+        this.bindings.presented() &&
+        visiblePanesOf(this.bindings.layout(), this.bindings.narrow()).some(
+          (pane) => pane.id === paneId,
+        ) &&
+        !this.preview;
       for (const pane of chatPanesWithin(this.host)) {
         if (pane.paneId === paneId) {
           pane.removeAttribute("data-switch-incoming");
-          if (
-            revealVisible &&
-            pane !== source &&
-            pane.classList.contains("chat-pane-cache__pane--visible")
-          ) {
-            this.markPaneSwitchRevealed(pane);
+          const isVisible = pane.classList.contains("chat-pane-cache__pane--visible");
+          if (isVisible) {
+            pane.toggleAttribute("inert", !canInteract);
+            pane.setAttribute("aria-hidden", canInteract ? "false" : "true");
+            if (revealVisible && pane !== source) {
+              this.markPaneSwitchRevealed(pane);
+            }
           }
         }
       }
@@ -712,6 +720,8 @@ export class ChatPageRetainedSessions {
       const target = this.findPane(paneId, sessionKey);
       if (target && target !== source) {
         target.setAttribute("data-switch-incoming", "");
+        target.toggleAttribute("inert", true);
+        target.setAttribute("aria-hidden", "true");
       }
       if (target?.presented && this.hasSettledFrame(target)) {
         const geometry = target.readSwitchFrameGeometry?.() ?? null;

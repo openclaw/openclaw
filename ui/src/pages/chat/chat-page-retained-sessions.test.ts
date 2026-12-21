@@ -1078,4 +1078,53 @@ describe("chat page retained sessions", () => {
       vi.restoreAllMocks();
     }
   });
+
+  it("keeps an invisible incoming switch-hold pane inert until it becomes visible", async () => {
+    const frames = stubFrames();
+    const { page, paneFor } = await mountRetainedPage("agent:main:a");
+    const paneA = expectDefined(paneFor("agent:main:a"), "source chat A");
+    Object.assign(paneA, {
+      hasChatThread: true,
+      transcriptReady: true,
+      transcriptPositionSettled: true,
+      switchFrameSettled: true,
+    });
+
+    try {
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
+      await showSession(page, "agent:main:b");
+      const paneB = expectDefined(paneFor("agent:main:b"), "cold chat B");
+      Object.assign(paneB, {
+        hasChatThread: true,
+        transcriptReady: false,
+        transcriptLoading: true,
+        transcriptPositionSettled: false,
+        switchFrameSettled: false,
+      });
+
+      // While A stays displayed and B is hidden for initial settling, B must stay inert and aria-hidden.
+      [...frames.values()].at(-1)?.(16);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(true);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(true);
+      expect(paneB.hasAttribute("inert")).toBe(true);
+      expect(paneB.getAttribute("aria-hidden")).toBe("true");
+
+      // Once B settles, releasing the hold removes inert and makes B interactive atomically.
+      Object.assign(paneB, {
+        transcriptReady: true,
+        transcriptLoading: false,
+        transcriptPositionSettled: true,
+        switchFrameSettled: true,
+        readSwitchFrameGeometry: () => "settled",
+      });
+      [...frames.values()].at(-1)?.(32);
+      [...frames.values()].at(-1)?.(48);
+      expect(paneA.hasAttribute("data-switch-outgoing")).toBe(false);
+      expect(paneB.hasAttribute("data-switch-incoming")).toBe(false);
+      expect(paneB.hasAttribute("inert")).toBe(false);
+      expect(paneB.getAttribute("aria-hidden")).toBe("false");
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

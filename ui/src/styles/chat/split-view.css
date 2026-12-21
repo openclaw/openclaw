@@ -62,16 +62,15 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 }
 
 .chat-pane-cache__pane {
-  contain: strict;
   opacity: 0;
-  visibility: hidden;
+  content-visibility: hidden;
   pointer-events: none;
   grid-area: 1 / 1;
 }
 
 .chat-pane-cache__pane--visible {
   opacity: 1;
-  visibility: visible;
+  content-visibility: visible;
   pointer-events: auto;
   z-index: 1;
 }
@@ -85,7 +84,7 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 .chat-pane-cache__pane[data-switch-outgoing]:not(.chat-pane-cache__pane--visible) {
   opacity: 1;
-  visibility: visible;
+  content-visibility: visible;
   pointer-events: none;
   background: var(--bg);
   z-index: 2;
