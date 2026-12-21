@@ -862,7 +862,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Trace first send and verify independent queued followups with a same-key retry
+    name: Trace parent admission and compare retained child status at equal read cost
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -887,7 +887,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 676c8a943324760fb7edda7f3a1a7f2ba37ad667 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == b99a7d6501c7ff73c70a1142b95fa020c92bd51b && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -898,7 +898,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'de8cba02e8bf04766506efdc050ccdd3287b502267ef4506202e8cc11bc570dd  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo 'fc63d8f7a4a3c653435458dc9b8da8512c34715156e07c118cf21b16fdec13bb  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -968,26 +968,26 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "de8cba02e8bf04766506efdc050ccdd3287b502267ef4506202e8cc11bc570dd  $box/fixture.patch" | sha256sum -c -
+          echo "fc63d8f7a4a3c653435458dc9b8da8512c34715156e07c118cf21b16fdec13bb  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == aa47b05367c5522d93239101272ac0a941735ba5 ]]
+          [[ "$(git write-tree)" == 47118697c3ff9434915f624a5e50e6176451faf5 ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
           {
             "version": 1,
             "base": "c457c373fcd3d866dc115191a8cceb83001d7b07",
-            "tree": "aa47b05367c5522d93239101272ac0a941735ba5",
-            "patch": "973cc40f14f56719a2d417803787498c32241e561ed1030087b0e843bf7d7c20",
-            "selectorSha256": "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627",
+            "tree": "47118697c3ff9434915f624a5e50e6176451faf5",
+            "patch": "30204ac696382532206aa2f845314ad422ab810548309c433cec174e3cb0121c",
+            "selectorSha256": "831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be",
             "suites": {
               "discovery": {
-                "file": "src/gateway/session-restart-resume.queued-input.product.test.ts",
+                "file": "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
                 "project": "gateway-server-isolated",
                 "config": "test/vitest/vitest.gateway-server-isolated.config.ts",
-                "title": "examines source outcomes after an acknowledged FIFO followup is submitted twice"
+                "title": "compares retained child status from one roster and one witnessed run receipt"
               }
             },
             "processes": [
@@ -995,360 +995,335 @@ jobs:
               "replay"
             ],
             "files": {
-              "src/gateway/session-restart-resume.queued-input.product.test.ts": "ac902815b96b3b47cb6c0e98625cc82d2d069405dfbb6d8ff9978f8229c8eff3",
+              "src/gateway/server.subagent-prompt-recent.gateway.test.ts": "eb4d44b49eabcb4b154142e65821e974cec0445fd411f1c0a6b4cbafffe0672e",
               "scripts/qa/chaos-claw/lineage-planner.ts": "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501"
             },
             "transport": {
               "version": 2,
-              "seed": "queue-fifo-read-v1",
-              "env": "CC_DISCOVERY_B_REPORT",
-              "reportCapBytes": 64999,
+              "seed": "child-status-comparison-v1",
+              "env": "CC_DISCOVERY_D_REPORT",
+              "slotEnv": "CC_DISCOVERY_D_SLOT",
+              "reportCapBytes": 59999,
               "slotCount": 2
             }
           }
           SPEC
-          sha256sum -c - <<< "0af6259132b4e8af187174edaa495605d9bdb11f991748f4c301cd0947bab77e  $box/spec.json"
+          sha256sum -c - <<< "796b91e1193ee4ecc8518f1444b145eb296552d164e02c3b31664d48af68f0ac  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare independent FIFO evidence comparator
+      - name: Prepare independent child status evidence comparator
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          """Independent reconstruction of B3 decisions. No planner execution or product calls."""
-          import copy,hashlib,json,re
-          def check(t,why='invalid observation'):
-           if not t:raise ValueError(why)
-          def eq(a,b,why='mismatch'):
-           check(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False),why)
-          def keys(row,names):
-           names=names.split()
-           check(type(row)==dict and sorted(row)==sorted(names),'fields')
-           return {k:row[k] for k in names}
-          def tag(s):return hashlib.sha256(s.encode()).hexdigest()
-          def seal(v):return tag(json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False))
-          def digest(s):
-           check(isinstance(s,str) and re.fullmatch('[0-9a-f]{64}',s),'digest')
-          def reject_kind(e,m):
-           x=keys(e,'kind code reason retryable sent')
-           k,code,why,retry,sent=x.values()
-           if k=='unknown':eq([code,why,retry,sent],[None]*4,'unknown error')
-           elif code==tag('CLIENT_TIMEOUT') and sent is not None:
-            check(k=='client-timeout' and type(sent)==bool and retry is why is None,'timeout')
-           else:
-            digest(code);check(sent is None and type(retry)==bool,'server error')
-            if why!=None:digest(why)
-            if code==tag('INVALID_REQUEST') and why==tag('chat-request-conflict'):eq(k,'idempotency-conflict')
-            elif code==tag('INVALID_REQUEST') and why==tag('session-incarnation-changed'):eq(k,'incarnation-changed')
-            elif retry:
-             # d.method is not exported: admit the compatible class, not an independently proven busy reason.
-             if k=='retryable-admission':check(code==tag('UNAVAILABLE') and m=='chat.send','admission')
-             else:eq(k,'retryable-server')
-            else:eq(k,'other-server')
-           return x
-          def binding(c):
-           # Preserve producer insertion order when the host projection has sorted keys.
-           x=keys(c,'use m plan open send ret arg wire sc sid run body entry ids result data rejection')
-           if c['result']=='returned':
-            eq(c['rejection'],None)
-            names={'chat.history':'sid rc pc receipts pending'+(' page' if c['use']=='cutoff' else ''),'chat.message.get':'ok shape reason msg'}
-            x['data']=keys(c['data'],names.get(c['m'],'run status sdk ended queuePhase providerStarted pendingError yielded reply disposition stop receipt'))
-           else:
-            eq([x['result'],x['data']],['rpc-error',None],'incomplete rpc')
-            x['rejection']=reject_kind(c['rejection'],c['m'])
-           return seal(x)
-          def onwire(c,use,method,key,phys=None,run=None,body=None,entry=None,ids=None,plan=None,fence=None):
-           send=method=='chat.send'
-           wire=[True,key,phys,run,entry,ids,body,4 if ids is not None else None,0 if method=='agent.wait' else None,send,send and use!='root',plan,fence,fence is not None]
-           eq([c[k] for k in ('use','m','plan','sc','sid','run','body','entry','ids')],[use,method,plan,key,phys,run,body,entry,ids],'intended args')
-           eq(c['wire'],wire,'wire args')
-           digest(c['arg'])
-           check(0<c['open']<c['send']<c['ret'],'transport order')
-           return binding(c)
-          def alternatives(notes,used):
-           out={}
-           def offer(name,grp,via):
-            if name not in used and name not in out:out[name]=[name,grp,via]
-           seeds={n[1]:n for n in notes if n[3]=='seed'}
-           for label,n in seeds.items():
-            offer('w-'+label,'wait',[n])
-            offer('r-'+label,'receipt',[n])
-           for n in notes:
-            label=n[1]
-            if n[3]=='consumed':offer('e-'+label,'point',[seeds[label],n])
-            if n[3]=='terminal':offer('both','pair',[*seeds.values(),n])
-           return out
-          def choose(menu,history,remove=0):
-           # All supports of each fact share a common member. No fact can get
-           # outstanding priority. Unused offers only, so operandTries is zero.
-           def priority(name):
-            group=menu[name][1]
-            tries=sum(h[1]==group for h in history)
-            check(tries<=1,'unexamined B3 class bound')
-            observed=history[:len(history)-remove] if remove else history
-            states={h[2] for h in observed if h[1]==group}
-            return tries,len(states),seal(['queue-fifo-read-v1',len(history),'drained',name]),name
-           return min(menu,key=priority) if menu else None
-          def evaluate_selector(doc):
-           eq(doc['seed'],'queue-fifo-read-v1')
-           session=doc['session'];phys=doc['physical'];calls=doc['calls'];ds=doc['decisions']
-           letters=['a','b'];runs={a:r for a,r,*_ in doc['inputs']}
-           eq([v[0] for v in doc['inputs']],['root','a','b']);both=[runs[a] for a in letters]
-           pre=next(i for i,c in enumerate(calls) if c['use']=='repeat-a')
-           check(4<=pre<=8 and 1<=len(ds)<=6 and len(calls)==pre+1+len(ds)+3,'horizon')
-           eq(doc['checks'],dict(link=len(ds),swap=len(ds)))
-           check(all(l['ret']<r['open'] for l,r in zip(calls,calls[1:])),'rpc overlap')
-           for i,(label,run,key,prompt,answer) in enumerate(doc['inputs']):
-            c=calls[i];onwire(c,label,'chat.send',session,run=run,body=prompt,fence=phys if i else None)
-            eq([c['result'],c['data']['run'],c['data']['status']],['returned',run,tag('started')],'ack')
+          """Private comparison, independent of JS planner. Input: original-order decoded journal after shape/transport checking. No RPCs."""
+          import hashlib, json, re, itertools, copy
+          def check(test,why="evidence"):
+           if not test:raise ValueError(why)
+          def encode(v):
+           return json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+          def eq(actual,expected,why="values"):
+           check(json.dumps(actual,sort_keys=True,allow_nan=False)==json.dumps(expected,sort_keys=True,allow_nan=False),why)
+          def keys(v,n):
+           eq(sorted(v),sorted(n.split()))
+          def h(s):
+           return hashlib.sha256(s.encode()).hexdigest()
+          def seal(x):
+           return h(encode(x))
+          def strong(x):
+           return type(x)==str and re.fullmatch('[a-f0-9]{64}',x) is not None
+          tag=h
+          def digest(v):
+           check(strong(v) and v!=h(''),'digest')
+          def mask(values,m,flags=()):
+           check(type(m)==int and 0<=m<2**len(values),'field mask')
+           for j,x in enumerate(values):
+            if not m & (1<<j):eq(x,False if j in flags else None,'value without field')
+          def validate_view(c):
+           v=c['view']
+           if c['result']=='error':eq(v,None);return
+           kind={'parent':'parent','list':'roster','wait':'wait','live':'detail','attempts':'detail'}[c['use']]
+           eq(v['type'],kind)
+           if kind=='roster':
+            if v['rows'] is None:eq([v['count'],v['capped']],[None,None]);return
+            eq([len(v['rows']),v['capped']],[min(v['count'],16),v['count']>16])
+            for z in v['rows']:eq(len(z),9);mask(z[:8],z[8],(4,))
+           if kind=='detail' and v['row'] is not None:
+            z=v['row'];eq(len(z),9);mask(z[:8],z[8],(4,))
+           if kind=='wait':
+            z=v['row'];eq(len(z),12)
+            mask(z[:3]+[z[9],z[6],z[7],z[8]],z[10],(2,))
+            mask(z[3:6],z[11])
+            if not z[9]:eq(z[11],0,'absent receipt')
+          def width(groups):
+           if not groups:return None
+           family=[set(x) for x in groups]
+           atoms=sorted(set.union(*family))
+           check(len(atoms)<=10 and all(family),'support bounds')
+           # Minimum transversal by cardinality, not through the planner's deletion loop.
+           for w in range(1,len(atoms)+1):
+            if any(all(g.intersection(t) for g in family) for t in itertools.combinations(atoms,w)):return w
+           raise ValueError('empty proof')
+          def score(x):
+           rows=[]
+           for m in x['menu']:
+            i=m['id'];grp=m['group']
+            relevant=[s for s in x['supports'] if s['fact']==m['observes']]
+            paths=[s['members'] for s in relevant]
+            w=width(paths)
+            out=[s['receipt'] for s in relevant if w and w>1 and not any(z['id']==i and s['receipt'] in z['inspected'] for z in x['witnesses'])]
+            prev=[a['id'] for a in x['history'] if (a['group'],a['state'])==(grp,x['state'])]
+            tr={a['transition'] for a in x['witnesses'] if (a['group'],a['state'])==(grp,x['state'])}
+            rows.append(dict(id=i,outstanding=out,alternatives=len(set(map(frozenset,paths))),knownCutWidth=w,
+                             transitions=len(tr),classTries=len(prev),operandTries=prev.count(i),tie=seal([x['seed'],x['step'],x['state'],i])))
+           rows.sort(key=lambda t:(not t['outstanding'],t['classTries'],t['transitions'],t['operandTries'],t['tie'],t['id']))
+           return dict(ranks=rows,chosen=rows[0]['id'])
+          def compare_choices(d):
+           # Do not accept an offline projection as a measured trial. Call only after independent admission/lifecycle/shape checks.
+           eq(d['seed'],'child-status-comparison-v1','predeclared seed')
+           slot=d['slot'];check(slot in ('first','replay'),'slot')
+           branches=['live','attempts'] if slot=='first' else ['attempts','live']
+           ads=d['admissions'];cs=d['calls'];ds=d['decisions']
+           eq([a['alias'] for a in ads],[1,2],'ordinal admissions')
+           eq([c['use'] for c in cs],['parent','list','wait',*branches],'calls')
+           eq([c['method'] for c in cs],['agent','sessions.list','agent.wait','sessions.describe','sessions.describe'],'methods')
+           eq([p['phase'] for p in ds],['wait','detail'],'phases')
+           check(len(set(c['sent'][0][1] for c in cs))==5,'distinct actual requests')
+           def wire(j,plan,*args):
+            c=cs[j];validate_view(c);eq(c['plan'],plan,'call decision')
+            eq(c['args'],list(args),'call scope')
+            check(strong(c['arg']) and c['result'] in ('returned','error'),'settled call')
+            check(len(c['sent'])==1 and strong(c['sent'][0][1]),'actual RPC')
+            check(0<c['open']<c['sent'][0][0]<c['ret'],'send and return')
+            if j:check(cs[j-1]['ret']<c['open'],'serial')
+            if c['result']=='error':eq(c['view'],None,'failed view');return {}
+            eq(c['error'],None,'not failed');check(type(c['view'])==dict,'view missing')
+            return c['view']
+           digest=cs[0]['args'][5];check(strong(digest),'parent text')
+           parent=wire(0,None,None,None,None,d['parentRun'],d['parent'],digest,None,None,False)
+           eq(parent['run'],d['parentRun'],'parent attribution')
+           roster=wire(1,None,None,d['parent'],None,None,None,None,16,None,None)
            notes=[]
-           for i in range(3,pre):
-            check(not notes,'extra prefix')
-            c=calls[i];h=onwire(c,'prefix','chat.history',session,ids=both)
-            v=c['data'] or {}
-            if v.get('sid')!=phys:continue
-            rr=v.get('receipts') or [];pp=v.get('pending') or []
-            if all(sum(z[0]==r and z[1]==tag('pending') and z[3:] == [True,False] for z in rr)==1 and
-                   sum(z[0]==r and z[1] is not None and z[2:]==[tag('queued'),doc['inputs'][j+1][3],True] for z in pp)==1
-                   for j,r in enumerate(both)):
-             notes=[[i,label,runs[label],'seed',None,h] for label in letters]
-           check(len(notes)==2,'unseen pending pair')
-           repeat=calls[pre]
-           onwire(repeat,'repeat-a','chat.send',session,run=runs['a'],body=doc['inputs'][1][3],fence=phys)
-           eq(repeat['arg'],calls[1]['arg'],'not identical replay')
-           check(repeat['ret']<doc['release']<doc['settled']<ds[0]['at'],'premature release or selection')
-           seen=[];used=set();summary=[];last=doc['settled']
-           for j,d in enumerate(ds):
-            ix=pre+1+j;menu=alternatives(notes,used);offers=list(menu.values())
-            withheld=seen[-1][3] if seen else None
-            smaller=alternatives([n for n in notes if n[-1]!=withheld],used)
-            chosen=choose(menu,seen);check(chosen is not None,'no question')
-            base=choose(menu,seen,len(seen));eq(base,chosen,'inconsistent B3 winner')
-            fixed=choose(menu,seen,1 if seen else 0);rebuilt=choose(smaller,seen,1 if seen else 0)
-            fields=[j,d['at'],ix,offers,chosen,base,withheld,fixed,list(smaller),rebuilt]
-            eq([d[k] for k in 'step at through offers live base withheld fixed rebuilt rebuiltWinner'.split()],fields,'unsupported decision')
-            eq([d['plan'],d['executed']],[seal(fields),ix],'not executed')
-            c=calls[ix];plan=seal(fields);v=c['data'] or {}
-            check(last<d['at']<c['open']<c['ret']<d['done'],'selection order');last=d['done']
-            _,grp,via=menu[chosen];n=via[-1];label=n[1];run=n[2]
-            check(all(z[0]<ix for z in via),'future')
-            transition='rpc-error' if c['result']=='rpc-error' else 'unknown'
-            if grp=='wait':
-             h=onwire(c,'probe','agent.wait',None,run=run,plan=plan)
-             if v.get('run')==run:
-              if v['status']==tag('pending') or v['pendingError'] or v['yielded']:transition='pending'
-              elif v['status']==tag('ok') or (v['ended'] and v['status'] in [tag('error'),tag('timeout')]):
-               transition='completed' if v['sdk']=='completed' else 'terminal-other'
-               notes.append([ix,label,run,'terminal',None,h])
-            elif grp in ('pair','receipt'):
-             src=letters if grp=='pair' else [label]
-             h=onwire(c,'probe','chat.history',session,ids=[runs[a] for a in src],plan=plan)
-             if v.get('sid')==phys and v.get('receipts') is not None:
-              states=[]
-              for a in src:
-               own=[r for r in v['receipts'] if r[0]==runs[a]]
-               state='unknown'
-               if len(own)==1:
-                r=own[0]
-                if r[1]==tag('consumed') and r[2] not in [None,tag('')]:
-                 state='consumed';notes.append([ix,a,runs[a],state,r[2],h])
-                elif r[1]==tag('pending'):state='cancelled' if r[4] else 'pending'
-               states.append(state)
-              transition='+'.join(states)
+           def add(a,via,idx,pos,physical):
+            alias=a['alias']
+            notes.append(dict(alias=alias,via=via,i=idx,pos=pos,physical=physical,
+             receipt=seal([d['fork'],d['store'],alias,a,via,idx,pos,cs[idx],physical]),fact='success-'+str(alias),
+             fixed=['principal-and-store','retained-cut','admission-'+str(alias),'physical-'+str(alias)],variable=[via]))
+           if roster.get('capped') is False and roster.get('rows') is not None:
+            for a in ads:
+             matches=[(i,z) for i,z in enumerate(roster['rows']) if z[0]==a['key']]
+             if len(matches)!=1:continue
+             i,z=matches[0]
+             if strong(z[1]) and z[2]==a['run'] and z[3]==h('done') and z[4] is True and d['parent'] in z[5:7]:
+              add(a,'roster',1,i,z[1])
+           history=[];witnesses=[]
+           def decide(idx,phase):
+            t=ds[idx];at=t['at'];end=idx+2
+            check(cs[end-1]['ret']<at<cs[end]['open'],'precommit')
+            def proofs(full):
+             return [dict(fact=n['fact'],receipt=n['receipt'],members=(n['fixed'] if full else [])+n['variable']) for n in notes]
+            menu=[dict(id=phase+'-'+str(k),group=phase,safe=True,cost=1,observes='success-'+str(k)) for k in [1,2]]
+            x=dict(seed=d['seed'],step=idx,state='retained',remaining=2-idx,menu=menu,history=history[:],witnesses=witnesses[:],supports=proofs(False))
+            full=proofs(True)
+            live=score(x);base=score(dict(x,supports=[],witnesses=[]));absolute=score(dict(x,supports=full))
+            wd=next((n['receipt'] for n in notes if n['via']=='wait'),None)
+            without=score(dict(x,supports=[r for r in x['supports'] if r['receipt']!=wd])) if wd else None
+            data=dict(phase=phase,at=at,through=end,live=x,full=full,liveRank=live,attemptRank=base,fullRank=absolute,withdraw=wd,without=without)
+            sig=seal(data)
+            eq(encode(t),encode(dict(**data,plan=sig)),'choice reconstruction')
+            eq(absolute['chosen'],base['chosen'],'full shared roots')
+            if without:eq(without['chosen'],base['chosen'],'withdrawal')
+            return live['chosen'],base['chosen'],sig
+           i,j,plan=decide(0,'wait');eq(i,j,'shared prefix')
+           a=ads[int(i[-1])-1]
+           wait=wire(2,plan,None,None,a['run'],None,None,None,None,0,None)
+           z=wait.get('row')
+           prev=next((n for n in notes if n['alias']==a['alias']),None)
+           transition='unclassified' if not wait else 'no-strong-receipt'
+           if z and (not z[10]&16 or z[6] is False) and (not z[10]&32 or z[7] is False) and z[0]==a['run'] and z[1]==h('ok') and z[2] is True and z[3]==a['run'] and strong(z[4]) and strong(z[5]) and z[6] is not True and z[7] is not True:
+            if prev and prev['physical']!=z[4]:transition='different-incarnation'
             else:
-             h=onwire(c,'probe','chat.message.get',session,phys,entry=n[4],plan=plan)
-             if v.get('shape')=='message':
-              eq(v['ok'],True);transition='keyed-user' if v['msg'][:2]==[n[4],'user'] else 'other-row'
-             elif v.get('shape') in ('not_found','not_visible','oversized'):
-              eq([v['ok'],v['reason']],[False,tag(v['shape'])]);transition='unavailable'
-            eq([d['transition'],d['receipt']],[transition,h],'observation')
-            seen.append((chosen,grp,transition,h));used.add(chosen)
-            summary.append(dict(action=chosen,transition=transition,options=len(menu),newFromLast=chosen not in smaller,
-             priorSources=[t[0] for t in via],withheldWinner=rebuilt,fixedWinner=fixed,baseline=base))
-           check(len(seen)==6 or not alternatives(notes,used),'premature stop')
-           check(last<calls[-3]['open'] and calls[-1]['ret']<doc['cutoff'],'cutoff order')
-           for c,r in zip(calls[-3:-1],both):onwire(c,'cutoff','agent.wait',None,run=r)
-           onwire(calls[-1],'cutoff','chat.history',session,ids=both)
-           return summary
-          """Project recorded facts, never pass/fail product behavior. Load after selection-b3."""
-          def audit_b3(d):
-           keys(d,'version seed stage status fork session physical principal inputs calls provider finals decisions originals activity providerExit prefix afterRepeat end release settled cutoff checks cleanup')
-           eq([d['version'],d['stage'],d['status']],[2,'done','measured'])
-           eq(d['cleanup'],dict(state=True,gateway=True,sdk=True,overflow=False))
-           eq(d['providerExit'],dict(total=len(d['provider']),errors=0,gateExpired=False))
-           phys,session=d['physical'],d['session']
-           digest(d['principal'])
-           fresh=[d['fork'],session,phys]
-           for v in d['inputs']:fresh.extend(v[1:])
-           for x in fresh:digest(x)
-           check(len(set(fresh))==len(fresh),'duplicate actual input')
-           policy=evaluate_selector(d)
-           calls=d['calls'];ix=next(i for i,c in enumerate(calls) if c['use']=='repeat-a')
-           labels=['root','a','b'];sources={x[0]:x[1:] for x in d['inputs']}
-           def lookup(x,index):
-            if x is None:return None
-            return next((a for a in labels if sources[a][index]==x),'other')
-           def body(x):
-            if x is None:return 'absent'
-            if x==tag(''):return 'empty'
-            return lookup(x,3)
-           def enum(x,values):
-            if x is None:return 'absent'
-            return next((a for a in values.split() if tag(a)==x),'other')
-           def receipt_state(x):return enum(x,'pending consumed queued failed aborted cancelled')
-           def disposition(c):
-            v=c['data']
-            if not v:return dict(result=c['result'],error=c['rejection'])
-            return dict(result=c['result'],owner=lookup(v['run'],0),status=enum(v['status'],'started in_flight ok error timeout pending completed aborted accepted'),
-             reader=v['sdk'],disposition=enum(v['disposition'],'silent empty visible text'),stop=enum(v['stop'],'stop abort aborted error superseded restart'),receiptKey=rownum_by_key(v['receipt'][2]),pendingError=v['pendingError'],yielded=v['yielded'],ended=v['ended'],queue=v['queuePhase'],started=v['providerStarted'],
-             reply=body(v['reply']),receiptRun=lookup(v['receipt'][0],0),receiptPhysical=None if v['receipt'][1] is None else v['receipt'][1]==phys)
-           for c in calls:
-            if c['m']=='chat.history' and c['result']=='returned':
-             for k,m in [('receipts','rc'),('pending','pc')]:
-              v=c['data'][k]
-              eq(c['data'][m],None if v is None else len(v),'incomplete display')
-           for stage in ['prefix','afterRepeat','end']:
-            page=d[stage];eq(page['capped'],False,'incomplete census')
-            for k in ('pending','nodes'):
-             seq=[x[0] for x in page[k]]
-             check(len(seq)==len(set(seq)) and all(type(x)==int for x in seq) and seq==sorted(seq),'census order')
-            check(page['count']>=len(page['nodes']),'census size')
-           eq(d['end']['physical'],phys)
-           nodes=d['end']['nodes'];eq(len(nodes),d['end']['count'])
-           numbered={v[1]:i for i,v in enumerate(nodes) if v[1] is not None}
-           check(len(numbered)==sum(x[1]!=None for x in nodes),'duplicate occurrence id')
-           for x in numbered:digest(x)
-           def rownum(x):return None if x is None else numbered.get(x,'unbound')
-           def rownum_by_key(x):
-            if x==None:return None
-            return [i for i,row in enumerate(nodes) if row[4]==x]
-           def parent_user(v):
-            link=v[2]
-            while link in numbered:
-             z=nodes[numbered[link]]
-             if z[0]>=v[0]:return 'unbound'
-             if z[3]=='user':return lookup(z[4],1)
-             v=z;link=z[2]
-            return 'unbound'
-           def pending(stage):
-            return [[lookup(x[2],0),receipt_state(x[3]),rownum(x[4]),lookup(x[5],2),lookup(x[6],1)] for x in d[stage]['pending']]
-           admitted=[];input_ids=[]
-           for a in ['a','b']:
-            run,key,request,answer=sources[a]
-            row,=[z for z in d['prefix']['pending'] if z[2]==run]
-            eq(row[3:],[tag('queued'),None,request,key],'invalid pending source')
-            digest(row[1]);input_ids.append(row[1]);admitted.append((row[0],a))
-            check([run,row[1],tag('queued'),request,True] in calls[ix-1]['data']['pending'],'not the admitted occurrence')
-           check(len(set(input_ids))==2,'reused pending id')
-           order=[x[1] for x in sorted(admitted)]
-           times=[d['release'],d['settled'],d['cutoff']]
-           for c in calls:times.extend([c['open'],c['send'],c['ret']])
-           for step in d['decisions']:times.extend([step['at'],step['done']])
-           originals=d['originals']
-           check(len({tuple(x) for x in originals})==len(originals),'repeated original')
-           for run,instance in originals:check(lookup(run,0) in labels,'not admitted');digest(instance)
-           activity=d['activity']
-           keys(activity,'cut beforeClose lateEntry lateReady lateChat')
-           for stage in ['cut','beforeClose']:keys(activity[stage],'active queued')
-           unknown=not quiet(activity)
-           owners=[owner(x['owner'],d,early=x['at']<calls[ix-1]['ret']) for x in d['provider']]
-           wires={}
-           for p,r in zip(d['provider'],owners):
-            wire=p['owner']['wire']
-            if wire:wires.setdefault(wire,set()).add(r)
-           for i,p in enumerate(d['provider']):
-            if len(wires.get(p['owner']['wire'],set()))>1:owners[i]=None
-           check(activity['lateEntry']==any(p['at']>d['cutoff'] for p in d['provider']),'late entry')
-           check(activity['lateReady']==any(p['ready']>d['cutoff'] for p in d['provider']),'late ready')
-           check(activity['lateChat'] or not any(f['at']>d['cutoff'] for f in d['finals']),'late final')
-           providers=[]
-           for_alias={}
-           def execution(x):
-            if x is None:return None
-            return for_alias.setdefault(x,len(for_alias))
-           for item,runid in zip(d['provider'],owners,strict=True):
-            at,ready=item['at'],item['ready'];times.extend([at,ready])
-            check(at<ready,'no provider response')
-            v=item['sample'];label=lookup(v['digest'],2) if v else None
-            if v:
-             eq(label,v['label'],'current digest')
-             if label in labels:eq(v['matches'],[int(a==label) for a in labels],'exact prompt counts')
-            eq(item['out'],sources[label][3] if label in labels else tag('Ready.'),'scripted result')
-            o=item['owner'];who=lookup(runid,0)
-            unknown |= who==None or label not in labels
-            providers.append(dict(source=who,gate=o['why'],backend=execution(o['backend']),instance=execution(o['instance']),
-                prompt=label,prior=v['prior'] if v else None,matches=v['matches'] if v else None,
-                beforeRelease=at<d['release'],beforeFence=ready<d['settled'],beforeCutoff=ready<d['cutoff']))
-           check(any(p['sample'] and p['sample']['label']=='root' and calls[0]['send']<p['at']<calls[1]['open']<d['release']<p['ready'] for p in d['provider']),'predecessor not held')
-           streams=[]
-           for f in d['finals']:
-            times.append(f['at']);row=f['row']
-            streams.append([lookup(f['run'],0),f['scope']==session,f['state'],rownum(row[0]),row[1],lookup(row[2],0),body(row[4]),body(f['lastDelta']),f['at']<d['cutoff']])
-           check(all(type(t)==int for t in times) and sorted(times)==list(range(1,len(times)+1)),'logical timeline')
-           store=[]
-           for i,n in enumerate(nodes):
-            if n[3]=='user':store.append([i,'user',lookup(n[4],1),lookup(n[6],2)])
-            elif n[3]=='assistant':store.append([i,'assistant',parent_user(n),lookup(n[5],0),body(n[6]),lookup(n[8],0),lookup(n[9],0),execution(n[5])])
-           # Public inference uses only raw public keys and receipt replies; no private provenance.
-           caller,complete=public_page(calls[-1],d)
-           display=[]
-           p=(calls[-1]['data'] or {}).get('page') or {}
-           for row,w in zip(p.get('rows') or [],caller,strict=True):
-            i=rownum(row[0]);z=nodes[i] if type(i)==int else None
-            display.append(dict(source=w,role=row[1],index=i,body=lookup(row[6],2) if row[1]=='user' else body(row[6]),
-              bytes=row[7],truncated=row[9],rawRole=(z[3]==row[1]) if z else None,
-              rawDigest=(z[6]==row[6]) if z and row[6] and z[6] else None,
-              links=[lookup(row[k],0) for k in [2,4,5]]))
-           full=complete and [e['index'] for e in display]==[i for i,n in enumerate(nodes) if n[3] in ['user','assistant']] and all(e['rawRole'] and e['rawDigest'] for e in display)
-           # No absence verdict even if full=True; unexposed rows need a separate eligibility check.
-           visible={a:[e['index'] for e in display if e['role']=='assistant' and e['source']==a and e['rawRole'] and e['rawDigest'] and e['truncated']!=True] for a in ['a','b']}
-           unknown |= any(not v for v in visible.values()) or p.get('inFlight')!=None
-           views=[]
-           for c in calls[ix+1:]:
-            v=c['data']
-            if not v:obs='unresolved'
-            elif c['m']=='agent.wait':obs=disposition(c)
-            elif c['m']=='chat.history':
-             obs=[v['sid']==phys,None if v['receipts'] is None else [[lookup(z[0],0),receipt_state(z[1]),rownum(z[2]),z[3],z[4]] for z in v['receipts']]]
-            else:
-             m=v['msg'];obs=[v['shape'],rownum(c['entry']),rownum(m[0]),m[1],lookup(m[4],2)]
-            views.append([c['use'],c['m'],lookup(c['run'],0),obs])
-            if c['m']=='agent.wait' and c['use']=='cutoff':
-             unknown |= not v or v['run']!=c['run'] or v['sdk']!='completed' or v['pendingError'] or v['yielded']
-            if c['m']=='chat.history':
-             unknown |= not v or v['sid']!=phys or v['receipts']==None
-             if c['use']=='cutoff' and v:
-              for r in c['ids']:
-               items=[z for z in v['receipts'] or [] if z[0]==r]
-               unknown |= len(items)!=1 or items[0][1]!=tag('consumed') or type(rownum(items[0][2]))!=int
-           # Include all observed pending and committed identities in the cross-fork comparison.
-           allids=set(fresh+input_ids)|set(numbered)|{u for r,u in originals}
-           for stage in ['prefix','afterRepeat','end']:
-            for row in d[stage]['pending']:
-             digest(row[1]);allids.add(row[1])
-           for item in d['provider']:
-            # Content can recur; check its shape, not its cross-process uniqueness.
-            for k in ['wire','prepared']:
-             if item['owner'][k] is not None:digest(item['owner'][k])
-            for k in ['backend','instance','input','matchedSource']:
-             v=item['owner'][k]
-             if v is not None:digest(v);allids.add(v)
-           summary=dict(activity=activity,page=dict(full=full,more=p.get('more'),rows=display,visible=visible),
-             earlyKeys=[[lookup(z[4],1) for z in d[k]['nodes']] for k in ('prefix','afterRepeat')],admissionOrder=order,repeat=disposition(calls[ix]),provider=providers,
-             prefix=pending('prefix'),afterRepeat=pending('afterRepeat'),remaining=pending('end'),
-             stored=store,terminals=streams,views=views,policy=policy,
-             unresolved=any(c['result']!='returned' for c in calls[ix:]) or unknown
-               or any(c['m']=='chat.message.get' and c['data'] and c['data']['shape']=='malformed' for c in calls))
-           return allids,summary
-          def compare_b3(certs):
-           eq(len(certs),2)
-           left,a=audit_b3(certs[0]);right,b=audit_b3(certs[1])
-           check(not left.intersection(right),'cross-process reuse')
-           diff=[k for k in a if a[k]!=b[k]]
-           return dict(processes=2,freshBindings=True,identities=len(left|right),episodes=[a,b],differences=diff,
-              replayAgrees=not diff,unresolved=a['unresolved'] or b['unresolved'],productVerdict='ungraded',yieldComparison=False)
+             add(a,'wait',2,0,z[4]);transition='second-route' if prev else 'receipt-only'
+           eq(encode(d['notes']),encode(notes),'observed supports')
+           history.append(dict(id=i,group='wait',state='retained'))
+           witnesses.append(dict(**history[0],receipt=seal(cs[2]),transition=transition,inspected=[seal(a)]))
+           l,b,plan=decide(1,'detail')
+           picked={'live':int(l[-1]),'attempts':int(b[-1])}
+           for idx,branch in enumerate(branches,3):
+            wire(idx,plan,ads[picked[branch]-1]['key'],*[None]*8)
+           eq(cs[3]['arg']==cs[4]['arg'],l==b,'argument consistency')
+           check(l==b or (transition=='second-route' and picked['live']==a['alias']),'unsupported priority')
+           return dict(wait=a['alias'],transition=transition,detail=picked,changed=l!=b,notes=[[n['alias'],n['via']] for n in notes])
+
+          def ground(d):
+           eq([d[k] for k in ['version','stage','status','classification','overflow']],[2,'compared','measured','comparable',False])
+           eq(d['cleanup'],dict(observer=True,client=True,gateway=True,model=True,state=True))
+           a,b=d['admissions'];u,v=d['toolResults'];cs=d['calls'];g=d['checkpoints'];life=d['life']
+           e=d['early']
+           check(e['overflow'] is False and e['buffered']==e['matched']+e['unrelated']<=32 and e['matched']<=len(life)<=24,'buffer')
+           check(3<=d['providerCalls']<=20,'provider count')
+           stamps=[]
+           def track(*ts):
+            check(all(type(t)==int and t>0 for t in ts) and all(i<j for i,j in zip(ts,ts[1:])),'timeline')
+            stamps.extend(ts)
+           ids=[d['fork'],d['store'],d['parent'],d['parentRun'],g[0]['disk']['source'],cs[0]['args'][5]]
+           for i,(ad,t) in enumerate(((a,u),(b,v)),1):
+            eq([t[k] for k in ['alias','call','count','malformed','distinct','pairs','run','key']],
+               [i,ad['call'],1,0,1,[[ad['key'],ad['run']]],ad['run'],ad['key']],'admission')
+            check(t['accepted']>0 and ad['alias']==i,'not accepted')
+            ids.extend([ad['call'],ad['run'],ad['key']])
+           track(cs[0]['open'],cs[0]['sent'][0][0],u['at'],a['at'],v['at'],b['at'])
+           check(b['at']<cs[0]['ret'],'parent returned before second admission')
+           track(cs[0]['ret'])
+           check(b['at']<g[0]['open'],'admitted before reads')
+           eq([x['where'] for x in g],['before',cs[3]['use'],cs[4]['use'],'after'],'brackets')
+           check(cs[0]['ret']<g[0]['open'] and g[0]['ret']<cs[1]['open'] and cs[2]['ret']<d['decisions'][1]['at']<g[1]['open'] and
+                 g[1]['ret']<cs[3]['open']<cs[3]['ret']<g[2]['open'] and g[2]['ret']<cs[4]['open']<cs[4]['ret']<g[3]['open'],'cut')
+           for x in cs:
+            ids.append(x['sent'][0][1])
+            if x is not cs[0]:track(x['open'],x['sent'][0][0],x['ret'])
+           track(*(x['at'] for x in d['decisions']))
+           track(*(x['at'] for x in life))
+           check(all(x['alias'] in (1,2) and cs[0]['sent'][0][0]<x['at']<g[0]['open'] for x in life),'lifecycle timing')
+           for x in g:
+            disk=x['disk'];track(x['open'],disk['open'],disk['ret'],x['ret'])
+            eq(disk['result'],'returned')
+            eq(disk['source'],g[0]['disk']['source'])
+            eq(encode(x['rows']),encode(g[0]['rows']),'unstable memory')
+            eq(encode(disk['children']),encode(g[0]['disk']['children']),'unstable disk')
+           check(len(g[0]['rows'])==len(g[0]['disk']['children'])==2,'pair')
+           outcomes=[]
+           for i,ad in enumerate((a,b)):
+            x=g[0]['rows'][i];r=x[18]
+            eq(g[0]['disk']['children'][i],dict(count=1,records=[r]),'persisted record')
+            eq(x[:11],[1,d['parent'],ad['run'],ad['key'],r['physical'],h('terminal'),r['outcome'],True,r['generation'],ad['key'],r['physical']])
+            digest(x[16]);digest(r['outcome']);eq(x[14:16],[None,None])
+            check(x[17] is None or x[17]==x[11],'incarnation')
+            eq([r[k] for k in ('owner','controller','run','child','agent','revision','status','started','ended')],
+               [d['parent'],d['parent'],ad['run'],ad['key'],h('main'),x[17],h('terminal'),True,True],'execution')
+            check(r['parentRun'] in (None,d['parentRun']) and r['generation']>0,'parent or registration')
+            digest(r['executionGeneration']);ids.append(r['physical'])
+            own=[l for l in life if l['alias']==i+1]
+            for y in own:
+             eq([y['run'],y['key'],y['physical'],y['gen']],[r['run'],r['child'],r['physical'],r['executionGeneration']],'child lifecycle')
+             check(y['agent'] in (None,h('main')),'agent')
+            starts=[y for y in own if y['phase']=='start']
+            ends=[y for y in own if y['phase'] in ('end','error') and y['settled'] is True]
+            check(len(ends)==1 and starts and all(s['seq']<ends[0]['seq'] and s['at']<ends[0]['at'] for s in starts),'execution window')
+            z=ends[0]
+            success=r['outcome']==h('ok') and z['phase']=='end' and not z['error'] and z['aborted'] is not True and z['yielded'] is not True
+            sole=success and x[12] in (None,r['run']) and not any(y['phase']=='error' or y['error'] or y['aborted'] or y['yielded'] or y['at']>z['at'] for y in own)
+            outcomes.append((success,sole,z))
+           track(*(z['at'] for z in d['assessments']))
+           check(g[-1]['ret']<d['assessments'][0]['at'] and len(set(stamps))==len(stamps),'ordinal reuse')
+           for x in ids:digest(x)
+           check(len(set(ids))==len(ids),'identity collision')
+           return outcomes,ids
+
+          def field_map(row,expected):
+           names='key physical run status end spawner parent agent'.split()
+           def grade(i):
+            if row is None:return 'unknown'
+            if not row[8]&(1<<i):return 'absent'
+            if i==4:return 'same' if row[i] is True else 'unusable'
+            if not strong(row[i]) or row[i]==h(''):return 'unusable'
+            return 'same' if row[i]==expected[i] else 'different'
+           return {k:grade(i) for i,k in enumerate(names)}
+          def interpret(f):
+           if f['key']!=f['physical'] or f['key']!='same':return 'unknown','unknown'
+           run={'same':'explicit','absent':'not-exposed','different':'contrary'}.get(f['run'],'unknown')
+           status={'same':'agrees','different':'contrary'}.get(f['status'],'unknown') if run in ('explicit','not-exposed') else 'unknown'
+           return run,status
+          def assess(d):
+           res,ids=ground(d)
+           decision=compare_choices(d)
+           cs=d['calls'];cut=d['checkpoints'][0];ad=d['admissions']
+           checks=[];prefix={1:[],2:[]}
+           for n in d['notes']:
+            i=n['alias'];success,sole,end=res[i-1]
+            scoped=cut['rows'][i-1][10]==n['physical']
+            public=None
+            if n['via']=='wait':
+             z=cs[2]['view']['row']
+             public=scoped and z[3:6]==[end['rcRun'],end['rcSession'],end['turn']] and strong(z[9]) and z[9]==end['receipt']
+            checks.append(dict(receipt=n['receipt'],scoped=scoped,successful=scoped and success,published=public))
+            valid=scoped and sole and public is not False
+            if n['via']=='roster':
+             z=cs[1]['view']['rows'][n['pos']]
+             valid=valid and all(x in (None,d['parent']) for x in z[5:7]) and z[7] in (None,h('main'))
+            else:valid=valid and end['rcRun']==ad[i-1]['run'] and end['rcSession']==n['physical'] and z[5]!=h('')
+            if valid:prefix[i].append(n['via'])
+           eq(d['supportAudit'],checks,'published evidence')
+           paired=len(prefix[decision['wait']])==2
+           decision['validatedChange']=decision['changed'] and paired and decision['transition']=='second-route'
+           details={};eq(len(d['assessments']),2)
+           def target(i):
+            return [ad[i-1]['key'],cut['rows'][i-1][10],ad[i-1]['run'],h('done'),True,d['parent'],d['parent'],h('main')]
+           ro=cs[1]['view'] or {}; rows=ro.get('rows') or []
+           observations=[]
+           for i in [1,2]:
+            matches=[dict(fields=field_map(x,target(i)),rawStatus=x[3],mask=x[8]) for x in rows if x[0]==ad[i-1]['key']]
+            observations.append(matches)
+           for j in (3,4):
+            c=cs[j];role=c['use'];k=decision['detail'][role]
+            ref,sole,_=res[k-1]
+            row=(c['view'] or {}).get('row')
+            fields=field_map(row if ref else None,target(k))
+            run,status=interpret(fields)
+            why='agrees'
+            for bad,name in [(not ref,'reference-not-success'),(c['result']!='returned','rpc-error'),(row is None,'no-row'),
+             (fields['key']=='different','different-key'),(fields['physical']=='different','different-incarnation'),
+             (fields['key']!='same' or fields['physical']!='same','identity-unavailable'),(run=='contrary','different-run'),
+             (run!='explicit','run-unavailable'),(fields['status']=='different','other-status'),
+             (fields['status']!='same','status-unavailable'),(fields['end']!='same','end-unavailable')]:
+             if bad:why=name;break
+            refhash=seal([cut['rows'],cut['disk']['source'],cut['disk']['children'],[l for l in d['life'] if l['alias']==k]])
+            got=d['assessments'][j-3]
+            eq(got,dict(branch=role,i=j,alias=k,at=got['at'],reference=refhash,fields=fields,publicRun=run,statusOnly=status,disposition=why),'detail assessment')
+            # No new resolution is claimed: the public prefix may contain weaker but adequate evidence.
+            details[role]=dict(child=k,fields=fields,run=run,status=status if sole else 'unknown',disposition=why,
+             corroborates=sole and why=='agrees' and bool(prefix[k]),mask=row[8] if row else None,
+             rawStatus=row[3] if row else None,error=c['error'])
+           roster=[cs[1]['result'],cs[1]['error'],ro.get('count'),ro.get('total'),ro.get('more'),ro.get('capped'),observations]
+           wait=cs[2];wr=(wait['view'] or {}).get('row');wi=decision['wait'];adw=target(wi)
+           wobs=wait_view(wait,wr,adw,res[wi-1][2])
+           return dict(decision=decision,successful=[x[0] for x in res],stableSuccess=[x[1] for x in res],roster=roster,
+            wait=wobs,validated=[prefix[1],prefix[2]],details=details),set(ids)
+          def wait_view(call,z,t,end):
+           out=dict(result=call['result'],error=call['error'])
+           if z is None:return out
+           def ref(x,v):
+            if not strong(x) or x==h('') or not strong(v) or v==h(''):return 'unknown'
+            return 'same' if x==v else 'different'
+           return dict(**out,run=ref(z[0],t[2]),rawStatus=z[1],ended=z[2],receiptRun=ref(z[3],t[2]),
+            physical=ref(z[4],t[1]),turn=ref(z[5],end['turn']),yielded=z[6],pending=z[7],stop=z[8],
+            receipt=ref(z[9],end['receipt']),mask=z[10],receiptMask=z[11])
+          def prefix_open(r):
+           result,err,count,total,more,capped,obs=r['roster']
+           if result!='returned' or err is not None or count!=2 or total not in (None,2) or more or capped is not False:return True
+           for rows in obs:
+            if len(rows)!=1:return True
+            f=rows[0]['fields']
+            if rows[0]['rawStatus']!=h('done') or any(f[k]!='same' for k in ('key','physical','status','end','run')):return True
+            if 'different' in f.values() or 'unusable' in f.values() or 'same' not in (f['spawner'],f['parent']):return True
+           w=r['wait']
+           if w['result']!='returned' or w['error'] is not None or w.get('rawStatus')!=h('ok') or w.get('ended') is not True:return True
+           if any(w[k]!='same' for k in ('run','receiptRun','physical','turn','receipt')):return True
+           return any(w['mask']&bit and w[k] is not False for bit,k in [(16,'yielded'),(32,'pending')])
+          def comparison(a,b):
+           same=a==b
+           def uncertain(r):
+            return (not all(r['stableSuccess']) or len(r['decision']['notes'])!=sum(map(len,r['validated'])) or
+                    prefix_open(r) or
+                    any(v['disposition']!='agrees' or 'different' in v['fields'].values() for v in r['details'].values()))
+           return dict(replayAgrees=same,unresolved=not same or uncertain(a) or uncertain(b),productVerdict='ungraded')
+          def paired(certs):
+           eq([d['slot'] for d in certs],['first','replay'],'roles')
+           (a,x),(b,y)=map(assess,certs)
+           check(x.isdisjoint(y),'copied identity')
+           return dict(processes=2,episodes=[a,b],freshBindings=True,actualDetailCalls=4,**comparison(a,b))
           CHECK
-          sha256sum -c - <<< "70022bc31d03996272302eb58705e6695a16a35d772f19d76fc4d54e2a65e956  $box/check.py"
+          sha256sum -c - <<< "cb71a20e5a37f0423d78c2b2d63eb931a3aaa8e015490a555ac2dd6994e8215c  $box/check.py"
       - name: Prepare pinned GATE for isolated discovery
         run: |
           set -euo pipefail
@@ -1367,7 +1342,7 @@ jobs:
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
           assert.equal(inner.HOSTNAME,"qa-queue");
           assert.equal(inner.OPENCLAW_VITEST_RUNTIME,"node");
-          assert(!Object.hasOwn(inner,"CC_DISCOVERY_A_REPORT") && !Object.hasOwn(inner,"CC_DISCOVERY_B_REPORT") && !Object.hasOwn(inner,"CC_SDK_REPORT") && !Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
+          assert(!Object.hasOwn(inner,"CC_DISCOVERY_A_REPORT") && !Object.hasOwn(inner,"CC_DISCOVERY_B_REPORT") && !Object.hasOwn(inner,"CC_DISCOVERY_D_REPORT") && !Object.hasOwn(inner,"CC_DISCOVERY_D_SLOT") && !Object.hasOwn(inner,"CC_SDK_REPORT") && !Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1446,8 +1421,8 @@ jobs:
           assert.equal(createHash("sha256").update(specBytes).digest("hex"),specPin);
           const spec=JSON.parse(specBytes);
           const selectorBytes=readFileSync("/opt/cc/selectors.json");
-          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
-          assert.equal(spec.selectorSha256,"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
+          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be");
+          assert.equal(spec.selectorSha256,"831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be");
           const selectors=JSON.parse(selectorBytes);
           checkSpec(spec,selectors);
           for (const [name, digest] of Object.entries({...stockPins,...spec.files})) {
@@ -1490,7 +1465,7 @@ jobs:
           }
           for(const slot of slots){
             const {file,project,config,title}=selectors.lanes[laneOf(slot)];
-            assert.equal(title,"examines source outcomes after an acknowledged FIFO followup is submitted twice");
+            assert.equal(title,"compares retained child status from one roster and one witnessed run receipt");
             const pattern="^"+title+"$";
             const report="/results/"+slot+".json", capture=report+".capture.json", census="/results/"+slot+".discovery.json", mine=[report,capture,census];
             const progress={slot,project,status:"starting",exit:null};
@@ -1500,7 +1475,7 @@ jobs:
             try {
               checkInputs();checkSeals();
               assert(mine.every(f=>!existsSync(f)));
-              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+slot+"/fs-cache",CC_DISCOVERY_B_REPORT:census};
+              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+slot+"/fs-cache",CC_DISCOVERY_D_REPORT:census,CC_DISCOVERY_D_SLOT:slot};
               mkdirSync(env.HOME,{mode:0o700});
               mkdirSync(env.TMPDIR,{mode:0o700});
               phase="launcher";
@@ -1521,7 +1496,7 @@ jobs:
               progress.status="verify";progress.exit=0;record();
               checkInputs();
               phase="native-reports";
-              const docs=mine.map(f=>bytes(f,f===census?64999:1<<20));
+              const docs=mine.map(f=>bytes(f,f===census?59999:1<<20));
               const a=JSON.parse(docs[0]), c=JSON.parse(docs[1]);
               phase="target-envelope";
               admitReport(slot,spec,selectors,a,c,()=>{phase="discovery";return decodeObservation(docs[2]);});
@@ -1545,7 +1520,7 @@ jobs:
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a  $box/isolation.mjs"
+          sha256sum -c - <<< "57a0a47c3305f5fe2cbf729d874a125b46f4630c9f4057c408dcbe7ac079ad1a  $box/isolation.mjs"
       - name: Prepare pinned HOST for isolated discovery
         run: |
           set -euo pipefail
@@ -1620,10 +1595,10 @@ jobs:
             assert(process.argv.length===3 && /^[a-f0-9]{64}$/.test(specPin) && sha(raw)===specPin);
             spec=JSON.parse(raw);
             const rules=bounded(box+"/selectors.json");
-            assert.equal(sha(rules),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
-            assert.equal(spec.selectorSha256,"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
+            assert.equal(sha(rules),"831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be");
+            assert.equal(spec.selectorSha256,"831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be");
             selectors=JSON.parse(rules);
-            assert.equal(sha(bounded(box+"/report-interface.mjs")),"27fc69afe92e1243e6cdd43992f23ae76cddc57f17ccd6976ee248eaec542b34");
+            assert.equal(sha(bounded(box+"/report-interface.mjs")),"227816779a62237ea4e6261179696ccb7188d49caac5b4c024cc64c78416d6fe");
             ({slots,laneOf,admitReport,failureClass,checkSpec,stockPins,compareSlots,partial,decodeObservation}=await import(pathToFileURL(box+"/report-interface.mjs")));
             checkSpec(spec,selectors);
             for(const f of [box+"/discovery-results.json",out+"/discovery-diagnostic.json",out+"/container.json"])
@@ -1667,9 +1642,9 @@ jobs:
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
             for(const file of ["spec.json","selectors.json","report-interface.mjs","isolation.mjs"])
               fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            assert.equal(sha(bounded(tools+"/isolation.mjs")),"3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a");
-            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"27fc69afe92e1243e6cdd43992f23ae76cddc57f17ccd6976ee248eaec542b34");
-            assert.equal(sha(bounded(tools+"/selectors.json")),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"57a0a47c3305f5fe2cbf729d874a125b46f4630c9f4057c408dcbe7ac079ad1a");
+            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"227816779a62237ea4e6261179696ccb7188d49caac5b4c024cc64c78416d6fe");
+            assert.equal(sha(bounded(tools+"/selectors.json")),"831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be");
             assert.equal(sha(bounded(tools+"/spec.json")),specPin);
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
@@ -1787,7 +1762,7 @@ jobs:
                 const projections=[],hashes={};
                 for(const slot of slots){
                   const f=slot+".json",c=f+".capture.json",d=slot+".discovery.json";
-                  const a=bounded(results+"/"+f),b=bounded(results+"/"+c),raw=bounded(results+"/"+d,64999);
+                  const a=bounded(results+"/"+f),b=bounded(results+"/"+c),raw=bounded(results+"/"+d,59999);
                   hashes[f]=sha(a);hashes[c]=sha(b);hashes[d]=sha(raw);
                   projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b),()=>decodeObservation(raw)));
                 }
@@ -1799,71 +1774,38 @@ jobs:
                 info.reportsComplete=true; code=0;
               } catch {code=1;process.exitCode=1;}
             }
-            // Failure projection only; decodeObservation + partial must admit the saved prefix first.
-            const failureDetail=(j)=>{
-              const absent="unrecorded",boolOr=v=>typeof v==="boolean"?v:absent;
-              const count=v=>v==null?absent:v<=12?v:"over-12";
-              const inputs=j.inputs;
-              const labels=inputs.map(x=>x[0]).join(",")==="root,a,b";
-              const idFor=use=>labels?inputs.find(x=>x[0]===(use==="repeat-a"?"a":use))?.[1]:undefined;
-              const match=(a,b)=>!a||!b?absent:a===b?"match":"different";
-              const state=v=>v==null?"no-string":["started","in_flight","accepted","queued","ok","pending","error","timeout"].find(k=>sha(k)===v)??"other-string";
-              const callAt=i=>{
-                const x=j.calls[i],z=x.data,e=x.rejection;
-                const sent=x.send!==null && x.send>x.open && x.arg!==null && Array.isArray(x.wire);
-                const phase=x.send===null && x.ret===null && x.arg===null && x.wire===null?"open":
-                  sent && x.ret===null?"transport-entered":sent && x.ret>x.send?"transport-settled":"inconsistent";
-                const ack=x.m==="chat.send" && x.result==="returned" && z && Object.hasOwn(z,"status") && Object.hasOwn(z,"run");
-                const expected=idFor(x.use);
-                const form=ack?(z.run===null?(z.status===null?"neither":"status-only"):(z.status===null?"run-only":"run-and-status")):
-                  x.m!=="chat.send"?"not-send":x.result!=="returned"?"no-return":"unprojected";
-                let kind="none",timeoutSent=absent,retryable=absent;
-                if(x.result==="rpc-error"||e!==null){
-                  kind="inconsistent";
-                  if(x.result==="rpc-error"&&x.data===null&&e){
-                    if(e.kind==="client-timeout" && e.code===sha("CLIENT_TIMEOUT") && e.reason===null &&
-                      e.retryable===null && typeof e.sent==="boolean"){kind="client-timeout";timeoutSent=e.sent;}
-                    else if(e.kind==="unknown" && [e.code,e.reason,e.retryable,e.sent].every(v=>v===null)){kind="unknown";}
-                    else if(["idempotency-conflict","incarnation-changed","retryable-admission","retryable-server","other-server"].includes(e.kind) &&
-                      e.code!==null && typeof e.retryable==="boolean" && e.sent===null){kind=e.kind;retryable=e.retryable;}
-                  }else if(x.result==="rpc-error"&&e===null)kind=absent;
-                }
-                return {index:i,use:x.use,method:x.m,phase,result:x.result,wireRun:match(x.wire?.[3],expected),
-                  ackShape:form,ackRun:match(ack?z.run:null,expected),ackStatus:ack?state(z.status):absent,
-                  rejection:kind,timeoutSent,retryable,
-                  waitState:x.m==="agent.wait"&&x.result==="returned"&&z?.sdk!=null?z.sdk:absent};
-              };
-              const p=j.provider,exit=j.providerExit,fs=j.finals,root=idFor("root");
-              const recognized=x=>labels&&x.sample!=null&&inputs.some(([a,,,v])=>a===x.sample.label&&v===x.sample.digest);
-              const idx=j.calls.length>1?[0,j.calls.length-1]:j.calls.length?[0]:[];
-              return {version:1,verified:false,requests:idx.map(callAt),
-                provider:{callbackRecorded:p.length>0,ready:p.filter(x=>x.ready!==null).length,
-                  recognized:p.filter(recognized).length,rootRecognized:p.some(x=>recognized(x)&&x.sample.label==="root"),
-                  unparsed:p.filter(x=>x.sample===null).length,total:count(exit?.total),errors:count(exit?.errors),gateExpired:boolOr(exit?.gateExpired)},
-                terminal:{final:fs.filter(x=>x.state==="final").length,error:fs.filter(x=>x.state==="error").length,
-                  aborted:fs.filter(x=>x.state==="aborted").length,rootLast:fs.filter(x=>x.run===root).at(-1)?.state??"none-recorded"},
-                cleanup:{sdk:j.cleanup.sdk,gateway:j.cleanup.gateway,state:j.cleanup.state,overflow:j.cleanup.overflow}};
+            // A terminal failure sidecar is diagnostic data only. The success validator stays closed.
+            const diagRules=[["report-bound","report-io","call-bound","send-count","send-token","send-order","parent-not-returned","parent-run","admission-wait-expired","admission-wait-threw","admission-protocol","admission-count","registry-wait-expired","registry-wait-threw","ablation","winner-recompute","prefix-choice","wait-binding","detail-binding","stability","meter","protocol","overflow","unexpected-at-stage","cleanup-incomplete","cleanup-observer","cleanup-client","cleanup-gateway","cleanup-model","cleanup-state"],["none","init","state","model","gateway","startup","parent-final","admission-wait","admission-check","registry-setup","registry-wait","wait-plan","detail-plan","audit","parent-rpc","parent-meter","list-rpc","list-meter","wait-rpc","wait-meter","live-rpc","live-meter","attempts-rpc","attempts-meter","before-checkpoint","live-checkpoint","attempts-checkpoint","after-checkpoint"],["start","setup","admit","settle","prefix","compare","compared","size-bound"],2,21,["no-send","no-settlement","within-call","outside-call"],["unseen","absent","unusable","matches","different"],["not-both","before","after"],["not-called","pending","returned-nonrecord","returned-no-status","returned-ok","returned-error","returned-timeout","returned-accepted","returned-other","server-rejection","client-timeout","threw-unknown"],["unknown","yes","no"],["unknown","invalid-request","forbidden","unavailable","other"],["none","child-hold-expired","child-hold-threw","parent-input-shape","output-count","malformed-pair","ambiguous-pair","missing-pair","reused-run","reused-child","task-missing"],["unseen","cleanup","after-release","after-parent-settlement","parent-in-flight","before-parent"],true,24,32,4,["returned","unavailable","no-checkpoint"]], diagLayout={"firstGate":0,"failedAt":1,"reached":1,"stage":2,"admissionsAtStop":3,"providersAtStop":4,"child1AtStop":4,"child2AtStop":4,"bothChildMarkersAtStop":4,"parent":{"sends":3,"sendOrder":5,"accepts":3,"acceptMatch":6,"acceptVsSend":7,"acceptVsSettle":7,"result":8,"finalMatch":6,"requestSent":9,"serverClass":10,"retryable":9},"protocol":{"kind":11,"when":12,"vsSecondAdmission":7,"vsSettlement":7,"vsFirstGate":7},"progress":{"admissions":3,"secondVsReturn":7,"secondVsSettlement":7,"parentProviders":4,"child1Providers":4,"child2Providers":4,"bothChildMarkers":4,"otherProviders":4,"holdEntries":4,"holdExits":4,"normalRelease":13,"observerOn":13,"childStarts":14,"childTerminals":14,"earlyBuffered":15,"earlyMatched":15,"earlyOverflow":13,"registryCalls":4,"registryTerminals":3,"registryReady":13,"checkpoints":16,"disk":17,"twoBuckets":13}};
+            const projectFailure=(value,rule)=>{
+              if(typeof rule==="number"){
+                const r=diagRules[rule];
+                if(r===true)assert(typeof value==="boolean");
+                else if(typeof r==="number")assert(Number.isSafeInteger(value)&&value>=0&&value<=r);
+                else assert(r.includes(value));
+                return value;
+              }
+              assert(value!==null&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===Object.keys(rule).length);
+              return Object.fromEntries(Object.entries(rule).map(([key,next])=>{
+                assert(Object.hasOwn(value,key));
+                return [key,projectFailure(value[key],next)];
+              }));
             };
             const observations=[];
             if(info.removed){
               for(const slot of ["first","replay"]){
                 try{
-                  const {rootDiagnostic:z,...j}=decodeObservation(bounded(results+"/"+slot+".discovery.json",64999));
-                  if(z!==undefined&&(!(code||process.exitCode)||j.status!=="inconclusive"||!z||typeof z!=="object"||
-                    Array.isArray(z)||Object.keys(z).sort().join(",")!=="entered,phase,recognized,sent"||
-                    ![0,1,2].includes(z.sent)||!["init","opened","transport","sent","returned","rejected","ack","provider","expired","advanced"].includes(z.phase)||
-                    typeof z.entered!=="boolean"||typeof z.recognized!=="boolean"||(z.recognized&&!z.entered)))continue;
-                  const d=partial(slot,j);
-                  if(d){
-                    if(code || process.exitCode){
-                      try{
-                        const detail=failureDetail(j);
-                        if(z!==undefined)detail.rootDiagnostic={sent:z.sent,phase:z.phase,entered:z.entered,recognized:z.recognized};
-                        if(Buffer.byteLength(JSON.stringify(detail))<=2048)d.detail=detail;
-                      }catch{} // Keep only the original bounded summary if detail is unavailable.
-                    }
-                    observations.push(d);
-                  }
+                  const journal=decodeObservation(bounded(results+"/"+slot+".discovery.json",59999));
+                  let d;
+                  if(Object.hasOwn(journal,"failureDiagnostic")){
+                    assert((code || process.exitCode) && journal.status==="inconclusive");
+                    const {failureDiagnostic,...base}=journal;
+                    d=partial(slot,base);
+                    if(!d)continue;
+                    const projected=projectFailure(failureDiagnostic,diagLayout);
+                    assert(Buffer.byteLength(JSON.stringify(projected))<=1143);
+                    d.failureDiagnostic=projected;
+                  }else d=partial(slot,journal);
+                  if(d)observations.push(d);
                 }catch{}
               }
             }
@@ -1900,7 +1842,7 @@ jobs:
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "5891549156c3525057fc4c2e6e86b7f243b240a19611067564c909b1180b725a  $box/container.mjs"
+          sha256sum -c - <<< "995586970df541fc0c7300b9b9ae23b250b7f5f8cd117a660319e81239a33bfa  $box/container.mjs"
       - name: Prepare pinned SELECTORS for isolated discovery
         run: |
           set -euo pipefail
@@ -1915,17 +1857,17 @@ jobs:
             ],
             "lanes": {
               "discovery": {
-                "file": "src/gateway/session-restart-resume.queued-input.product.test.ts",
+                "file": "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
                 "project": "gateway-server-isolated",
                 "config": "test/vitest/vitest.gateway-server-isolated.config.ts",
-                "title": "examines source outcomes after an acknowledged FIFO followup is submitted twice",
+                "title": "compares retained child status from one roster and one witnessed run receipt",
                 "filteredSiblings": [
                   {
-                    "title": "recovers the accepted script wake and queued chat message after an outage (human first: false)",
+                    "title": "later parent model request includes the completed child: lifecycle",
                     "ancestorTitles": []
                   },
                   {
-                    "title": "recovers the accepted script wake and queued chat message after an outage (human first: true)",
+                    "title": "later parent model request includes the completed child: outstanding",
                     "ancestorTitles": []
                   }
                 ]
@@ -1933,7 +1875,7 @@ jobs:
             }
           }
           SELECTORS
-          sha256sum -c - <<< "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627  $box/selectors.json"
+          sha256sum -c - <<< "831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be  $box/selectors.json"
       - name: Prepare pinned INTERFACE for isolated discovery
         run: |
           set -euo pipefail
@@ -1946,12 +1888,11 @@ jobs:
           export const slots=["first","replay"];
           export const laneOf=()=>"discovery";
           import {inflateSync} from "node:zlib";
-          const inputMap=inflateSync(Buffer.from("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","base64"),{maxOutputLength:11461});
-          assert(inputMap.length===11461 && createHash("sha256").update(inputMap).digest("hex")==="9b2314c2de8e4fd39d8289d1fbc23c7838396cd7c046b2c6bdfb5bad1c6fd7dd");
+          const inputMap=inflateSync(Buffer.from("eNqlmtlyWzcShu/zFClfDyXsy1zPi2Bp2EwokkNSdjRT8+7zgeSh5EWR4qQqlkWpTjeA/jcc//eXX3/9cPdxffr0WO9LO6132+P9UU6P+9V212Ul28/Xj++eHjYf/vnrh2yGT2OEHLvKWYWRnVYxBZPEhqJd7j0b75JyrqtorXNNtVJqEGNUT/HDP14vud/uH1bH0+4gq1baJ+Fj6ZdPx2H3sFo/lI9y9/DbcTZSlGSXWtPR+B5yk2FKVS6V4XLqQYZrLo/g+CgNMcWkHuvoPbUxrBp/2shJjqdVfdx+s/bmWq7ZBuONZ/HGdOe0yaWr4UvJomwdzrSWWy0q5dB1TbVGU3McEnW4lPzXrv0uh7HeyHxmt6OmkKqIbt7aMmpXocakbR7d5epMrKYpq0rwvvssPofYbc7BBNVHvTxzX9rv7M3x/mM5yZfytGqbtWxP98dDu7/89e503jUepegoNm3YLyM1c4LVRWN5tpaexUQjyVgXYpQSuomxOc2+FdYp5u1ye9n29fbj6iD/fmQbr3VbTMNYbWq0So/SXXe2Dc6rsmlGR6Ws6bX1Wq3X2TY2s5TmiwsjDtv6O+oedqdd222+KWxDYhu1Uim2rIdSrceokmZ0g1XsZFTV5phbdEqKEys6BgaGdizn7d8ufK23ksNhd7hWdcWaEkbwlVkw2mjJXVyLHJ7RKdQ+ove2SfV0UkywpXVPN8oV48ZI31Td7g4PZbP+T5nTuGoA5P76s7vfjrvtrFhtinqIE5Wr1Y6jUs7amnPXrMm73Iw0Z5UKHdi6VoYtvXLYYWhhP96uONe63nb5Y1mj1jV0G+rgHJMuLmbbC2vU0TP8NTgpyXXwYUwDfL01CxcY75XKJof3VTyeSt0IrHBgqNbjaZlj422PJXVrYwFlXUqR7D0okT5ckNprMqM2iaGawrl3Tr9Q3wU9UrkWn9SyAY93T+UC8cBjqpikkzFV1RF68PNItK/J8YmqzUJKpWprWHIpgYXCebTSvErXcTm2w3p/Ot5v1vV+ByDapnyZfHI7LbpVURr9i3Gq1MFshhhcqjZ2nxxzURgLrzwwAJVJt2Rzj6ZpDSbr92U+r8+ktT7uNoxoXx13j4cGWV62qzpldWjZxxp94LAC05FGB2GlslHJtVGcVyamAgA1wxobi2ZqTai5v1rvIPvd4QRd70+Ph1u5EkseAzFQjU2v1aMWg+nTNtbUrJMwCvM/mA3GtUIMRSDlHD3001p8vdzj9rR+YBxkIxdqXhYYQizO5diMm7IwLIwJFngY49FVqwFO1lXpMOxgRCmVlVEGsUKt/KsVv+wOsPWqHE5rxud0XAoaVXyFsSfAAEBU6FHoFT4D3IxChNTgrQybVHDZ+L2hkku9zPkJ7q2Cdbc7MfRlvxTU1mbW1GMr0TfmHR4PjS/zuybJcVqpog291eGDparRVmiouWRcf6tg2z3s0aTDUk+0T9FZjol5K9ai5kh88Q0i7yzR5tKE7UyJnRTTh0lT5ycsmVAJb9XrcvnZ7lYRaOk44GmDgnaTsjB8kKXSrgbO0bMWhdmofSpqTaO6hlYUUIMS/wkorhUZntuAunlMjodgImAuVxQU1aDn5pBFl0KPGIgkE95aFTPKmHWDyyWD2K9L7UFBwbTcJOgzRNYLSzsubiUWFiUaBXTMOE9TVTycAhU6RqkzEwiydx3mKaYUoKMkiYx2/s3ydUFWsrqurX1ab/rzDmKHmH/2Pwa2KyIChQ/SnHwPqBH2bCMMWDBsmjMbLSBUKmppsN5rVZZV0I+bpm54Z4u4jIR6UCWdvdMOPKDlwQdlfLMGBkP2crEJLXST+/Xrz79KisUsFRRbKws5YaB8tB3FHkXhRIB1z05p31WqCpYvsdlgndcNzNtb/8gGkrKlRGlN9mc6lONx6spxX75srxqC6bIJ1kMQIQ9s64gIRIIafLEd54oBAa7R5FQ87rXWklMuGBdGIQz5rhoQeijbzugB+Ke2kaWQ8hFaD3A7TiSpyt4F3VM2iOWkJcpPYo9zvnX1sGbQolNuqfBL7dVC+92FE691gLxXITFSNuG7w4SwrVNSTIhMMx/gdILtjmme/Bygv9E5zJ6j6+G7OvJQpXe27/z9rLSVw/nc+PbwhE8+PKy3ZXOtnysMgLIMooEZmBGDRmLhIladTUtwFbiluxB800y1QiZ0ZUN1Gmjh++vfL5VXF+ydTcO1i4GPpeqky8ryh3XAooeO9g1FJDAaULkSHO4nRGMs+MP+YYPoTsb3u3A1eBcGYZJOp408PFvqVATeZdVluilNEmEaMx6ze40HEq86PjYXTh21dVHQW4xm5zdTrrp+V+/4WG+VP64RgafbR6vlk9Un2ewFfrn2AP+loBiZXDT+XVedDX8IzozkQGpBn0ptLpJEgkE1OqSd5hgybTd6+Ys9PMjD7rA4Mg+X+RAYWdOBVMLQeOQoJg8DwRZnmVVoNIEGagNlqBTYtkP5CbOfa2H/WDfr9vL4BSshFTj7qJzp0hLUHokwsWGMi8aZWzx3bUbpqTfBmwYN4BegXKvDz/VxkNKvDfBMRHAKI5liJlGwgD0pKBRtNUYeV168ZeZbVYC+dKt9kQjPg8WfnIc5mpvyuG2f+Az3vHQDsie/4cibnyLTDHzP/6UTg2MJ7EEo0DhbFDxZHnzE0RNJQbuRtP+73SzUMGAAtHQo9EGTXUmCOJc0/yQ9x6x1IpXwE2c86quTTZIIRQFfZUr6qTbuzncJd23HFCwUmTqGL0WcIUOSvYSIJBNQrA3Y916ZSoETGqk4eox5FVU9OU3pFiWOv9PHixkhjsSM/0ZIML48F3yYxnYYpw1eWTfsHtKfvCcpOWBS3ahEkhDQB2/+XhuXrxdXtBCIhRyajZjTbKfnUnNGmRCpKEgHIbAovhYXk2kyVIBtnQnNMCZR/Rxq7s4O5lsmyxz/zB/daRnTbuLYpUOUKUGgkYFVahAjMZuMCbTSBsNiMkY/x/iTjTztZekAeYQViNMKQ23yDGjkS4WV6Mg3aTDFlD3+A17r8+IEVXPKzfRXyB9/hpiz+3gu/9KMYGSTYN6Rb6NgDuNKkulvkA5o0hAfJmAgrUgPBDiczby4QLMUsNLfVT3tdpt5n3X2PcdLrdX8cJFJBdQxNT2lglgFy9qSVn7MSzXmrE+tJOWer6DMgCpdSDj/lq3mu/xc8Honcim8Igdur39FuR/3iwmic7Jfijrr5kcGf4V4ko0VXWGlYRFRV+ctTTzTTxy29oxsdOYhJPeOer/t6oIv8qVD4Es1EO0IauBuE8qDJRCnPMFdzj41zcuCLJXACjpFdadwX+kdxSbFlf6wvvjK/adyXFY6pgku0nyIbLJ011ADDEiJEC7ZZd4aSLLKUjuHaXVJ2g1KSHhz/MI7i/c1Z3qC73ePJwzhUp3B6AAHDCHzQtIloMYopEDceBT2WEg/SFOE90WCUjgGzgSTRmvmr1Zfxjc1rcJwGveBvFiXcT9mXi+gfMgPEcfNK1O8tYpFp45dz5lfE7qF995R9UtZL5arE9NsLfyXhifEqBnjog0VouYwE381BvvXcPQYnYAVUphhiwdohWT8p9XWu2UnecDsHItAs1jaioUdMTfLEq3vTBUjlSjhASYJlbaGITTETET3/fsqy+0hQfHzumMox/qP873JmQiPj/t5mbJcrxnCN/6tEdxaZT+hZiF1Z+JIg3NJySoBVgP5OT8q+20tkZyNIZbZ9mr1HxarsC5nhXvP0Yc6ycWIJZZa8r0tNYackADtiGYqz8RsZjgzYAxS/sGGHuXweab8csL4HuebhI/r7TKjQthKcKaLBWpFQSRkixIXz0E2b8neUJwC/nOVthcs21AY+Y651q2/Wu5BTp92/Xg5zsV6MPwYm84JevRiXrINa42fRkRDuFPy2DLIjoEkhNMczcwrG5kza98sduPYKfCr+rT6XRZT3NQEXIeuM8fItJo246RKGapziEyd/rR7/BjeHWcyLzbYDvggoybpr9W+Fi0sU8qAOlvyjSQ+yQ1+Qc9cAe60pGc2immIaMz6mHvAbrsZhlN4tejxVG4Tg32BUeFXN+108KihR7Ibe4a/ay6Jmicc5g6oFnKG8wv5qIOlmYReK3J3U0dA8rCfGt3mWb4c3gWfeuhBiJiXhshXhw0sEMRds9JaID1OPWZ8FoRHOiJ1miB4h8EooOdvt3Bcb+aXeTW2kXPGoKn+2E4v2yDKkGFFK0enbOfIIeFnsZhEm2Y5TKwtETwjtcMbq4opmGGcTHRV5fqONk67/cvc+bKJb4A8mCLdDRitpSoz7+fzSBWGl5AqE4a37Ja8Iwhx0DMGwSgFYgsKi/X6nlx5giVgc4yfnssrAtZIrU53yHErbFux8w4ilhaEcIPFVkDWxnlJrlz/4alfBHSDEYMON6dnK+h8STyoi6+4nF6rxpdGPx0yLExSYlnz1dWkdo5z3u770XA00bqhnX292ONpvTmeJWxTblB1SLPk0S30jSmqlpUiijolRRjoudhSPOzrvPPNBBuNxiWhtYHo6N1b1Q67Lwt0eg3EY5xlAgnE86FqbKwMy41Oa0UywyQESF9X5pncOsfVzhdlWdX8VqXLG9Sv7D2unTBnZZZw8AJuFTegcWPYARinBWfJqnpeHgd0TeH9YSBmVw24/weU8JV1F7Mwe6/DzY1MUEItY96BaGhuXj7o6fzgPCfzPsA4/N+8oaqYTsRntN7cy7Wtt+NQrrosn6elfb5NI5n2MG/nVE0YR1R+EBbJsqhDJB8UGVoJx6LhA1br0EnEUZNWcvu2xPHfm/VJbq8W1tv1aT1fRMktusqYF0cBnMOYHhWBSDIpEslnHz1pGpLDrU6Yt1xyD9HTjYbbgf5zPfjzJM8vhM7frno9c/duu3m6XWClUbWCU6ZjJA6MEUxXhjPR81qVqsbxZJS+Ta+s5025M5P4QGWObxa8w7l9WrYzk/3FBosPti1DZsPNV5WaTGFzgcFDT21eFc1wGsmg87qAjJRUIwTpt6rd3i5sT/LH7S10tMNYgNZb8dCJmljDTBmbk2UIc5B5K86BWesAt2UzTTVqvoMgl/W/WPNFuNOED+ca9DGqFQV9OcvxziyFm7Tz7WQAIZlJGcYTuVh1wy905y19vZjPMwDOgHsufyHk2cNidAjumDUShcUn4UN6RaTAcoy1gW7Voeg8gAqCAE/ijh0EOkknzguQS7n52Psr1m4ecs3iPl4uPhcbeVukw1/Fef+X5hsB4mHD31SsLy4Vk2WzN1Xb6l1vAQvGANFHLo3NyKPVH1SdSyxrJvW4x23IcfWw67J59q9Xp9VzQ2qNJJ5XnbXILfOUyY9TDYydLwOC8BOEL+PZ57sqhinV6r3P76l7vMUsqNCSq5gfHGN3eNRIIBepSC92mA3VRDyqsJ34cjACcFzF5LZCJGo/qDYtx/pWAGsbU2BgTJ0vC2cUhbwqUHcan1MAOhOZsGvAozc01eB//Pz1Mt9Evihw/mcld7L9vFg0ZNOGeUmIwdecfsQG0jzjHoVFNVQ8o6YVjBlQ6emA0OHmv/uY7/ZePPryBuX65e4S/lcXgF/f2kCDg7aREtexmlFrywjg6CF+O19pMd6C1BWUdUAHuJbG2qBjnUJ049ViN3N/A9x8CfaytKuE7XnFK7iN0UM1HWpj8IQ9FMq0aZ2whayTiS9jziHZP3sbPObx1dILCq7OdHntfQfmx/rjonozDik7X2KnzJaWQaAj/pqKMeav0QK02VmuujEq5EUnw2s/sxdH+d7qXy15vvIK8/2vsNUqdaxK4fkK04Cus/KmCMSq4rx0JLlOL4h/QiYV5K7tO4t+s9LI9jksHTkxs715vhvtaCz8jRnD6WusWhy6igkD156whb5YGmoEq/hqUYC323xeENHQ71EwKZbpmOFNvJpvtQG+U1V5LwMPgYEQRLhxvEErw/K1jtUjMK+WOX4qh29Pj9xNsujY6HnFBUmQ6ZF2j8NzJkImkEwyLRifGvA32BdjmPVKRjWEgleLPaLwN9v8VUkSTGD+Ban1ykOVZFyiPv7ZBTIbaohVDrFRzxAkOqepw3yB6OfNiYoffvnfL/8Hq7/w1g==","base64"),{maxOutputLength:10067});
+          assert(inputMap.length===10067 && createHash("sha256").update(inputMap).digest("hex")==="dcbd78788044802c9b6d55622a1a4e75c17f031e074f06b2d846768bf4e46a93");
           export const stockPins=JSON.parse(inputMap);
-          const suite={"file":"src/gateway/session-restart-resume.queued-input.product.test.ts","project":"gateway-server-isolated","config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"examines source outcomes after an acknowledged FIFO followup is submitted twice"};
-          const file=suite.file,seed="queue-fifo-read-v1";
-
+          const suite={"file":"src/gateway/server.subagent-prompt-recent.gateway.test.ts","project":"gateway-server-isolated","config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"compares retained child status from one roster and one witnessed run receipt"};
+          const file=suite.file;
           const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
           const num=(x,lo=0,hi=Number.MAX_SAFE_INTEGER)=>assert(Number.isSafeInteger(x)&&x>=lo&&x<=hi);
           const hex=x=>typeof x==="string" && x.length===64 && /^[0-9a-f]{64}$/.test(x);
@@ -1963,144 +1904,163 @@ jobs:
           const record=(fields,optional)=>x=>object(x)&&Object.keys(x).every(k=>Object.hasOwn(fields,k))&&
             Object.entries(fields).every(([k,f])=>Object.hasOwn(x,k)?f(x[k]):k===optional);
           export function decodeObservation(buf){
-            assert(Buffer.isBuffer(buf) && buf.length>0 && buf.length<65000);
+            assert(Buffer.isBuffer(buf) && buf.length>0 && buf.length<60000);
             const x=JSON.parse(buf);
             assert(buf.equals(Buffer.from(JSON.stringify(x)+"\n","utf8")));
             return x;
           }
+          const limit=m=>x=>nat(x)&&x<=m;
           const v0=one(2);
-          const v1=one("queue-fifo-read-v1");
-          const v2=one("start","connect","root","originals","queued","repeat","drain","choose","cutoff","done","report-bound");
-          const v3=one("partial","inconclusive","measured");
-          const v4=nullable(hex);
-          const v5=one("root","a","b");
-          const v6=tuple(v5,hex,hex,hex,hex);
-          const v7=tuple(v6,v6,v6);
-          const v8=one("root","a","b","repeat-a","prefix","probe","cutoff");
-          const v9=one("chat.send","chat.history","agent.wait","chat.message.get");
-          const v10=nullable(nat);
-          const v11=many(v4,2);
-          const v12=nullable(v11);
-          const v13=tuple(bool,v4,v4,v4,v4,v12,v4,v10,v10,bool,bool,v4,v4,bool);
-          const v14=nullable(v13);
-          const v15=one("pending","rpc-error","returned");
-          const v16=tuple(v4,v4,v4,bool,bool);
-          const v17=many(v16,6);
-          const v18=nullable(v17);
-          const v19=tuple(v4,v4,v4,v4,bool);
-          const v20=many(v19,6);
-          const v21=nullable(v20);
-          const v22=nullable(bool);
-          const v23=one("user","assistant","other");
-          const v24=tuple(v4,v23,v4,v4,v4,v4,v4,v10,v10,v22,v4);
-          const v25=many(v24,16);
-          const v26=nullable(v25);
-          const v27=record({session:v4,physical:v4,count:v10,capped:v22,offset:v10,next:v10,total:v10,more:v22,older:bool,newer:bool,reset:v22,inFlight:v4,rows:v26});
-          const v28=record({sid:v4,rc:v10,pc:v10,receipts:v18,pending:v21,page:v27},"page");
-          const v29=one("message","malformed","not_found","not_visible","oversized");
-          const v30=tuple(v4,v23,v4,v4,v4);
-          const v31=record({ok:v22,shape:v29,reason:v4,msg:v30});
-          const v32=one("accepted","completed","failed","timed_out","cancelled");
-          const v33=nullable(v32);
-          const v34=tuple(v4,v4,v4);
-          const v35=record({run:v4,status:v4,sdk:v33,ended:bool,queuePhase:bool,providerStarted:v22,pendingError:bool,yielded:bool,reply:v4,disposition:v4,stop:v4,receipt:v34});
-          const v36=either(nul,v28,v31,v35);
-          const v37=one("idempotency-conflict","incarnation-changed","retryable-admission","retryable-server","other-server","client-timeout","unknown");
-          const v38=record({kind:v37,code:v4,reason:v4,retryable:v22,sent:v22});
-          const v39=nullable(v38);
-          const v40=record({use:v8,m:v9,plan:v4,open:nat,send:v10,ret:v10,arg:v4,wire:v14,sc:v4,sid:v4,run:v4,body:v4,entry:v4,ids:v12,result:v15,data:v36,rejection:v39});
-          const v41=many(v40,26);
-          const v42=tuple(nat,nat,nat);
-          const v43=one("root","a","b","other");
-          const v44=record({index:nat,digest:hex,prior:v42,matches:v42,label:v43});
-          const v45=nullable(v44);
-          const v46=one("unscoped","operation","ambiguous-operation","no-operation","attachment","claim","source","request","matched","unavailable");
-          const v47=record({why:v46,session:v4,physical:v4,generation:v4,entry:v4,entryTurn:v4,nativeTurn:v4,inputTurn:v4,backend:v4,instance:v4,claimSize:v10,input:v4,protocol:v4,original:v4,refs:v10,wire:v4,prepared:v4,matchedSource:v4});
-          const v48=record({at:nat,sid:v4,sample:v45,out:hex,ready:v10,owner:v47});
-          const v49=many(v48,12);
-          const v50=one("final","error","aborted");
-          const v51=record({at:nat,run:hex,scope:v4,state:v50,row:v30,lastDelta:v4});
-          const v52=many(v51,16);
-          const v53=one("w-a","w-b","r-a","r-b","e-a","e-b","both");
-          const v54=one("wait","receipt","point","pair");
-          const v55=one("a","b");
-          const v56=one("seed","consumed","terminal");
-          const v57=tuple(nat,v55,hex,v56,v4,hex);
-          const v58=many(v57,3);
-          const v59=tuple(v53,v54,v58);
-          const v60=many(v59,7);
-          const v61=many(v53,7);
-          const v62=nullable(v53);
-          const v63=one("rpc-error","unknown","completed","terminal-other","keyed-user","other-row","unavailable","consumed","pending","cancelled","consumed+consumed","consumed+pending","consumed+cancelled","consumed+unknown","pending+consumed","pending+pending","pending+cancelled","pending+unknown","cancelled+consumed","cancelled+pending","cancelled+cancelled","cancelled+unknown","unknown+consumed","unknown+pending","unknown+cancelled","unknown+unknown");
-          const v64=nullable(v63);
-          const v65=record({step:nat,at:nat,through:nat,offers:v60,live:v53,base:v53,withheld:v4,fixed:v53,rebuilt:v61,rebuiltWinner:v62,plan:hex,executed:v10,done:v10,transition:v64,receipt:v4});
-          const v66=many(v65,6);
-          const v67=record({total:nat,errors:nat,gateExpired:bool});
-          const v68=nullable(v67);
-          const v69=tuple(nat,v4,v4,v23,v4,v4,v4,v4,v4,v4);
-          const v70=many(v69,48);
-          const v71=tuple(nat,v4,v4,v4,v4,v4,v4);
-          const v72=many(v71,12);
-          const v73=record({nodes:v70,count:nat,pending:v72,capped:bool,physical:v4},"physical");
-          const v74=nullable(v73);
-          const v75=record({link:nat,swap:nat});
-          const v76=record({sdk:bool,gateway:bool,state:bool,overflow:bool});
-          const v77=tuple(v4,v4);
-          const v78=many(v77,6);
-          const v79=record({active:v22,queued:v22});
-          const v80=nullable(v79);
-          const v81=record({cut:v80,beforeClose:v80,lateEntry:bool,lateReady:bool,lateChat:bool});
-          const v82=record({version:v0,seed:v1,stage:v2,status:v3,fork:hex,session:v4,physical:v4,principal:v4,inputs:v7,calls:v41,provider:v49,finals:v52,decisions:v66,providerExit:v68,prefix:v74,afterRepeat:v74,end:v74,release:v10,settled:v10,cutoff:v10,checks:v75,cleanup:v76,originals:v78,activity:v81});
-          const validJournal=v82;
+          const v1=one("first","replay");
+          const v2=one("child-status-comparison-v1");
+          const v3=nullable(hex);
+          const v4=one("start","setup","admit","settle","prefix","compare","compared","size-bound");
+          const v5=one("partial","measured","inconclusive");
+          const v6=one(1,2);
+          const v7=record({at:nat,alias:v6,call:v3,run:v3,key:v3});
+          const v8=many(v7,2);
+          const v9=tuple(v3,v3);
+          const v10=many(v9,3);
+          const v11=record({at:nat,alias:v6,call:v3,run:v3,key:v3,count:nat,accepted:nat,malformed:nat,distinct:nat,pairs:v10});
+          const v12=many(v11,6);
+          const v13=one("parent","list","wait","live","attempts");
+          const v14=one("agent","sessions.list","agent.wait","sessions.describe");
+          const v15=tuple(nat,v3);
+          const v16=many(v15,2);
+          const v17=nullable(nat);
+          const v18=one("pending","returned","error");
+          const v19=nullable(bool);
+          const v20=tuple(v3,v3,v3,v3,v3,v3,v17,v17,v19);
+          const v21=one("parent");
+          const v22=record({type:v21,run:v3,status:v3});
+          const v23=one("roster");
+          const v24=limit(255);
+          const v25=tuple(v3,v3,v3,v3,bool,v3,v3,v3,v24);
+          const v26=many(v25,16);
+          const v27=nullable(v26);
+          const v28=record({type:v23,count:v17,total:v17,more:v19,capped:v19,rows:v27});
+          const v29=one("wait");
+          const v30=limit(127);
+          const v31=limit(7);
+          const v32=tuple(v3,v3,bool,v3,v3,v3,v19,v19,v3,v3,v30,v31);
+          const v33=record({type:v29,row:v32});
+          const v34=one("detail");
+          const v35=nullable(v25);
+          const v36=record({type:v34,row:v35});
+          const v37=either(nul,v22,v28,v33,v36);
+          const v38=record({use:v13,method:v14,plan:v3,open:nat,sent:v16,ret:v17,result:v18,args:v20,arg:hex,view:v37,error:v3});
+          const v39=many(v38,5);
+          const v40=one("roster","wait");
+          const v41=one("success-1","success-2");
+          const v42=one("principal-and-store","retained-cut","admission-1","admission-2","physical-1","physical-2","wait","roster");
+          const v43=many(v42,4);
+          const v44=many(v40,1);
+          const v45=record({alias:v6,via:v40,i:nat,pos:nat,physical:hex,receipt:hex,fact:v41,fixed:v43,variable:v44});
+          const v46=many(v45,3);
+          const v47=one("wait","detail");
+          const v48=one(0,1);
+          const v49=one("retained");
+          const v50=one("wait-1","wait-2","detail-1","detail-2");
+          const v51=one(true);
+          const v52=one(1);
+          const v53=record({id:v50,group:v47,safe:v51,cost:v52,observes:v41});
+          const v54=many(v53,2);
+          const v55=record({id:v50,group:v47,state:v49});
+          const v56=many(v55,1);
+          const v57=one("unclassified","different-incarnation","second-route","receipt-only","no-strong-receipt");
+          const v58=many(hex,1);
+          const v59=record({id:v50,group:v47,state:v49,receipt:hex,transition:v57,inspected:v58});
+          const v60=many(v59,1);
+          const v61=many(v42,5);
+          const v62=record({fact:v41,receipt:hex,members:v61});
+          const v63=many(v62,3);
+          const v64=record({seed:v2,step:v48,state:v49,remaining:v6,menu:v54,history:v56,witnesses:v60,supports:v63});
+          const v65=many(hex,2);
+          const v66=record({id:v50,outstanding:v65,alternatives:nat,knownCutWidth:v17,transitions:nat,classTries:nat,operandTries:nat,tie:hex});
+          const v67=many(v66,2);
+          const v68=record({ranks:v67,chosen:v50});
+          const v69=nullable(v68);
+          const v70=record({phase:v47,at:nat,through:nat,live:v64,full:v63,liveRank:v68,attemptRank:v68,fullRank:v68,withdraw:v3,without:v69,plan:hex});
+          const v71=many(v70,2);
+          const v72=one("start","end","error");
+          const v73=record({at:nat,alias:v6,phase:v72,run:v3,key:v3,physical:v3,gen:v3,rcRun:v3,rcSession:v3,turn:v3,receipt:v3,settled:v19,yielded:v19,aborted:v19,error:bool,seq:v17,agent:v3});
+          const v74=many(v73,24);
+          const v75=one("before","live","attempts","after");
+          const v76=record({owner:v3,controller:v3,parentRun:v3,run:v3,child:v3,agent:v3,physical:v3,revision:v3,generation:v17,executionGeneration:v3,status:v3,outcome:v3,started:bool,ended:bool});
+          const v77=nullable(v76);
+          const v78=tuple(nat,v3,v3,v3,v3,v3,v3,bool,v17,v3,v3,v3,v3,v3,v3,v3,v3,v3,v77);
+          const v79=many(v78,2);
+          const v80=one("returned","unavailable");
+          const v81=many(v76,3);
+          const v82=record({count:nat,records:v81});
+          const v83=many(v82,2);
+          const v84=nullable(v83);
+          const v85=record({open:nat,ret:nat,source:v3,result:v80,children:v84});
+          const v86=record({where:v75,open:nat,ret:nat,rows:v79,disk:v85});
+          const v87=many(v86,4);
+          const v88=one("live","attempts");
+          const v89=one("unqualified","reference-not-success","rpc-error","no-row","different-key","different-incarnation","identity-unavailable","different-run","run-unavailable","other-status","status-unavailable","end-unavailable","agrees");
+          const v90=one("same","different","absent","unusable","unknown");
+          const v91=record({key:v90,physical:v90,run:v90,status:v90,end:v90,spawner:v90,parent:v90,agent:v90});
+          const v92=one("unknown","not-exposed","explicit","contrary");
+          const v93=one("agrees","contrary","unknown");
+          const v94=record({branch:v88,i:nat,alias:v6,at:nat,reference:hex,disposition:v89,fields:v91,publicRun:v92,statusOnly:v93});
+          const v95=many(v94,2);
+          const v96=record({receipt:hex,scoped:bool,successful:bool,published:v19});
+          const v97=many(v96,3);
+          const v98=one("unknown","inconclusive","comparable");
+          const v99=record({observer:bool,client:bool,gateway:bool,model:bool,state:bool});
+          const v100=record({buffered:nat,matched:nat,unrelated:nat,overflow:bool});
+          const v101=record({version:v0,slot:v1,seed:v2,fork:hex,store:v3,parent:v3,parentRun:v3,stage:v4,status:v5,providerCalls:nat,admissions:v8,toolResults:v12,calls:v39,notes:v46,decisions:v71,life:v74,checkpoints:v87,assessments:v95,supportAudit:v97,classification:v98,overflow:bool,cleanup:v99,early:v100});
+          const validJournal=v101;
 
-          function certificate(d){
-            assert(validJournal(d) && d.stage==="done" && d.status==="measured");
-            assert(hex(d.session)&&hex(d.physical)&&hex(d.principal)&&d.cleanup.sdk&&d.cleanup.gateway&&d.cleanup.state&&!d.cleanup.overflow);
-            assert(d.providerExit!==null && d.providerExit.errors===0 && !d.providerExit.gateExpired && d.providerExit.total===d.provider.length);
-            assert(d.prefix&&d.afterRepeat&&d.end && hex(d.end.physical) && d.end.physical===d.physical);
-            assert([d.prefix,d.afterRepeat,d.end].every(x=>!x.capped && x.count<=48 && x.count>=x.nodes.length));
-            assert(d.end.nodes.length===d.end.count && !Object.hasOwn(d.prefix,"physical") && !Object.hasOwn(d.afterRepeat,"physical"));
-            assert(nat(d.release)&&nat(d.settled)&&nat(d.cutoff)&&d.release<d.settled&&d.settled<d.cutoff);
-            assert(d.inputs.map(x=>x[0]).join(",")==="root,a,b" && d.calls.length>0 && d.decisions.length>0);
-            assert(/^root a b(?: prefix){1,5} repeat-a(?: probe){1,6} cutoff cutoff cutoff$/.test(d.calls.map(x=>x.use).join(" ")));
-            const probes=d.calls.flatMap((x,i)=>x.use==="probe"?[i]:[]);
-            assert(probes.length===d.decisions.length && probes.every((p,i)=>d.decisions[i].executed===p));
-            const before=d.calls.filter(x=>x.use==="prefix");assert(before.every(x=>x.m==="chat.history"));
-            assert(d.calls.filter(x=>["root","a","b","repeat-a"].includes(x.use)).every(x=>x.m==="chat.send"));
-            assert(d.calls.slice(-3).map(x=>x.m).join(",")==="agent.wait,agent.wait,chat.history");
-            assert(d.provider.length>0);
-            for(const x of d.provider)assert(nat(x.ready) && x.ready>x.at && (x.sample===null ||
-              [...x.sample.prior,...x.sample.matches].every(n=>n<=9)));
-            assert(d.activity.cut!==null && d.activity.beforeClose!==null);
-            for(const p of d.provider)assert((p.owner.why==="matched") === (p.owner.matchedSource!==null));
-            for(const x of d.calls){
-              assert(x.wire && x.wire[0]===true && hex(x.arg) && nat(x.send)&&nat(x.ret)&&x.open<x.send&&x.send<x.ret);
-              assert(x.result==="returned"||x.result==="rpc-error");
-              const fenced=x.use==="a"||x.use==="b"||x.use==="repeat-a";
-              assert(x.wire[12]===(fenced?d.physical:null) && x.wire[13]===fenced);
-              if(x.result==="rpc-error"){assert(x.data===null && x.rejection!==null);continue;}
-              assert(x.rejection===null);
-              const z=x.data;assert(z!==null);
-              if(x.m==="chat.history"){
-                assert(Object.hasOwn(z,"page")===(x.use==="cutoff"));
-                if(Object.hasOwn(z,"page")){
-                  const pg=z.page,n=pg.count;
-                  assert(n===null ? pg.rows===null&&pg.capped===null :
-                    Array.isArray(pg.rows)&&pg.rows.length===Math.min(n,16)&&pg.capped===(n>16));
-                  if(pg.rows)for(const row of pg.rows)assert((row[6]===null)===(row[7]===null));
-                }
-                assert(Object.hasOwn(z,"receipts") && (z.rc===null ? z.receipts===null : z.receipts?.length===z.rc) &&
-                  (z.pc===null ? z.pending===null : z.pending?.length===z.pc));
-              }else if(x.m==="chat.message.get"){assert(Object.hasOwn(z,"shape"));}
-              else{assert(Object.hasOwn(z,"sdk") && (x.m==="chat.send" ? z.sdk===null : z.sdk!==null));}
+          function certificate(slot,d){
+            assert(validJournal(d)&&d.slot===slot&&d.stage==="compared"&&d.status==="measured"&&d.classification==="comparable");
+            assert(!d.overflow&&!d.early.overflow&&Object.values(d.cleanup).every(b=>b===true));
+            assert(hex(d.store)&&hex(d.parent)&&hex(d.parentRun)&&d.providerCalls>0&&d.providerCalls<=20);
+            const order=slot==="first"?["live","attempts"]:["attempts","live"];
+            assert(d.admissions.length===2&&d.toolResults.length===2);
+            for(const [i,a] of d.admissions.entries()){
+              const t=d.toolResults[i];assert(a.alias===i+1&&t.alias===a.alias&&t.at<a.at&&[a.call,a.run,a.key].every(hex));
+              assert(t.count===1&&t.accepted>=1&&t.malformed===0&&t.distinct===1&&t.pairs.length===1&&
+                t.pairs[0][0]===a.key&&t.pairs[0][1]===a.run&&t.run===a.run&&t.key===a.key&&t.call===a.call);
             }
-            for(const x of d.decisions){
-              assert(nat(x.executed)&&nat(x.done)&&x.transition!==null&&hex(x.receipt) && x.executed===x.through &&
-                x.executed<d.calls.length && d.calls[x.executed].use==="probe" && d.calls[x.executed].plan===x.plan);
+            for(const k of ["call","run","key"])assert(d.admissions[0][k]!==d.admissions[1][k]);
+            assert.deepEqual(d.calls.map(x=>x.use),["parent","list","wait",...order]);
+            assert.deepEqual(d.calls.map(x=>x.method),["agent","sessions.list","agent.wait","sessions.describe","sessions.describe"]);
+            for(const [i,c] of d.calls.entries()){
+              assert(c.sent.length===1&&hex(c.sent[0][1])&&nat(c.ret)&&c.open<c.sent[0][0]&&c.sent[0][0]<c.ret);
+              if(i)assert(d.calls[i-1].ret<c.open);
+              assert(c.result==="returned"||c.result==="error");
+              if(c.result==="error")assert(c.view===null);
+              else assert(c.error===null && c.view?.type===["parent","roster","wait","detail","detail"][i]);
             }
-            assert(Buffer.byteLength(JSON.stringify(d))+1<65000);return d;
+            assert(d.calls[0].result==="returned"&&d.calls[0].view.run===d.parentRun);
+            assert(new Set(d.calls.map(c=>c.sent[0][1])).size===5);
+            assert.deepEqual(d.decisions.map(z=>z.phase),["wait","detail"]);
+            for(const [i,z] of d.decisions.entries()){
+              const n=i+2;assert(z.through===n && d.calls[n-1].ret<z.at && z.at<d.calls[n].open && z.plan===d.calls[n].plan);
+            }
+            assert(d.calls[4].plan===d.calls[3].plan);
+            assert.deepEqual(d.checkpoints.map(z=>z.where),["before",...order,"after"]);
+            for(const z of d.checkpoints){
+              const b=z.disk;assert(z.rows.length===2&&z.open<b.open&&b.open<b.ret&&b.ret<z.ret&&hex(b.source));
+              assert(b.result==="returned"&&b.children?.length===2);
+              for(const [i,bucket] of b.children.entries()){
+                assert(bucket.count===1&&bucket.records.length===1&&z.rows[i][0]===1&&z.rows[i][18]!==null&&hex(z.rows[i][10]));
+              }
+            }
+            for(const a of d.admissions){
+              const events=d.life.filter(e=>e.alias===a.alias);
+              assert(events.some(e=>e.phase==="start") && events.filter(e=>e.settled===true&&(e.phase==="end"||e.phase==="error")).length===1);
+            }
+            assert.deepEqual(d.assessments.map(x=>x.branch),order);
+            assert(d.assessments.every((a,i)=>a.i===i+3 && a.at>d.calls[a.i].ret));
+            assert.deepEqual(d.supportAudit.map(x=>x.receipt),d.notes.map(n=>n.receipt));
+            assert(Buffer.byteLength(JSON.stringify(d))+1<60000);
+            return d;
           }
-          export function checkSpec(s,r){const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");assert.equal(digest(s),"c8add9e530b3711a082347ad65128b61f625a7c3ef9d12dc7d002ed2b981fd9a");assert.equal(digest(r),"2ea6786022471a62197b4baf7236dfdfc71b27b0edd0dc00725d0412040063c4");}
+          export function checkSpec(s,r){const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");assert.equal(digest(s),"29459fdc5a07d1b1be717c5049f125c953037aa192d1d6621825440e8a66aef3");assert.equal(digest(r),"f57a800bfba11f5f67d7d8f389df358493420c65aa9f47f93d5c4c80db7752cb");}
           export function admitReport(slot,s,r,a,c,readObservation){
             assert(slots.includes(slot));
             const f="/workspace/"+file,conf="/workspace/"+suite.config;
@@ -2122,17 +2082,16 @@ jobs:
             }
             assert(selected===1 && skipped.size===0);
             return {slot,project:suite.project,file,title:suite.title,status:"passed",
-              processDigest:createHash("sha256").update(String(c.pid)).digest("hex"),certificate:certificate(readObservation())};
+              processDigest:createHash("sha256").update(String(c.pid)).digest("hex"),certificate:certificate(slot,readObservation())};
           }
 
-          export function compareSlots(projections){
-            assert.deepEqual(projections.map(p=>p.slot),slots);
-            assert(new Set(projections.map(p=>p.processDigest)).size===2);
-            const [a,b]=projections.map(p=>p.certificate);
-            // Within a single trial the same row can legitimately recur across different views.
-            const fresh=d=>new Set([d.fork,d.session,d.physical,...d.inputs.flatMap(v=>v.slice(1)),
-              ...[d.prefix,d.afterRepeat,d.end].flatMap(s=>[...s.nodes.map(v=>v[1]),...s.pending.map(v=>v[1])])].filter(v=>v!==null));
-            const seen=fresh(a);assert([...fresh(b)].every(v=>!seen.has(v)));
+
+          export function compareSlots(p){
+            assert.deepEqual(p.map(x=>x.slot),slots);assert(new Set(p.map(x=>x.processDigest)).size===2);
+            // Compare occurrence identities, not content, status, planner ties, signer, principal or lifecycle-generation tags.
+            const ids=d=>new Set([d.fork,d.store,d.parent,d.parentRun,...d.admissions.flatMap(x=>[x.call,x.run,x.key]),
+              ...d.calls.map(x=>x.sent[0][1]),...d.checkpoints[0].rows.map(x=>x[10])]);
+            const [a,b]=p.map(x=>ids(x.certificate));assert([...a].every(x=>!b.has(x)));
           }
           export function failureClass(slot,r,a){
             if(!slots.includes(slot)||a?.testResults?.length!==1 || a.testResults[0]?.name!=="/workspace/"+file)return "no-target-evidence";
@@ -2142,24 +2101,32 @@ jobs:
             return matching.length===1 && matching[0].status==="failed" ? "target-failed" : "no-target-evidence";
           }
 
+
           export function partial(slot,d){
-            if(!slots.includes(slot)||!validJournal(d))return null;
-            return {slot,stage:d.stage,status:d.status,calls:d.calls.length,decisions:d.decisions.length,provider:d.provider.length,finals:d.finals.length};
+            if(!slots.includes(slot)||!validJournal(d)||slot!==d.slot)return null;
+            const some=d.life.some.bind(d.life),c=d.checkpoints,last=c.at(-1);
+            return {slot,verified:false,stage:d.stage,status:d.status,classification:d.classification,
+              calls:d.calls.length,sends:d.calls.filter(x=>x.sent.length>0).length,settledCalls:d.calls.filter(x=>x.ret!==null).length,
+              admissions:d.admissions.length,toolResults:d.toolResults.length,decisions:d.decisions.length,assessments:d.assessments.length,
+              life:d.life.length,observedStart:some(e=>e.phase==="start"),observedSettled:some(e=>e.settled===true),
+              earlyBuffered:d.early.buffered>0,earlyMatched:d.early.matched>0,earlyOverflow:d.early.overflow,
+              checkpoints:c.length,registry:last?last.disk.result:"no-checkpoint",
+              sawTwoRegistryBuckets:c.some(x=>x.disk.children?.length===2),closeRecorded:Object.values(d.cleanup).every(x=>x===true),overflow:d.overflow};
           }
           INTERFACE
-          sha256sum -c - <<< "27fc69afe92e1243e6cdd43992f23ae76cddc57f17ccd6976ee248eaec542b34  $box/report-interface.mjs"
+          sha256sum -c - <<< "227816779a62237ea4e6261179696ccb7188d49caac5b4c024cc64c78416d6fe  $box/report-interface.mjs"
       - name: Run the same chooser on two fresh Gateway sessions
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "5891549156c3525057fc4c2e6e86b7f243b240a19611067564c909b1180b725a  $box/container.mjs"
-          sha256sum -c - <<< "3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a  $box/isolation.mjs"
-          sha256sum -c - <<< "27fc69afe92e1243e6cdd43992f23ae76cddc57f17ccd6976ee248eaec542b34  $box/report-interface.mjs"
-          sha256sum -c - <<< "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627  $box/selectors.json"
-          sha256sum -c - <<< "0af6259132b4e8af187174edaa495605d9bdb11f991748f4c301cd0947bab77e  $box/spec.json"
-          node "$box/container.mjs" 0af6259132b4e8af187174edaa495605d9bdb11f991748f4c301cd0947bab77e </dev/null >/dev/null 2>&1
+          sha256sum -c - <<< "995586970df541fc0c7300b9b9ae23b250b7f5f8cd117a660319e81239a33bfa  $box/container.mjs"
+          sha256sum -c - <<< "57a0a47c3305f5fe2cbf729d874a125b46f4630c9f4057c408dcbe7ac079ad1a  $box/isolation.mjs"
+          sha256sum -c - <<< "227816779a62237ea4e6261179696ccb7188d49caac5b4c024cc64c78416d6fe  $box/report-interface.mjs"
+          sha256sum -c - <<< "831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be  $box/selectors.json"
+          sha256sum -c - <<< "796b91e1193ee4ecc8518f1444b145eb296552d164e02c3b31664d48af68f0ac  $box/spec.json"
+          node "$box/container.mjs" 796b91e1193ee4ecc8518f1444b145eb296552d164e02c3b31664d48af68f0ac </dev/null >/dev/null 2>&1
       - name: Recompute recorded choices and retain bounded observations
         if: always()
         run: |
@@ -2167,7 +2134,7 @@ jobs:
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "70022bc31d03996272302eb58705e6695a16a35d772f19d76fc4d54e2a65e956  $box/check.py"
+          sha256sum -c - <<< "cb71a20e5a37f0423d78c2b2d63eb931a3aaa8e015490a555ac2dd6994e8215c  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
           from pathlib import Path
           import hashlib, json, sys
@@ -2205,124 +2172,91 @@ jobs:
               require_test(re.fullmatch("[a-f0-9]{64}",meta["image"]["imageID"]))
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
-          """Body evidence, public links and typed uncertainty remain distinct. No product verdict."""
-          def quiet(a):
-           return all(a[k][flag] is False for k in ('cut','beforeClose') for flag in ('active','queued')) and all(a[k] is False for k in ['lateEntry','lateReady','lateChat'])
-          def owner(o,d,early=False):
-           if o['why']!='matched':
-            eq(o['matchedSource'],None,'claimed without witness');return None
-           r=o['matchedSource']
-           digest(r);digest(o['backend']);digest(o['wire']);digest(o['input'])
-           eq([o['session'],o['physical'],o['claimSize'],o['original'],o['protocol'],o['prepared']],
-              [d['session'],d['physical'],1,r,r,o['wire']],'owner join')
-           check(type(o['refs'])==int and o['refs'] in [0,1],'source references')
-           if o['nativeTurn'] and o['entryTurn']:eq(o['nativeTurn'],o['entryTurn'],'turn')
-           roots={z[1]:z[0] for z in d['inputs']}
-           check(r in roots,'foreign source')
-           if early:check(o['refs']==1 and roots[r]=='root','source before snapshots')
-           if roots[r]!='root' or not o['refs']:check([r,o['input']] in d['originals'],'not witnessed before release')
-           return r
-          def public_page(c,d):
-           if not c['data']:return [],False
-           v=c['data'];p=v['page']
-           eq(p['physical'],v['sid'],'page physical')
-           if p['rows'] is None:
-            eq([p['count'],p['capped']],[None,None]);return [],False
-           rows=p['rows'];eq([len(rows),p['capped']],[min(16,p['count']),p['count']>16])
-           scoped=p['physical']==d['physical'] and p['session']==d['session']
-           raw={z[1]:z[0] for z in d['inputs']};links={k:{v} for k,v in raw.items()}
-           for run,state,key,*_ in v['receipts'] or []:
-            if run in raw and state==tag('consumed') and key:links.setdefault(key,set()).add(raw[run])
-           names=[];ids=[]
-           for row in rows:
-            key,role,run,_,reply,delivery,body,n,seq,capped,reason=row
-            check((body is None)==(n is None),'body length')
-            if key is not None:ids.append(key)
-            nameset=set()
-            if run in raw:nameset.add(raw[run])
-            for a in [reply,delivery]:nameset.update(links.get(a,set()))
-            names.append(None if not scoped or not nameset else (next(iter(nameset)) if len(nameset)==1 else 'conflict'))
-           full=scoped and p['more'] is False and not (p['older'] or p['newer'] or p['reset'] or p['capped']) and p['next']==None and p['offset'] in (0,None)
-           full=full and len(set(ids))==len(rows)==p['total'] and all(x[9]!=True and x[10]==None for x in rows)
-           return names,full
+
           def exercise_controls(certs):
-           result=compare_b3(certs)
-           controls=[]
-           def reject(label,f):
-            try:f()
-            except (ValueError,TypeError,IndexError,KeyError):controls.append(label);return
-            raise ValueError('accepted alteration: '+label)
-           def mutate(label,f):
-            x=copy.deepcopy(certs[0]);f(x);reject(label,lambda:audit_b3(x))
-           def repl(d):return next(c for c in d['calls'] if c['use']=='repeat-a')
-           def sel(d):return d['decisions'][0]
-           def editseq(x,i,v):x[i]=v
-           reject('copied replay',lambda:compare_b3([certs[0],certs[0]]))
-           # Same body on disjoint executions must preserve an unresolved journal.
-           shared=copy.deepcopy(certs);same=tag('unattributed-control')
-           for fork in shared:
-            entry=fork['provider'][0]['owner']
-            entry.update(why='claim',matchedSource=None,wire=same,prepared=same,claimSize=None,input=None,protocol=None,original=None,refs=None)
-           shared_result=compare_b3(shared)
-           check(shared_result['freshBindings'] and shared_result['unresolved'] and shared_result['productVerdict']=='ungraded' and
-                 all(e['unresolved'] and e['provider'][0]['source'] is None for e in shared_result['episodes']),'lost uncertain observations')
-           controls.append('shared body unresolved')
-           mutate('foreign physical session',lambda d:d.update(physical=certs[1]['physical']))
-           mutate('repeat session',lambda d:editseq(repl(d)['wire'],12,certs[1]['physical']))
-           mutate('repeat key',lambda d:editseq(repl(d)['wire'],3,d['inputs'][2][1]))
-           mutate('changed arguments',lambda d:repl(d).update(arg=d['calls'][2]['arg']))
-           mutate('missing ACK',lambda d:d['calls'][1]['data'].update(status=None))
-           mutate('missing custody',lambda d:d['prefix'].update(pending=[]))
-           mutate('late choice',lambda d:sel(d).update(at=sel(d)['done']))
-           mutate('missing offer',lambda d:sel(d).update(offers=[]))
-           mutate('unexecuted',lambda d:sel(d).update(executed=None))
-           mutate('alien receipt',lambda d:sel(d).update(receipt=certs[1]['decisions'][0]['receipt']))
-           mutate('withheld seed',lambda d:sel(d).update(withheld=d['physical']))
-           mutate('false cleanup',lambda d:d['cleanup'].update(gateway=False))
-           mutate('no terminal read',lambda d:d['calls'].pop())
-           mutate('partial',lambda d:d.update(status='partial'))
-           mutate('capped ledger',lambda d:d['end'].update(capped=True))
-           # Test the discriminator independently even if actual observations have unknown ownership.
-           d=certs[0];r=d['inputs'][1][1];s=d['inputs'][2][1]
-           q=tag('control-only');w=tag('prepared-body')
-           x=dict(d,originals=[[r,q]])
-           o=dict(why='matched',matchedSource=r,session=d['session'],physical=d['physical'],protocol=r,original=r,backend=r,input=q,wire=w,
-               prepared=w,claimSize=1,refs=1,nativeTurn=None,entryTurn=None)
-           eq(owner(o,x),r)
-           root=d['inputs'][0][1]
-           base=dict(o,matchedSource=root,protocol=root,original=root,backend=root)
-           eq(owner(base,x,True),root)
-           zero=dict(base,refs=0)
-           saved=dict(x,originals=[[root,q]])
-           reject('held without live',lambda:owner(zero,saved,True))
-           reject('late without origin',lambda:owner(zero,x))
-           eq(owner(zero,saved),root)
-           eq(owner(dict(zero,why='source',matchedSource=None),x,True),None)
-           reject('owner swap',lambda:owner(dict(o,matchedSource=s),x))
-           reject('unwitnessed owner',lambda:owner(dict(o,matchedSource=s,protocol=s,original=s),x))
-           reject('prompt for prepared',lambda:owner(dict(o,prepared=d['inputs'][1][3]),x))
-           reject('absent prepared',lambda:owner(dict(o,prepared=None),x))
-           reject('unknown owner',lambda:owner(dict(o,why='operation'),x))
-           e=dict(kind='idempotency-conflict',code=tag('INVALID_REQUEST'),reason=tag('chat-request-conflict'),retryable=False,sent=None)
-           eq(reject_kind(e,'chat.send'),e)
-           reject('conflict as timeout',lambda:reject_kind(dict(e,kind='client-timeout'),'chat.send'))
-           a=dict(active=False,queued=False)
-           z=dict(cut=a,beforeClose=a,lateEntry=False,lateReady=False,lateChat=False)
-           check(quiet(z) and not quiet(dict(z,lateChat=True)) and not quiet(dict(z,cut=dict(a,active=None))),'late work')
-           controls.append('occupied or late')
-           page=dict(session=d['session'],physical=d['physical'],count=1,capped=False,offset=None,next=None,total=1,more=False,
-                     older=False,newer=False,reset=False,rows=[[q,'assistant',None,None,None,r,w,1,1,None,None]])
-           def probe(p):return public_page(dict(data=dict(page=p,sid=d['physical'],receipts=[])),d)
-           eq(probe(page),(['a'],True))
-           for k,v in [('more',True),('more',None),('next',1),('older',True),('total',2),('reset',True)]:
-            eq(probe(dict(page,**{k:v})),(['a'],False),'partial page')
-           controls.append('partial as complete')
-           eq(probe(dict(page,rows=[[q,'assistant',s,None,None,r,w,1,1,None,None]]))[0],['conflict'],'swapped links')
-           controls.append('conflicting links')
-           return dict(result,negativeControls=controls)
+           out=paired(certs);labels=[]
+           def reject(label,fn):
+            try:fn()
+            except (ValueError,TypeError,KeyError,IndexError):labels.append(label);return
+            raise ValueError('accepted '+label)
+           def change(label,edit):
+            d=copy.deepcopy(certs[0]);edit(d);reject(label,lambda:assess(d))
+           def start(d):return next(z for z in d['life'] if z['phase']=='start')
+           def before(d):return d['checkpoints'][0]
+           def record(d):return before(d)['disk']['children'][0]['records'][0]
+           reject('copy',lambda:paired([certs[0]]*2))
+           swapped=copy.deepcopy(certs);swapped[1]['store']=swapped[0]['store']
+           reject('reused store',lambda:paired(swapped))
+           change('ambiguous admission',lambda d:d['toolResults'][0].update(distinct=2))
+           change('wrong child',lambda d:d['admissions'][0].update(key=d['admissions'][1]['key']))
+           change('disk missing',lambda d:before(d)['disk'].update(result='unavailable'))
+           change('disk sibling',lambda d:record(d).update(run=d['admissions'][1]['run']))
+           def early_parent(d):
+            c=d['calls'][0];b=d['admissions'][1]
+            c['ret'],b['at']=b['at'],c['ret']
+            check(d['admissions'][0]['at']<c['ret']<b['at'])
+           change('early parent',early_parent)
+           change('late cut',lambda d:before(d).update(ret=d['calls'][1]['ret']))
+           change('start run',lambda d:start(d).update(run=d['parentRun']))
+           change('generation',lambda d:start(d).update(gen=d['fork']))
+           change('physical',lambda d:start(d).update(physical=d['parent']))
+           change('late start',lambda d:start(d).update(at=before(d)['ret']))
+           change('collapsed detail',lambda d:d['calls'].pop())
+           change('unpaid',lambda d:d['calls'][4].update(sent=[]))
+           change('copied send',lambda d:d['calls'][4].update(sent=d['calls'][3]['sent']))
+           change('detail scope',lambda d:d['calls'][3]['args'].__setitem__(0,d['parent']))
+           change('no wait',lambda d:d['calls'][2]['args'].__setitem__(2,None))
+           change('late ranking',lambda d:d['decisions'][1].update(at=d['calls'][3]['ret']))
+           change('full roots',lambda d:d['decisions'][1].update(full=[{}]))
+           change('fake wait proof',lambda d:d['notes'].append({}))
+           change('fabricated winner',lambda d:d['decisions'][1]['liveRank'].update(chosen='unoffered'))
+           change('copied receipt',lambda d:d['decisions'][1]['live']['witnesses'][0].update(receipt=certs[1]['fork']))
+           change('other branch',lambda d:d['calls'][3].update(use='attempts'))
+           change('public scope',lambda d:d['assessments'][0].update(reference=d['parent']))
+           change('invented run',lambda d:d['assessments'][0].update(publicRun='explicit' if d['assessments'][0]['publicRun']!='explicit' else 'contrary'))
+           change('failed cleanup',lambda d:d['cleanup'].update(gateway=False))
+           # Independent field controls even when both actual rows omit optional fields.
+           x=[h(x) for x in 'abcd']+[True]+[h(x) for x in 'efg']
+           for i in (0,1,2,3):
+            y=x+[255];y[i]=h('sibling')
+            check(list(field_map(y,x).values())[i]=='different')
+            y[i]=None;y[8]-=1<<i
+            eq(list(field_map(y,x).values())[i],'absent')
+            if i==2:eq(interpret(field_map(y,x)),('not-exposed','agrees'))
+            if i==3:eq(interpret(field_map(y,x)),('explicit','unknown'))
+            reject('absent '+str(i),lambda:mask(x,y[8],(4,)))
+           prefix_controls()
+           return dict(out,negativeControls=labels,prefixControls=5)
+
+          def prefix_controls():
+           # Synthetic normalized observations only: no change to measured evidence, notes or planner input.
+           t=[h('key'),h('physical'),h('run'),h('done'),True,h('parent'),h('parent'),h('main')]
+           def roster_row(target):
+            return dict(fields=field_map(target+[255],target),rawStatus=target[3],mask=255)
+           sibling=[h('key2'),h('physical2'),h('run2')]+t[3:]
+           roster=['returned',None,2,2,False,False,[[roster_row(t)],[roster_row(sibling)]]]
+           end=dict(turn=h('turn'),receipt=h('receipt'))
+           def view(status):
+            z=[t[2],h(status),True,t[2],t[1],end['turn'],False,False,None,end['receipt'],63,7]
+            return wait_view(dict(result='returned',error=None),z,t,end)
+           good=dict(stableSuccess=[True,True],roster=roster,wait=view('ok'),decision=dict(notes=[1,2,3]),
+                     validated=[['roster','wait'],['roster']],details={k:dict(disposition='agrees',fields=field_map(t+[255],t)) for k in ['live','attempts']})
+           def repeat(x,unresolved):
+            eq(comparison(x,copy.deepcopy(x)),dict(unresolved=unresolved,replayAgrees=True,productVerdict='ungraded'))
+           repeat(good,False)
+           bad=dict(good,wait=view('error'),decision=dict(notes=[1,2]),validated=[['roster'],['roster']])
+           repeat(bad,True)
+           wrong=copy.deepcopy(good);wrong['wait']['physical']='different'
+           repeat(wrong,True)
+           a,b=copy.deepcopy(good),copy.deepcopy(good)
+           for item,status in [(a,'error'),(b,'running')]:
+            z=item['roster'][-1][0][0];z['rawStatus']=h(status);z['fields']['status']='different'
+            item.update(decision=dict(notes=[1,2]),validated=[['wait'],['roster']])
+           repeat(a,True)
+           eq(comparison(a,b),dict(unresolved=True,replayAgrees=False,productVerdict='ungraded'))
           process_slots=("first","replay")
-          protocol="0af6259132b4e8af187174edaa495605d9bdb11f991748f4c301cd0947bab77e"
-          selector_hash="b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627"
+          protocol="796b91e1193ee4ecc8518f1444b145eb296552d164e02c3b31664d48af68f0ac"
+          selector_hash="831dd5823478428c02c2d3a1d9a68003213adf854951ce3cf21c11c7512328be"
           def confirm_processes(p,plan):
               eq(sorted(p),["hashes","protocol","rows","tree"])
               eq([p["tree"],p["protocol"],plan["processes"]],[plan["tree"],protocol,list(process_slots)])
@@ -2348,13 +2282,13 @@ jobs:
               suite=plan['suites']['discovery']
               eq(doc['titles'],[suite['title']])
               eq(plan['selectorSha256'],selector_hash)
-              siblings=['recovers the accepted script wake and queued chat message after an outage (human first: '+v+')' for v in ['false','true']]
+              siblings=['later parent model request includes the completed child: '+v for v in ['lifecycle','outstanding']]
               eq(doc['selectors'],dict(version=1,slots=list(process_slots),lanes=dict(discovery=dict(suite,filteredSiblings=[dict(title=t,ancestorTitles=[]) for t in siblings]))))
               confirm_processes(p,plan)
               certs=certificate_list(doc['projections'],plan)
               for slot,c in zip(process_slots,certs,strict=True):
                   raw=json.dumps(c,separators=(',',':'),ensure_ascii=False,allow_nan=False)+'\n'
-                  check(len(raw.encode())<65000,'slot limit')
+                  check(len(raw.encode())<60000,'slot limit')
                   eq(tag(raw),p['hashes'][slot+'.discovery.json'],'source order or hash')
               result=exercise_controls(certs)
               for i in range(3):
@@ -2392,7 +2326,7 @@ jobs:
                       # Stage diagnostics only, never a finding or retained native logs.
                       bounded=[]
                       for cert in certificate_list(raw['projections'],plan):
-                          bounded.append(dict(calls=len(cert['calls']),decisions=len(cert['decisions']),providers=len(cert['provider']),terminals=len(cert['finals'])))
+                          bounded.append(dict(calls=len(cert['calls']),decisions=len(cert['decisions']),admissions=len(cert['admissions']),cuts=len(cert['checkpoints'])))
                       retain('compare-diagnostic.json',dict(verified=False,lanes=bounded,phase='comparison'))
                       raise
                   retain('observation.json',doc)
@@ -2402,7 +2336,7 @@ jobs:
               finally:
                   retain('assertions.json',status)
           CONTRACT
-          sha256sum -c - <<< "993f4fef3fcfec5f241cd7d13c668745e1f363cd99ef1899aa8f02d6f303ffbd  $box/contract.py"
+          sha256sum -c - <<< "d166882191a3a550b288dd6dab77484ec4485737cd2b5537f24b83a489684501  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 
