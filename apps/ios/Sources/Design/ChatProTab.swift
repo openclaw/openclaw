@@ -40,6 +40,8 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
+    @State private var showsVideoCall = false
+    @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
@@ -125,6 +127,31 @@ struct ChatProTab: View {
 
     var body: some View {
         self.content
+            .fullScreenCover(isPresented: self.$showsVideoCall) {
+                TalkCameraControls(
+                    manager: self.appModel.talkMode,
+                    agentName: self.agentDisplayName,
+                    status: Self.talkControl(appModel: self.appModel).statusPhrase,
+                    endCall: {
+                        self.appModel.setTalkEnabled(false)
+                        self.showsVideoCall = false
+                    },
+                    showChat: { self.showsVideoCall = false },
+                    setSpeakerphone: self.appModel.setTalkSpeakerphoneEnabled,
+                    avatar: { self.headerIdentityBadge(size: 112) })
+            }
+            .onChange(of: self.appModel.talkMode.canShareCamera) { _, ready in
+                if ready, !self.hasOpenedVideoCall {
+                    self.hasOpenedVideoCall = true
+                    self.showsVideoCall = true
+                }
+            }
+            .onChange(of: self.appModel.talkMode.isEnabled) { _, enabled in
+                if !enabled {
+                    self.showsVideoCall = false
+                    self.hasOpenedVideoCall = false
+                }
+            }
             .task {
                 if self.speech == nil {
                     let gateway = self.appModel.operatorSession
@@ -523,6 +550,16 @@ struct ChatProTab: View {
         }
     }
 
+    private var chatTalkControl: OpenClawChatTalkControl {
+        var control = Self.talkControl(appModel: self.appModel)
+        if self.appModel.talkMode.isEnabled,
+           self.hasOpenedVideoCall || self.appModel.talkMode.canShareCamera || self.appModel.talkMode.isCameraSharing
+        {
+            control.showCall = { self.showsVideoCall = true }
+        }
+        return control
+    }
+
     @ViewBuilder
     private var chatSurface: some View {
         if let viewModel {
@@ -553,7 +590,7 @@ struct ChatProTab: View {
                 talkControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
                     isCaptureInFlight: self.appModel.talkMode.isEnabled)
-                    ? Self.talkControl(appModel: self.appModel)
+                    ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
@@ -650,6 +687,8 @@ struct ChatProTab: View {
             }
             .clipShape(Circle())
         }
+        // Let the waveform draw beyond the badge without moving the toolbar or call status.
+        .frame(width: size + 4, height: size + 4)
         .accessibilityElement(children: .ignore)
     }
 
@@ -1189,7 +1228,7 @@ struct ChatVoiceAvatar<Avatar: View>: View {
         TalkAvatarWaveformView(
             phase: self.phase,
             palette: .openClawBrand,
-            diameter: self.avatarSize + 4,
+            diameter: max(self.avatarSize + 8, self.avatarSize * 1.2),
             avatarDiameter: self.avatarSize)
         {
             self.avatar
