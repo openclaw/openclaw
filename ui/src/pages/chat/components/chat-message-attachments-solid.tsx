@@ -428,6 +428,12 @@ function AttachmentContent(
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
     scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
+  const previewable = () =>
+    props.gallery ||
+    (model().media?.playback ??
+      attachment().playback ??
+      (isCanonicalInboundMediaSource(attachment().url) ? "native" : undefined)) === "native" ||
+    quickTimeSize();
   const preview = createMemo(() => {
     if (props.presentation !== "preview" || attachment().kind !== "video" || !ready()) {
       localPoster = undefined;
@@ -454,9 +460,7 @@ function AttachmentContent(
       }
     }
     const key =
-      src &&
-      model().openAttachmentSidebar &&
-      (props.gallery || model().media?.playback === "native" || quickTimeSize())
+      src && model().openAttachmentSidebar && previewable()
         ? JSON.stringify([identity, url, attachment().artifactId, src, quickTimeSize()])
         : undefined;
     if (localPoster?.key !== key) {
@@ -495,7 +499,10 @@ function AttachmentContent(
         when={
           props.presentation === "preview" &&
           attachment().kind === "video" &&
-          model().resolved?.status === "checking"
+          props.options.mediaReadAllowed !== false &&
+          model().resolved?.status === "checking" &&
+          model().openAttachmentSidebar &&
+          previewable()
         }
       >
         <div

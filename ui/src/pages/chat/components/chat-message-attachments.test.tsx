@@ -72,20 +72,42 @@ function AttachmentContent(props: AttachmentTestProps) {
   );
 }
 
-it("keeps the video preview footprint while checking the saved attachment", () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(() => new Promise(() => {})),
-  );
-  const item = makeAttachment("media://inbound/survey.mp4", "survey.mp4", "video/mp4", {
-    kind: "video",
-  });
-  const view = mountSolid(() => (
-    <MessageAttachment item={item} options={{}} presentation="preview" />
-  ));
-  expect(view.container.querySelector(".chat-video-preview__content--poster")).not.toBeNull();
-  expect(view.container.querySelector("video, button, a")).toBeNull();
-});
+it.each(["native", "transcode"] as const)(
+  "keeps the %s video presentation through delayed metadata",
+  async (playback) => {
+    const metadata = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => metadata.promise),
+    );
+    const native = playback === "native";
+    const label = native ? "survey.mp4" : "survey.mov";
+    const item = makeAttachment(
+      `media://inbound/${label}`,
+      label,
+      native ? "video/mp4" : "video/quicktime",
+      {
+        kind: "video",
+        playback,
+      },
+    );
+    const view = mountSolid(() => (
+      <MessageAttachment item={item} options={{}} presentation="preview" onOpenSidebar={vi.fn()} />
+    ));
+    const preview = () => view.container.querySelector(".chat-video-preview__content--poster");
+    expect(Boolean(preview())).toBe(native);
+    expect(view.container.querySelector("video, .chat-message-image-button")).toBeNull();
+    metadata.resolve(Response.json({ ...mediaTicketPayload("survey"), playback }));
+    await waitForSolid(() => {
+      expect(Boolean(preview())).toBe(native);
+      expect(
+        view.container.querySelector(
+          native ? ".chat-message-image-button" : ".chat-assistant-attachment-card__expand",
+        ),
+      ).not.toBeNull();
+    });
+  },
+);
 
 function draw(
   content: AssistantAttachmentItem[],
