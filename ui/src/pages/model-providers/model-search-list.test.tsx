@@ -228,6 +228,25 @@ it("reserves no result area until there is a query, and collapses it again when 
   await waitForSolid(() => expect(results()).toBeNull());
 });
 
+it("sizes the no-match and error notes to their text instead of the result box", async () => {
+  let reply: () => Promise<unknown> = async () => ({ models: [] });
+  const view = mount(async () => reply());
+  const results = () => view.container.querySelector(".model-pull-search__results");
+
+  type(view, "zzz");
+  await elapse(300);
+  await waitForSolid(() => expect(view.getByText("No models found.")).toBeTruthy());
+  await waitForSolid(() => expect(results()).toBeNull());
+
+  reply = async () => {
+    throw new Error("Search isn't available on this llmman server.");
+  };
+  type(view, "gemma");
+  await elapse(300);
+  await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+  expect(results()).toBeNull();
+});
+
 it("disables Retry with the search box while a pull runs", async () => {
   const pull = createDeferred<unknown>();
   const request = vi.fn<GatewayRequestHandler>(async (method) => {

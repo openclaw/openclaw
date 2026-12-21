@@ -122,7 +122,11 @@ suite.define(() => {
         const alert = card.getByRole("alert").filter({ hasText: MISSING_ROUTE });
         await alert.waitFor();
         await capture(page, card, [alert], "missing-route");
-        expect(await card.getByRole("textbox", { name: "Model" }).isEnabled()).toBe(true);
+        const model = card.getByRole("textbox", { name: "Model" });
+        expect(await model.isEnabled()).toBe(true);
+        expect(await card.locator(".model-pull-search__results").count()).toBe(0);
+        const gap = (await model.boundingBox())!.y - (await search.boundingBox())!.y;
+        expect(gap, "Model sits directly under the 404 note").toBeLessThan(160);
       },
     );
   });

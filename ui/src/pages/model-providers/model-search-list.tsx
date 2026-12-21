@@ -48,30 +48,29 @@ export function ModelSearch(props: {
           onInput={(event) => search.setQuery(event.currentTarget.value)}
         />
       </label>
-      <Show when={state().phase !== "idle"}>
-        <div class="model-pull-search__results">
-          <Show
-            when={
-              state().phase === "loading" || (state().phase === "ready" && !state().rows.length)
-            }
+      <Show when={state().phase === "ready" && !state().rows.length}>
+        <div class="model-pull-search__note muted" role="status">
+          {t("modelProviders.pull.searchEmpty")}
+        </div>
+      </Show>
+      <Show when={state().phase === "error"}>
+        <div class="model-pull-search__note muted" role="alert">
+          <span>{state().message}</span>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={props.disabled}
+            onClick={() => search.retry()}
           >
+            {t("modelProviders.pull.searchRetry")}
+          </button>
+        </div>
+      </Show>
+      <Show when={state().phase === "loading" || state().rows.length > 0}>
+        <div class="model-pull-search__results">
+          <Show when={state().phase === "loading"}>
             <div class="model-pull-search__note muted" role="status">
-              {state().phase === "loading"
-                ? t("modelProviders.pull.searching")
-                : t("modelProviders.pull.searchEmpty")}
-            </div>
-          </Show>
-          <Show when={state().phase === "error"}>
-            <div class="model-pull-search__note muted" role="alert">
-              <span>{state().message}</span>
-              <button
-                type="button"
-                class="btn btn--sm"
-                disabled={props.disabled}
-                onClick={() => search.retry()}
-              >
-                {t("modelProviders.pull.searchRetry")}
-              </button>
+              {t("modelProviders.pull.searching")}
             </div>
           </Show>
           <For each={state().rows}>
