@@ -21,6 +21,7 @@ import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import { nativeAdmissionStateFor } from "./plugin-native-admission-state.js";
 import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import { installOpenClawPluginSdkNativeResolver } from "./plugin-sdk-native-resolver.js";
+import { captureBundledEntryIdentityAsync } from "./plugin-shared-module-loader.js";
 import { resolveBundledPluginStateOperationCaptureAsync } from "./plugin-state-operation-module-loader.js";
 import {
   getPluginRegistryInspectionResources,
@@ -299,7 +300,9 @@ export function createPluginModuleLoader(options: {
               bundledReload: bundledCodeReload,
             };
         const preparedBundledIdentity = sharedBundled
-          ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+          ? capture
+            ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+            : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
           : undefined;
         const preparedArtifact = capture
           ? await (
