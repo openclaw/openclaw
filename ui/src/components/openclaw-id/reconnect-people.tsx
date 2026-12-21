@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   DEFAULT_NODE_INVITE_LIFETIME_SECONDS,
   PENDING_REDEMPTION_TTL_SECONDS,
@@ -133,19 +133,15 @@ export function ReconnectPeople(props: {
       return Math.max(0, next - Date.now());
     },
   );
-  const rows = createMemo(() => [
-    ...distinguishMembers(props.people.members),
-    ...props.people.nodes,
-  ]);
   let inventoryRead = 0;
-  const readInventory = async (clawId: string, forInvite?: string) => {
+  const readInventory = async (clawId: string, rows: Person[], forInvite?: string) => {
     const read = ++inventoryRead;
     try {
       const inventory = await readMembership(props.client.request.bind(props.client), { clawId });
       if (!props.current() || read !== inventoryRead) {
         return undefined;
       }
-      const invitations = reconcileInvitations(rows(), inventory.invites, results());
+      const invitations = reconcileInvitations(rows, inventory.invites, results());
       setResults(invitations);
       setError((message) => (message === "openclawId.remoteLiveError" ? undefined : message));
       return forInvite && invitations.has(forInvite) ? undefined : inventory;
@@ -156,15 +152,18 @@ export function ReconnectPeople(props: {
       return undefined;
     }
   };
-  createEffect(
-    () => ({ people: props.people, clawId: props.clawId }),
-    ({ clawId }) => void readInventory(clawId),
-  );
+  const roster = createMemo(() => {
+    const clawId = props.clawId;
+    const rows = [...distinguishMembers(props.people.members), ...props.people.nodes];
+    const refresh = (forInvite?: string) => readInventory(clawId, rows, forInvite);
+    onSettled(() => void refresh());
+    return { rows, refresh };
+  });
   const invite = async (person: Person, key: string, selected?: string) => {
     setError(undefined);
     try {
       const request = props.client.request.bind(props.client);
-      const inventory = await readInventory(props.clawId, key);
+      const inventory = await roster().refresh(key);
       if (!inventory || !props.current()) {
         return;
       }
@@ -281,7 +280,7 @@ export function ReconnectPeople(props: {
           gateway={props.gateway}
           client={props.client}
           current={() => props.current()}
-          onRefresh={() => void readInventory(props.clawId)}
+          onRefresh={() => void roster().refresh()}
           emptyMessage={
             [...results().values()].some((result) => result.review)
               ? t("openclawId.remoteJoinPending")
@@ -307,7 +306,7 @@ export function ReconnectPeople(props: {
             </div>
           )}
         </For>
-        <For each={rows()}>
+        <For each={roster().rows}>
           {(person, index) => {
             const key = () => personKey(person, index());
             const complete = () => person.state === "paired" || person.state === "joined";
