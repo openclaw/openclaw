@@ -430,6 +430,10 @@ describe("Picker", () => {
     await expectActive("model-999", 1001, 1002);
     await listKey("Home");
     await expectActive("model-0", 2, 1002);
+    await p.key("ArrowUp");
+    await expectActive("model-999", 1001, 1002);
+    await p.key("ArrowDown");
+    await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
     expect(p.rows()).toHaveLength(1);
