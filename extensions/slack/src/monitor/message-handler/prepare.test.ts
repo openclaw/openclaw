@@ -1397,7 +1397,19 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             },
       );
+      const rootText = botRoot
+        ? "Confirmed Saturday 12:30pm meeting with Alice"
+        : mpim
+          ? "starter from mpim"
+          : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
       if (botRoot) {
+        await appendSessionTranscriptMessageByIdentity({
+          agentId: "main",
+          sessionId: "existing-dm-session",
+          sessionKey: "agent:main:main",
+          storePath,
+          message: { role: "assistant", content: rootText, stopReason: "stop" },
+        });
         await appendSqliteSessionTranscriptEventForTest({
           agentId: "main",
           sessionId: "existing-dm-session",
@@ -1412,11 +1424,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           },
         });
       }
-      const rootText = botRoot
-        ? "Confirmed Saturday 12:30pm meeting with Alice"
-        : mpim
-          ? "starter from mpim"
-          : Array.from({ length: 20 }, (_, i) => `<@U${100 + i}>`).join(" ");
       const richReply = historyKind === "rich-preview" ? `  ${"x".repeat(198)}STOP!` : undefined;
       const followUpText = richReply?.trim() ?? (mpim ? "mpim follow-up" : "ask <@U2>");
       const second =
@@ -1594,6 +1601,10 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         },
       });
       if (source !== "assistant") {
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: { role: "assistant", content: root.text, stopReason: "stop" },
+        });
         await appendSqliteSessionTranscriptEventForTest({
           ...target,
           event: {
