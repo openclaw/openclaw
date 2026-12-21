@@ -137,405 +137,483 @@ index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a4
 +  });
 +  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
 +}
-diff --git a/src/gateway/session-restart-resume.visible-chat.product.test.ts b/src/gateway/session-restart-resume.visible-chat.product.test.ts
-index c10d60f7316a2e219a7417e23fae7fc813d896d0..a1487a8599f8018b7d2ac887df22dc6037df5d07 100644
---- a/src/gateway/session-restart-resume.visible-chat.product.test.ts
-+++ b/src/gateway/session-restart-resume.visible-chat.product.test.ts
-@@ -274,3 +274,397 @@ it(
+diff --git a/src/gateway/session-restart-resume.queued-input.product.test.ts b/src/gateway/session-restart-resume.queued-input.product.test.ts
+index 8c6f6d444626c0376c3eeded0e900600282b106a..907c87edaa37d129355a8a7ff9529f12ebba439a 100644
+--- a/src/gateway/session-restart-resume.queued-input.product.test.ts
++++ b/src/gateway/session-restart-resume.queued-input.product.test.ts
+@@ -224,3 +224,475 @@ it.for([false, true])(
        );
      }),
  );
 +
-+it("follows observed addresses of completed ordinary replies", { timeout: 240_000, retry: 0 }, async ({ signal }) => {
-+  const { createHash } = await import("node:crypto");
-+  const { link, realpath, rename, unlink, writeFile } = await import("node:fs/promises");
-+  const { dirname, isAbsolute, relative, sep } = await import("node:path");
-+  const { OpenClaw } = await import("../../packages/sdk/src/index.js");
-+  const { EventHub, isGatewayEvent } = await import("../../packages/sdk/src/event-hub.js");
-+  type GatewayEvent = import("../../packages/sdk/src/types.js").GatewayEvent;
-+  type GatewayRequestOptions = import("../../packages/sdk/src/types.js").GatewayRequestOptions;
-+  const { recoverTerminalReply } = await import("../../packages/gateway-client/src/run-recovery-text.js");
-+  const { rankForward } = await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
-+  type DecisionInput = Parameters<typeof rankForward>[0];
-+  const { readTranscriptEventRowsDigest } = await import("../config/sessions/session-accessor.sqlite-read.js");
-+  const { withFreshOpenClawAgentDatabaseReadOnly } = await import("../state/openclaw-agent-db-readonly-open.js");
-+  const { loadSessionEntryAsync } = await import("./session-entry-load.test-support.js");
-+  const { withTestTimeout } = await import("../../test/helpers/promise.js");
-+  const seed = "ordinary-address-frontier-v1";
-+  const reportPath = process.env.CC_DISCOVERY_A_REPORT;
-+  if (!reportPath || !isAbsolute(reportPath) ||
-+      !(relative(await realpath(process.cwd()), await realpath(dirname(reportPath))).startsWith(".." + sep))) {
-+    throw new Error("fresh scratch report required");
-+  }
-+  const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
-+  const tag = (v: unknown) => typeof v === "string" ? hash(v) : null;
-+  const rec = (x: unknown): Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x)
-+    ? x as Record<string, unknown> : {};
-+  const bytes = (x: unknown) => typeof x === "string" ? { size: Buffer.byteLength(x), digest: hash(x) } : null;
-+  const textOf = (m: Record<string, unknown>) => {
-+    if (typeof m.content === "string") { return m.content; }
-+    if (!Array.isArray(m.content)) { return undefined; }
-+    const parts = m.content.map(rec).filter((b) => b.type === "text" && typeof b.text === "string");
-+    return parts.length ? parts.map((b) => b.text).join("") : undefined;
++it("examines source outcomes after an acknowledged FIFO followup is submitted twice", { timeout: 210_000, retry: 0 }, async ({signal}) => {
++  const {createHash,randomUUID}=await import("node:crypto");
++  const {writeFile,realpath,link,rename,unlink}=await import("node:fs/promises");
++  const {dirname,isAbsolute,relative,sep}=await import("node:path");
++  const {withTestTimeout}=await import("../../test/helpers/promise.js");
++  const {mergeChatStreamMessage}=await import("../../packages/gateway-client/src/chat-stream-message.js");
++  const {resolveSdkRunWaitStatus}=await import("../../packages/sdk/src/run-terminal.js");
++  const {OpenClaw}=await import("../../packages/sdk/src/index.js");
++  const {EventHub,isGatewayEvent}=await import("../../packages/sdk/src/event-hub.js");
++  type Event=import("../../packages/sdk/src/types.js").GatewayEvent;
++  type Options=import("../../packages/sdk/src/types.js").GatewayRequestOptions;
++  const {rankForward}=await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
++  type Input=Parameters<typeof rankForward>[0];
++  const {loadSessionEntryAsync}=await import("./session-entry-load.test-support.js");
++  const {withFreshOpenClawAgentDatabaseReadOnly}=await import("../state/openclaw-agent-db-readonly-open.js");
++  const {getSessionKysely}=await import("../config/sessions/session-accessor.sqlite-scope.js");
++  const {executeSqliteQuerySync}=await import("../infra/kysely-sync.js");
++  const {readTranscriptEventRowsDigest}=await import("../config/sessions/session-accessor.sqlite-read.js");
++  const {captureSessionControllerSettlement,isSessionControllerWorkActive,hasSessionControllerQueuedWork}=await import("../sessions/session-controller.lifecycle.js");
++  const {captureSessionTarget}=await import("../sessions/session-controller.target.js");
++  const {getSessionControllerOperation,getOperationBackendRunIds}=await import("../sessions/session-controller.state.js");
++  const {getSessionControllerEntryForOperation,resolveReplyRunForCurrentSessionId,getSessionControllerSourceIdentity}=await import("../sessions/session-controller.identity.js");
++  const {listRpcSourceEntriesForTarget}=await import("../sessions/session-controller.rpc-sources.js");
++  const {getControllerEmbeddedAttachment,isCurrentEmbeddedRunAttachment}=await import("../agents/embedded-agent-runner/run-state.js");
++  const {stableStringify}=await import("@openclaw/normalization-core");
++  const {isGatewayProtocolResponseError,GatewayClientRequestTimeoutError}=await import("../../packages/gateway-client/src/client.js");
++  const {CURRENT_MESSAGE_MARKER,HISTORY_CONTEXT_MARKER,RECENT_HISTORY_CONTEXT_MARKER}=await import("../auto-reply/reply/history.js");
++  const {RUNTIME_CONTEXT_HEADER,RUNTIME_CONTEXT_FOOTER,RUNTIME_CONTEXT_BEGIN_MARKER,RUNTIME_CONTEXT_END_MARKER}=await import("../llm/types.js");
++  const R=(x:unknown):Record<string,unknown>=>x!==null&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:{};
++  const H=(x:string)=>createHash("sha256").update(x).digest("hex");
++  const tag=(x:unknown)=>typeof x==="string"?H(x):null;
++  const seal=(x:unknown)=>H(JSON.stringify(x));
++  const str=(x:unknown)=>typeof x==="string"?x:null;
++  const text=(x:unknown)=>{
++    const c=R(x).content;
++    if(typeof c==="string"){return c;}
++    if(!Array.isArray(c)||!c.length||!c.every(z=>R(z).type==="text"&&typeof R(z).text==="string")){return null;}
++    return c.map(z=>String(R(z).text)).join("\n");
 +  };
-+  const image = (x: unknown, raw = false, seq: number | null = null) => {
-+    const obj = rec(x), m = raw ? rec(obj.message) : obj, meta = rec(m.__openclaw);
-+    return { id: tag(raw ? obj.id : meta.id), parent: raw ? tag(obj.parentId) : null,
-+      role: m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "other",
-+      run: tag(meta.runId), key: tag(raw ? m.idempotencyKey : meta.idempotencyKey),
-+      seq: seq ?? (Number.isSafeInteger(meta.seq) ? Number(meta.seq) : null),
-+      clipped: meta.truncated === true, body: bytes(textOf(m)) };
++  const nat=(x:unknown)=>typeof x==="number"&&Number.isSafeInteger(x)&&x>=0?x:null;
++  const bool=(x:unknown)=>typeof x==="boolean"?x:null;
++  const cutoffPage=(v:Record<string,unknown>)=>{
++    const ms=Array.isArray(v.messages)?v.messages:null;
++    return {session:tag(v.sessionKey),physical:tag(v.sessionId),count:ms?.length??null,capped:ms?ms.length>16:null,
++      offset:nat(v.offset),next:nat(v.nextOffset),total:nat(v.totalMessages),more:bool(v.hasMore),
++      older:typeof v.olderCursor==="string",newer:typeof v.newerCursor==="string",reset:bool(v.windowReset),
++      inFlight:typeof v.inFlightRun==="object"&&v.inFlightRun!==null?tag(R(v.inFlightRun).runId):null,
++      rows:ms?ms.slice(0,16).map(x=>{
++        const m=R(x), meta=R(m.__openclaw), body=text(m);
++        return [tag(meta.id),m.role==="user"?"user":m.role==="assistant"?"assistant":"other",
++          tag(meta.runId),tag(meta.idempotencyKey),tag(meta.replyToId),tag(R(m.openclawDelivery).replyToId),
++          tag(body),body===null?null:Buffer.byteLength(body),nat(meta.seq),bool(meta.truncated),tag(meta.reason)];
++      }):null};
 +  };
-+  const providerCarries = (body: string | undefined, prompt: string): boolean | null => {
-+    if (body === undefined) { return null; }
-+    try {
-+      const input=rec(JSON.parse(body)).input;
-+      if (typeof input==="string") { return input.includes(prompt); }
-+      if (!Array.isArray(input)) { return null; }
-+      return input.some((item:unknown)=>{
-+        const m=rec(item);
-+        if (m.role!=="user") { return false; }
-+        return typeof m.content==="string" ? m.content.includes(prompt) :
-+          Array.isArray(m.content) && m.content.some((part:unknown)=>{
-+            const v=rec(part);
-+            return v.type==="input_text" && typeof v.text==="string" && v.text.includes(prompt);
-+          });
-+      });
-+    } catch { return null; }
-+  };
-+  type Row = ReturnType<typeof image>;
-+  type Step = Record<string, unknown>;
-+  const turns: Step[] = [], reads: Step[] = [], decisions: Step[] = [];
-+  const doc = { version: 2, seed, stage: "open", status: "partial", turns, reads, decisions,
-+    controls: { healthy: false, recomputed: 0, heldOutExposed: false, selectedNewAddress: false, selectedMiddle: false, changedChoice: false,
-+      sources: { checked: 0, futureRejected: 0, alternateRejected: 0 },
-+      providerExit: null as { calls: number; errors: number; outsideTurn: number } | null },
-+    follow: null as Step | null, lastRows: null as Row[] | null,
-+    cleanup: { sdk: false, gateway: false, state: false } };
-+  let noSurvivor = false;
-+  const save = async (first = false) => {
-+    const data = JSON.stringify(doc) + "\n";
-+    if (Buffer.byteLength(data) > 400_000) { throw new Error("report bound"); }
-+    const tmp = reportPath + "." + randomUUID() + ".next";
-+    await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
-+    try {
-+      if (first) { await link(tmp, reportPath); }
-+      else { await rename(tmp, reportPath); return; }
-+    } finally {
-+      await unlink(tmp).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") { throw e; } });
++  const rejection=(err:unknown,method:string)=>{
++    if(isGatewayProtocolResponseError(err)){
++      const d=R(err.details),reason=d.reason,code=err.code;
++      const kind=code==="INVALID_REQUEST"&&reason==="chat-request-conflict"?"idempotency-conflict":
++        code==="INVALID_REQUEST"&&reason==="session-incarnation-changed"?"incarnation-changed":
++        method==="chat.send"&&code==="UNAVAILABLE"&&err.retryable&&
++          (reason==="chat-session-busy"||reason==="goal-session-busy"||d.method==="chat.send")?"retryable-admission":
++        err.retryable?"retryable-server":"other-server";
++      return {kind,code:tag(code),reason:tag(reason),retryable:err.retryable,sent:null};
 +    }
++    if(err instanceof GatewayClientRequestTimeoutError && err.method===method){
++      return {kind:"client-timeout",code:tag(err.code),reason:null,retryable:null,sent:err.requestSent};
++    }
++    return {kind:"unknown",code:null,reason:null,retryable:null,sent:null};
 +  };
-+  function gate(ok: unknown): asserts ok { if (!ok) { throw new Error("premise not witnessed"); } }
++  function gate(x:unknown):asserts x {if(!x){throw new Error("unqualified measurement");}}
++  const target=process.env.CC_DISCOVERY_B_REPORT;
++  gate(target&&isAbsolute(target)&&dirname(target)===await realpath(dirname(target))&&
++    relative(await realpath(process.cwd()),dirname(target)).startsWith(".."+sep));
++  type Row=Record<string,unknown>;
++  const calls:Row[]=[],provider:Row[]=[],finals:Row[]=[],decisions:Row[]=[];
++  const labels=["root","a","b"] as const;
++  type Alias=typeof labels[number];
++  const makeSource=(a:Alias)=>({a,run:randomUUID(),message:"Please acknowledge note "+randomUUID()+".",answer:"Acknowledged "+randomUUID()+"."});
++  const sources=labels.map(makeSource);
++  const root=sources[0]!, a=sources[1]!, b=sources[2]!;
++  const seed="queue-fifo-read-v1";let clock=0;
++  const doc={version:2,seed,stage:"start",status:"partial",fork:seal([process.pid,performance.timeOrigin]),
++    session:null as string|null,physical:null as string|null,principal:null as string|null,
++    inputs:sources.map(s=>[s.a,tag(s.run),tag(s.run+":user"),tag(s.message),tag(s.answer)]),
++    calls,provider,finals,decisions,originals:[] as Array<[string|null,string|null]>,
++    activity:{cut:null as Row|null,beforeClose:null as Row|null,lateEntry:false,lateReady:false,lateChat:false},providerExit:null as Row|null,prefix:null as Row|null,afterRepeat:null as Row|null,
++    end:null as Row|null,release:null as number|null,settled:null as number|null,cutoff:null as number|null,
++    checks:{link:0,swap:0},cleanup:{sdk:false,gateway:false,state:false,overflow:false}};
++  let lastSafe="", reportOverflow=false;
++  const save=async(first=false)=>{
++    const tmp=target+"."+randomUUID()+".next", data=JSON.stringify(doc)+"\n";
++    reportOverflow ||= Buffer.byteLength(data)>=65_000;
++    const payload=reportOverflow ? JSON.stringify({...JSON.parse(lastSafe),stage:"report-bound",status:"inconclusive"})+"\n" : data;
++    gate(Buffer.byteLength(payload)<65_000);
++    await writeFile(tmp,payload,{flag:"wx",mode:0o600});
++    try {if(first){await link(tmp,target);lastSafe=payload;}else{await rename(tmp,target);lastSafe=payload;return;}}
++    finally{await unlink(tmp).catch((e:NodeJS.ErrnoException)=>{if(e.code!=="ENOENT"){throw e;}});}
++  };
++  const image=(x:unknown)=>{
++    const m=R(x), meta=R(m.__openclaw);
++    return [tag(meta.id),str(m.role)==="user"?"user":str(m.role)==="assistant"?"assistant":"other",
++      tag(meta.runId),tag(meta.idempotencyKey),tag(text(m))];
++  };
++  function current(body:string) {
++    const items:unknown=R(JSON.parse(body)).input;
++    if(!Array.isArray(items)){return null;}
++    for(let i=items.length-1;i>=0;i--){
++      const m=R(items[i]), c=m.content;
++      if(m.type!=="message"||!Array.isArray(c)||!c.length||!c.every(z=>R(z).type==="input_text"&&typeof R(z).text==="string")){return null;}
++      let t=c.map(z=>String(R(z).text)).join("\n").trim();
++      const lines=t.split("\n");
++      if((lines[0]===RUNTIME_CONTEXT_HEADER&&lines.indexOf(RUNTIME_CONTEXT_FOOTER)===lines.length-1)||
++        (lines[0]===RUNTIME_CONTEXT_BEGIN_MARKER&&lines.indexOf(RUNTIME_CONTEXT_END_MARKER)===lines.length-1)){continue;}
++      if(m.role!=="user"){return null;}
++      let historical=JSON.stringify(items.slice(0,i).filter(x=>R(x).role==="user"));
++      for(const [start,delimiter] of [
++        ["OpenClaw assembled context for this turn:","\n</conversation_context>\n\nCurrent user request:\n"],
++        ["<conversation_context>","\n</conversation_context>\n\nCurrent user request:\n"],
++        ["OpenClaw runtime context for this turn:","\n\nCurrent user request:\n"],
++        [HISTORY_CONTEXT_MARKER,CURRENT_MESSAGE_MARKER+"\n"],[RECENT_HISTORY_CONTEXT_MARKER,CURRENT_MESSAGE_MARKER+"\n"],
++      ] as const){
++        if(!t.startsWith(start)){continue;}
++        const pieces=t.split(delimiter); if(pieces.length!==2){return null;}
++        historical+="\n"+pieces[0];t=pieces[1]!;break;
++      }
++      t=t.trim().replace(/^\[user sender=\{[^\n]*\}\]\n/u,"").replace(/^\[(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{4}-\d{2}-\d{2} [^\]\r\n]+\] /u,"");
++      return {index:i,digest:H(t),prior:sources.map(s=>Math.min(9,historical.split(s.message).length-1)),
++        matches:sources.map(s=>Math.min(9,t.split(s.message).length-1)),
++        label:sources.find(s=>s.message===t)?.a??"other"};
++    }
++    return null;
++  }
 +  await save(true);
 +  try {
-+    await withOpenClawTestState(kernelGatewayTestStateOptions("ordinary-reply-questions"), async () => {
-+      const events = new EventHub<GatewayEvent>();
-+      const finals = new Map<string, Step[]>();
-+      const words = ["Copper lamp.", "Quartz — blue.", "Green pencil.\nWooden case."] as const;
-+      let offerText: string | undefined;
-+      let outsideTurn = 0;
-+      const fixture = createChatFixture("reply-questions", {
-+        configure: (cfg) => ({ ...cfg, agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
-+          plugins: { slots: { memory: "none" } }, tools: { profile: "minimal" } }),
-+        respond: async () => { if (offerText === undefined) { outsideTurn++; } return offerText ?? "Ready."; },
-+        onEvent: (e) => {
-+          if (!isGatewayEvent(e)) { return; }
-+          if (e.event === "chat") {
-+            const payload=rec(e.payload);
-+            const bucket=typeof payload.runId==="string" ? finals.get(payload.runId) : undefined;
-+            if (payload.state==="final" && bucket && bucket.length<16) {
-+              bucket.push({run:tag(payload.runId), session:tag(payload.sessionKey), row:image(payload.message)});
-+            }
++    await withOpenClawTestState(kernelGatewayTestStateOptions("fifo-observation"),async()=>{
++      const release=createDeferred(), entered=createDeferred(), events=new EventHub<Event>();
++      const projected=new Map<string,unknown>();
++      let holding=false, expired=false,overflow=false;
++      let scopeTarget:ReturnType<typeof captureSessionTarget>|undefined;
++      // Save only scoped RPC source objects already seen before ordinary release.
++      const original=new WeakMap<object,string>();
++      const recordOriginals=()=>{
++        if(!scopeTarget){return;}
++        for(const [run,ref] of listRpcSourceEntriesForTarget(scopeTarget)){
++          if(ref.input.protocolRunId!==run||!sources.some(s=>s.run===run)){continue;}
++          const id=ref.input.instance.id;
++          original.set(ref.input,run);
++          if(!doc.originals.some(v=>v[0]===tag(run)&&v[1]===tag(id))){
++            if(doc.originals.length<6){doc.originals.push([tag(run),tag(id)]);}else{overflow=true;}
 +          }
-+          events.publish(e);
++        }
++      };
++      const activity=()=>{
++        if(!scopeTarget){return {active:null,queued:null};}
++        try{const t=scopeTarget;return {active:isSessionControllerWorkActive(t.storeScope,t.aliases,t.agentId),
++          queued:hasSessionControllerQueuedWork(t.storeScope,t.aliases,t.agentId)};}
++        catch{return {active:null,queued:null};}
++      };
++      const entryOwner=(body:string)=>{
++        const o={why:"unscoped",session:null as string|null,physical:null as string|null,generation:null as string|null,
++          entry:null as string|null,entryTurn:null as string|null,nativeTurn:null as string|null,inputTurn:null as string|null,
++          backend:null as string|null,instance:null as string|null,claimSize:null as number|null,input:null as string|null,
++          protocol:null as string|null,original:null as string|null,refs:null as number|null,
++          wire:null as string|null,prepared:null as string|null,matchedSource:null as string|null};
++        try{
++          o.wire=H(stableStringify(JSON.parse(body)));
++          const t=scopeTarget;if(!t?.incarnation){return o;}
++          o.why="operation";const resolution=resolveReplyRunForCurrentSessionId(t.incarnation);
++          if(resolution.kind!=="one"){o.why=resolution.kind==="ambiguous"?"ambiguous-operation":"no-operation";return o;}
++          const op=getSessionControllerOperation(t.sessionKey,t);
++          if(!op||op!==resolution.operation||op.result!==null||op.sessionId!==t.incarnation||op.key!==t.sessionKey||op.agentId!==t.agentId){return o;}
++          o.session=tag(op.key);o.physical=tag(op.sessionId);o.generation=tag(op.lifecycleGeneration);
++          o.why="attachment";const reg=getControllerEmbeddedAttachment(op);
++          if(!reg||reg.operation!==op||reg.sessionId!==t.incarnation||(reg.sessionKey!==undefined&&reg.sessionKey!==t.sessionKey)||
++            !isCurrentEmbeddedRunAttachment(reg)){return o;}
++          const run=reg.handle.runId;o.backend=tag(run);o.instance=tag(reg.operationalRunInstance?.instanceId);
++          if(!run||reg.backend?.handle.runId!==run||!getOperationBackendRunIds(op)?.has(run)||(reg.operationalRunInstance&&reg.operationalRunInstance.runId!==run)){return o;}
++          const prepared=reg.handle.readSessionForkContext?.()?.preparedRequest?.body;
++          if(prepared){o.prepared=H(stableStringify(JSON.parse(JSON.stringify(prepared))));}
++          const entry=getSessionControllerEntryForOperation(op),claim=entry.mailbox?.claim;
++          o.entry=tag(entry.id);o.entryTurn=tag(entry.sourceTurnId);o.nativeTurn=tag(reg.toolAuthority?.sourceTurnId);
++          o.why="claim";o.claimSize=claim?.inputs.length??null;
++          if(!claim||claim.released||claim.operation!==op||claim.inputs.length!==1){return o;}
++          const input=claim.inputs[0];
++          if(!input||input.claim!==claim||input.mailbox!==claim.mailbox||input.mailbox.owner!==entry){return o;}
++          const identity=getSessionControllerSourceIdentity(input);
++          if(identity.sessionId!==op.sessionId||identity.sessionKey!==op.key||identity.agentId!==op.agentId){return o;}
++          o.input=tag(input.instance.id);o.inputTurn=tag(input.sourceTurnId);o.protocol=tag(input.protocolRunId);
++          o.why="source";const refs=listRpcSourceEntriesForTarget(t).filter(([,ref])=>ref.input===input);
++          o.refs=refs.length;const remembered=original.get(input),live=refs[0]?.[0];
++          const from=remembered??live;o.original=tag(from);
++          if((o.entryTurn&&o.nativeTurn&&o.entryTurn!==o.nativeTurn)||refs.length>1||!from||from!==input.protocolRunId||(from!==root.run&&remembered!==from)||(live!==undefined&&live!==from)||
++            !sources.some(s=>s.run===from)){return o;}
++          o.why="request";if(!o.prepared||o.wire!==o.prepared){return o;}
++          o.why="matched";o.matchedSource=tag(from);return o;
++        }catch{o.why="unavailable";return o;}
++      };
++      const fixture=createChatFixture("fifo-observation",{
++        configure:cfg=>({...cfg,agents:{defaults:{...cfg.agents?.defaults,utilityModel:""}},
++          plugins:{slots:{memory:"none"}},tools:{profile:"minimal"}}),
++        respond:async(body,sid)=>{
++          const at=++clock,owner=entryOwner(body);
++          if(doc.cutoff!==null){doc.activity.lateEntry=true;}
++          let sample:ReturnType<typeof current>=null;try{sample=current(body);}catch{}
++          const s=sources.find(x=>x.a===sample?.label);
++          const item:Row={at,sid:tag(sid),owner,sample,out:tag(s?.answer??"Ready."),ready:null};
++          if(provider.length<12){provider.push(item);}else{overflow=true;}
++          if(s===root && !holding && doc.release===null){
++            holding=true; entered.resolve();
++            await withTestTimeout(release.promise,50_000,"root gate").catch(()=>{expired=true;});
++          }
++          item.ready=++clock;if(doc.cutoff!==null){doc.activity.lateReady=true;}return s?.answer??"Ready.";
++        },
++        onEvent:e=>{
++          if(!isGatewayEvent(e)){return;}
++          if(e.event==="chat"){
++            const x=R(e.payload);
++            if(doc.cutoff!==null&&typeof x.runId==="string"&&sources.some(s=>s.run===x.runId)){doc.activity.lateChat=true;}
++            if(typeof x.runId==="string"&&sources.some(s=>s.run===x.runId)&&x.state==="delta"){
++              projected.set(x.runId,mergeChatStreamMessage(projected.get(x.runId),x));
++            }
++            if(typeof x.state==="string"&&["final","error","aborted"].includes(x.state)&&sources.some(s=>s.run===x.runId)){
++              if(finals.length<16){finals.push({at:++clock,run:tag(x.runId),scope:tag(x.sessionKey),state:x.state,
++                row:image(x.message),lastDelta:tag(text(projected.get(String(x.runId))))});}else{overflow=true;}
++            }
++          } events.publish(e);
 +        },
 +      });
-+      let ordinal = 0;
-+      let armed: { params: object; row: Step; plan: string | null; calls: number } | undefined;
-+      const sdk = new OpenClaw({ transport: {
-+        request: async <T,>(m: string, p?: unknown, o?: GatewayRequestOptions) => {
-+          const w = armed;
-+          if (!w || w.params !== p) { return fixture.client.request<T>(m,p,{...o,signal}); }
-+          w.calls++;
-+          const input = rec(p);
-+          w.row.sent = { at: ++ordinal, method: m, session: tag(input.sessionKey),
-+            scopePresent: Object.hasOwn(input,"sessionId"), scope: tag(input.sessionId), operand: tag(input.messageId), plan: w.plan };
-+          try { return await fixture.client.request<T>(m,p,{...o,signal}); }
-+          finally { w.row.settledAt = ++ordinal; }
-+        },
-+        events: (filter) => events.stream(filter), close: () => events.close(),
-+      } });
-+      await runQaGatewayFixture(async () => {
-+        doc.stage = "fixture"; await fixture.start(); await sdk.connect();
-+        const created = rec(await sdk.request("sessions.create", { agentId: "main", label: "Ordinary reply questions" }));
-+        gate(typeof created.key === "string"); const sessionKey = created.key;
-+        const loaded = await loadSessionEntryAsync(sessionKey);
-+        const physical = loaded.entry?.sessionId; gate(physical && loaded.canonicalKey === sessionKey);
-+        const ledger = () => {
-+          const snap = withFreshOpenClawAgentDatabaseReadOnly((db) => {
-+            const rows: Row[] = [];
-+            readTranscriptEventRowsDigest(db, physical, (e) => {
-+              gate(rows.length < 128); rows.push(image(JSON.parse(e.eventJson), true, e.seq));
-+            });
-+            return rows;
-+          }, { agentId: "main" }, { snapshot: true });
-+          gate(snap.found); return snap.value;
-+        };
-+        let prev = ledger();
-+        gate(prev.every((r) => r.role === "other"));
-+        const allowedRuns = new Map<string, { raw: unknown; event: string }>();
-+        type Addr = { id: string; run?: string; ref: number; index: number; name: string; born: number };
-+        const frontier = new Map<string, Addr>();
-+        const survivors: Addr[] = [];
-+        const groups = ["point", "around"] as const;
-+        type Group = typeof groups[number];
-+        async function read(op: Group | "tail", address: Addr | undefined, step: number, plan: string | null = null) {
-+          const point = op === "point";
-+          const method = point ? "chat.message.get" : "chat.history";
-+          gate((op === "tail") === !address);
-+          const params = { sessionKey, ...(address ? { sessionId: physical, messageId: address.id } : {}),
-+            ...(point ? {} : { limit: op === "tail" ? 1 : 6 }) };
-+          const slot = reads.length;
-+          const row: Step = { op, step, method, scope: tag(physical), session: tag(sessionKey),
-+            operand: tag(params.messageId), limit: point ? null : params.limit, via: address ? [address.ref,address.index] : null,
-+            result: "pending", returned: null, sid: null, count: null, rows: null, expansion: null,
-+            sent: null, settledAt: null, pointShape: null };
-+          reads.push(row); await save();
-+          let response: Record<string, unknown>;
-+          const w = {params,row,plan,calls:0};
-+          gate(!armed); armed=w;
-+          try { response = rec(await sdk.request(method, params, { timeoutMs: 12_000 })); }
-+          catch { row.result = "rpc-error"; await save(); return { transition: "rpc-error", found: [] as Addr[] }; }
-+          finally {
-+            armed=undefined;
-+            const sent=rec(row.sent);
-+            gate(w.calls===1 && sent.method===method && sent.session===row.session && sent.operand===row.operand &&
-+              sent.scopePresent===Boolean(address) && sent.scope===(address ? row.scope : null) && sent.plan===plan &&
-+              typeof sent.at==="number" && typeof row.settledAt==="number" && sent.at<row.settledAt);
-+          }
-+          row.result = "returned"; row.sid = tag(response.sessionId);
-+          row.returned = point ? (typeof response.ok === "boolean" ? response.ok : null) : Array.isArray(response.messages);
-+          if (point) {
-+            const { ok, message, unavailableReason } = response;
-+            const pair = Object.keys(response).length === 2 && Object.hasOwn(response,"ok");
-+            const hasMessage = Object.hasOwn(response,"message");
-+            const hasReason = Object.hasOwn(response,"unavailableReason");
-+            row.pointShape = pair && ok === true && hasMessage && !hasReason && message !== null &&
-+              typeof message === "object" && !Array.isArray(message) ? "message" :
-+              pair && ok === false && !hasMessage && hasReason &&
-+              (unavailableReason === "not_found" || unavailableReason === "not_visible" || unavailableReason === "oversized")
-+                ? unavailableReason : "malformed";
-+          }
-+          const values: unknown[] | null = point ? (response.message != null ? [response.message] : []) :
-+            Array.isArray(response.messages) ? response.messages : null;
-+          row.count = values?.length ?? null;
-+          row.rows = values?.slice(0,16).map((v) => image(v)) ?? null;
-+          await save();
-+          gate(row.pointShape !== "malformed" && (!values || values.length <= 16));
-+          if (!values || (!point && response.sessionId !== physical) || (point && response.ok !== true)) {
-+            return { transition: "unavailable", found: [] as Addr[] };
-+          }
-+          const found: Addr[] = [];
-+          let expansion = 0;
-+          for (const [index,v] of values.entries()) {
-+            const m = rec(v), meta = rec(m.__openclaw);
-+            if (m.role !== "assistant" || typeof meta.id !== "string" || !meta.id || meta.truncated === true ||
-+              !textOf(m)) { continue; }
-+            const old = frontier.get(meta.id);
-+            const entry = { id: meta.id, ...(typeof meta.runId === "string" ? {run:meta.runId} : {}),
-+              name: old?.name ?? "r"+frontier.size, ref: slot, index, born: old?.born ?? step };
-+            if (!old) { gate(frontier.size < 6); frontier.set(entry.id, entry); expansion++; }
-+            found.push(entry);
-+          }
-+          row.expansion = expansion; await save();
-+          const hit = address && found.some((v) => v.id === address.id);
-+          return { transition: expansion ? "expanded" : !found.length ? "no-address" :
-+            address && !hit ? "other-address" : "retained", found };
-+        }
-+        for (let i=0; i<words.length; i++) {
-+          const word = words[i]; gate(word); offerText = word;
-+          const prompt = "Name object number " + (i+1) + " in a few words.";
-+          const run = randomUUID(), observed: Step[] = [], socketFinals: Step[] = [];
-+          finals.set(run,socketFinals);
-+          const turn: Step = { session:tag(sessionKey), physical:tag(physical), run:tag(run),
-+            userKey:tag(run+":user"), prompt:bytes(prompt), fixtureReply:bytes(word), ack:null,
-+            events:observed, socketFinals, reader:null, wait:null, requests:null, providerPromptPresent:null, rows:null, answer:null };
-+          turns.push(turn); doc.stage="turn"; await save();
-+          const oldCount = fixture.requests.length;
-+          const iter = sdk.runEvents(run)[Symbol.asyncIterator]();
-+          const terminals = new Set(["run.completed","run.failed","run.cancelled","run.timed_out"]);
-+          const listening = (async () => {
-+            for (let n=0;n<64;n++) {
-+              const item=await iter.next(); if (item.done) { return "ended"; }
-+              const e=item.value;
-+              if (!terminals.has(e.type)) { continue; }
-+              const data=rec(e.data), payload=rec(e.raw?.payload);
-+              observed.push({ kind:e.type, run:tag(e.runId), origin:e.raw?.event==="chat"?"chat":
-+                e.raw?.event==="agent"?"agent":"other", body:bytes(data.outputText),
-+                entry:tag(rec(rec(payload.message).__openclaw).id) });
-+              return e.type;
-+            }
-+            return "bound";
-+          })().catch(()=>"reader-error");
-+          try {
-+            const a=rec(await sdk.request("chat.send",{sessionKey,message:prompt,idempotencyKey:run,deliver:false},{timeoutMs:10_000}));
-+            turn.ack={run:tag(a.runId),started:a.status==="started",statusDigest:tag(a.status)}; await save();
-+            gate(a.runId===run && a.status==="started");
-+            const wait=await sdk.runs.wait(run,{timeoutMs:30_000});
-+            const w=rec(wait.raw), reply=rec(w.terminalReply), receipt=rec(w.terminalReceipt);
-+            turn.wait={run:tag(w.runId),ok:wait.status==="completed",statusDigest:tag(w.status),
-+              disposition:tag(reply.disposition),body:bytes(reply.text),receipt:{runId:tag(receipt.runId),
-+                sessionId:tag(receipt.sessionId),assistantTranscriptIdempotencyKey:tag(receipt.assistantTranscriptIdempotencyKey)}};
-+            await save();
-+            const terminal=await withTestTimeout(listening,12_000,"missing reader terminal").catch(()=>"timeout");
-+            turn.reader=terminal; await save();
-+            const now=ledger(), prevSeq=prev.at(-1)?.seq ?? 0;
-+            const added=now.filter(r=>r.seq!==null && r.seq>prevSeq);
-+            turn.rows=now; turn.requests=fixture.requests.length-oldCount;
-+            turn.providerPromptPresent=turn.requests===1 ? providerCarries(fixture.requests[oldCount],prompt) : null;
-+            await save();
-+            const users=added.filter(r=>r.role==="user"), answers=added.filter(r=>r.role==="assistant");
-+            const u=users[0], arow=answers[0];
-+            gate(users.length===1 && u?.key===tag(run+":user") && answers.length===1 && arow?.id && u.id &&
-+              u.body?.digest===tag(prompt) && arow.body && turn.requests===1);
-+            const nodes=new Map(now.filter(r=>r.id).map(r=>[r.id,r.parent]));
-+            let next=arow.parent;
-+            for(let j=0;j<now.length && next && next!==u.id;j++) { next=nodes.get(next)??null; }
-+            gate(next===u.id);
-+            gate(terminal==="run.completed" && w.runId===run && wait.status==="completed");
-+            turn.answer=arow.id; allowedRuns.set(run,{raw:wait.raw,event:arow.id}); prev=now;
-+            if(i===0 || i===words.length-1) {
-+              doc.stage="seed-read"; const page=await read("tail",undefined,-1);
-+              const seedRead=reads.at(-1);
-+              gate(seedRead?.result==="returned" && seedRead.returned===true && seedRead.sid===tag(physical));
-+              if (i===0) {
-+                const gateRow=page.found.find(e=>tag(e.id)===arow.id);
-+                const first=rec((reads.at(-1)?.rows as Row[] | null)?.[gateRow?.index ?? -1]);
-+                doc.controls.healthy=!!gateRow && arow.body.digest===tag(word) &&
-+                  rec(first.body).digest===arow.body.digest && typeof reply.text==="string" && tag(reply.text)===arow.body.digest;
-+                await save(); gate(doc.controls.healthy);
++      let watch:{p:unknown;m:string;row:Row;n:number}|undefined;
++      const sdk=new OpenClaw({transport:{
++        request:async<T,>(m:string,p?:unknown,o?:Options)=>{
++          const w=watch;
++          if(!w||w.p!==p){return fixture.client.request<T>(m,p,{...o,signal});}
++          w.n++;w.row.send=++clock;w.row.arg=seal([m,p]);
++          const x=R(p);
++          w.row.wire=[m===w.m,tag(x.sessionKey),tag(x.sessionId),tag(x.runId??x.idempotencyKey),tag(x.messageId),
++            Array.isArray(x.inputRunIds)?x.inputRunIds.map(tag):null,tag(x.message),x.limit??null,x.timeoutMs??null,
++            x.deliver===false,x.queueMode==="followup",w.row.plan,tag(x.expectedSessionId),Object.hasOwn(x,"expectedSessionId")];
++          try{return await fixture.client.request<T>(m,p,{...o,signal});}
++          catch(error){w.row.rejection=rejection(error,m);throw error;}
++          finally{w.row.ret=++clock;}
++        },events:filter=>events.stream(filter),close:()=>events.close(),
++      }});
++      try{
++        await runQaGatewayFixture(async()=>{
++          doc.stage="connect";await fixture.start();await sdk.connect();
++          const self=R(await sdk.request("users.self",{}));doc.principal=tag(R(self.profile).id);
++          const sessionKey=R(await sdk.request("sessions.create",{agentId:"main",label:"FIFO observations"})).key;
++          gate(typeof sessionKey==="string"&&doc.principal);doc.session=H(sessionKey);
++          const loaded=await loadSessionEntryAsync(sessionKey), sid=loaded.entry?.sessionId;
++          gate(sid && loaded.canonicalKey===sessionKey);doc.physical=H(sid);
++          const scope={scope:loaded.storePath,identities:[sessionKey,sid],agentId:"main"};
++          scopeTarget=captureSessionTarget({storeScope:loaded.storePath,sessionKey,incarnation:sid,aliases:[sid],agentId:"main"});
++          const snapshot=()=>{
++            const res=withFreshOpenClawAgentDatabaseReadOnly(db=>{
++              const pending=executeSqliteQuerySync(db.db,getSessionKysely(db.db).selectFrom("session_pending_inputs")
++                .select(["seq","input_id","run_id","state","consumed_event_id","message_json"])
++                .where("session_key","=",sessionKey).where("session_id","=",sid).orderBy("seq","asc").limit(13)).rows;
++              const nodes:unknown[][]=[];let count=0;
++              readTranscriptEventRowsDigest(db,sid,row=>{
++                count++;if(nodes.length>=48){return;}
++                const e=R(JSON.parse(row.eventJson)),m=R(e.message),meta=R(m.__openclaw);
++                nodes.push([row.seq,tag(e.id),tag(e.parentId),m.role==="user"?"user":m.role==="assistant"?"assistant":"other",
++                  tag(m.idempotencyKey),tag(meta.runId),tag(text(m)),tag(m.stopReason),tag(meta.replyToId),tag(R(m.openclawDelivery).replyToId)]);
++              });
++              return {nodes,count,pending:pending.slice(0,12).map(x=>[Number(x.seq),tag(x.input_id),tag(x.run_id),
++                tag(x.state),tag(x.consumed_event_id),tag(text(JSON.parse(x.message_json))),tag(R(JSON.parse(x.message_json)).idempotencyKey)]),capped:count>48||pending.length>12};
++            },{agentId:"main"},{snapshot:true});
++            gate(res.found);return res.value;
++          };
++          type Kind="send"|"receipts"|"status"|"entry";
++          const rpc=async(kind:Kind,p:Record<string,unknown>,use:string,plan:string|null=null)=>{
++            const m=kind==="send"?"chat.send":kind==="receipts"?"chat.history":kind==="status"?"agent.wait":"chat.message.get";
++            const row:Row={use,m,plan,open:++clock,send:null,ret:null,arg:null,wire:null,sc:tag(p.sessionKey),sid:tag(p.sessionId),
++              run:tag(p.runId??p.idempotencyKey),body:tag(p.message),entry:tag(p.messageId),
++              ids:Array.isArray(p.inputRunIds)?p.inputRunIds.map(tag):null,result:"pending",data:null,rejection:null};
++            gate(calls.length<26&&!watch);const i=calls.length;calls.push(row);await save();
++            const w={p,m,row,n:0};watch=w;let value:Record<string,unknown>={};
++            try{value=R(await sdk.request(m,p,{timeoutMs:8000}));row.result="returned";}
++            catch{row.result="rpc-error";row.rejection??=rejection(undefined,m);}
++            finally{watch=undefined;}
++            if(row.result==="returned"){
++              if(kind==="receipts"){
++                const rs=value.inputReceipts, items=R(value.pendingInputs).items;
++                row.data={sid:tag(value.sessionId),rc:Array.isArray(rs)?rs.length:null,pc:Array.isArray(items)?items.length:null,
++                  receipts:Array.isArray(rs)?rs.slice(0,6).map(z=>{const x=R(z);return [tag(x.runId),tag(x.state),tag(x.consumedByEventId),x.queued===true,x.cancelled===true];}):null,
++                  pending:Array.isArray(items)?items.slice(0,6).map(z=>{const x=R(z);return [tag(x.runId),tag(x.id),tag(x.state),tag(text(x.message)),x.queued===true];}):null,
++                  ...(use==="cutoff"?{page:cutoffPage(value)}:{})};
++              }else if(kind==="entry"){
++                const record=value.message!==null&&typeof value.message==="object"&&!Array.isArray(value.message);
++                const shape=Object.keys(value).length!==2?"malformed":value.ok===true&&record?"message":
++                  value.ok===false&&!Object.hasOwn(value,"message")&&["not_found","not_visible","oversized"].includes(String(value.unavailableReason))
++                    ? String(value.unavailableReason):"malformed";
++                row.data={ok:typeof value.ok==="boolean"?value.ok:null,shape,reason:tag(value.unavailableReason),msg:image(value.message)};
++              }else{
++                const tr=R(value.terminalReceipt),reply=R(value.terminalReply);
++                row.data={run:tag(value.runId),status:tag(value.status),sdk:kind==="status"?resolveSdkRunWaitStatus(value):null,ended:Number.isFinite(value.endedAt),
++                  queuePhase:value.timeoutPhase==="queue",providerStarted:typeof value.providerStarted==="boolean"?value.providerStarted:null,
++                  pendingError:value.pendingError===true,yielded:value.yielded===true,reply:tag(reply.text),
++                  disposition:tag(reply.disposition),stop:tag(value.stopReason),receipt:[tag(tr.runId),tag(tr.sessionId),tag(tr.assistantTranscriptIdempotencyKey)]};
 +              }
 +            }
-+          } finally { offerText=undefined; await iter.return?.(); }
-+        }
-+        offerText=undefined; gate(outsideTurn===0 && fixture.errors.length===0 && frontier.size>=1);
-+        doc.stage="choose";
-+        function backed(a: Addr, through: number) {
-+          const source=reads[a.ref], sent=rec(source?.sent);
-+          if (a.ref<0 || a.ref>=through || !source || source.result!=="returned" ||
-+            source.returned!==true || source.scope!==tag(physical) || sent.session!==tag(sessionKey) ||
-+            (source.op==="point" ? source.pointShape!=="message" : source.sid!==tag(physical)) ||
-+            sent.scope!==(source.op==="tail" ? null : tag(physical)) || !Array.isArray(source.rows)) { return false; }
-+          const item=rec(source.rows[a.index]);
-+          return item.role==="assistant" && item.id===tag(a.id) && item.run===tag(a.run) &&
-+            item.clipped===false && Number(rec(item.body).size)>0;
-+        }
-+        const history: DecisionInput["history"][number][]=[];
-+        const witnesses: DecisionInput["witnesses"][number][]=[];
-+        for(let step=0;step<5;step++) {
-+          const offers=[...frontier.values()].flatMap(a=>groups.map(group=>({
-+            a, group, id:group+"-"+a.name,
-+          }))).filter(o=>!history.some(h=>h.id===o.id));
-+          if(!offers.length) { break; }
-+          const menu=offers.map(o=>({id:o.id,group:o.group,cost:1,safe:true}));
-+          if(step===0) { gate(menu.length>=2); }
-+          const input:DecisionInput={seed,step,state:"ordinary",remaining:5-step,history:history.slice(),
-+            menu,witnesses:witnesses.slice(),supports:[]};
-+          const live=rankForward(input), baseline=rankForward({...input,witnesses:[]});
-+          const operands=offers.map(o=>({id:o.id,addr:tag(o.a.id),born:o.a.born,via:[o.a.ref,o.a.index]}));
-+          const plannedAt=++ordinal, knownReads=reads.length;
-+          const plan=hash(JSON.stringify([step,plannedAt,knownReads,input,live,baseline,operands]));
-+          const d:Step={step,input,live,baseline,operands,executed:null,transition:null,receipt:null,
-+            plannedAt,knownReads,plan,gradedAt:null};
-+          decisions.push(d); await save();
-+          const chosen=offers.find(o=>o.id===rankForward(input).chosen);
-+          gate(chosen && chosen.id===live.chosen);
-+          gate(backed(chosen.a,knownReads)); doc.controls.sources.checked++;
-+          gate(!backed({...chosen.a,ref:knownReads},knownReads)); doc.controls.sources.futureRejected++;
-+          const other=[...frontier.values()].find(a=>a.id!==chosen.a.id);
-+          if (other) {
-+            gate(backed(other,knownReads) && !backed({...chosen.a,ref:other.ref,index:other.index},knownReads));
-+            doc.controls.sources.alternateRejected++;
-+          }
-+          doc.controls.recomputed++; const n=reads.length; gate(n===knownReads);
-+          const result=await read(chosen.group,chosen.a,step,plan);
-+          d.gradedAt=++ordinal;
-+          const observed=reads[n], sent=rec(observed?.sent);
-+          gate(observed && sent.plan===plan && typeof sent.at==="number" && plannedAt<sent.at &&
-+            typeof observed.settledAt==="number" && observed.settledAt<ordinal);
-+          d.executed=n; d.transition=result.transition;
-+          const receipt=hash(JSON.stringify(reads[n])); d.receipt=receipt;
-+          if (chosen.id!==baseline.chosen) { doc.controls.changedChoice=true; }
-+          if (chosen.a.born>=0) { doc.controls.selectedNewAddress=true; }
-+          if (chosen.a.born>=0 && tag(chosen.a.id)===turns[1]?.answer) { doc.controls.selectedMiddle=true; }
-+          for(const a of result.found) {
-+            if(a.born>=0 && tag(a.id)===turns[1]?.answer) { doc.controls.heldOutExposed=true; }
-+            if(a.run && allowedRuns.has(a.run) && result.found.some(v=>v.id===chosen.a.id)) { survivors.push(a); }
-+          }
-+          const pass={id:chosen.id,group:chosen.group,state:input.state};
-+          history.push(pass); witnesses.push({...pass,receipt,transition:result.transition,
-+            inspected:[hash(JSON.stringify(reads[chosen.a.ref]))]}); await save();
-+        }
-+        doc.stage="follow";
-+        const chosen=survivors.find(a=>a.born>=0) ?? survivors.at(-1);
-+        if (!chosen?.run) {
-+          noSurvivor=true; doc.follow={result:"no-observed-run-address"}; await save();
-+          doc.lastRows=ledger(); await save();
-+          gate(reads.every(r=>r.result==="returned" && (r.op==="point" ?
-+            ((r.returned===true && r.pointShape==="message") || (r.returned===false &&
-+              (r.pointShape==="not_found" || r.pointShape==="not_visible" || r.pointShape==="oversized"))) :
-+            r.returned===true && r.sid===tag(physical))) && decisions.length>0 && decisions.every(d=>d.executed!==null));
-+          return;
-+        }
-+        const accepted=allowedRuns.get(chosen.run); gate(accepted && backed(chosen,reads.length));
-+        const calls:Step[]=[], selected:Step[]=[];
-+        const consumed = new WeakMap<object, [number,number]>();
-+        let followProbeBad=false;
-+        const follow:Step={via:[chosen.ref,chosen.index],entry:tag(chosen.id),run:tag(chosen.run),
-+          committed:accepted.event,calls,selected,result:"pending",body:null,reason:null};
-+        doc.follow=follow; await save();
-+        const recovered=await recoverTerminalReply({ runId:chosen.run, scope:{sessionKey,sessionId:physical},
-+          result:accepted.raw,signal,request: async (method,params,sig)=>{
-+            if (!(calls.length<12 && (method==="chat.history" || method==="chat.message.get") &&
-+              params.sessionKey===sessionKey && !sig.aborted)) { followProbeBad=true; throw new Error("follow scope"); }
-+            const call:Step={method,session:tag(params.sessionKey),entry:tag(params.messageId),
-+              offset:params.offset??null,limit:params.limit??null,result:"pending",rows:null,sid:null,count:null};
-+            calls.push(call); await save();
-+            let raw: unknown;
-+            try { raw=await fixture.client.request(method,params,{signal:sig,timeoutMs:12_000}); }
-+            catch(error) { call.result="rpc-error"; await save(); throw error; }
-+            {
-+              const rr=rec(raw);
-+              call.result="returned";
-+              call.count=Array.isArray(rr.messages)?rr.messages.length:rr.message!=null?1:0;
-+              call.sid=tag(rr.sessionId);
-+              const messages: unknown[] = Array.isArray(rr.messages) ? rr.messages : rr.message!=null?[rr.message]:[];
-+              call.rows=messages.slice(0,16).map(m=>image(m)); await save();
-+              if (messages.length>16) { followProbeBad=true; throw new Error("read bound"); }
-+              for (const [i,m] of messages.entries()) {
-+                if (m && typeof m==="object") { consumed.set(m,[calls.length-1,i]); }
-+              }
-+              return raw;
++            await save();if(kind==="receipts"&&row.result==="returned"){
++              const data=R(row.data);
++              gate(!(typeof data.rc==="number"&&data.rc>6)&&!(typeof data.pc==="number"&&data.pc>6));
 +            }
-+          },onMessage:(m)=>{
-+            if (selected.length>=16) { followProbeBad=true; throw new Error("callback bound"); }
-+            const via=consumed.get(m)??null;
-+            if (!via) { followProbeBad=true; }
-+            selected.push({row:image(m),via});
-+          } });
-+        follow.result="returned";follow.body=bytes(recovered.outputText);follow.reason=tag(recovered.unavailable);
-+        await save(); doc.lastRows=ledger(); await save();
-+        gate(fixture.errors.length===0 && outsideTurn===0 && !followProbeBad);
-+      },async()=>{await sdk.close();doc.cleanup.sdk=true;},async()=>{
-+        try { await fixture.close(); doc.cleanup.gateway=true; }
-+        finally {
-+          doc.controls.providerExit={calls:fixture.requests.length,errors:fixture.errors.length,outsideTurn};
-+        }
-+        gate(fixture.requests.length===words.length && fixture.errors.length===0 && outsideTurn===0);
-+      });
-+    }); doc.cleanup.state=true;
-+    doc.status=noSurvivor?"no-survivor":"measured";doc.stage="done";
-+  } catch { doc.status="inconclusive"; }
-+  await save();
-+  expect(["measured","no-survivor"],"discovery measurement prerequisites and cleanup").toContain(doc.status);
++            gate(w.n===1 && row.arg===seal([m,p]) && typeof row.send==="number" && typeof row.ret==="number" && row.send<row.ret);
++            if(kind==="send"&&use!=="root"){gate(Array.isArray(row.wire)&&row.wire[12]===doc.physical&&row.wire[13]===true);}
++            return {i,row,value};
++          };
++          const sendParams=(s:typeof a)=>({sessionKey,idempotencyKey:s.run,message:s.message,deliver:false,
++            ...(s.a==="root"?{}:{queueMode:"followup",expectedSessionId:sid})});
++          doc.stage="root";
++          const first=await rpc("send",sendParams(root),"root");
++          gate(first.value.runId===root.run&&first.value.status==="started");
++          await withTestTimeout(entered.promise,12_000,"root not observed");gate(holding&&!expired);
++          doc.stage="originals";
++          const identical=Object.freeze(sendParams(a));
++          for(const [s,p] of [[a,identical],[b,sendParams(b)]] as const){
++            const sent=await rpc("send",p,s.a);gate(sent.value.runId===s.run&&sent.value.status==="started");
++          }
++          type Note={call:number;label:"a"|"b";run:string;state:"seed"|"consumed"|"terminal";event?:string;digest:string};
++          const notes:Note[]=[];
++          doc.stage="queued";
++          for(let n=0;n<5 && !notes.length;n++){
++            const v=await rpc("receipts",{sessionKey,inputRunIds:[a.run,b.run],limit:4},"prefix");
++            const rr=Array.isArray(v.value.inputReceipts)?v.value.inputReceipts.map(R):[];
++            const pp=R(v.value.pendingInputs).items;
++            if(v.value.sessionId===sid && Array.isArray(pp)){
++              const seeds:Note[]=[];
++              for(const s of [a,b]){
++                const matches=rr.filter(r=>r.runId===s.run && r.state==="pending" && r.queued===true && r.cancelled!==true);
++                const items=pp.map(R).filter(x=>x.runId===s.run && x.state==="queued" && x.queued===true && typeof x.id==="string" && text(x.message)===s.message);
++                const rr0=matches[0], pi=items[0];
++                if(matches.length===1&&items.length===1&&rr0&&pi&&typeof rr0.runId==="string"){
++                  seeds.push({call:v.i,label:s===a?"a":"b",run:rr0.runId,state:"seed",digest:seal(v.row)});
++                }
++              }
++              if(seeds.length===2){notes.push(...seeds);}
++            }
++            if(!notes.length&&n<4){await new Promise<void>(resolve=>setTimeout(resolve,100));}
++          }
++          gate(notes.length===2);const raw=snapshot(); doc.prefix={...raw,nodes:raw.nodes.filter(z=>z[4]===H(a.run+":user")||z[4]===H(b.run+":user"))};await save();
++          const pending=[a,b].map(s=>raw.pending.filter(r=>r[2]===H(s.run)));
++          const x=pending[0]?.[0],y=pending[1]?.[0],last=R(calls[notes[0]!.call]?.data).pending;
++          gate(!raw.capped&&Array.isArray(last)&&x&&y&&pending.every(z=>z.length===1)&&x[1]!==y[1]&&Number(x[0])!==Number(y[0])&&
++            [x,y].every((r,i)=>r[3]===H("queued")&&r[4]===null&&r[5]===H([a,b][i]!.message)&&r[6]===H([a,b][i]!.run+":user")&&
++              last.some(z=>Array.isArray(z)&&z[0]===r[2]&&z[1]===r[1]))&&!expired&&doc.release===null);
++          recordOriginals();
++          doc.stage="repeat";await rpc("send",identical,"repeat-a");
++          const mid=snapshot();doc.afterRepeat={...mid,nodes:mid.nodes.filter(z=>z[4]===H(a.run+":user")||z[4]===H(b.run+":user"))};await save();
++          const fence=captureSessionControllerSettlement(scope);gate(fence&&!expired);
++          recordOriginals();doc.release=++clock;release.resolve();await save();
++          doc.stage="drain";await withTestTimeout(fence,50_000,"settlement unobserved");doc.settled=++clock;await save();
++          type Op={id:string;group:"wait"|"receipt"|"point"|"pair";via:Note[]};
++          const history:Input["history"][number][]=[], witnessed:Input["witnesses"][number][]=[];
++          const menuOf=(evidence:Note[])=>{
++            const m:Op[]=[];
++            const put=(x:Op)=>{if(!m.some(t=>t.id===x.id)&&!history.some(t=>t.id===x.id)){m.push(x);}};
++            const seeds=evidence.filter(n=>n.state==="seed");
++            for(const n of seeds){
++              put({id:"w-"+n.label,group:"wait",via:[n]});
++              put({id:"r-"+n.label,group:"receipt",via:[n]});
++            }
++            for(const n of evidence.filter(t=>t.state!=="seed")){
++              const seedRow=seeds.find(z=>z.run===n.run);if(!seedRow){continue;}
++              if(n.state==="consumed"&&n.event){put({id:"e-"+n.label,group:"point",via:[seedRow,n]});}
++              if(n.state==="terminal"&&seeds.length===2){put({id:"both",group:"pair",via:[...seeds,n]});}
++            }
++            return m;
++          };
++          const backed=(n:Note)=>{
++            const c=calls[n.call],d=R(c?.data);
++            if(!c||c.result!=="returned"||seal(c)!==n.digest||n.run!==(n.label==="a"?a.run:b.run)){return false;}
++            if(n.state==="terminal"){return c.m==="agent.wait"&&d.run===tag(n.run)&&
++              d.pendingError===false&&d.yielded===false&&(d.status===H("ok")||
++                (d.ended===true&&[H("error"),H("timeout")].includes(String(d.status))));}
++            if(c.m!=="chat.history"||d.sid!==doc.physical||!Array.isArray(d.receipts)){return false;}
++            return d.receipts.some(z=>Array.isArray(z)&&z[0]===tag(n.run)&&
++              (n.state==="seed"?z[1]===H("pending")&&z[3]===true&&z[4]===false:
++                typeof n.event==="string"&&z[1]===H("consumed")&&z[2]===tag(n.event)));
++          };
++          const digestNote=(n:Note)=>[n.call,n.label,tag(n.run),n.state,tag(n.event),n.digest];
++          const supports=(ns:Note[]):Input["supports"]=>ns.filter(n=>n.state!=="seed").map(n=>({
++            fact:n.state+"-"+n.label,receipt:n.digest,members:["physical-session","admitted-"+n.label,
++              n.state==="consumed"?"public-receipt":"public-status"]}));
++          const keyMenu=(xs:Op[])=>xs.map(q=>({id:q.id,group:q.group,safe:true,cost:1,
++            observes:q.group==="point"?"consumed-"+q.via[0]!.label:q.group==="pair"?"terminal-"+q.via.at(-1)!.label:"source"}));
++          const mk=(step:number,ops:Op[],ns:Note[],ws:typeof witnessed):Input=>({
++            seed,step,state:"drained",remaining:6-step,menu:keyMenu(ops),history:[...history],witnesses:[...ws],supports:supports(ns)});
++          doc.stage="choose";
++          for(let step=0;step<6;step++){
++            const ops=menuOf(notes);if(!ops.length){break;}
++            const input=mk(step,ops,notes,witnessed);
++            const live=rankForward(input),base=rankForward({...input,supports:[],witnesses:[]});
++            const withheld=witnessed.at(-1)?.receipt??null;
++            const reduced=withheld===null?notes:notes.filter(n=>n.digest!==withheld);
++            const reducedW=witnessed.filter(w=>w.receipt!==withheld);
++            const rebuilt=menuOf(reduced);
++            const fixed=rankForward(mk(step,ops,reduced,reducedW)).chosen;
++            const rebuiltWinner=rebuilt.length?rankForward(mk(step,rebuilt,reduced,reducedW)).chosen:null;
++            const offers=ops.map(o=>[o.id,o.group,o.via.map(digestNote)]);
++            const at=++clock, through=calls.length, same=base.chosen;
++            const plan=seal([step,at,through,offers,live.chosen,same,withheld,fixed,rebuilt.map(o=>o.id),rebuiltWinner]);
++            const d:Row={step,at,through,offers,live:live.chosen,base:same,withheld,fixed,
++              rebuilt:rebuilt.map(o=>o.id),rebuiltWinner,plan,executed:null,done:null,transition:null,receipt:null};
++            decisions.push(d);await save();
++            const op=ops.find(o=>o.id===rankForward(input).chosen);
++            gate(op&&op.id===live.chosen&&op.via.every(n=>n.call<through&&backed(n)));
++            doc.checks.link++;
++            gate(op.via.every(n=>!backed({...n,label:n.label==="a"?"b":"a"})));doc.checks.swap++;
++            const selected=op.via.at(-1)!;
++            const kind=op.group==="wait"?"status":op.group==="point"?"entry":"receipts";
++            const params=op.group==="pair"?{sessionKey,inputRunIds:op.via.slice(0,2).map(n=>n.run),limit:4}:
++              kind==="status"?{runId:selected.run,timeoutMs:0}:kind==="entry"?{sessionKey,sessionId:sid,messageId:selected.event}:
++              {sessionKey,inputRunIds:[selected.run],limit:4};
++            const result=await rpc(kind,params,"probe",plan);d.executed=result.i;d.done=++clock;
++            gate(result.i===through&&result.row.plan===plan&&typeof result.row.send==="number"&&result.row.send>at);
++            const val=result.value, digest=seal(result.row);
++            let transition="unknown";
++            if(result.row.result==="rpc-error"){transition="rpc-error";}
++            else if(kind==="receipts"&&val.sessionId===sid&&Array.isArray(val.inputReceipts)){
++              const receiptRows=val.inputReceipts.map(R);
++              const srcs=op.group==="pair"?op.via.slice(0,2):[selected];
++              const states=srcs.map(s=>{
++                const own=receiptRows.filter(z=>z.runId===s.run);const z=own[0];
++                if(own.length!==1||!z){return "unknown";}
++                if(z.state==="consumed"&&typeof z.consumedByEventId==="string"&&z.consumedByEventId){
++                  notes.push({call:result.i,label:s.label,run:String(z.runId),state:"consumed",event:z.consumedByEventId,digest});return "consumed";
++                }
++                return z.state==="pending"?(z.cancelled===true?"cancelled":"pending"):"unknown";
++              });
++              transition=states.join("+");
++            } else if(kind==="status" && val.runId===selected.run){
++              if(val.status==="pending" || val.pendingError===true || val.yielded===true){transition="pending";}
++              else if (val.status==="ok" || ((val.status==="error" || val.status==="timeout")&&Number.isFinite(val.endedAt))){
++                transition=resolveSdkRunWaitStatus(val)==="completed"?"completed":"terminal-other";
++                notes.push({call:result.i,label:selected.label,run:val.runId,state:"terminal",digest});
++              }
++            }else if(kind==="entry"){
++              const m=val.message;
++              if(R(result.row.data).shape==="message"){
++                transition=R(m).role==="user" && R(R(m).__openclaw).id===selected.event?"keyed-user":"other-row";
++              }else if(["not_found","not_visible","oversized"].includes(String(R(result.row.data).shape))){transition="unavailable";}
++            }
++            d.transition=transition;d.receipt=digest;
++            const pass={id:op.id,group:op.group,state:input.state};history.push(pass);
++            witnessed.push({...pass,receipt:digest,transition,inspected:[...new Set(op.via.map(n=>n.digest))]});await save();
++          }
++          doc.stage="cutoff";
++          for(const s of notes.filter(n=>n.state==="seed")){
++            await rpc("status",{runId:s.run,timeoutMs:0},"cutoff");
++          }
++          await rpc("receipts",{sessionKey,inputRunIds:notes.filter(n=>n.state==="seed").map(n=>n.run),limit:4},"cutoff");
++          doc.end=snapshot();doc.cutoff=++clock;doc.activity.cut=activity();await save();
++          const binding=await loadSessionEntryAsync(sessionKey);
++          doc.end.physical=tag(binding.entry?.sessionId);await save();
++          gate(binding.entry?.sessionId===sid&&binding.canonicalKey===sessionKey);
++          gate(!expired&&!overflow&&!doc.end.capped);
++        },async()=>{doc.activity.beforeClose=activity();release.resolve();await sdk.close();doc.cleanup.sdk=true;},
++        async()=>{await fixture.close();doc.cleanup.gateway=true;});
++      }finally{
++        release.resolve();doc.cleanup.overflow=overflow;
++        doc.providerExit={total:fixture.requests.length,errors:fixture.errors.length,gateExpired:expired};
++      }
++    });doc.cleanup.state=true;
++    gate(!doc.cleanup.overflow && R(doc.providerExit).errors===0 && R(doc.providerExit).gateExpired===false);
++    doc.status="measured";doc.stage="done";
++  }catch{doc.status="inconclusive";}
++  await save();expect(reportOverflow?"inconclusive":doc.status,"FIFO measurement prerequisites and cleanup").toBe("measured");
 +});

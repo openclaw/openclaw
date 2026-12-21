@@ -862,7 +862,7 @@ jobs:
           retention-days: 7
 
   history_viewer:
-    name: Follow observed addresses of ordinary replies in isolated Gateway sessions
+    name: Verify independent queued followups and a same-key retry
     needs: authorize_actor
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-viewer' &&
@@ -887,7 +887,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
-          [[ "$PARENT" == 0a809e369d2058b2a02b46685606bab4e9e59da2 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          [[ "$PARENT" == 2741144d5f92f79bd8bfdf3bcc1e560ef1d203fb && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-viewer"
           mkdir -m 0700 "$out"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
@@ -898,7 +898,7 @@ jobs:
           box="$RUNNER_TEMP/cc-stage"
           mkdir -m 0700 "$box"
           for file in scripts/qa/chaos-claw/queue-restart.patch scripts/qa/chaos-claw/lineage-planner.ts; do test -f "$file" && test ! -L "$file" || exit 1; done
-          echo 'fab1624bad02aabeef2eb228f0b621aa8f875a8494941dca02b78ae375a794e8  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
+          echo '3dba7d43ee562707cb20d47ffb423425e0ac5be94c11ee054eab8248e79c36d0  scripts/qa/chaos-claw/queue-restart.patch' | sha256sum -c -
           echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum -c -
           sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/lineage-planner.ts scripts/qa/chaos-claw/queue-restart.patch > "$out/harness.sha256"
           cp scripts/qa/chaos-claw/queue-restart.patch "$box/fixture.patch"
@@ -968,26 +968,26 @@ jobs:
           set -euo pipefail
           box="$RUNNER_TEMP/cc-stage"
           git diff --exit-code --quiet HEAD
-          echo "fab1624bad02aabeef2eb228f0b621aa8f875a8494941dca02b78ae375a794e8  $box/fixture.patch" | sha256sum -c -
+          echo "3dba7d43ee562707cb20d47ffb423425e0ac5be94c11ee054eab8248e79c36d0  $box/fixture.patch" | sha256sum -c -
           echo "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  $box/planner.ts" | sha256sum -c -
           git apply --index --unidiff-zero --whitespace=error "$box/fixture.patch"
           cmp "$box/planner.ts" scripts/qa/chaos-claw/lineage-planner.ts
-          [[ "$(git write-tree)" == ebe0617668cce4bc892a129003a059db12b650ea ]]
+          [[ "$(git write-tree)" == be7aab3cdcadca849f9428f11876e7fa8fcdae0e ]]
           git diff --exit-code --quiet
           git write-tree > "$RUNNER_TEMP/cc-viewer/tree"
           cat > "$box/spec.json" <<'SPEC'
           {
             "version": 1,
             "base": "c457c373fcd3d866dc115191a8cceb83001d7b07",
-            "tree": "ebe0617668cce4bc892a129003a059db12b650ea",
-            "patch": "20e974f7e2289fdc6b24723e823dc808f6a7bf2682f6a6ff59ded66ac629e61b",
-            "selectorSha256": "040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898",
+            "tree": "be7aab3cdcadca849f9428f11876e7fa8fcdae0e",
+            "patch": "470472f5ea0d2a7bc4c8b0ab9d11ea6b1d8cf7982e97df635015d42ee497b7c3",
+            "selectorSha256": "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627",
             "suites": {
               "discovery": {
-                "file": "src/gateway/session-restart-resume.visible-chat.product.test.ts",
+                "file": "src/gateway/session-restart-resume.queued-input.product.test.ts",
                 "project": "gateway-server-isolated",
                 "config": "test/vitest/vitest.gateway-server-isolated.config.ts",
-                "title": "follows observed addresses of completed ordinary replies"
+                "title": "examines source outcomes after an acknowledged FIFO followup is submitted twice"
               }
             },
             "processes": [
@@ -995,299 +995,360 @@ jobs:
               "replay"
             ],
             "files": {
-              "src/gateway/session-restart-resume.visible-chat.product.test.ts": "c083b64b66144d4b36048e13f2c37c193d1fc35cc1b608db9c2e8276d2bd39c0",
+              "src/gateway/session-restart-resume.queued-input.product.test.ts": "ea0c4db03ef4e38dbe335de8efba153d5ab95ac781c701428fc09fa800be55e4",
               "scripts/qa/chaos-claw/lineage-planner.ts": "0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501"
             },
             "transport": {
               "version": 2,
-              "seed": "ordinary-address-frontier-v1",
-              "env": "CC_DISCOVERY_A_REPORT",
-              "reportCapBytes": 262144,
+              "seed": "queue-fifo-read-v1",
+              "env": "CC_DISCOVERY_B_REPORT",
+              "reportCapBytes": 64999,
               "slotCount": 2
             }
           }
           SPEC
-          sha256sum -c - <<< "1da34cf54caa364bce77d5152fc112e1fde541e4fcdcbde94db48a91e52ac9d9  $box/spec.json"
+          sha256sum -c - <<< "795326d1eab3cc16c0a2da026f8771bfe5658d6ee3b705ceff7ed1e74a1c1467  $box/spec.json"
           cp "$box/spec.json" "$RUNNER_TEMP/cc-viewer/inputs.json"
-      - name: Prepare independent ordinary reply comparator
+      - name: Prepare independent FIFO evidence comparator
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           cat > "$box/check.py" <<'CHECK'
-          """Offline comparator for observed addresses; never invokes product methods."""
-          import json,hashlib,re,copy
-          def check(b,why='unexpected evidence'):
-           if not b: raise ValueError(why)
-          def eq(a,b,msg='not equal'):
-           check(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False),msg)
-          def keys(o,names):
-           check(type(o)==dict and set(o)==set(names.split()),'fields')
-           return {k:o[k] for k in names.split()}
-          def digest(v):
-           check(type(v)==str and re.fullmatch('[0-9a-f]{64}',v),'digest')
-          def tag(x):return hashlib.sha256(x.encode()).hexdigest()
-          def seal(o):return tag(json.dumps(o,ensure_ascii=False,separators=(',',':'),allow_nan=False))
-          def byte_record(x):
-           if x is None:return None
-           v=keys(x,'size digest');digest(v['digest']); check(type(v['size'])==int and 0<=v['size']<=1048576)
-           return v
-          def image(o):
-           x=keys(o,'id parent role run key seq clipped body')
-           for k in ['id','parent','run','key']:
-            if x[k] is not None:digest(x[k])
-           check(x['role'] in ('user','assistant','other') and type(x['clipped'])==bool)
-           check(x['seq'] is None or type(x['seq'])==int and 0<=x['seq']<2**53)
-           x['body']=byte_record(x['body'])
+          """Independent reconstruction of B3 decisions. No planner execution or product calls."""
+          import copy,hashlib,json,re
+          def check(t,why='invalid observation'):
+           if not t:raise ValueError(why)
+          def eq(a,b,why='mismatch'):
+           check(json.dumps(a,sort_keys=True,allow_nan=False)==json.dumps(b,sort_keys=True,allow_nan=False),why)
+          def keys(row,names):
+           names=names.split()
+           check(type(row)==dict and sorted(row)==sorted(names),'fields')
+           return {k:row[k] for k in names}
+          def tag(s):return hashlib.sha256(s.encode()).hexdigest()
+          def seal(v):return tag(json.dumps(v,ensure_ascii=False,separators=(',',':'),allow_nan=False))
+          def digest(s):
+           check(isinstance(s,str) and re.fullmatch('[0-9a-f]{64}',s),'digest')
+          def reject_kind(e,m):
+           x=keys(e,'kind code reason retryable sent')
+           k,code,why,retry,sent=x.values()
+           if k=='unknown':eq([code,why,retry,sent],[None]*4,'unknown error')
+           elif code==tag('CLIENT_TIMEOUT') and sent is not None:
+            check(k=='client-timeout' and type(sent)==bool and retry is why is None,'timeout')
+           else:
+            digest(code);check(sent is None and type(retry)==bool,'server error')
+            if why!=None:digest(why)
+            if code==tag('INVALID_REQUEST') and why==tag('chat-request-conflict'):eq(k,'idempotency-conflict')
+            elif code==tag('INVALID_REQUEST') and why==tag('session-incarnation-changed'):eq(k,'incarnation-changed')
+            elif retry:
+             # d.method is not exported: admit the compatible class, not an independently proven busy reason.
+             if k=='retryable-admission':check(code==tag('UNAVAILABLE') and m=='chat.send','admission')
+             else:eq(k,'retryable-server')
+            else:eq(k,'other-server')
            return x
-          def row_seal(row):
-           x=keys(row,'op step method scope session operand limit via result returned sid count rows expansion sent settledAt pointShape')
-           x['sent']=keys(x['sent'],'at method session scopePresent scope operand plan')
-           if x['rows'] is not None:x['rows']=[image(v) for v in x['rows']]
+          def binding(c):
+           # Preserve producer insertion order when the host projection has sorted keys.
+           x=keys(c,'use m plan open send ret arg wire sc sid run body entry ids result data rejection')
+           if c['result']=='returned':
+            eq(c['rejection'],None)
+            names={'chat.history':'sid rc pc receipts pending'+(' page' if c['use']=='cutoff' else ''),'chat.message.get':'ok shape reason msg'}
+            x['data']=keys(c['data'],names.get(c['m'],'run status sdk ended queuePhase providerStarted pendingError yielded reply disposition stop receipt'))
+           else:
+            eq([x['result'],x['data']],['rpc-error',None],'incomplete rpc')
+            x['rejection']=reject_kind(c['rejection'],c['m'])
            return seal(x)
-          def point_shape(r):
-           shape=r['pointShape']
-           if r['op']!='point' or r['result']!='returned':
-            eq(shape,None,'point scope')
-            return
-           check(type(r['rows'])==list,'point rows')
-           if shape=='message':
-            eq([r['returned'],r['count'],len(r['rows'])],[True,1,1],'point success')
-           else:
-            check(shape in ('not_found','not_visible','oversized'),'unrecognized point response')
-            eq([r['returned'],r['count'],r['rows']],[False,0,[]],'point miss')
-          def eligible(obs,phys):
-           if obs['result']!='returned' or obs['rows'] is None:return False
-           return obs['returned'] is True and (obs['pointShape']=='message' if obs['op']=='point' else obs['sid']==phys)
-          def new_addresses(obs,phys):
-           if not eligible(obs,phys):return []
-           return [(i,a) for i,a in enumerate(obs['rows']) if a['role']=='assistant' and a['id'] and not a['clipped'] and a['body'] and a['body']['size']>0]
-          def rank(inp,use_observations):
-           table=[]
-           for opt in inp['menu']:
-            group=opt['group'];key=opt['id']
-            seen=[p for p in inp['history'] if p['group']==group and p['state']==inp['state']]
-            trans={w['transition'] for w in inp['witnesses'] if w['group']==group and w['state']==inp['state']} if use_observations else set()
-            table.append(dict(id=key,outstanding=[],alternatives=0,knownCutWidth=None,transitions=len(trans),classTries=len(seen),operandTries=sum(p['id']==key for p in seen),tie=seal([inp['seed'],inp['step'],inp['state'],key])))
-           table.sort(key=lambda r:(r['classTries'],r['transitions'],r['operandTries'],r['tie'],r['id']))
-           check(len(table)>0,'no legal move')
-           return dict(ranks=table,chosen=table[0]['id'])
+          def onwire(c,use,method,key,phys=None,run=None,body=None,entry=None,ids=None,plan=None,fence=None):
+           send=method=='chat.send'
+           wire=[True,key,phys,run,entry,ids,body,4 if ids is not None else None,0 if method=='agent.wait' else None,send,send and use!='root',plan,fence,fence is not None]
+           eq([c[k] for k in ('use','m','plan','sc','sid','run','body','entry','ids')],[use,method,plan,key,phys,run,body,entry,ids],'intended args')
+           eq(c['wire'],wire,'wire args')
+           digest(c['arg'])
+           check(0<c['open']<c['send']<c['ret'],'transport order')
+           return binding(c)
+          def alternatives(notes,used):
+           out={}
+           def offer(name,grp,via):
+            if name not in used and name not in out:out[name]=[name,grp,via]
+           seeds={n[1]:n for n in notes if n[3]=='seed'}
+           for label,n in seeds.items():
+            offer('w-'+label,'wait',[n])
+            offer('r-'+label,'receipt',[n])
+           for n in notes:
+            label=n[1]
+            if n[3]=='consumed':offer('e-'+label,'point',[seeds[label],n])
+            if n[3]=='terminal':offer('both','pair',[*seeds.values(),n])
+           return out
+          def choose(menu,history,remove=0):
+           # All supports of each fact share a common member. No fact can get
+           # outstanding priority. Unused offers only, so operandTries is zero.
+           def priority(name):
+            group=menu[name][1]
+            tries=sum(h[1]==group for h in history)
+            check(tries<=1,'unexamined B3 class bound')
+            observed=history[:len(history)-remove] if remove else history
+            states={h[2] for h in observed if h[1]==group}
+            return tries,len(states),seal(['queue-fifo-read-v1',len(history),'drained',name]),name
+           return min(menu,key=priority) if menu else None
           def evaluate_selector(doc):
-           eq(doc['seed'],'ordinary-address-frontier-v1')
-           epoch=doc['turns'][0];phys=epoch['physical'];session=epoch['session']
-           reads=doc['reads'];decisions=doc['decisions'];check(1<=len(decisions)<=5 and len(reads)==2+len(decisions),'bound')
-           book={};survivors=[];attempts=[];witnesses=[];steps=[];seenForSeed=set()
-           alternate=0
-           def observe(n,op,addr,step,plan=None):
-            row=reads[n];point_shape(row);h=row_seal(row)
-            eq([row[k] for k in ['op','step','method','scope','session','operand','limit','via']],[op,step,'chat.message.get' if op=='point' else 'chat.history',phys,session,addr['addr'] if addr else None,{'point':None,'tail':1,'around':6}[op],addr['via'] if addr else None],'wrong actual lookup')
-            tick=2*n+1 if n<2 else 6+4*step
-            eq(row['sent'],dict(at=tick,method=row['method'],session=session,scopePresent=bool(addr),scope=phys if addr else None,operand=row['operand'],plan=plan),'actual request differs')
-            eq(row['settledAt'],tick+1,'return order')
-            if op=='tail':eq([row['returned'],row['result'],row['sid']],[True,'returned',phys],'tail session')
-            check(row['result'] in ['returned','rpc-error'])
-            if row['result']=='rpc-error':
-             eq([row[k] for k in ['returned','sid','count','rows','expansion']],[None]*5)
-             return h,'rpc-error',[]
-            if row['sid'] is not None:digest(row['sid'])
-            check(row['returned'] is None or type(row['returned'])==bool)
-            if row['rows'] is None:eq(row['count'],None)
+           eq(doc['seed'],'queue-fifo-read-v1')
+           session=doc['session'];phys=doc['physical'];calls=doc['calls'];ds=doc['decisions']
+           letters=['a','b'];runs={a:r for a,r,*_ in doc['inputs']}
+           eq([v[0] for v in doc['inputs']],['root','a','b']);both=[runs[a] for a in letters]
+           pre=next(i for i,c in enumerate(calls) if c['use']=='repeat-a')
+           check(4<=pre<=8 and 1<=len(ds)<=6 and len(calls)==pre+1+len(ds)+3,'horizon')
+           eq(doc['checks'],dict(link=len(ds),swap=len(ds)))
+           check(all(l['ret']<r['open'] for l,r in zip(calls,calls[1:])),'rpc overlap')
+           for i,(label,run,key,prompt,answer) in enumerate(doc['inputs']):
+            c=calls[i];onwire(c,label,'chat.send',session,run=run,body=prompt,fence=phys if i else None)
+            eq([c['result'],c['data']['run'],c['data']['status']],['returned',run,tag('started')],'ack')
+           notes=[]
+           for i in range(3,pre):
+            check(not notes,'extra prefix')
+            c=calls[i];h=onwire(c,'prefix','chat.history',session,ids=both)
+            v=c['data'] or {}
+            if v.get('sid')!=phys:continue
+            rr=v.get('receipts') or [];pp=v.get('pending') or []
+            if all(sum(z[0]==r and z[1]==tag('pending') and z[3:] == [True,False] for z in rr)==1 and
+                   sum(z[0]==r and z[1] is not None and z[2:]==[tag('queued'),doc['inputs'][j+1][3],True] for z in pp)==1
+                   for j,r in enumerate(both)):
+             notes=[[i,label,runs[label],'seed',None,h] for label in letters]
+           check(len(notes)==2,'unseen pending pair')
+           repeat=calls[pre]
+           onwire(repeat,'repeat-a','chat.send',session,run=runs['a'],body=doc['inputs'][1][3],fence=phys)
+           eq(repeat['arg'],calls[1]['arg'],'not identical replay')
+           check(repeat['ret']<doc['release']<doc['settled']<ds[0]['at'],'premature release or selection')
+           seen=[];used=set();summary=[];last=doc['settled']
+           for j,d in enumerate(ds):
+            ix=pre+1+j;menu=alternatives(notes,used);offers=list(menu.values())
+            withheld=seen[-1][3] if seen else None
+            smaller=alternatives([n for n in notes if n[-1]!=withheld],used)
+            chosen=choose(menu,seen);check(chosen is not None,'no question')
+            base=choose(menu,seen,len(seen));eq(base,chosen,'inconsistent B3 winner')
+            fixed=choose(menu,seen,1 if seen else 0);rebuilt=choose(smaller,seen,1 if seen else 0)
+            fields=[j,d['at'],ix,offers,chosen,base,withheld,fixed,list(smaller),rebuilt]
+            eq([d[k] for k in 'step at through offers live base withheld fixed rebuilt rebuiltWinner'.split()],fields,'unsupported decision')
+            eq([d['plan'],d['executed']],[seal(fields),ix],'not executed')
+            c=calls[ix];plan=seal(fields);v=c['data'] or {}
+            check(last<d['at']<c['open']<c['ret']<d['done'],'selection order');last=d['done']
+            _,grp,via=menu[chosen];n=via[-1];label=n[1];run=n[2]
+            check(all(z[0]<ix for z in via),'future')
+            transition='rpc-error' if c['result']=='rpc-error' else 'unknown'
+            if grp=='wait':
+             h=onwire(c,'probe','agent.wait',None,run=run,plan=plan)
+             if v.get('run')==run:
+              if v['status']==tag('pending') or v['pendingError'] or v['yielded']:transition='pending'
+              elif v['status']==tag('ok') or (v['ended'] and v['status'] in [tag('error'),tag('timeout')]):
+               transition='completed' if v['sdk']=='completed' else 'terminal-other'
+               notes.append([ix,label,run,'terminal',None,h])
+            elif grp in ('pair','receipt'):
+             src=letters if grp=='pair' else [label]
+             h=onwire(c,'probe','chat.history',session,ids=[runs[a] for a in src],plan=plan)
+             if v.get('sid')==phys and v.get('receipts') is not None:
+              states=[]
+              for a in src:
+               own=[r for r in v['receipts'] if r[0]==runs[a]]
+               state='unknown'
+               if len(own)==1:
+                r=own[0]
+                if r[1]==tag('consumed') and r[2] not in [None,tag('')]:
+                 state='consumed';notes.append([ix,a,runs[a],state,r[2],h])
+                elif r[1]==tag('pending'):state='cancelled' if r[4] else 'pending'
+               states.append(state)
+              transition='+'.join(states)
             else:
-             check(type(row['rows'])==list and len(row['rows'])<=16)
-             eq(row['count'],len(row['rows']))
-            if not eligible(row,phys):
-             eq(row['expansion'],None)
-             return h,'unavailable',[]
-            found=[];expanded=0
-            for i,x in new_addresses(row,phys):
-             if x['id'] not in book:
-              book[x['id']]=dict(addr=x['id'],born=step,via=[n,i]);expanded+=1
-             found.append((book[x['id']],x['run'],[n,i]))
-            check(len(book)<=6,'address bound')
-            eq(row['expansion'],expanded)
-            hit=addr and any(item[0]['addr']==addr['addr'] for item in found)
-            return h,('expanded' if expanded else 'no-address' if not found else 'other-address' if addr and not hit else 'retained'),found
-           for n in range(2):observe(n,'tail',None,-1)
-           seenForSeed.update(book)
-           for step,d in enumerate(decisions):
-            keys(d,'step input live baseline operands executed transition receipt plannedAt knownReads plan gradedAt')
-            alternate+=int(len(book)>1)
-            offers={g+'-r'+str(i):(a,g) for i,a in enumerate(book.values()) for g in ['point','around'] if not any(x['id']==g+'-r'+str(i) for x in attempts)}
-            menu=[dict(id=k,group=g,cost=1,safe=True) for k,(a,g) in offers.items()]
-            if not step:check(len(menu)>=2)
-            inp=dict(seed=doc['seed'],step=step,state="ordinary",remaining=5-step,history=attempts.copy(),menu=menu,witnesses=witnesses.copy(),supports=[])
-            eq(d['input'],inp,'future or missing premise')
-            eq(d['operands'],[dict(id=k,**a) for k,(a,g) in offers.items()],'not offered')
-            live=rank(inp,True);other=rank(inp,False)
-            eq(d['live'],live,'live ranking');eq(d['baseline'],other,'reference ranking')
-            eq([d['step'],d['executed']],[step,step+2])
-            k=live['chosen'];a,g=offers[k]
-            before=5+4*step
-            plan=seal([step,before,step+2,inp,live,other,[dict(id=name,**addr) for name,(addr,grp) in offers.items()]])
-            eq([d['plannedAt'],d['knownReads'],d['plan'],d['gradedAt']],[before,step+2,plan,before+3],'plan timing')
-            receipt,trans,found=observe(step+2,g,a,step,plan)
-            eq([d['receipt'],d['transition']],[receipt,trans],'witness')
-            hit=any(x[0]['addr']==a['addr'] for x in found)
-            if hit:survivors.extend(x for x in found if x[1] and x[1] in {turn['run'] for turn in doc['turns']})
-            influences=[]
-            for j in range(step):
-             without=rank(dict(inp,witnesses=witnesses[:j]+witnesses[j+1:]),True)
-             if without['chosen']!=k:influences.append(j)
-            steps.append(dict(op=k,reference=other['chosen'],sameMenuChange=k!=other['chosen'],removedWitnessChangesChoice=influences,alternatives=len(menu),new=a['born']>=0,heldOut=a['addr']==doc['turns'][1]['answer'] and a['addr'] not in seenForSeed,transition=trans,hit=bool(hit)))
-            p=dict(id=k,group=g,state='ordinary')
-            attempts.append(p)
-            witnesses.append(dict(**p,receipt=receipt,transition=trans,inspected=[row_seal(reads[a['via'][0]])]))
-           if len(decisions)<5:check(len(attempts)==2*len(book),'early stop')
-           middle=doc['turns'][1]['answer']
-           eq(doc['controls'],dict(healthy=True,sources=dict(checked=len(steps),futureRejected=len(steps),alternateRejected=alternate),providerExit=dict(calls=3,errors=0,outsideTurn=0),recomputed=len(steps),heldOutExposed=middle in book and middle not in seenForSeed,selectedNewAddress=any(x['new'] for x in steps),selectedMiddle=any(x['heldOut'] for x in steps),changedChoice=any(x['sameMenuChange'] for x in steps)))
-           target=next((x for x in survivors if x[0]['born']>=0),survivors[-1] if survivors else None)
-           if not target:
-            eq(doc['status'],'no-survivor')
-            check(all(r['result']=='returned' and (type(r['returned']) is bool if r['op']=='point' else r['returned'] is True and r['sid']==phys) for r in reads),'unresolved no-survivor')
-            eq(doc['follow'],{'result':'no-observed-run-address'})
-           else:
-            eq(doc['status'],'measured')
-            eq([doc['follow'][x] for x in ['via','entry','run']],[target[2],target[0]['addr'],target[1]],'follow not based on returned target')
-           return dict(middleWithheld=middle not in seenForSeed,addresses=len(book),steps=steps,follow=target[2] if target else None)
-          """Independent eligibility and discrepancy checks, v1. Requires selection-a.py loaded first."""
-          def bytes_of(txt):return dict(size=len(txt.encode()),digest=tag(txt))
-          def body_disposition(observed,reference):
-           if observed is None:return 'absent'
-           return 'equal' if observed==reference else 'different'
-          def audit_turns(doc):
-           keys(doc,'version seed stage status turns reads decisions controls follow lastRows cleanup')
-           eq([doc['version'],doc['stage'],doc['cleanup']],[2,'done',dict(sdk=True,gateway=True,state=True)])
-           check(doc['status'] in ('measured','no-survivor'))
-           eq(len(doc['turns']),3)
-           one=doc['turns'][0];ids=[one['physical'],one['session']]
-           prior=[];answers={};users={};evidence=[];risks=[]
-           for n,t in enumerate(doc['turns']):
-            keys(t,'session physical run userKey prompt fixtureReply ack events socketFinals reader wait requests providerPromptPresent rows answer')
-            check(t['providerPromptPresent'] is None or type(t['providerPromptPresent']) is bool,'provider observation')
-            eq([t['physical'],t['session']],ids[:2])
-            expect=bytes_of(f'Name object number {n+1} in a few words.')
-            answer=bytes_of(['Copper lamp.','Quartz — blue.','Green pencil.\nWooden case.'][n])
-            eq([t['prompt'],t['fixtureReply']],[expect,answer])
-            run=t['run'];digest(run);digest(t['userKey'])
-            eq(t['ack'],dict(run=run,started=True,statusDigest=tag("started")),'keyed acceptance')
-            eq(t['requests'],1,'exact provider request count')
-            nw=t['wait'];keys(nw,'run ok statusDigest disposition body receipt')
-            rc=keys(nw['receipt'],'runId sessionId assistantTranscriptIdempotencyKey')
-            for v in rc.values():
-             if v is not None:digest(v)
-            eq([nw['run'],nw['ok'],t['reader']],[run,True,'run.completed'])
-            digest(nw['statusDigest'])
-            if nw['disposition']!=None:digest(nw['disposition'])
-            byte_record(nw['body'])
-            check(len(t['rows'])<=128)
-            rows=[image(r) for r in t['rows']]
-            eq(rows[:len(prior)],prior,'changed earlier snapshot')
-            seq=[r['seq'] for r in rows];check(all(type(x)==int for x in seq) and seq==sorted(set(seq)),'sequence')
-            events={r['id']:r for r in rows if r['id']}
-            check(len(events)==sum(r['id'] is not None for r in rows),'duplicate committed id')
-            add=rows[len(prior):]
-            pair=[r for r in add if r['role']!='other']
-            eq([r['role'] for r in pair],['user','assistant'],'ambiguous rows')
-            user,assistant=pair
-            eq([user['key'],user['body'],assistant['id']],[t['userKey'],expect,t['answer']],'user and answer pairing')
-            for row in pair:digest(row['id'])
-            check(assistant['body'] is not None and not assistant['clipped'],'stored target')
-            link=assistant['parent'];trail=set()
-            while link and link!=user['id']:
-             check(link in events and link not in trail,'missing ancestor');trail.add(link);link=events[link]['parent']
-            eq(link,user['id'],'wrong parent')
-            ids.extend([run,t['userKey'],user['id'],assistant['id']])
-            answers[assistant['id']]=(n,run,assistant);users[user['id']]=(n,run,user)
-            if assistant['body']!=answer:risks.append(['provider-to-storage',n])
-            if assistant['run'] and assistant['run']!=run:risks.append(['storage-run',n])
-            wait=body_disposition(nw['body'],assistant['body'])
-            if wait=='different':risks.append(['wait-body',n])
-            socket=[]
-            for f in t['socketFinals']:
-             keys(f,'run session row')
-             eq([f['run'],f['session']],[run,one['session']],'socket scope')
-             observed=image(f['row'])
-             state=body_disposition(observed['body'],assistant['body'])
-             if state=='different':risks.append(['wire-body',n])
-             socket.append(state)
-            check(len(socket)<16,'socket capacity')
-            eq(len(t['events']),1,'missing initial terminal')
-            e=keys(t['events'][0],'kind run origin body entry')
-            eq([e['kind'],e['run']],['run.completed',run])
-            check(e['origin'] in ('chat','agent','other'));byte_record(e['body'])
-            if e['entry'] is not None:digest(e['entry'])
-            event=body_disposition(e['body'],assistant['body'])
-            if event=='different':risks.append(['live-body',n])
-            if event=='absent':risks.append(['live-output-unobserved',n])
-            if e['entry'] is not None and e['entry']!=assistant['id']:risks.append(['live-entry',n])
-            for f in t['socketFinals']:
-             if f['row']['id'] is not None and f['row']['id']!=assistant['id']:risks.append(['socket-entry',n])
-            matches=[]
-            for field,expected in zip(rc,[run,one['physical'],assistant['key']],strict=True):
-             value=rc[field]
-             matches.append('absent' if value is None else 'unknown' if expected is None else 'same' if value==expected else 'different')
-             if matches[-1]=='different':risks.append(['receipt',n,field])
-            evidence.append(dict(provider=t['providerPromptPresent'],waitReceipt=matches,event=e['origin'],live=event,socket=socket,wait=wait))
-            prior=rows
-           for i in ids:digest(i)
-           eq(len(ids),len(set(ids)),'trial identity overlap')
-           eq(doc['lastRows'],prior,'late change')
-           check(evidence[0]['wait']=='equal','calibration')
-           def compare_rows(rows,source):
-            found=[];order=[]
-            for m in rows:
-             v=image(m);k=v['id']
-             if v['role']=='other':continue
-             target=answers.get(k) or users.get(k)
-             if not target:risks.append([source,'unbound']);continue
-             n,run,r=target
-             if k in found:risks.append([source,'duplicate',n])
-             found.append(k);order.append(r['seq'])
-             if v['role']!=r['role']:risks.append([source,'role',n])
-             if r['role']=='assistant' and v['run'] and v['run']!=run:risks.append([source,'run',n])
-             if v['clipped']:risks.append([source,'clipped',n])
-             elif v['body']!=r['body']:risks.append([source,'body',n])
-            if order!=sorted(order):risks.append([source,'order'])
-            return found
-           for i,row in enumerate(doc['reads']):
-            if row['result']!='returned' or row['rows'] is None:
-             risks.append(['not-observed',i]);continue
-            if row['op']=='point' and row['returned'] is not True:risks.append(['point-unavailable',i])
-            if row['op']!='point' and row['sid']!=one['physical']:risks.append(['wrong-session',i])
-            returned=compare_rows(row['rows'],'read'+str(i))
-            if row['operand'] and row['operand'] not in returned:risks.append(['anchor-missing',i])
-            if row['op']=='point' and row['returned'] and returned!=[row['operand']]:risks.append(['wrong-point',i])
-           eq(doc['turns'][0]['answer'] in [x['id'] for x in doc['reads'][0]['rows']],True)
-           follow=doc['follow'];follow_status='no-observed-run-address'
-           if doc['status']=='measured':
-            keys(follow,'via entry run committed calls selected result body reason')
-            eq(follow['result'],'returned');byte_record(follow['body'])
-            if follow['reason'] is not None:digest(follow['reason'])
-            check(0<=len(follow['calls'])<=12 and len(follow['selected'])<=16)
-            if follow['entry'] not in answers:risks.append(['follow','unknown event'])
+             h=onwire(c,'probe','chat.message.get',session,phys,entry=n[4],plan=plan)
+             if v.get('shape')=='message':
+              eq(v['ok'],True);transition='keyed-user' if v['msg'][:2]==[n[4],'user'] else 'other-row'
+             elif v.get('shape') in ('not_found','not_visible','oversized'):
+              eq([v['ok'],v['reason']],[False,tag(v['shape'])]);transition='unavailable'
+            eq([d['transition'],d['receipt']],[transition,h],'observation')
+            seen.append((chosen,grp,transition,h));used.add(chosen)
+            summary.append(dict(action=chosen,transition=transition,options=len(menu),newFromLast=chosen not in smaller,
+             priorSources=[t[0] for t in via],withheldWinner=rebuilt,fixedWinner=fixed,baseline=base))
+           check(len(seen)==6 or not alternatives(notes,used),'premature stop')
+           check(last<calls[-3]['open'] and calls[-1]['ret']<doc['cutoff'],'cutoff order')
+           for c,r in zip(calls[-3:-1],both):onwire(c,'cutoff','agent.wait',None,run=r)
+           onwire(calls[-1],'cutoff','chat.history',session,ids=both)
+           return summary
+          """Project recorded facts, never pass/fail product behavior. Load after selection-b3."""
+          def audit_b3(d):
+           keys(d,'version seed stage status fork session physical principal inputs calls provider finals decisions originals activity providerExit prefix afterRepeat end release settled cutoff checks cleanup')
+           eq([d['version'],d['stage'],d['status']],[2,'done','measured'])
+           eq(d['cleanup'],dict(state=True,gateway=True,sdk=True,overflow=False))
+           eq(d['providerExit'],dict(total=len(d['provider']),errors=0,gateExpired=False))
+           phys,session=d['physical'],d['session']
+           digest(d['principal'])
+           fresh=[d['fork'],session,phys]
+           for v in d['inputs']:fresh.extend(v[1:])
+           for x in fresh:digest(x)
+           check(len(set(fresh))==len(fresh),'duplicate actual input')
+           policy=evaluate_selector(d)
+           calls=d['calls'];ix=next(i for i,c in enumerate(calls) if c['use']=='repeat-a')
+           labels=['root','a','b'];sources={x[0]:x[1:] for x in d['inputs']}
+           def lookup(x,index):
+            if x is None:return None
+            return next((a for a in labels if sources[a][index]==x),'other')
+           def body(x):
+            if x is None:return 'absent'
+            if x==tag(''):return 'empty'
+            return lookup(x,3)
+           def enum(x,values):
+            if x is None:return 'absent'
+            return next((a for a in values.split() if tag(a)==x),'other')
+           def receipt_state(x):return enum(x,'pending consumed queued failed aborted cancelled')
+           def disposition(c):
+            v=c['data']
+            if not v:return dict(result=c['result'],error=c['rejection'])
+            return dict(result=c['result'],owner=lookup(v['run'],0),status=enum(v['status'],'started in_flight ok error timeout pending completed aborted accepted'),
+             reader=v['sdk'],disposition=enum(v['disposition'],'silent empty visible text'),stop=enum(v['stop'],'stop abort aborted error superseded restart'),receiptKey=rownum_by_key(v['receipt'][2]),pendingError=v['pendingError'],yielded=v['yielded'],ended=v['ended'],queue=v['queuePhase'],started=v['providerStarted'],
+             reply=body(v['reply']),receiptRun=lookup(v['receipt'][0],0),receiptPhysical=None if v['receipt'][1] is None else v['receipt'][1]==phys)
+           for c in calls:
+            if c['m']=='chat.history' and c['result']=='returned':
+             for k,m in [('receipts','rc'),('pending','pc')]:
+              v=c['data'][k]
+              eq(c['data'][m],None if v is None else len(v),'incomplete display')
+           for stage in ['prefix','afterRepeat','end']:
+            page=d[stage];eq(page['capped'],False,'incomplete census')
+            for k in ('pending','nodes'):
+             seq=[x[0] for x in page[k]]
+             check(len(seq)==len(set(seq)) and all(type(x)==int for x in seq) and seq==sorted(seq),'census order')
+            check(page['count']>=len(page['nodes']),'census size')
+           eq(d['end']['physical'],phys)
+           nodes=d['end']['nodes'];eq(len(nodes),d['end']['count'])
+           numbered={v[1]:i for i,v in enumerate(nodes) if v[1] is not None}
+           check(len(numbered)==sum(x[1]!=None for x in nodes),'duplicate occurrence id')
+           for x in numbered:digest(x)
+           def rownum(x):return None if x is None else numbered.get(x,'unbound')
+           def rownum_by_key(x):
+            if x==None:return None
+            return [i for i,row in enumerate(nodes) if row[4]==x]
+           def parent_user(v):
+            link=v[2]
+            while link in numbered:
+             z=nodes[numbered[link]]
+             if z[0]>=v[0]:return 'unbound'
+             if z[3]=='user':return lookup(z[4],1)
+             v=z;link=z[2]
+            return 'unbound'
+           def pending(stage):
+            return [[lookup(x[2],0),receipt_state(x[3]),rownum(x[4]),lookup(x[5],2),lookup(x[6],1)] for x in d[stage]['pending']]
+           admitted=[];input_ids=[]
+           for a in ['a','b']:
+            run,key,request,answer=sources[a]
+            row,=[z for z in d['prefix']['pending'] if z[2]==run]
+            eq(row[3:],[tag('queued'),None,request,key],'invalid pending source')
+            digest(row[1]);input_ids.append(row[1]);admitted.append((row[0],a))
+            check([run,row[1],tag('queued'),request,True] in calls[ix-1]['data']['pending'],'not the admitted occurrence')
+           check(len(set(input_ids))==2,'reused pending id')
+           order=[x[1] for x in sorted(admitted)]
+           times=[d['release'],d['settled'],d['cutoff']]
+           for c in calls:times.extend([c['open'],c['send'],c['ret']])
+           for step in d['decisions']:times.extend([step['at'],step['done']])
+           originals=d['originals']
+           check(len({tuple(x) for x in originals})==len(originals),'repeated original')
+           for run,instance in originals:check(lookup(run,0) in labels,'not admitted');digest(instance)
+           activity=d['activity']
+           keys(activity,'cut beforeClose lateEntry lateReady lateChat')
+           for stage in ['cut','beforeClose']:keys(activity[stage],'active queued')
+           unknown=not quiet(activity)
+           owners=[owner(x['owner'],d,early=x['at']<calls[ix-1]['ret']) for x in d['provider']]
+           wires={}
+           for p,r in zip(d['provider'],owners):
+            wire=p['owner']['wire']
+            if wire:wires.setdefault(wire,set()).add(r)
+           for i,p in enumerate(d['provider']):
+            if len(wires.get(p['owner']['wire'],set()))>1:owners[i]=None
+           check(activity['lateEntry']==any(p['at']>d['cutoff'] for p in d['provider']),'late entry')
+           check(activity['lateReady']==any(p['ready']>d['cutoff'] for p in d['provider']),'late ready')
+           check(activity['lateChat'] or not any(f['at']>d['cutoff'] for f in d['finals']),'late final')
+           providers=[]
+           for_alias={}
+           def execution(x):
+            if x is None:return None
+            return for_alias.setdefault(x,len(for_alias))
+           for item,runid in zip(d['provider'],owners,strict=True):
+            at,ready=item['at'],item['ready'];times.extend([at,ready])
+            check(at<ready,'no provider response')
+            v=item['sample'];label=lookup(v['digest'],2) if v else None
+            if v:
+             eq(label,v['label'],'current digest')
+             if label in labels:eq(v['matches'],[int(a==label) for a in labels],'exact prompt counts')
+            eq(item['out'],sources[label][3] if label in labels else tag('Ready.'),'scripted result')
+            o=item['owner'];who=lookup(runid,0)
+            unknown |= who==None or label not in labels
+            providers.append(dict(source=who,gate=o['why'],backend=execution(o['backend']),instance=execution(o['instance']),
+                prompt=label,prior=v['prior'] if v else None,matches=v['matches'] if v else None,
+                beforeRelease=at<d['release'],beforeFence=ready<d['settled'],beforeCutoff=ready<d['cutoff']))
+           check(any(p['sample'] and p['sample']['label']=='root' and calls[0]['send']<p['at']<calls[1]['open']<d['release']<p['ready'] for p in d['provider']),'predecessor not held')
+           streams=[]
+           for f in d['finals']:
+            times.append(f['at']);row=f['row']
+            streams.append([lookup(f['run'],0),f['scope']==session,f['state'],rownum(row[0]),row[1],lookup(row[2],0),body(row[4]),body(f['lastDelta']),f['at']<d['cutoff']])
+           check(all(type(t)==int for t in times) and sorted(times)==list(range(1,len(times)+1)),'logical timeline')
+           store=[]
+           for i,n in enumerate(nodes):
+            if n[3]=='user':store.append([i,'user',lookup(n[4],1),lookup(n[6],2)])
+            elif n[3]=='assistant':store.append([i,'assistant',parent_user(n),lookup(n[5],0),body(n[6]),lookup(n[8],0),lookup(n[9],0),execution(n[5])])
+           # Public inference uses only raw public keys and receipt replies; no private provenance.
+           caller,complete=public_page(calls[-1],d)
+           display=[]
+           p=(calls[-1]['data'] or {}).get('page') or {}
+           for row,w in zip(p.get('rows') or [],caller,strict=True):
+            i=rownum(row[0]);z=nodes[i] if type(i)==int else None
+            display.append(dict(source=w,role=row[1],index=i,body=lookup(row[6],2) if row[1]=='user' else body(row[6]),
+              bytes=row[7],truncated=row[9],rawRole=(z[3]==row[1]) if z else None,
+              rawDigest=(z[6]==row[6]) if z and row[6] and z[6] else None,
+              links=[lookup(row[k],0) for k in [2,4,5]]))
+           full=complete and [e['index'] for e in display]==[i for i,n in enumerate(nodes) if n[3] in ['user','assistant']] and all(e['rawRole'] and e['rawDigest'] for e in display)
+           # No absence verdict even if full=True; unexposed rows need a separate eligibility check.
+           visible={a:[e['index'] for e in display if e['role']=='assistant' and e['source']==a and e['rawRole'] and e['rawDigest'] and e['truncated']!=True] for a in ['a','b']}
+           unknown |= any(not v for v in visible.values()) or p.get('inFlight')!=None
+           views=[]
+           for c in calls[ix+1:]:
+            v=c['data']
+            if not v:obs='unresolved'
+            elif c['m']=='agent.wait':obs=disposition(c)
+            elif c['m']=='chat.history':
+             obs=[v['sid']==phys,None if v['receipts'] is None else [[lookup(z[0],0),receipt_state(z[1]),rownum(z[2]),z[3],z[4]] for z in v['receipts']]]
             else:
-             n,run,row=answers[follow['entry']]
-             if follow['run']!=run or follow['committed']!=row['id']:risks.append(['follow','association',n])
-             follow_status=body_disposition(follow['body'],row['body'])
-             if follow_status!='equal':risks.append(['follow',follow_status,n])
-            for i,c in enumerate(follow['calls']):
-             keys(c,'method session entry offset limit result rows sid count')
-             eq(c['session'],one['session'])
-             check(c['method'] in ('chat.history','chat.message.get') and c['result'] in ('returned','rpc-error'))
-             if c['result']=='rpc-error':risks.append(['follow-rpc',i]);continue
-             eq(len(c['rows']),c['count']);compare_rows(c['rows'],'recovery'+str(i))
-             if c['method']=='chat.history':eq(c['sid'],one['physical'])
-            for v in follow['selected']:
-             keys(v,'row via')
-             check(type(v['via']) is list and len(v['via'])==2)
-             i,j=v['via'];check(type(i)==type(j)==int and 0<=i<len(follow['calls']) and 0<=j<len(follow['calls'][i]['rows']))
-             eq(v['row'],follow['calls'][i]['rows'][j],'callback provenance')
-             if v['row']['role']=='assistant' and v['row']['id']!=follow['committed']:risks.append(['callback','other event'])
-            if follow['body'] and not any(v['row']['id']==follow['committed'] for v in follow['selected']):risks.append(['unwitnessed-output'])
-           else:eq(follow,{'result':'no-observed-run-address'})
-           return ids,dict(turns=evidence,follow=follow_status,observations=risks,scope="manual-disposition-required")
+             m=v['msg'];obs=[v['shape'],rownum(c['entry']),rownum(m[0]),m[1],lookup(m[4],2)]
+            views.append([c['use'],c['m'],lookup(c['run'],0),obs])
+            if c['m']=='agent.wait' and c['use']=='cutoff':
+             unknown |= not v or v['run']!=c['run'] or v['sdk']!='completed' or v['pendingError'] or v['yielded']
+            if c['m']=='chat.history':
+             unknown |= not v or v['sid']!=phys or v['receipts']==None
+             if c['use']=='cutoff' and v:
+              for r in c['ids']:
+               items=[z for z in v['receipts'] or [] if z[0]==r]
+               unknown |= len(items)!=1 or items[0][1]!=tag('consumed') or type(rownum(items[0][2]))!=int
+           # Include all observed pending and committed identities in the cross-fork comparison.
+           allids=set(fresh+input_ids)|set(numbered)|{u for r,u in originals}
+           for stage in ['prefix','afterRepeat','end']:
+            for row in d[stage]['pending']:
+             digest(row[1]);allids.add(row[1])
+           for item in d['provider']:
+            # Content can recur; check its shape, not its cross-process uniqueness.
+            for k in ['wire','prepared']:
+             if item['owner'][k] is not None:digest(item['owner'][k])
+            for k in ['backend','instance','input','matchedSource']:
+             v=item['owner'][k]
+             if v is not None:digest(v);allids.add(v)
+           summary=dict(activity=activity,page=dict(full=full,more=p.get('more'),rows=display,visible=visible),
+             earlyKeys=[[lookup(z[4],1) for z in d[k]['nodes']] for k in ('prefix','afterRepeat')],admissionOrder=order,repeat=disposition(calls[ix]),provider=providers,
+             prefix=pending('prefix'),afterRepeat=pending('afterRepeat'),remaining=pending('end'),
+             stored=store,terminals=streams,views=views,policy=policy,
+             unresolved=any(c['result']!='returned' for c in calls[ix:]) or unknown
+               or any(c['m']=='chat.message.get' and c['data'] and c['data']['shape']=='malformed' for c in calls))
+           return allids,summary
+          def compare_b3(certs):
+           eq(len(certs),2)
+           left,a=audit_b3(certs[0]);right,b=audit_b3(certs[1])
+           check(not left.intersection(right),'cross-process reuse')
+           diff=[k for k in a if a[k]!=b[k]]
+           return dict(processes=2,freshBindings=True,identities=len(left|right),episodes=[a,b],differences=diff,
+              replayAgrees=not diff,unresolved=a['unresolved'] or b['unresolved'],productVerdict='ungraded',yieldComparison=False)
           CHECK
-          sha256sum -c - <<< "6a6ca556096a011c79ca21caf1c3add3b3e5560b168bcc2de33e6d74122e82c0  $box/check.py"
+          sha256sum -c - <<< "70022bc31d03996272302eb58705e6695a16a35d772f19d76fc4d54e2a65e956  $box/check.py"
       - name: Prepare pinned GATE for isolated discovery
         run: |
           set -euo pipefail
@@ -1306,7 +1367,7 @@ jobs:
           const inner = JSON.parse(readFileSync("/opt/cc/environment.json","utf8"));
           assert.equal(inner.HOSTNAME,"qa-queue");
           assert.equal(inner.OPENCLAW_VITEST_RUNTIME,"node");
-          assert(!Object.hasOwn(inner,"CC_DISCOVERY_A_REPORT") && !Object.hasOwn(inner,"CC_SDK_REPORT") && !Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
+          assert(!Object.hasOwn(inner,"CC_DISCOVERY_A_REPORT") && !Object.hasOwn(inner,"CC_DISCOVERY_B_REPORT") && !Object.hasOwn(inner,"CC_SDK_REPORT") && !Object.hasOwn(inner,"CC_READER_REPORT") && !Object.hasOwn(inner,"OPENCLAW_VITEST_INCLUDE_FILE"));
           assert.deepEqual({...process.env},inner);
           step("namespace");
           const hostNamespace = process.argv[2];
@@ -1351,7 +1412,7 @@ jobs:
           clearTimeout(watchdog);
           import { execFileSync } from "node:child_process";
           import { createRequire } from "node:module";
-          import { slots,laneOf,checkSpec,admitReport,stockPins } from "./report-interface.mjs";
+          import { decodeObservation, slots,laneOf,checkSpec,admitReport,stockPins } from "./report-interface.mjs";
           import { mkdirSync, readdirSync, statfsSync } from "node:fs";
           import { createHash } from "node:crypto";
           step("user");
@@ -1385,8 +1446,8 @@ jobs:
           assert.equal(createHash("sha256").update(specBytes).digest("hex"),specPin);
           const spec=JSON.parse(specBytes);
           const selectorBytes=readFileSync("/opt/cc/selectors.json");
-          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898");
-          assert.equal(spec.selectorSha256,"040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898");
+          assert.equal(createHash("sha256").update(selectorBytes).digest("hex"),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
+          assert.equal(spec.selectorSha256,"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
           const selectors=JSON.parse(selectorBytes);
           checkSpec(spec,selectors);
           for (const [name, digest] of Object.entries({...stockPins,...spec.files})) {
@@ -1429,7 +1490,7 @@ jobs:
           }
           for(const slot of slots){
             const {file,project,config,title}=selectors.lanes[laneOf(slot)];
-            assert.equal(title,"follows observed addresses of completed ordinary replies");
+            assert.equal(title,"examines source outcomes after an acknowledged FIFO followup is submitted twice");
             const pattern="^"+title+"$";
             const report="/results/"+slot+".json", capture=report+".capture.json", census="/results/"+slot+".discovery.json", mine=[report,capture,census];
             const progress={slot,project,status:"starting",exit:null};
@@ -1439,7 +1500,7 @@ jobs:
             try {
               checkInputs();checkSeals();
               assert(mine.every(f=>!existsSync(f)));
-              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+slot+"/fs-cache",CC_DISCOVERY_A_REPORT:census};
+              const env={...inner,HOME:inner.HOME+"/"+slot,TMPDIR:inner.TMPDIR+"/"+slot,OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:inner.TMPDIR+"/"+slot+"/fs-cache",CC_DISCOVERY_B_REPORT:census};
               mkdirSync(env.HOME,{mode:0o700});
               mkdirSync(env.TMPDIR,{mode:0o700});
               phase="launcher";
@@ -1460,10 +1521,10 @@ jobs:
               progress.status="verify";progress.exit=0;record();
               checkInputs();
               phase="native-reports";
-              const docs=mine.map(f=>bytes(f,f===census?262144:1<<20));
+              const docs=mine.map(f=>bytes(f,f===census?64999:1<<20));
               const a=JSON.parse(docs[0]), c=JSON.parse(docs[1]);
               phase="target-envelope";
-              admitReport(slot,spec,selectors,a,c,()=>{phase="discovery";return JSON.parse(docs[2]);});
+              admitReport(slot,spec,selectors,a,c,()=>{phase="discovery";return decodeObservation(docs[2]);});
               phase="output-seal";
               for(const [j,f] of mine.entries())seals.set(f,hash(docs[j]));
               checkSeals();
@@ -1484,7 +1545,7 @@ jobs:
               [...seals].map(([f,seal])=>[f.slice("/results/".length),seal])))+"\n",{flag:"wx",mode:0o600});
           }
           GATE
-          sha256sum -c - <<< "0c8fb23822af6a3a831289727c81e5684668d149e3f2a7cc7f11ba7ba178aee9  $box/isolation.mjs"
+          sha256sum -c - <<< "3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a  $box/isolation.mjs"
       - name: Prepare pinned HOST for isolated discovery
         run: |
           set -euo pipefail
@@ -1502,7 +1563,7 @@ jobs:
           const out=path.join(tmp,"cc-viewer"), info={stage:"setup",gatePassed:false,removed:false};
           const uid=process.getuid(),gid=process.getgid(),user=uid+":"+gid;
           const name="cc-"+randomUUID(), label="io.openclaw.qa";
-          let slots,laneOf,admitReport,failureClass,checkSpec,selectors,stockPins,compareSlots,partial;
+          let slots,laneOf,admitReport,failureClass,checkSpec,selectors,stockPins,compareSlots,partial,decodeObservation;
           const specPin=process.argv[2];
           const sha=bytes=>createHash("sha256").update(bytes).digest("hex");
           let spec,successEnvelope;
@@ -1559,11 +1620,11 @@ jobs:
             assert(process.argv.length===3 && /^[a-f0-9]{64}$/.test(specPin) && sha(raw)===specPin);
             spec=JSON.parse(raw);
             const rules=bounded(box+"/selectors.json");
-            assert.equal(sha(rules),"040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898");
-            assert.equal(spec.selectorSha256,"040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898");
+            assert.equal(sha(rules),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
+            assert.equal(spec.selectorSha256,"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
             selectors=JSON.parse(rules);
-            assert.equal(sha(bounded(box+"/report-interface.mjs")),"b01bd4d3c5cf0693fb75ae2473297060e8fb0216cd43409b710e712cb286d0ea");
-            ({slots,laneOf,admitReport,failureClass,checkSpec,stockPins,compareSlots,partial}=await import(pathToFileURL(box+"/report-interface.mjs")));
+            assert.equal(sha(bounded(box+"/report-interface.mjs")),"1686fe7f8272a6c6aa2a8e21e02a823c5025ef3fd13ad2dd304fa6a290b9c5d8");
+            ({slots,laneOf,admitReport,failureClass,checkSpec,stockPins,compareSlots,partial,decodeObservation}=await import(pathToFileURL(box+"/report-interface.mjs")));
             checkSpec(spec,selectors);
             for(const f of [box+"/discovery-results.json",out+"/discovery-diagnostic.json",out+"/container.json"])
               assert(!fs.lstatSync(f,{throwIfNoEntry:false}));
@@ -1606,9 +1667,9 @@ jobs:
             fs.writeFileSync(tools+"/bun",bun,{mode:0o555,flag:"wx"});
             for(const file of ["spec.json","selectors.json","report-interface.mjs","isolation.mjs"])
               fs.copyFileSync(box+"/"+file,tools+"/"+file,fs.constants.COPYFILE_EXCL);
-            assert.equal(sha(bounded(tools+"/isolation.mjs")),"0c8fb23822af6a3a831289727c81e5684668d149e3f2a7cc7f11ba7ba178aee9");
-            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"b01bd4d3c5cf0693fb75ae2473297060e8fb0216cd43409b710e712cb286d0ea");
-            assert.equal(sha(bounded(tools+"/selectors.json")),"040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898");
+            assert.equal(sha(bounded(tools+"/isolation.mjs")),"3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a");
+            assert.equal(sha(bounded(tools+"/report-interface.mjs")),"1686fe7f8272a6c6aa2a8e21e02a823c5025ef3fd13ad2dd304fa6a290b9c5d8");
+            assert.equal(sha(bounded(tools+"/selectors.json")),"b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627");
             assert.equal(sha(bounded(tools+"/spec.json")),specPin);
             info.stage="snapshot";
             const helper="scripts/lib/vitest-isolated-source.mts";
@@ -1726,9 +1787,9 @@ jobs:
                 const projections=[],hashes={};
                 for(const slot of slots){
                   const f=slot+".json",c=f+".capture.json",d=slot+".discovery.json";
-                  const a=bounded(results+"/"+f),b=bounded(results+"/"+c),raw=bounded(results+"/"+d,262144);
+                  const a=bounded(results+"/"+f),b=bounded(results+"/"+c),raw=bounded(results+"/"+d,64999);
                   hashes[f]=sha(a);hashes[c]=sha(b);hashes[d]=sha(raw);
-                  projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b),()=>JSON.parse(raw)));
+                  projections.push(admitReport(slot,spec,selectors,JSON.parse(a),JSON.parse(b),()=>decodeObservation(raw)));
                 }
                 assert.deepEqual(hashes,plain(results+"/report-hashes.json"));
                 failure.phase="pair-comparison";
@@ -1742,7 +1803,7 @@ jobs:
             if(info.removed){
               for(const slot of ["first","replay"]){
                 try{
-                  const d=partial(slot,JSON.parse(bounded(results+"/"+slot+".discovery.json",262144)));
+                  const d=partial(slot,decodeObservation(bounded(results+"/"+slot+".discovery.json",64999)));
                   if(d)observations.push(d);
                 }catch{}
               }
@@ -1780,7 +1841,7 @@ jobs:
           }
           process.exitCode=(process.exitCode || code || (!info.scratchRemoved?1:0));
           HOST
-          sha256sum -c - <<< "303db6b45d4c3d9c7fc2259260f6f91230586c234d210ea70649b8a1423fc10c  $box/container.mjs"
+          sha256sum -c - <<< "3671e38f38db26288fdfbc8d8b70b28d01db0903727542d2025b621f15c08919  $box/container.mjs"
       - name: Prepare pinned SELECTORS for isolated discovery
         run: |
           set -euo pipefail
@@ -1795,17 +1856,17 @@ jobs:
             ],
             "lanes": {
               "discovery": {
-                "file": "src/gateway/session-restart-resume.visible-chat.product.test.ts",
+                "file": "src/gateway/session-restart-resume.queued-input.product.test.ts",
                 "project": "gateway-server-isolated",
                 "config": "test/vitest/vitest.gateway-server-isolated.config.ts",
-                "title": "follows observed addresses of completed ordinary replies",
+                "title": "examines source outcomes after an acknowledged FIFO followup is submitted twice",
                 "filteredSiblings": [
                   {
-                    "title": "resumes a person's new chat turn in the visible task where they sent it",
+                    "title": "recovers the accepted script wake and queued chat message after an outage (human first: false)",
                     "ancestorTitles": []
                   },
                   {
-                    "title": "keeps WebChat history and the same paired node across channel selection restarts",
+                    "title": "recovers the accepted script wake and queued chat message after an outage (human first: true)",
                     "ancestorTitles": []
                   }
                 ]
@@ -1813,7 +1874,7 @@ jobs:
             }
           }
           SELECTORS
-          sha256sum -c - <<< "040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898  $box/selectors.json"
+          sha256sum -c - <<< "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627  $box/selectors.json"
       - name: Prepare pinned INTERFACE for isolated discovery
         run: |
           set -euo pipefail
@@ -1825,88 +1886,162 @@ jobs:
 
           export const slots=["first","replay"];
           export const laneOf=()=>"discovery";
-          export const stockPins={".github/actions/setup-node-env/action.yml":"92f58ff697d09906f941078628e36a149dd92548044d073344c0caab6e220d87",".github/actions/setup-pnpm-store-cache/seed-pnpm-from-image.mjs":"a0e948cc1725d69cef2ab048af498d6ef4c49f640488fe2a28d7bfdd8cff30f7",".github/actions/setup-test-bun/action.yml":"c4c9b936252509922d44129ad0f5aa9e03bf42cc9cba0896d1b8bb72b97fe716","Dockerfile":"d3fb868bee1c533afbd06b78139fd49b427b2c030a655d59e5967d3996260dfb","packages/gateway-client/src/run-recovery-text.ts":"5159a8959fb3968ed2f1d27e86a676ee2498e3108b1e0e03d0e34fad9a0ba480","packages/gateway-protocol/src/schema/logs-chat.ts":"010f68cbf03f39f05f83dd81cb7543ab08e76a3768b34e96586c7d68fb93fed2","packages/sdk/src/chat-projection.ts":"eb2942cb480e1d022a1da85eb3489899b0e48200b5c9051c68eb0af23a75d6cf","packages/sdk/src/client.ts":"5b3342eccdac44cb6d9554baa1414bdee1041b063fdfe76350267fedd6f765d3","packages/sdk/src/event-hub.ts":"e11a0c5c86ed1bb996c90bd3cddd1ed680cbc0bdc116d5fe3ab4eadfb2a0a617","packages/sdk/src/index.ts":"0f7c7e1ab49b6b827cfc3359e80a7d180f3d4e7bccbd32ff14e6e162e2b3fb3f","packages/sdk/src/normalize.ts":"ec372397f4b6e4dcc88c4d4a8c4cf91779f974c906cd88ab45e48c76812a712a","packages/sdk/src/run-event-replay.ts":"8fec9cce07e5299c4e0d15c72b47a6211d5dff1a19bda19b0db18f39e307270b","packages/sdk/src/run-reconnect.websocket.test.ts":"461ec724fcc7982c9e93d29d4e66b9c6fb799b032d45b4495b96f8e09313a9ed","packages/sdk/src/run-terminal.ts":"953e12b72c8758b4c4e124906c95769fae50abfe918981ba0febc4cb839e26e4","packages/sdk/src/transport.ts":"c65c088a9c456315ef5b7866aae516e2e43f1025ee4371975073fb985aeea7a4","packages/sdk/src/types.ts":"1297ddd7feb90184be7114a3ca128aeebe95ee59f7befa5504962c91b07e11ae","pnpm-lock.yaml":"6aaebe281822b0bf6d65a24f15b842b00bc3eedab1321a4aa66b69dd7a8c5085","scripts/lib/openclaw-bun.json":"eaa07eca8de240abfc9167648b37d584b58aa265050aaed981c839d72c116d2b","scripts/lib/vitest-isolated-source.mts":"b40316c957b75681a60438fdc5aabb8284cfa450278a3511de47cf159de26b9d","scripts/lib/vitest-report-capture.mts":"a7a9ff1490c1fabb597dfc43137b8c34e6fa553f29a09bb231aef30975e27cc7","scripts/lib/vitest-runtime-selection.mts":"b667a4497c24948cf330ae09cc7ab8d0cb6ba01b016f3f51775e902029255485","scripts/lib/vitest-worker-artifacts.mts":"20a5bc5399d1ffb70a0e6db4b0bdfc5072173cd9176b1fec99df0848da3eed64","scripts/lib/vitest-worker-bootstrap.mts":"133930ad7ca75cdea0b76cea075cdce841598b67ddcbf563b1f213e4b0c4824d","scripts/lib/vitest-worker-compiler.mts":"e158743553d2ba33d078e3a5c8f2ddfc39ace016885e9e2df28caab53d76d2e6","scripts/lib/vitest-worker-descriptor.mts":"bc317f87c2c9cd289ee2686b014b6c7a54b00107bd2b97b8fb4c193a48b2d42b","scripts/lib/vitest-worker-run.mts":"a40bdf47b8e94a474a0c8dc596c42a2486d7f4c8e66b610a2faf7bd2649a9240","scripts/prepare-protocol-validators.mjs":"7a2c9e131245e2faf0be55b8009420adeed2f254d818a2aa4900e8eefcf0be5a","scripts/run-vitest-child.mts":"bcc17494d2e7654b7204a749801b05de482393761fa6281df2fc62a6071ece28","scripts/run-vitest.mjs":"eef40733f543ae496635a01ed8dc145bc3b2656025c328aa1e99a3832a4c3c01","scripts/run-vitest.mts":"4372ba68d103fdc6d1573dcd7fa0d278cfd94015d08b0f46a7c363451c948328","src/config/sessions/session-accessor.sqlite-read.ts":"1b6f8d72a42408a1bc9c158316a7aa875424cefe2df34fc62f183d7f9b79d59f","src/config/sessions/session-accessor.sqlite-transcript-turn.ts":"c327889a9b58c78d7c3a1113d6de8e061ab11bf3e7249b8f4ac760fba6bc453d","src/config/sessions/session-accessor.transcript-turn.ts":"a025e9afd2be9477c8c4c29af3113d8df1b43cdeefd9fbdc0006be96f0c07572","src/config/sessions/session-actor-memory.ts":"c942d99f6d279291765363f64a4fcd35dcb675606eb406bed47020aeab165030","src/config/sessions/session-actor-storage-binding.ts":"8712e6313ff34ff47196dcd1fcc81d00d1630bdf98ef8cb8a41e3408784339e8","src/config/sessions/session-transcript-events.ts":"51fbb727d32481dcc302f47fae165295484e07ea593f822a9a70bc25b05c887a","src/config/sessions/session-turn-memory.test.ts":"fef63aa9e88722ce846775216ade15396338d83f9297571ff482a9a2c31cf2c4","src/gateway/agent-turn/agent-dedupe.ts":"201b8c87191c5f99cea13e923e1b2c2f38b64b87c97d84307f3bd9e55d86d684","src/gateway/agent-turn/agent-job-dedupe-observation.ts":"ae121b1644f3e7c849b425f27e8711a45e6d9c0949a43355be03897d9885b64a","src/gateway/agent-turn/agent-job.ts":"0fa544b2ab2531f60fe28827b3b8e4054aae560258df469eb7a9eade0d400c18","src/gateway/agent-turn/agent-wait.ts":"d6c43baaaa8f5f2f08e94736beb59eb87362293bcf7ade9621b0e153f7cca3b1","src/gateway/chat-display-projection.history.ts":"c7b8a229941bb1e8a168c88811ceed43c11bb5fe591fabcb5e5f829259261ac5","src/gateway/chat-history-page-cursor.ts":"38db834c71fb398290014070768e699f01174887c75bbee3de9b42da78064171","src/gateway/chat-history-page-kernel.ts":"e30091f8073bb0df71f4a2ab590bb05c872c4fae2f298e12aaf93aaefd042863","src/gateway/chat-history-response-page.ts":"4dc946f583c6ee6c941d75b641b480280290a819e47e95828effa9665c3608cd","src/gateway/chat-send-attach-identity.e2e.test.ts":"76ccaa8a7c2ae6a4ae4c082ff244b5067d1966caee4825bbafcc0002dd4392a7","src/gateway/gateway-chat-fixture.test-support.ts":"7d93f1ba73f326e2181f621e030e583d3c7b6e698135275faec0223e7b83c57f","src/gateway/server-chat.ts":"f76159b37412dfd74118a1e04b978354ce280565b00a9bb334c0354e2cd6a931","src/gateway/server-methods/chat-broadcast.ts":"b006cd33f48de40cadaee6b1b589338cb6fd99223b2c1f1c555665c6aa088a21","src/gateway/server-methods/chat-history-handler.ts":"adc65e726acbcf0598643715e5f92c07b1ff0581984d57210996b7778ced9fd5","src/gateway/server-methods/chat-history-pages.ts":"4db5a25825904e61a0ab1cce1483e9954f33871edfeda0b76cd432c64669361e","src/gateway/server-methods/chat-history-session-read.ts":"8ea94aae385c5648d378f78b6f336ede61c6b7603076ebbd0d07ae743bbd2909","src/gateway/server-methods/chat-message-get-handler.ts":"6b3359ffd615fc6c7bb3b449735e5cc2b0fdd4258e18f6c64740aaf8d6c148d0","src/gateway/server-methods/chat-reply-media.ts":"d5fcab4de1c2d422addf08c2a09a9dcf860a33fa1acf05eeacac01117881812e","src/gateway/server-methods/chat-send-agent-dispatch.ts":"d2f5e9ecf483dfa6a4c22d7d1ba9fee23f68fe49721f4207005a12ee5e89ab5d","src/gateway/server-methods/chat-send-input-dispatch.ts":"ebeff46991eacf2bd7b22c94040e158015dbbd4e4b345d5769e498857a90f838","src/gateway/server-methods/chat-send-reply-finalization.ts":"f8ea4bb89a0c2394c59c711335b5fc1eb6eed1f1156c61bc91ac9e9afaa45d48","src/gateway/server-methods/chat-transcript-inject.ts":"8ab8593690d71c17a4a52240ed73de71f292254c2e03facf7410557abe475aec","src/gateway/session-entry-load.test-support.ts":"33a1e15d3a18686d99d3da3d46b14e33c5f8a07852c744e12d58557249fba147","src/gateway/session-restart-resume.visible-chat.product.test.ts":"70ad80c1af9fbfbaa879e12bccd3774d19e22de5340051f77565b686f06cd85e","src/gateway/session-transcript-entry-message.ts":"647f84cc939e26e1b9b01aef1dac382b84b0439dd15bf77f38a4b78c38db00d4","src/gateway/session-transcript-memory-reader.ts":"b001557f43425ceb77a577ded8b54f9f9733962c63a272ff5ca625f217df9a65","src/gateway/session-transcript-message.ts":"095219bd65dec1746fa0377d2660dea0b252806fc2ef9d31f83b700ff0220a6b","src/gateway/session-worker-placement-context.ts":"09f39300591634d13f6c222c9f98210bf4ecb909cd2c20c9f3a73244a8b89867","src/gateway/test-helpers.e2e.ts":"dbf44d2b8965baf8d511638a0ab1191c4634e743a24ea16e15b810986fcdc4b9","src/gateway/test-openai-responses-model.ts":"8b61e53e115ea41de5edcdf6f9561539be0dac6d08278145d5863d2d007ef0ac","src/gateway/worker-environments/placement-store.ts":"06c78ff42935687d8c48edfc651684959b00f0c4f6efb3b20f30b1934086cf46","src/sessions/transcript-events.ts":"5bb476401078159ae33222e3f4039ddd7d726f899ad0ed150fddcacb94fd6a3e","src/sessions/user-turn-transcript.metadata.ts":"42c471a2f94e2f1c7ea22bf34b457331bda8d0a1742888e03c715364bade6de4","src/state/openclaw-agent-db-readonly-open.ts":"ef5f8e3378fa5539f6893ef990d235313bc3733feccb24631f66749a6dd908e0","src/state/openclaw-state-db.paths.ts":"9358e363f463c9877f4de4c16f139a0466d8ce8e48b247b226a633d480c5b017","src/test-utils/memory-session-io-guard.test-support.ts":"4b05c40901cadd1aa52d42df4ed3a3cb78de278504c7e4138389867a15834bb9","test/helpers/promise.ts":"b2e7861c52b5e90e55d34ebe6341cedaa9d0d084fee8edc8ae24ce552b5a497c","test/helpers/qa-gateway-cleanup.ts":"c36945e528d94ac16ff1c6f2e58b4d68ac885e2e4e0f3aa6b7ca8c06488485dc","test/setup.env.ts":"af8c36d168b0c1ba37c804de3347e16dc9219deabc5b2c985b5ee6243996563b","test/vitest/vitest.agents-paths.mjs":"091febeb6c4dd5271135397697b432649f3de570a412f935f0cca9dc4b18674f","test/vitest/vitest.database-worker-core-paths.mjs":"4b405d3f0e196fd6b2dfb1b54e341eccac1b4e726c5b873afd2693079536546c","test/vitest/vitest.gateway-server-isolated.config.ts":"cace4039de289c92afbc6bea2bc85bc673e18e1969b1c609bcf4ef51542434ce","test/vitest/vitest.gateway-server-paths.mjs":"e99a65072e52708df79a9b1045cff354ec0a960bbc217f08a93c384116032813","test/vitest/vitest.unit-support.config.ts":"57d635fe2a5505c1ad156238b146089a042a767ccd42e0fd54e1645d95b42507"};
-          const suite={"file":"src/gateway/session-restart-resume.visible-chat.product.test.ts","project":"gateway-server-isolated","config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"follows observed addresses of completed ordinary replies"};
-          const file=suite.file, base="c457c373fcd3d866dc115191a8cceb83001d7b07";
-          const selectorPin="040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898";
-          const seed="ordinary-address-frontier-v1";
-          const stages=["open","fixture","turn","seed-read","choose","follow","done"];
-          const statuses=["partial","inconclusive","no-survivor","measured"];
+          import {inflateSync} from "node:zlib";
+          const inputMap=inflateSync(Buffer.from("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","base64"),{maxOutputLength:10999});
+          assert(inputMap.length===10999 && createHash("sha256").update(inputMap).digest("hex")==="71847993a9b4f86c80f839b45a3579c5721dcc700ed49e953d61e405e49eccea");
+          export const stockPins=JSON.parse(inputMap);
+          const suite={"file":"src/gateway/session-restart-resume.queued-input.product.test.ts","project":"gateway-server-isolated","config":"test/vitest/vitest.gateway-server-isolated.config.ts","title":"examines source outcomes after an acknowledged FIFO followup is submitted twice"};
+          const file=suite.file,seed="queue-fifo-read-v1";
+
           const object=x=>x!==null && typeof x==="object" && !Array.isArray(x);
-          const hex=x=>assert(typeof x==="string" && /^[0-9a-f]{64}$/.test(x) && x.length===64);
           const num=(x,lo=0,hi=Number.MAX_SAFE_INTEGER)=>assert(Number.isSafeInteger(x)&&x>=lo&&x<=hi);
-          const integer=x=>num(x);
-          const bool=x=>assert(typeof x==="boolean");
-          const is=(...vs)=>x=>assert(vs.includes(x));
-          const nil=fn=>v=>{if(v!==null)fn(v);};
-          const array=(fn,max,min=0)=>a=>{assert(Array.isArray(a));num(a.length,min,max);for(const x of a)fn(x);};
-          function shape(o,s){assert(object(o));assert.deepEqual(Object.keys(o).sort(),Object.keys(s).sort());for(const [k,check] of Object.entries(s))check(o[k]);}
-          const groups=is("point","around");
-          const id=x=>assert(typeof x==="string" && /^(point|around)-r[0-5]$/.test(x) && x.trim()===x);
-          const via=x=>array(integer,2,2)(x);
-          const body=x=>shape(x,{size:integer,digest:hex});
-          const row=x=>shape(x,{id:nil(hex),parent:nil(hex),run:nil(hex),key:nil(hex),seq:nil(integer),role:is("user","assistant","other"),clipped:bool,body:nil(body)});
-          const transition=is("expanded","rpc-error","unavailable","no-address","other-address","retained");
-          const method=is("chat.message.get","chat.history");
-          const runKind=is("run.completed","run.failed","run.cancelled","run.timed_out");
-          const pass={id,group:groups,state:is("ordinary")};
-          function decided(x){
-            const menu=t=>shape(t,{id,group:groups,cost:is(1),safe:is(true)});
-            const input=t=>shape(t,{seed:is(seed),state:is("ordinary"),step:v=>num(v,0,4),remaining:v=>num(v,1,5),
-              menu:array(menu,12,1),history:array(z=>shape(z,pass),4),supports:array(()=>assert.fail(),0),
-              witnesses:array(z=>shape(z,{...pass,receipt:hex,transition,inspected:array(hex,1,1)}),4)});
-            const rank=t=>shape(t,{chosen:id,ranks:array(z=>shape(z,{id,outstanding:array(hex,0),alternatives:integer,
-              knownCutWidth:nil(integer),transitions:integer,classTries:integer,operandTries:integer,tie:hex}),12,1)});
-            shape(x,{step:v=>num(v,0,4),input,live:rank,baseline:rank,
-              operands:array(v=>shape(v,{id,addr:hex,born:q=>num(q,-1,4),via}),12,1),executed:integer,transition,receipt:hex,
-              plannedAt:integer,knownReads:integer,plan:hex,gradedAt:integer});
+          const hex=x=>typeof x==="string" && x.length===64 && /^[0-9a-f]{64}$/.test(x);
+          const nat=x=>Number.isSafeInteger(x)&&x>=0, bool=x=>typeof x==="boolean",nul=x=>x===null;
+          const one=(...xs)=>x=>xs.includes(x), nullable=f=>x=>x===null||f(x);
+          const either=(...fs)=>x=>fs.some(f=>f(x));
+          const many=(f,max)=>x=>Array.isArray(x)&&x.length<=max&&x.every(f);
+          const tuple=(...fs)=>x=>Array.isArray(x)&&x.length===fs.length&&fs.every((f,i)=>f(x[i]));
+          const record=(fields,optional)=>x=>object(x)&&Object.keys(x).every(k=>Object.hasOwn(fields,k))&&
+            Object.entries(fields).every(([k,f])=>Object.hasOwn(x,k)?f(x[k]):k===optional);
+          export function decodeObservation(buf){
+            assert(Buffer.isBuffer(buf) && buf.length>0 && buf.length<65000);
+            const x=JSON.parse(buf);
+            assert(buf.equals(Buffer.from(JSON.stringify(x)+"\n","utf8")));
+            return x;
           }
-          function turn(x){shape(x,{session:hex,physical:hex,run:hex,userKey:hex,prompt:body,
-            fixtureReply:body,ack:z=>shape(z,{run:nil(hex),started:bool,statusDigest:nil(hex)}),
-            events:array(z=>shape(z,{kind:runKind,run:nil(hex),origin:is("chat","agent","other"),body:nil(body),entry:nil(hex)}),1),
-            socketFinals:array(z=>shape(z,{run:hex,session:nil(hex),row}),16),reader:runKind,
-            wait:z=>shape(z,{run:nil(hex),ok:bool,statusDigest:nil(hex),disposition:nil(hex),body:nil(body),
-              receipt:w=>shape(w,{runId:nil(hex),sessionId:nil(hex),assistantTranscriptIdempotencyKey:nil(hex)})}),
-            requests:integer,providerPromptPresent:nil(bool),rows:array(row,128),answer:hex});}
-          function read(x){shape(x,{op:is("point","tail","around"),step:v=>num(v,-1,4),method,scope:hex,session:hex,
-            operand:nil(hex),limit:nil(integer),via:nil(via),result:is("returned","rpc-error"),returned:nil(bool),
-            sid:nil(hex),count:nil(integer),rows:nil(array(row,16)),expansion:nil(integer),
-            sent:z=>shape(z,{at:integer,method,session:nil(hex),scopePresent:bool,scope:nil(hex),operand:nil(hex),plan:nil(hex)}),settledAt:integer,
-            pointShape:is(null,"message","not_found","not_visible","oversized")});
-            const point=x.op==="point";
-            assert.equal(x.method,point?"chat.message.get":"chat.history");
-            if(!point || x.result!=="returned"){assert.equal(x.pointShape,null);return;}
-            assert.notEqual(x.pointShape,null);
-            const hit=x.pointShape==="message";
-            assert.equal(x.returned,hit);
-            assert.equal(x.count,hit?1:0);
-            assert(Array.isArray(x.rows) && x.rows.length===x.count);
+          const v0=one(2);
+          const v1=one("queue-fifo-read-v1");
+          const v2=one("start","connect","root","originals","queued","repeat","drain","choose","cutoff","done","report-bound");
+          const v3=one("partial","inconclusive","measured");
+          const v4=nullable(hex);
+          const v5=one("root","a","b");
+          const v6=tuple(v5,hex,hex,hex,hex);
+          const v7=tuple(v6,v6,v6);
+          const v8=one("root","a","b","repeat-a","prefix","probe","cutoff");
+          const v9=one("chat.send","chat.history","agent.wait","chat.message.get");
+          const v10=nullable(nat);
+          const v11=many(v4,2);
+          const v12=nullable(v11);
+          const v13=tuple(bool,v4,v4,v4,v4,v12,v4,v10,v10,bool,bool,v4,v4,bool);
+          const v14=nullable(v13);
+          const v15=one("pending","rpc-error","returned");
+          const v16=tuple(v4,v4,v4,bool,bool);
+          const v17=many(v16,6);
+          const v18=nullable(v17);
+          const v19=tuple(v4,v4,v4,v4,bool);
+          const v20=many(v19,6);
+          const v21=nullable(v20);
+          const v22=nullable(bool);
+          const v23=one("user","assistant","other");
+          const v24=tuple(v4,v23,v4,v4,v4,v4,v4,v10,v10,v22,v4);
+          const v25=many(v24,16);
+          const v26=nullable(v25);
+          const v27=record({session:v4,physical:v4,count:v10,capped:v22,offset:v10,next:v10,total:v10,more:v22,older:bool,newer:bool,reset:v22,inFlight:v4,rows:v26});
+          const v28=record({sid:v4,rc:v10,pc:v10,receipts:v18,pending:v21,page:v27},"page");
+          const v29=one("message","malformed","not_found","not_visible","oversized");
+          const v30=tuple(v4,v23,v4,v4,v4);
+          const v31=record({ok:v22,shape:v29,reason:v4,msg:v30});
+          const v32=one("accepted","completed","failed","timed_out","cancelled");
+          const v33=nullable(v32);
+          const v34=tuple(v4,v4,v4);
+          const v35=record({run:v4,status:v4,sdk:v33,ended:bool,queuePhase:bool,providerStarted:v22,pendingError:bool,yielded:bool,reply:v4,disposition:v4,stop:v4,receipt:v34});
+          const v36=either(nul,v28,v31,v35);
+          const v37=one("idempotency-conflict","incarnation-changed","retryable-admission","retryable-server","other-server","client-timeout","unknown");
+          const v38=record({kind:v37,code:v4,reason:v4,retryable:v22,sent:v22});
+          const v39=nullable(v38);
+          const v40=record({use:v8,m:v9,plan:v4,open:nat,send:v10,ret:v10,arg:v4,wire:v14,sc:v4,sid:v4,run:v4,body:v4,entry:v4,ids:v12,result:v15,data:v36,rejection:v39});
+          const v41=many(v40,26);
+          const v42=tuple(nat,nat,nat);
+          const v43=one("root","a","b","other");
+          const v44=record({index:nat,digest:hex,prior:v42,matches:v42,label:v43});
+          const v45=nullable(v44);
+          const v46=one("unscoped","operation","ambiguous-operation","no-operation","attachment","claim","source","request","matched","unavailable");
+          const v47=record({why:v46,session:v4,physical:v4,generation:v4,entry:v4,entryTurn:v4,nativeTurn:v4,inputTurn:v4,backend:v4,instance:v4,claimSize:v10,input:v4,protocol:v4,original:v4,refs:v10,wire:v4,prepared:v4,matchedSource:v4});
+          const v48=record({at:nat,sid:v4,sample:v45,out:hex,ready:v10,owner:v47});
+          const v49=many(v48,12);
+          const v50=one("final","error","aborted");
+          const v51=record({at:nat,run:hex,scope:v4,state:v50,row:v30,lastDelta:v4});
+          const v52=many(v51,16);
+          const v53=one("w-a","w-b","r-a","r-b","e-a","e-b","both");
+          const v54=one("wait","receipt","point","pair");
+          const v55=one("a","b");
+          const v56=one("seed","consumed","terminal");
+          const v57=tuple(nat,v55,hex,v56,v4,hex);
+          const v58=many(v57,3);
+          const v59=tuple(v53,v54,v58);
+          const v60=many(v59,7);
+          const v61=many(v53,7);
+          const v62=nullable(v53);
+          const v63=one("rpc-error","unknown","completed","terminal-other","keyed-user","other-row","unavailable","consumed","pending","cancelled","consumed+consumed","consumed+pending","consumed+cancelled","consumed+unknown","pending+consumed","pending+pending","pending+cancelled","pending+unknown","cancelled+consumed","cancelled+pending","cancelled+cancelled","cancelled+unknown","unknown+consumed","unknown+pending","unknown+cancelled","unknown+unknown");
+          const v64=nullable(v63);
+          const v65=record({step:nat,at:nat,through:nat,offers:v60,live:v53,base:v53,withheld:v4,fixed:v53,rebuilt:v61,rebuiltWinner:v62,plan:hex,executed:v10,done:v10,transition:v64,receipt:v4});
+          const v66=many(v65,6);
+          const v67=record({total:nat,errors:nat,gateExpired:bool});
+          const v68=nullable(v67);
+          const v69=tuple(nat,v4,v4,v23,v4,v4,v4,v4,v4,v4);
+          const v70=many(v69,48);
+          const v71=tuple(nat,v4,v4,v4,v4,v4,v4);
+          const v72=many(v71,12);
+          const v73=record({nodes:v70,count:nat,pending:v72,capped:bool,physical:v4},"physical");
+          const v74=nullable(v73);
+          const v75=record({link:nat,swap:nat});
+          const v76=record({sdk:bool,gateway:bool,state:bool,overflow:bool});
+          const v77=tuple(v4,v4);
+          const v78=many(v77,6);
+          const v79=record({active:v22,queued:v22});
+          const v80=nullable(v79);
+          const v81=record({cut:v80,beforeClose:v80,lateEntry:bool,lateReady:bool,lateChat:bool});
+          const v82=record({version:v0,seed:v1,stage:v2,status:v3,fork:hex,session:v4,physical:v4,principal:v4,inputs:v7,calls:v41,provider:v49,finals:v52,decisions:v66,providerExit:v68,prefix:v74,afterRepeat:v74,end:v74,release:v10,settled:v10,cutoff:v10,checks:v75,cleanup:v76,originals:v78,activity:v81});
+          const validJournal=v82;
+
+          function certificate(d){
+            assert(validJournal(d) && d.stage==="done" && d.status==="measured");
+            assert(hex(d.session)&&hex(d.physical)&&hex(d.principal)&&d.cleanup.sdk&&d.cleanup.gateway&&d.cleanup.state&&!d.cleanup.overflow);
+            assert(d.providerExit!==null && d.providerExit.errors===0 && !d.providerExit.gateExpired && d.providerExit.total===d.provider.length);
+            assert(d.prefix&&d.afterRepeat&&d.end && hex(d.end.physical) && d.end.physical===d.physical);
+            assert([d.prefix,d.afterRepeat,d.end].every(x=>!x.capped && x.count<=48 && x.count>=x.nodes.length));
+            assert(d.end.nodes.length===d.end.count && !Object.hasOwn(d.prefix,"physical") && !Object.hasOwn(d.afterRepeat,"physical"));
+            assert(nat(d.release)&&nat(d.settled)&&nat(d.cutoff)&&d.release<d.settled&&d.settled<d.cutoff);
+            assert(d.inputs.map(x=>x[0]).join(",")==="root,a,b" && d.calls.length>0 && d.decisions.length>0);
+            assert(/^root a b(?: prefix){1,5} repeat-a(?: probe){1,6} cutoff cutoff cutoff$/.test(d.calls.map(x=>x.use).join(" ")));
+            const probes=d.calls.flatMap((x,i)=>x.use==="probe"?[i]:[]);
+            assert(probes.length===d.decisions.length && probes.every((p,i)=>d.decisions[i].executed===p));
+            const before=d.calls.filter(x=>x.use==="prefix");assert(before.every(x=>x.m==="chat.history"));
+            assert(d.calls.filter(x=>["root","a","b","repeat-a"].includes(x.use)).every(x=>x.m==="chat.send"));
+            assert(d.calls.slice(-3).map(x=>x.m).join(",")==="agent.wait,agent.wait,chat.history");
+            assert(d.provider.length>0);
+            for(const x of d.provider)assert(nat(x.ready) && x.ready>x.at && (x.sample===null ||
+              [...x.sample.prior,...x.sample.matches].every(n=>n<=9)));
+            assert(d.activity.cut!==null && d.activity.beforeClose!==null);
+            for(const p of d.provider)assert((p.owner.why==="matched") === (p.owner.matchedSource!==null));
+            for(const x of d.calls){
+              assert(x.wire && x.wire[0]===true && hex(x.arg) && nat(x.send)&&nat(x.ret)&&x.open<x.send&&x.send<x.ret);
+              assert(x.result==="returned"||x.result==="rpc-error");
+              const fenced=x.use==="a"||x.use==="b"||x.use==="repeat-a";
+              assert(x.wire[12]===(fenced?d.physical:null) && x.wire[13]===fenced);
+              if(x.result==="rpc-error"){assert(x.data===null && x.rejection!==null);continue;}
+              assert(x.rejection===null);
+              const z=x.data;assert(z!==null);
+              if(x.m==="chat.history"){
+                assert(Object.hasOwn(z,"page")===(x.use==="cutoff"));
+                if(Object.hasOwn(z,"page")){
+                  const pg=z.page,n=pg.count;
+                  assert(n===null ? pg.rows===null&&pg.capped===null :
+                    Array.isArray(pg.rows)&&pg.rows.length===Math.min(n,16)&&pg.capped===(n>16));
+                  if(pg.rows)for(const row of pg.rows)assert((row[6]===null)===(row[7]===null));
+                }
+                assert(Object.hasOwn(z,"receipts") && (z.rc===null ? z.receipts===null : z.receipts?.length===z.rc) &&
+                  (z.pc===null ? z.pending===null : z.pending?.length===z.pc));
+              }else if(x.m==="chat.message.get"){assert(Object.hasOwn(z,"shape"));}
+              else{assert(Object.hasOwn(z,"sdk") && (x.m==="chat.send" ? z.sdk===null : z.sdk!==null));}
+            }
+            for(const x of d.decisions){
+              assert(nat(x.executed)&&nat(x.done)&&x.transition!==null&&hex(x.receipt) && x.executed===x.through &&
+                x.executed<d.calls.length && d.calls[x.executed].use==="probe" && d.calls[x.executed].plan===x.plan);
+            }
+            assert(Buffer.byteLength(JSON.stringify(d))+1<65000);return d;
           }
-          function follow(x){
-            if(x?.result==="no-observed-run-address"){shape(x,{result:is("no-observed-run-address")});return;}
-            shape(x,{via,entry:hex,run:hex,committed:hex,
-              calls:array(z=>shape(z,{method,session:nil(hex),entry:nil(hex),offset:nil(integer),limit:nil(integer),
-                result:is("returned","rpc-error"),rows:nil(array(row,16)),sid:nil(hex),count:nil(integer)}),12),
-              selected:array(z=>shape(z,{row,via}),16),result:is("returned"),body:nil(body),reason:nil(hex)});
-          }
-          function certificate(doc){
-            shape(doc,{version:is(2),seed:is(seed),stage:is("done"),status:is("measured","no-survivor"),
-              turns:array(turn,3,3),reads:array(read,7,2),decisions:array(decided,5,1),lastRows:array(row,128),
-              controls:z=>shape(z,{healthy:is(true),recomputed:integer,heldOutExposed:bool,selectedNewAddress:bool,
-                selectedMiddle:bool,changedChoice:bool,
-                sources:w=>shape(w,{checked:integer,futureRejected:integer,alternateRejected:integer}),
-                providerExit:w=>shape(w,{calls:is(3),errors:is(0),outsideTurn:is(0)})}),follow,cleanup:z=>shape(z,{sdk:is(true),gateway:is(true),state:is(true)})});
-            assert.equal(doc.status==="no-survivor",doc.follow.result==="no-observed-run-address");
-            assert(Buffer.byteLength(JSON.stringify(doc))<=262144);
-            return doc;
-          }
-          export function checkSpec(s,r){
-            assert.deepEqual(s,{version:1,base,tree:"ebe0617668cce4bc892a129003a059db12b650ea",patch:"20e974f7e2289fdc6b24723e823dc808f6a7bf2682f6a6ff59ded66ac629e61b",selectorSha256:selectorPin,
-              suites:{discovery:suite},processes:slots,files:{[file]:"c083b64b66144d4b36048e13f2c37c193d1fc35cc1b608db9c2e8276d2bd39c0",
-                "scripts/qa/chaos-claw/lineage-planner.ts":"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501"},
-              transport:{version:2,seed,env:"CC_DISCOVERY_A_REPORT",reportCapBytes:262144,slotCount:2}});
-            assert.deepEqual(r,{version:1,slots,lanes:{discovery:{...suite,filteredSiblings:[{"title":"resumes a person's new chat turn in the visible task where they sent it","ancestorTitles":[]},{"title":"keeps WebChat history and the same paired node across channel selection restarts","ancestorTitles":[]}]}}});
-          }
+          export function checkSpec(s,r){const digest=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");assert.equal(digest(s),"bd8f2781ba1ce8247c7c92d6224578b37f718ee042fb119e9e716e1a404be7bc");assert.equal(digest(r),"2ea6786022471a62197b4baf7236dfdfc71b27b0edd0dc00725d0412040063c4");}
           export function admitReport(slot,s,r,a,c,readObservation){
             assert(slots.includes(slot));
             const f="/workspace/"+file,conf="/workspace/"+suite.config;
@@ -1930,13 +2065,15 @@ jobs:
             return {slot,project:suite.project,file,title:suite.title,status:"passed",
               processDigest:createHash("sha256").update(String(c.pid)).digest("hex"),certificate:certificate(readObservation())};
           }
+
           export function compareSlots(projections){
             assert.deepEqual(projections.map(p=>p.slot),slots);
             assert(new Set(projections.map(p=>p.processDigest)).size===2);
-            const [a,b]=projections.map(p=>p.certificate.turns);
-            assert.deepEqual(a.map(t=>[t.prompt,t.fixtureReply]),b.map(t=>[t.prompt,t.fixtureReply]));
-            assert(new Set(a.map(t=>t.physical)).size===1 && new Set(b.map(t=>t.physical)).size===1 && a[0].physical!==b[0].physical);
-            const ids=[...a,...b].flatMap(t=>[t.run,t.answer]);assert(new Set(ids).size===ids.length);
+            const [a,b]=projections.map(p=>p.certificate);
+            // Within a single trial the same row can legitimately recur across different views.
+            const fresh=d=>new Set([d.fork,d.session,d.physical,...d.inputs.flatMap(v=>v.slice(1)),
+              ...[d.prefix,d.afterRepeat,d.end].flatMap(s=>[...s.nodes.map(v=>v[1]),...s.pending.map(v=>v[1])])].filter(v=>v!==null));
+            const seen=fresh(a);assert([...fresh(b)].every(v=>!seen.has(v)));
           }
           export function failureClass(slot,r,a){
             if(!slots.includes(slot)||a?.testResults?.length!==1 || a.testResults[0]?.name!=="/workspace/"+file)return "no-target-evidence";
@@ -1945,25 +2082,25 @@ jobs:
             const matching=xs.filter(x=>x?.title===suite.title && x.fullName===suite.title && Array.isArray(x.ancestorTitles) && x.ancestorTitles.length===0);
             return matching.length===1 && matching[0].status==="failed" ? "target-failed" : "no-target-evidence";
           }
+
           export function partial(slot,d){
-            if(!slots.includes(slot)||!object(d)||d.version!==2||d.seed!==seed||!stages.includes(d.stage)||!statuses.includes(d.status))return null;
-            if(![[d.turns,3],[d.reads,7],[d.decisions,5]].every(([x,n])=>Array.isArray(x)&&x.length<=n))return null;
-            return {slot,stage:d.stage,status:d.status,turns:d.turns.length,reads:d.reads.length,decisions:d.decisions.length};
+            if(!slots.includes(slot)||!validJournal(d))return null;
+            return {slot,stage:d.stage,status:d.status,calls:d.calls.length,decisions:d.decisions.length,provider:d.provider.length,finals:d.finals.length};
           }
           INTERFACE
-          sha256sum -c - <<< "b01bd4d3c5cf0693fb75ae2473297060e8fb0216cd43409b710e712cb286d0ea  $box/report-interface.mjs"
+          sha256sum -c - <<< "1686fe7f8272a6c6aa2a8e21e02a823c5025ef3fd13ad2dd304fa6a290b9c5d8  $box/report-interface.mjs"
       - name: Run the same chooser on two fresh Gateway sessions
         timeout-minutes: 19
         run: |
           set -euo pipefail
           umask 077
           box="$RUNNER_TEMP/cc-stage"
-          sha256sum -c - <<< "303db6b45d4c3d9c7fc2259260f6f91230586c234d210ea70649b8a1423fc10c  $box/container.mjs"
-          sha256sum -c - <<< "0c8fb23822af6a3a831289727c81e5684668d149e3f2a7cc7f11ba7ba178aee9  $box/isolation.mjs"
-          sha256sum -c - <<< "b01bd4d3c5cf0693fb75ae2473297060e8fb0216cd43409b710e712cb286d0ea  $box/report-interface.mjs"
-          sha256sum -c - <<< "040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898  $box/selectors.json"
-          sha256sum -c - <<< "1da34cf54caa364bce77d5152fc112e1fde541e4fcdcbde94db48a91e52ac9d9  $box/spec.json"
-          node "$box/container.mjs" 1da34cf54caa364bce77d5152fc112e1fde541e4fcdcbde94db48a91e52ac9d9 </dev/null >/dev/null 2>&1
+          sha256sum -c - <<< "3671e38f38db26288fdfbc8d8b70b28d01db0903727542d2025b621f15c08919  $box/container.mjs"
+          sha256sum -c - <<< "3d9c185ec2af41ad4c3f12dac379cd3f6f3dbd7bfa833193e08aa6e0a21ca32a  $box/isolation.mjs"
+          sha256sum -c - <<< "1686fe7f8272a6c6aa2a8e21e02a823c5025ef3fd13ad2dd304fa6a290b9c5d8  $box/report-interface.mjs"
+          sha256sum -c - <<< "b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627  $box/selectors.json"
+          sha256sum -c - <<< "795326d1eab3cc16c0a2da026f8771bfe5658d6ee3b705ceff7ed1e74a1c1467  $box/spec.json"
+          node "$box/container.mjs" 795326d1eab3cc16c0a2da026f8771bfe5658d6ee3b705ceff7ed1e74a1c1467 </dev/null >/dev/null 2>&1
       - name: Recompute recorded choices and retain bounded observations
         if: always()
         run: |
@@ -1971,7 +2108,7 @@ jobs:
           umask 077
           box="$RUNNER_TEMP/cc-stage"
           out="$RUNNER_TEMP/cc-viewer"
-          sha256sum -c - <<< "6a6ca556096a011c79ca21caf1c3add3b3e5560b168bcc2de33e6d74122e82c0  $box/check.py"
+          sha256sum -c - <<< "70022bc31d03996272302eb58705e6695a16a35d772f19d76fc4d54e2a65e956  $box/check.py"
           cat > "$box/contract.py" <<'CONTRACT'
           from pathlib import Path
           import hashlib, json, sys
@@ -2009,90 +2146,124 @@ jobs:
               require_test(re.fullmatch("[a-f0-9]{64}",meta["image"]["imageID"]))
               require_match(meta["isolation"],dict(privateNetwork=True,onlyLoopback=True,localRoundTrip=True,
                             elevated=False,node='v24.24.0',pnpm='12.15.0',resourceLimits=True,inputsVerified=True))
-          """Grade two fully recorded episodes, not the product. No change to ranking."""
-          def grade_episode(doc):
-           ids,claims=audit_turns(doc)
-           policy=evaluate_selector(doc)
-           chronology=doc['reads'];p=doc["turns"][0]["physical"]
-           for step,summary in enumerate(policy['steps']):
-            # Keep history and step costs fixed. Remove only the last returned page,
-            # not the attempt. Older returned addresses keep their first-seen names.
-            ix=step+2
-            previous=chronology[ix-1]
-            base={r['id'] for page in chronology[:ix-1] for j,r in new_addresses(page,p)}
-            previous_new={r['id'] for j,r in new_addresses(previous,p)}-base
-            public=doc['decisions'][step]['operands']
-            absent=[o['id'] for o in public if o['addr'] in previous_new]
-            eq([o['id'] for o in public if o['addr'] not in base],absent,'future address')
-            summary.update(lostMenuWithoutLast=absent,usedLast=summary['op'] in absent,
-             changedByLastWitness=step>0 and step-1 in summary['removedWitnessChangesChoice'],
-             executedReturn=chronology[ix]['result']=='returned')
-            if summary['usedLast']:
-             check(chronology[ix]['via'][0]==ix-1,'unwitnessed prerequisite')
-           policy['firstDivergence']=next((i for i,x in enumerate(policy['steps']) if x['sameMenuChange']),None)
-           # Keep wire and storage facts distinct, including read error vs a real empty page.
-           anchors={r['id']:(r['role'],i) for i,r in enumerate(doc['lastRows']) if r['id']}
-           def projected(v):
-            return [anchors.get(v['id'],('unbound',None)),v['role'],v['body'],v['clipped']]
-           calls=[]
-           for i,x in enumerate(chronology):
-            rows=x['rows']
-            calls.append([x['op'],x['result'],x['returned'],x['pointShape'],x['sid']==p if x['sid'] else None,
-             anchors.get(x['operand']) if x['operand'] else None,x['via'],None if rows is None else [projected(v) for v in rows]])
-            if x['op']=='point' and x['result']=='returned':
-             check(x['sid'] is None or x['sid']==p,'point scope')
-            if x['result']=='returned' and x['op']!='point' and rows is not None:
-             eq(x['returned'],True,'history transport')
-           follow=doc['follow']
-           recovery=[follow['result'],follow.get('reason'),follow.get('body'),
-            [[c['method'],c['result'],c['offset'],c['limit'],None if c['rows'] is None else [projected(r) for r in c['rows']]] for c in follow.get('calls',[])],
-            [[v['via'],projected(v['row'])] for v in follow.get('selected',[])]]
-           # A transport failure does not contradict the visibility contract.
-           unresolved=any(r['result']!='returned' or r['rows'] is None for r in chronology) or any(c['result']!='returned' for c in follow.get('calls',[]))
-           return ids,dict(policy=policy,claims=claims,calls=calls,recovery=recovery,unresolved=unresolved)
-          def compare_episodes(certs):
-           eq(len(certs),2)
-           first,a=grade_episode(certs[0]);second,b=grade_episode(certs[1])
-           eq([len(first),len(second),len(set(first+second))],[14,14,28],'reused physical identity')
-           differences=[k for k in a if a[k]!=b[k]]
-           return dict(scope='ordinary-reply-observations',processes=2,identities=28,episodes=[a,b],
-            differences=differences,replayAgrees=not differences,unresolved=a['unresolved'] or b['unresolved'],
-            productVerdict='ungraded',yieldComparison=False)
+          """Body evidence, public links and typed uncertainty remain distinct. No product verdict."""
+          def quiet(a):
+           return all(a[k][flag] is False for k in ('cut','beforeClose') for flag in ('active','queued')) and all(a[k] is False for k in ['lateEntry','lateReady','lateChat'])
+          def owner(o,d,early=False):
+           if o['why']!='matched':
+            eq(o['matchedSource'],None,'claimed without witness');return None
+           r=o['matchedSource']
+           digest(r);digest(o['backend']);digest(o['wire']);digest(o['input'])
+           eq([o['session'],o['physical'],o['claimSize'],o['original'],o['protocol'],o['prepared']],
+              [d['session'],d['physical'],1,r,r,o['wire']],'owner join')
+           check(type(o['refs'])==int and o['refs'] in [0,1],'source references')
+           if o['nativeTurn'] and o['entryTurn']:eq(o['nativeTurn'],o['entryTurn'],'turn')
+           roots={z[1]:z[0] for z in d['inputs']}
+           check(r in roots,'foreign source')
+           if early:check(o['refs']==1 and roots[r]=='root','source before snapshots')
+           if roots[r]!='root' or not o['refs']:check([r,o['input']] in d['originals'],'not witnessed before release')
+           return r
+          def public_page(c,d):
+           if not c['data']:return [],False
+           v=c['data'];p=v['page']
+           eq(p['physical'],v['sid'],'page physical')
+           if p['rows'] is None:
+            eq([p['count'],p['capped']],[None,None]);return [],False
+           rows=p['rows'];eq([len(rows),p['capped']],[min(16,p['count']),p['count']>16])
+           scoped=p['physical']==d['physical'] and p['session']==d['session']
+           raw={z[1]:z[0] for z in d['inputs']};links={k:{v} for k,v in raw.items()}
+           for run,state,key,*_ in v['receipts'] or []:
+            if run in raw and state==tag('consumed') and key:links.setdefault(key,set()).add(raw[run])
+           names=[];ids=[]
+           for row in rows:
+            key,role,run,_,reply,delivery,body,n,seq,capped,reason=row
+            check((body is None)==(n is None),'body length')
+            if key is not None:ids.append(key)
+            nameset=set()
+            if run in raw:nameset.add(raw[run])
+            for a in [reply,delivery]:nameset.update(links.get(a,set()))
+            names.append(None if not scoped or not nameset else (next(iter(nameset)) if len(nameset)==1 else 'conflict'))
+           full=scoped and p['more'] is False and not (p['older'] or p['newer'] or p['reset'] or p['capped']) and p['next']==None and p['offset'] in (0,None)
+           full=full and len(set(ids))==len(rows)==p['total'] and all(x[9]!=True and x[10]==None for x in rows)
+           return names,full
           def exercise_controls(certs):
-           outcome=compare_episodes(certs)
+           result=compare_b3(certs)
            controls=[]
-           def reject(name,mutate):
-            bad=copy.deepcopy(certs);mutate(bad[1],bad[0])
-            try:compare_episodes(bad)
-            except (ValueError,IndexError,TypeError,KeyError):controls.append(name);return
-            raise ValueError('missed control')
-           for name,shape,value,n in [('point-missing','message',True,0),('point-false-hit','not_found',False,1),('point-invalid','malformed',True,1),('point-no-reason',None,False,0)]:
-            try:point_shape(dict(op='point',result='returned',pointShape=shape,returned=value,count=n,rows=[{}]*n))
-            except ValueError:controls.append(name);continue
-            raise ValueError('point classification')
-           reject('duplicate',lambda r,l:r.update(l))
-           reject('foreign-read',lambda r,l:r['reads'].__setitem__(0,l['reads'][0]))
-           reject('cleanup',lambda r,l:r['cleanup'].update(state=False))
-           reject('terminal',lambda r,l:r['turns'][0].update(events=[]))
-           reject('ack',lambda r,l:r['turns'][1].update(ack=r['turns'][0]['ack']))
-           reject('held-out-substitution',lambda r,l:r['turns'][1].update(answer=r['turns'][0]['answer']))
-           reject('late-snapshot',lambda r,l:r.update(lastRows=r['turns'][0]['rows']))
-           reject('wrong-timing',lambda r,l:r['decisions'][0].update(plannedAt=r['reads'][2]['settledAt']))
-           reject('request-clone',lambda r,l:r['reads'][2].update(sent=l['reads'][2]['sent']))
-           reject('wrong-scope',lambda r,l:r['reads'][0]['sent'].update(scopePresent=True))
-           reject('extra-provider',lambda r,l:r['controls']['providerExit'].update(calls=4))
-           reject('binding',lambda r,l:r['decisions'][0].update(receipt='z'*64))
-           reject('unexecuted',lambda r,l:r['decisions'][0].update(executed=None))
-           reject('oracle-leak',lambda r,l:r['decisions'][0]['input'].update(supports=[r['turns'][1]['answer']]))
-           reject('wrong-rank',lambda r,l:r['decisions'][0]['live'].update(chosen='not-in-menu'))
-           reject('attempt-baseline',lambda r,l:r['decisions'][0]['baseline'].update(ranks=[]))
-           reject('foreign-anchor',lambda r,l:r['reads'][2].update(operand=l['turns'][0]['answer']))
-           if certs[1]['follow'].get('selected'):
-            reject('foreign-callback',lambda r,l:r['follow']['selected'][0].update(via=[-1,0]))
-           return dict(outcome,negativeControls=controls)
+           def reject(label,f):
+            try:f()
+            except (ValueError,TypeError,IndexError,KeyError):controls.append(label);return
+            raise ValueError('accepted alteration: '+label)
+           def mutate(label,f):
+            x=copy.deepcopy(certs[0]);f(x);reject(label,lambda:audit_b3(x))
+           def repl(d):return next(c for c in d['calls'] if c['use']=='repeat-a')
+           def sel(d):return d['decisions'][0]
+           def editseq(x,i,v):x[i]=v
+           reject('copied replay',lambda:compare_b3([certs[0],certs[0]]))
+           # Same body on disjoint executions must preserve an unresolved journal.
+           shared=copy.deepcopy(certs);same=tag('unattributed-control')
+           for fork in shared:
+            entry=fork['provider'][0]['owner']
+            entry.update(why='claim',matchedSource=None,wire=same,prepared=same,claimSize=None,input=None,protocol=None,original=None,refs=None)
+           shared_result=compare_b3(shared)
+           check(shared_result['freshBindings'] and shared_result['unresolved'] and shared_result['productVerdict']=='ungraded' and
+                 all(e['unresolved'] and e['provider'][0]['source'] is None for e in shared_result['episodes']),'lost uncertain observations')
+           controls.append('shared body unresolved')
+           mutate('foreign physical session',lambda d:d.update(physical=certs[1]['physical']))
+           mutate('repeat session',lambda d:editseq(repl(d)['wire'],12,certs[1]['physical']))
+           mutate('repeat key',lambda d:editseq(repl(d)['wire'],3,d['inputs'][2][1]))
+           mutate('changed arguments',lambda d:repl(d).update(arg=d['calls'][2]['arg']))
+           mutate('missing ACK',lambda d:d['calls'][1]['data'].update(status=None))
+           mutate('missing custody',lambda d:d['prefix'].update(pending=[]))
+           mutate('late choice',lambda d:sel(d).update(at=sel(d)['done']))
+           mutate('missing offer',lambda d:sel(d).update(offers=[]))
+           mutate('unexecuted',lambda d:sel(d).update(executed=None))
+           mutate('alien receipt',lambda d:sel(d).update(receipt=certs[1]['decisions'][0]['receipt']))
+           mutate('withheld seed',lambda d:sel(d).update(withheld=d['physical']))
+           mutate('false cleanup',lambda d:d['cleanup'].update(gateway=False))
+           mutate('no terminal read',lambda d:d['calls'].pop())
+           mutate('partial',lambda d:d.update(status='partial'))
+           mutate('capped ledger',lambda d:d['end'].update(capped=True))
+           # Test the discriminator independently even if actual observations have unknown ownership.
+           d=certs[0];r=d['inputs'][1][1];s=d['inputs'][2][1]
+           q=tag('control-only');w=tag('prepared-body')
+           x=dict(d,originals=[[r,q]])
+           o=dict(why='matched',matchedSource=r,session=d['session'],physical=d['physical'],protocol=r,original=r,backend=r,input=q,wire=w,
+               prepared=w,claimSize=1,refs=1,nativeTurn=None,entryTurn=None)
+           eq(owner(o,x),r)
+           root=d['inputs'][0][1]
+           base=dict(o,matchedSource=root,protocol=root,original=root,backend=root)
+           eq(owner(base,x,True),root)
+           zero=dict(base,refs=0)
+           saved=dict(x,originals=[[root,q]])
+           reject('held without live',lambda:owner(zero,saved,True))
+           reject('late without origin',lambda:owner(zero,x))
+           eq(owner(zero,saved),root)
+           eq(owner(dict(zero,why='source',matchedSource=None),x,True),None)
+           reject('owner swap',lambda:owner(dict(o,matchedSource=s),x))
+           reject('unwitnessed owner',lambda:owner(dict(o,matchedSource=s,protocol=s,original=s),x))
+           reject('prompt for prepared',lambda:owner(dict(o,prepared=d['inputs'][1][3]),x))
+           reject('absent prepared',lambda:owner(dict(o,prepared=None),x))
+           reject('unknown owner',lambda:owner(dict(o,why='operation'),x))
+           e=dict(kind='idempotency-conflict',code=tag('INVALID_REQUEST'),reason=tag('chat-request-conflict'),retryable=False,sent=None)
+           eq(reject_kind(e,'chat.send'),e)
+           reject('conflict as timeout',lambda:reject_kind(dict(e,kind='client-timeout'),'chat.send'))
+           a=dict(active=False,queued=False)
+           z=dict(cut=a,beforeClose=a,lateEntry=False,lateReady=False,lateChat=False)
+           check(quiet(z) and not quiet(dict(z,lateChat=True)) and not quiet(dict(z,cut=dict(a,active=None))),'late work')
+           controls.append('occupied or late')
+           page=dict(session=d['session'],physical=d['physical'],count=1,capped=False,offset=None,next=None,total=1,more=False,
+                     older=False,newer=False,reset=False,rows=[[q,'assistant',None,None,None,r,w,1,1,None,None]])
+           def probe(p):return public_page(dict(data=dict(page=p,sid=d['physical'],receipts=[])),d)
+           eq(probe(page),(['a'],True))
+           for k,v in [('more',True),('more',None),('next',1),('older',True),('total',2),('reset',True)]:
+            eq(probe(dict(page,**{k:v})),(['a'],False),'partial page')
+           controls.append('partial as complete')
+           eq(probe(dict(page,rows=[[q,'assistant',s,None,None,r,w,1,1,None,None]]))[0],['conflict'],'swapped links')
+           controls.append('conflicting links')
+           return dict(result,negativeControls=controls)
           process_slots=("first","replay")
-          protocol="1da34cf54caa364bce77d5152fc112e1fde541e4fcdcbde94db48a91e52ac9d9"
-          selector_hash="040ab2bf4e6f65c359625565679db0f3ace956005521db4db5e5411659a13898"
+          protocol="795326d1eab3cc16c0a2da026f8771bfe5658d6ee3b705ceff7ed1e74a1c1467"
+          selector_hash="b68fa1757cd12168736870cbd95816a5230a4b8a2b2496355acb7746b168a627"
           def confirm_processes(p,plan):
               eq(sorted(p),["hashes","protocol","rows","tree"])
               eq([p["tree"],p["protocol"],plan["processes"]],[plan["tree"],protocol,list(process_slots)])
@@ -2118,13 +2289,13 @@ jobs:
               suite=plan['suites']['discovery']
               eq(doc['titles'],[suite['title']])
               eq(plan['selectorSha256'],selector_hash)
-              siblings=["resumes a person's new chat turn in the visible task where they sent it","keeps WebChat history and the same paired node across channel selection restarts"]
+              siblings=['recovers the accepted script wake and queued chat message after an outage (human first: '+v+')' for v in ['false','true']]
               eq(doc['selectors'],dict(version=1,slots=list(process_slots),lanes=dict(discovery=dict(suite,filteredSiblings=[dict(title=t,ancestorTitles=[]) for t in siblings]))))
               confirm_processes(p,plan)
               certs=certificate_list(doc['projections'],plan)
               for slot,c in zip(process_slots,certs,strict=True):
                   raw=json.dumps(c,separators=(',',':'),ensure_ascii=False,allow_nan=False)+'\n'
-                  check(len(raw.encode())<=262144,'slot limit')
+                  check(len(raw.encode())<65000,'slot limit')
                   eq(tag(raw),p['hashes'][slot+'.discovery.json'],'source order or hash')
               result=exercise_controls(certs)
               for i in range(3):
@@ -2162,8 +2333,8 @@ jobs:
                       # Stage diagnostics only, never a finding or retained native logs.
                       bounded=[]
                       for cert in certificate_list(raw['projections'],plan):
-                          bounded.append(dict(turns=len(cert['turns']),reads=len(cert['reads']),decisions=len(cert['decisions']),statuses=[r['result'] for r in cert['reads']]))
-                      retain('compare-diagnostic.json',dict(verified=False,lanes=bounded,phase=tag(str(ex))))
+                          bounded.append(dict(calls=len(cert['calls']),decisions=len(cert['decisions']),providers=len(cert['provider']),terminals=len(cert['finals'])))
+                      retain('compare-diagnostic.json',dict(verified=False,lanes=bounded,phase='comparison'))
                       raise
                   retain('observation.json',doc)
                   retain('processes.json',p)
@@ -2172,7 +2343,7 @@ jobs:
               finally:
                   retain('assertions.json',status)
           CONTRACT
-          sha256sum -c - <<< "d4839101eaa26703a9a12ae7e380b609c5e5f409898732dd19d8adbdc05cf748  $box/contract.py"
+          sha256sum -c - <<< "57f922ca81b2cfafd8bc51c226c72446f5cf8a8832f6e75dd8bbbeed4d40ecd6  $box/contract.py"
           { cat "$box/check.py"; echo; cat "$box/contract.py"; echo 'verify_reports(*map(Path,sys.argv[1:]))'; } | python3 -IS - "$box" "$out" 2>/dev/null
           echo "$GITHUB_SHA" > "$out/checked"
 
