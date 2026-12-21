@@ -38,8 +38,10 @@ import {
 } from "./command-palette-catalog-search.ts";
 import {
   isCommandPaletteShortcut,
+  matchesFilter,
   type CommandPaletteOpenInput,
   type CommandPaletteInputHandoff,
+  type PaletteFilter,
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
 import {
@@ -50,11 +52,11 @@ import {
 } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
+export type { PaletteFilter } from "./command-palette-contract.ts";
+
 const SEARCH_DEBOUNCE_MS = 200;
 const SESSION_SEARCH_MIN_CHARS = 2;
 const CATALOG_CACHE_TTL_MS = 30_000;
-
-export type PaletteFilter = "all" | "sessions" | "messages";
 
 export type CommandPaletteProperties = {
   onNavigate?: ApplicationContext["navigate"];
@@ -71,13 +73,6 @@ type CatalogLoad = {
   read?: { promise: Promise<void> };
   loadedAt?: number;
 };
-
-function isSessionItemVisibleForFilter(item: CommandPaletteItem, filter: PaletteFilter): boolean {
-  if (filter === "all") {
-    return true;
-  }
-  return item.category === (filter === "sessions" ? "chats" : "messages");
-}
 
 export class CommandPaletteState {
   private reconciliationPending = false;
@@ -695,7 +690,7 @@ export class CommandPaletteState {
         const earlyItems = titles.length === listed.length ? listed : titles;
         this.sessionItems = earlyItems;
         this.changed();
-        if (earlyItems.some((item) => isSessionItemVisibleForFilter(item, this.filter))) {
+        if (earlyItems.some((item) => matchesFilter(item, this.filter))) {
           if (this.activeSearchTiming?.requestId === requestId) {
             this.activeSearchTiming = null;
           }
@@ -842,7 +837,7 @@ export class CommandPaletteState {
         this.activeId = null;
         if (
           this.activeSearchTiming &&
-          this.sessionItems.some((item) => isSessionItemVisibleForFilter(item, filter))
+          this.sessionItems.some((item) => matchesFilter(item, filter))
         ) {
           const { handle } = this.activeSearchTiming;
           this.activeSearchTiming = null;

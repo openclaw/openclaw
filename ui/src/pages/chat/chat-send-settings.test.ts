@@ -23,6 +23,7 @@ import { expectRpc, makeChatHost, requestCalls } from "./chat-host.test-support.
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
+import { removeQueuedMessage } from "./chat-queue.ts";
 import {
   clearChatQueue,
   flushChatQueueForEvent,
@@ -463,6 +464,83 @@ it("settles send timing as error when pre-dispatch model settings fail instead o
     document.dispatchEvent(new Event("visibilitychange"));
     expect(recorded.some((s) => s.interaction === "send" && s.outcome === "error")).toBe(true);
     expect(recorded.some((s) => s.interaction === "send" && s.outcome === "abandoned")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(document, "visibilityState");
+    stopTiming();
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await Promise.allSettled([selection, send]);
+  }
+});
+
+it("cancels send timing without recording error when the user removes a waiting-model message", async () => {
+  const patch = createDeferred<SessionsPatchResult>();
+  const initial = createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" });
+  initial.sessions[0]!.sessionId = "main";
+  const host = modelHost({
+    currentSessionId: "main",
+    chatMessage: "Cancel while model switch is pending",
+    requestHandlers: {
+      "sessions.patch": () => patch.promise,
+      "sessions.list": initial,
+      "chat.send": { status: "started" },
+    },
+  });
+  await host.sessions.refresh({ agentId: "main", force: true });
+
+  const recorded: Array<{ interaction?: string; outcome?: string }> = [];
+  const fakeGateway = {
+    snapshot: {
+      phase: "connected",
+      client: {
+        request: async (method: string, params?: unknown) => {
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (
+              params as { samples?: Array<{ interaction?: string; outcome?: string }> }
+            ).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...samples);
+            }
+          }
+          return { accepted: 1 };
+        },
+      },
+      hello: {
+        features: { methods: [CONTROL_UI_INTERACTIONS_METHOD] },
+        auth: { role: "operator", scopes: ["operator.write"] },
+      },
+    },
+    connectionRevision: 1,
+    subscribe: () => () => {},
+  } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+  const stopTiming = startControlUiInteractionTiming(
+    fakeGateway,
+    { getState: () => ({ location: { pathname: "/chat/main" } }), subscribe: () => () => {} },
+    "",
+    () => true,
+  );
+  let admittedRunId = "";
+  const selection = switchChatModel(host, `openai/${model}`);
+  const send = handleSendChat(host, undefined, {
+    onOutboxAdmitted: ({ runId }) => {
+      admittedRunId = runId;
+    },
+  });
+  try {
+    await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    expect(admittedRunId).not.toBe("");
+    expect(getControlUiSendTiming(admittedRunId)).not.toBeNull();
+    expect(removeQueuedMessage(host, host.chatQueue[0]!.id, { discard: true })).toBe("removed");
+    expect(getControlUiSendTiming(admittedRunId)).toBeNull();
+    patch.resolve(createResolvedModelPatch(model, "openai"));
+    await expect(selection).resolves.toBe(true);
+    await expect(send).resolves.toBe(false);
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(recorded.filter((s) => s.interaction === "send")).toEqual([]);
   } finally {
     Reflect.deleteProperty(document, "visibilityState");
     stopTiming();

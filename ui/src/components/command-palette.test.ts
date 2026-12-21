@@ -12,6 +12,8 @@ import {
   createCronJob,
   cronJobsListResponse,
 } from "../test-helpers/cron.ts";
+import { matchesFilter as contractMatchesFilter } from "./command-palette-contract.ts";
+import { matchesFilter as paletteMatchesFilter } from "./command-palette-matches.ts";
 import {
   openPalette,
   createContext,
@@ -757,6 +759,39 @@ describe("CommandPalette search", () => {
       expect(
         recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
       ).toHaveLength(1);
+
+      // Switching from Messages to Sessions mid-search reveals the cached title and settles search_session:ok.
+      expect(contractMatchesFilter).toBe(paletteMatchesFilter);
+      expect(contractMatchesFilter({ category: "archived" }, "sessions")).toBe(true);
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab2 = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      messagesTab2!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      const sessionsTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Sessions"));
+      expect(sessionsTab).toBeDefined();
+      sessionsTab!.click();
+      await palette.updateComplete;
+      const revealedOption = findPaletteOption(palette, "Observatory");
+      expect(revealedOption).toBeDefined();
+      revealedOption!.click();
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(2);
     } finally {
       activeTranscript.resolve({ results: [], sessions: [] });
       stopTiming();
