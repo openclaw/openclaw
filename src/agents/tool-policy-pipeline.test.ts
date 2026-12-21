@@ -220,6 +220,28 @@ describe("tool-policy-pipeline", () => {
     expect(warnings).toStrictEqual([]);
   });
 
+  test("default pipeline merges shared unavailable core warning suppressions across steps", () => {
+    const warnings: string[] = [];
+    const profilePolicy = resolveToolProfilePolicy("minimal");
+    runPipeline({
+      warn: (msg) => warnings.push(msg),
+      steps: buildDefaultToolPolicyPipelineSteps({
+        profile: "minimal",
+        profilePolicy: { allow: [...(profilePolicy?.allow ?? []), "ask_user"] },
+        profileUnavailableCoreWarningAllowlist: profilePolicy?.allow,
+        globalPolicy: { allow: ["ask_user", "secrets", "web_search"] },
+        agentPolicy: { allow: ["ask_user", "shared_suppression_unknown"] },
+        agentId: "main",
+        suppressUnavailableCoreToolWarningAllowlist: ["ask_user", "secrets"],
+      }),
+    });
+
+    expect(warnings).toEqual([
+      "tools: tools.allow allowlist contains unknown entries (web_search). These entries are shipped core tools but unavailable in the current runtime/provider/model/config.",
+      "tools: agents.main.tools.allow allowlist contains unknown entries (shared_suppression_unknown). These entries won't match any tool unless the plugin is enabled.",
+    ]);
+  });
+
   test.each([
     {
       name: "disabled owner",

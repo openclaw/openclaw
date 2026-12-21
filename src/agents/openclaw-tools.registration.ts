@@ -1,10 +1,6 @@
-import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
 import { wrapToolWorkspaceRootGuardWithOptions } from "./agent-tools.read.js";
-import { isPrimaryBootstrapRun } from "./bootstrap-routing.js";
-import type { resolveConversationQuestionInputMode } from "./conversation-capability-profile.js";
 import {
   isToolExplicitlyAllowedByFactoryPolicy,
   mergeFactoryPolicyList,
@@ -156,36 +152,4 @@ export function resolveOptionalToolRegistrationPolicy(
       denylist,
     }),
   };
-}
-
-type PrimarySessionToolRegistrationParams = {
-  config?: OpenClawConfig;
-  agentSessionKey?: string;
-  pluginToolDenylist?: string[];
-};
-
-export function resolveAskUserTurnRefusal(params: {
-  questionInputMode?: ReturnType<typeof resolveConversationQuestionInputMode>;
-  clientCaps?: string[];
-  listingClientCaps?: string[];
-}): string | undefined {
-  return (params.questionInputMode !== "native" && params.questionInputMode !== "buttons") ||
-    (params.clientCaps ?? params.listingClientCaps)?.includes(GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT)
-    ? "ask_user cannot ask on this turn: this channel or client has no question input. Ask the question in your reply instead."
-    : undefined;
-}
-
-export function shouldIncludePrimarySessionToolForOpenClawTools(
-  toolName: "ask_user" | "secrets",
-  params: PrimarySessionToolRegistrationParams,
-): boolean {
-  const sessionKey = params.agentSessionKey?.trim();
-  if (!sessionKey) {
-    return false;
-  }
-  const deny = uniqueStrings([
-    ...(params.config?.tools?.deny ?? []),
-    ...(params.pluginToolDenylist ?? []),
-  ]);
-  return isPrimaryBootstrapRun(sessionKey) && isToolAllowedByPolicyName(toolName, { deny });
 }

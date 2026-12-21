@@ -63,6 +63,7 @@ import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { holdParticipationTool } from "./participation-access-hold.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
+import { resolveSessionlessPrimaryToolSuppressions } from "./primary-session-tool-policy.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -461,6 +462,7 @@ export function* assembleOpenClawCodingTools(
       tools: toolsForModelProvider,
       declaredToolAllowlist,
       unavailableCoreToolReason,
+      suppressUnavailableCoreToolWarningAllowlist,
     }),
     isAvailable: (): boolean => turnAuthorized({ name: "message" }),
   });
@@ -574,6 +576,18 @@ export function* assembleOpenClawCodingTools(
   const unavailableCoreToolReason =
     isMemoryFlushRun && memoryFlushWritePath
       ? "memory-triggered compaction runs expose only read and append-only write"
+      : undefined;
+  const suppressUnavailableCoreToolWarningAllowlist =
+    !skipOrdinaryToolConstruction && includeOpenClawTools && !isMemoryFlushRun
+      ? resolveSessionlessPrimaryToolSuppressions({
+          config: options?.config,
+          agentSessionKey: executionSessionKey,
+          pluginToolDenylist,
+          questionInputMode: capabilityProfile.conversation.questionInputMode,
+          clientCaps: options?.clientCaps,
+          listingClientCaps,
+          messageProvider: options?.toolPolicyMessageProvider ?? options?.messageProvider,
+        })
       : undefined;
   const toolsForMessageProvider = filterToolsByMessageProvider(
     toolsForMemoryFlush,

@@ -44,9 +44,7 @@ import type { ListedFactoryOptions, ToolFactoryOptions } from "./openclaw-tools.
 import { prepareOpenClawTools } from "./openclaw-tools.preparation.js";
 import {
   applyNodesToolWorkspaceGuard,
-  resolveAskUserTurnRefusal,
   resolveOptionalToolRegistrationPolicy,
-  shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
 } from "./openclaw-tools.registration.js";
 import {
@@ -55,6 +53,12 @@ import {
 } from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
+import {
+  PRIMARY_SESSION_CORE_TOOL_NAMES,
+  type PrimarySessionCoreToolName,
+  resolveAskUserTurnRefusal,
+  shouldIncludePrimarySessionToolForOpenClawTools,
+} from "./primary-session-tool-policy.js";
 import { resolveSessionReadInvocationPolicy } from "./session-read-invocation-policy.js";
 import { withLegacySessionCapabilityRead } from "./subagents/spawn/subagent-session-store-legacy.js";
 import {
@@ -118,6 +122,11 @@ import { createTtsTool } from "./tools/tts-tool.js";
 import { createVideoGenerateTool } from "./tools/video-generate-tool.js";
 import { createWebFetchTool, createWebSearchTool } from "./tools/web-tools.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
+
+const PRIMARY_SESSION_TOOL_FACTORIES = {
+  ask_user: createAskUserTool,
+  secrets: createSecretsTool,
+} satisfies Record<PrimarySessionCoreToolName, typeof createAskUserTool | typeof createSecretsTool>;
 
 export async function createOpenClawToolsAsync(
   options?: ToolFactoryOptions,
@@ -653,12 +662,7 @@ function* createOpenClawToolsSteps(
         : null,
     progressCardTool,
     ...swarmToolGroups.structuredOutput,
-    ...(
-      [
-        ["ask_user", createAskUserTool],
-        ["secrets", createSecretsTool],
-      ] as const
-    ).map(([name, createTool]) => {
+    ...PRIMARY_SESSION_CORE_TOOL_NAMES.map((name) => {
       const refusal = name === "ask_user" ? resolveAskUserTurnRefusal(options ?? {}) : undefined;
       if (
         !shouldIncludePrimarySessionToolForOpenClawTools(name, {
@@ -669,6 +673,7 @@ function* createOpenClawToolsSteps(
       ) {
         return null;
       }
+      const createTool = PRIMARY_SESSION_TOOL_FACTORIES[name];
       const tool = createTool({
         ...options,
         questionPrompt:

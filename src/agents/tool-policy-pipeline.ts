@@ -67,6 +67,7 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
   agentId?: string;
   sources?: ConfiguredToolPolicySources;
   unavailableCoreToolReason?: string;
+  suppressUnavailableCoreToolWarningAllowlist?: readonly string[];
 }): ToolPolicyPipelineStep[] {
   const agentId = params.agentId?.trim();
   const profile = params.profile?.trim();
@@ -107,9 +108,16 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
       ] as const
     ).map(([policy, source, label]) => ({ policy, source, label })),
   ];
+  const sharedSuppressedCoreWarnings = params.suppressUnavailableCoreToolWarningAllowlist;
   for (const step of steps) {
     step.stripPluginOnlyAllowlist = true;
     step.unavailableCoreToolReason = unavailableCoreToolReason;
+    if (sharedSuppressedCoreWarnings?.length) {
+      step.suppressUnavailableCoreToolWarningAllowlist = [
+        ...(step.suppressUnavailableCoreToolWarningAllowlist ?? []),
+        ...sharedSuppressedCoreWarnings,
+      ];
+    }
   }
   return steps;
 }

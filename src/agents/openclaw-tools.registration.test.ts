@@ -1,10 +1,12 @@
 import path from "node:path";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
+import * as logger from "../logger.js";
 import type { WidgetPresenter } from "../plugins/plugin-registration.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -16,6 +18,7 @@ import { getAgentToolExecutionLocation } from "./agent-tool-metadata.js";
 import { createOpenClawCodingTools, createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { buildCliMcpGrantContext } from "./cli-runner/mcp-grant-context.js";
 import { createCodeModeTools } from "./code-mode.js";
+import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
@@ -23,10 +26,11 @@ import {
 import { prepareAttemptSystemPromptAdditions } from "./embedded-agent-runner/run/attempt-system-prompt-additions.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { shouldIncludeProgressCardToolForOpenClawTools } from "./openclaw-tools.registration.js";
 import {
+  resolveSessionlessPrimaryToolSuppressions,
   shouldIncludePrimarySessionToolForOpenClawTools,
-  shouldIncludeProgressCardToolForOpenClawTools,
-} from "./openclaw-tools.registration.js";
+} from "./primary-session-tool-policy.js";
 import { resolveSandboxToolPolicyForAgent } from "./sandbox/tool-policy.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
@@ -1103,5 +1107,146 @@ describe("gateway client capability tool filtering", () => {
         "progress_card",
       ),
     ).toBe(false);
+  });
+});
+
+describe("sessionless primary-session tool allowlist warnings", () => {
+  it.each([
+    {
+      name: "sessionless native input",
+      params: { questionInputMode: "native" },
+      expected: ["ask_user", "secrets"],
+    },
+    {
+      name: "sessionless buttons input",
+      params: { questionInputMode: "buttons" },
+      expected: ["ask_user", "secrets"],
+    },
+    {
+      name: "non-empty session key",
+      params: { agentSessionKey: "agent:main:main", questionInputMode: "native" },
+      expected: undefined,
+    },
+    {
+      name: "explicit tool deny",
+      params: {
+        config: { tools: { deny: ["ask_user"] } },
+        pluginToolDenylist: ["secrets"],
+        questionInputMode: "native",
+      },
+      expected: undefined,
+    },
+    {
+      name: "channel without question input",
+      params: { questionInputMode: "none" },
+      expected: ["secrets"],
+    },
+    {
+      name: "client without question input",
+      params: {
+        questionInputMode: "native",
+        clientCaps: [GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT],
+      },
+      expected: ["secrets"],
+    },
+    {
+      name: "node message provider",
+      params: { questionInputMode: "native", messageProvider: "node" },
+      expected: undefined,
+    },
+  ] satisfies {
+    name: string;
+    params: Parameters<typeof resolveSessionlessPrimaryToolSuppressions>[0];
+    expected: ReturnType<typeof resolveSessionlessPrimaryToolSuppressions>;
+  }[])("computes warning suppressions for $name", ({ params, expected }) => {
+    expect(resolveSessionlessPrimaryToolSuppressions(params)).toEqual(expected);
+  });
+
+  it("suppresses sessionless primary-tool allowlist warnings without hiding real warning cases", () => {
+    const warnSpy = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    const unknownWarnings = () =>
+      warnSpy.mock.calls
+        .map(([message]) => String(message))
+        .filter((message) => message.includes("allowlist contains unknown entries"));
+    const assemble = (options: Parameters<typeof createOpenClawCodingTools>[0]) =>
+      createOpenClawCodingTools({
+        disableMessageTool: true,
+        wrapBeforeToolCallHook: false,
+        toolConstructionPlan: {
+          includeBaseCodingTools: true,
+          includeShellTools: true,
+          includeChannelTools: false,
+          includeOpenClawTools: true,
+          includePluginTools: false,
+        },
+        ...options,
+      });
+
+    try {
+      const doctorConfig: OpenClawConfig = {
+        agents: { entries: { main: { tools: { allow: ["ask_user", "secrets", "read"] } } } },
+        tools: {
+          profile: "minimal",
+          alsoAllow: ["ask_user", "secrets"],
+          allow: ["ask_user", "secrets", "read", "exec"],
+        },
+      };
+      const sessionlessTools = assemble({
+        agentId: "main",
+        config: doctorConfig,
+        conversationCapabilityProfile: resolveConversationCapabilityProfile({
+          config: doctorConfig,
+          agentId: "main",
+        }),
+      });
+      expect(hasTool(sessionlessTools, "ask_user")).toBe(false);
+      expect(hasTool(sessionlessTools, "secrets")).toBe(false);
+      expect(unknownWarnings()).toEqual([]);
+
+      warnSpy.mockClear();
+      assemble({
+        config: {
+          agents: { entries: { main: {} } },
+          tools: { allow: ["ask_user", "secrets", "sessionless_unknown_entry", "read"] },
+        },
+      });
+      expect(unknownWarnings()).toEqual([
+        expect.stringContaining("unknown entries (sessionless_unknown_entry)"),
+      ]);
+
+      warnSpy.mockClear();
+      assemble({
+        agentId: "denied_check",
+        config: {
+          agents: {
+            entries: {
+              denied_check: { tools: { allow: ["ask_user", "read", "exec"], deny: ["ask_user"] } },
+            },
+          },
+        },
+      });
+      expect(unknownWarnings()).toEqual([
+        expect.stringContaining(
+          "agents.denied_check.tools.allow allowlist contains unknown entries (ask_user)",
+        ),
+      ]);
+
+      warnSpy.mockClear();
+      assemble({
+        sessionKey: "agent:subagent_check:subagent:worker",
+        config: {
+          agents: {
+            entries: { subagent_check: { tools: { allow: ["ask_user", "read", "exec"] } } },
+          },
+        },
+      });
+      expect(unknownWarnings()).toEqual([
+        expect.stringContaining(
+          "agents.subagent_check.tools.allow allowlist contains unknown entries (ask_user)",
+        ),
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
