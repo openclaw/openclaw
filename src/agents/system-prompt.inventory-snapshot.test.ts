@@ -1,4 +1,3 @@
-// Byte snapshots and budgets of the whole system prompt for the two measured install shapes.
 import { describe, expect, it } from "vitest";
 import { PROMPT_BUDGET_BYTES, SYSTEM_PROMPT_SECTIONS } from "./system-prompt-manifest.js";
 import {
@@ -144,6 +143,15 @@ describe("system prompt inventory snapshots", () => {
     await expect(buildAgentSystemPrompt(configuredParams)).toMatchFileSnapshot(
       `${SNAPSHOT_DIR}/configured.txt`,
     );
+  });
+
+  it("preserves the full provider interaction-style byte budget", () => {
+    const providerStyle = "x".repeat(4_096);
+    const bytes = measureAgentSystemPromptSections({
+      workspaceDir: "/workspace",
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    });
+    expect(bytes.get("interaction_style")).toBe(4_096);
   });
 
   it("keeps the fresh-install prompt and every section within budget", () => {

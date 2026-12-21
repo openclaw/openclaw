@@ -5,7 +5,6 @@ import {
   initializePublishedConfigRuntimeEnv,
   prepareConfigRuntimeEnv,
 } from "../config/config-env-vars.js";
-import { resolveControlUiAllowedOrigins } from "../config/gateway-control-ui-origins.js";
 import { assertGatewayConfigEnvSelectionUnchanged } from "../config/gateway-env-selection.js";
 import {
   getRuntimeConfigSourceSnapshot,
@@ -22,6 +21,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSecretRef } from "../config/types.secrets.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
+import { resolveContainerPublishedGatewayPort } from "../infra/container-environment.js";
 import {
   isDiagnosticsEnabled,
   setDiagnosticsEnabledForProcess,
@@ -30,6 +30,7 @@ import { isTruthyEnvValue, isVitestRuntimeEnv } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createGatewayActiveWorkSnapshot } from "../infra/gateway-active-work.js";
 import { initializeGatewayResourceProfile } from "../infra/gateway-resource-profile.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { prepareGatewayAgentCliShim } from "../infra/openclaw-cli-shim.js";
 import { readGatewayRestartHandoff } from "../infra/restart-handoff.js";
 import { setGatewayRestartPolicy, setPreRestartDeferralCheck } from "../infra/restart.js";
@@ -68,7 +69,10 @@ import { installGatewayDatabaseEngine } from "./server-database-engine.js";
 import type { GatewayServerOptions } from "./server-public.js";
 import { resolveGatewayStartupSourceConfig } from "./server-startup-secret-surfaces.js";
 import { createGatewayStartupTrace } from "./server-startup-trace.js";
-import { maybeSeedControlUiAllowedOriginsAtStartup } from "./startup-control-ui-origins.js";
+import {
+  applyRuntimeControlUiOrigins,
+  maybeSeedControlUiAllowedOriginsAtStartup,
+} from "./startup-control-ui-origins.js";
 
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 type WorkerEnvironmentStartupLoader = () => Promise<
@@ -180,6 +184,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
           signal,
           env: process.env,
           reuseStartupSchemaPreparation: true,
+          skipCorruptAgentStores: true,
           takeStateSchemaReader: stateSchemaReader?.take,
           agentAdmissionConfig: captureConfigOverrideApplier()(
             startupConfigSnapshotRead.snapshot.config,
@@ -262,13 +267,21 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const startupAuthOverride = opts.auth ? structuredClone(opts.auth) : undefined;
   const startupTailscaleOverride = opts.tailscale ? structuredClone(opts.tailscale) : undefined;
   const controlUiSeed = minimalTestGateway
-    ? { config: configSnapshot.config, seededAllowedOrigins: false }
+    ? {
+        config: configSnapshot.config,
+        seededAllowedOrigins: false,
+        runtimeOrigins: { listenerOrigins: [] },
+      }
     : await startupTrace.measure("control-ui.seed", () =>
         maybeSeedControlUiAllowedOriginsAtStartup({
           config: configSnapshot.config,
           log,
           runtimeBind: opts.bind,
           runtimePort: port,
+          publishedPort:
+            startupAuthOverride?.mode === "trusted-proxy"
+              ? undefined
+              : resolveContainerPublishedGatewayPort(),
         }),
       );
   if (controlUiSeed.seededAllowedOrigins) {
@@ -315,6 +328,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const startupActivationSourceConfig = configSnapshot.sourceConfig;
   const startupRuntimeConfig = captureConfigOverrideApplier()(startupConfigSnapshot.config);
   startupTrace.setConfig(startupRuntimeConfig);
+  applyLoggingConfig(startupRuntimeConfig.logging);
   const { prepareGatewayStartupConfig } = await import("./server-startup-config-helpers.js");
   const authBootstrap = await startupTrace.measure(
     "config.auth",
@@ -398,9 +412,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
   setDiagnosticsEnabledForProcess(isDiagnosticsEnabled(cfgAtStart));
   setGatewayRestartPolicy({ allowExternal: isRestartEnabled(cfgAtStart) });
   setPreRestartDeferralCheck(() => createGatewayActiveWorkSnapshot().counts.totalActive);
-  const seededControlUiAllowedOrigins = controlUiSeed.seededAllowedOrigins
-    ? cfgAtStart.gateway?.controlUi?.allowedOrigins
-    : undefined;
   const applyFixedGatewayOverlays = (config: OpenClawConfig): OpenClawConfig => {
     const runtimeConfig = applyGatewayAuthOverridesForStartupPreflight(config, {
       auth:
@@ -409,24 +420,10 @@ async function prepareGatewayServerBootstrapSelected(input: {
           : reloadAuthOverride,
       tailscale: startupTailscaleOverride,
     });
-    if (
-      !seededControlUiAllowedOrigins ||
-      runtimeConfig.gateway?.controlUi?.allowedOrigins !== undefined ||
-      resolveControlUiAllowedOrigins(runtimeConfig).length > 0
-    ) {
-      return runtimeConfig;
+    const withOrigins = applyRuntimeControlUiOrigins(runtimeConfig, controlUiSeed.runtimeOrigins);
+    if (withOrigins !== runtimeConfig) {
+      copyConfigResolutionFacts(runtimeConfig, withOrigins);
     }
-    const withOrigins = {
-      ...runtimeConfig,
-      gateway: {
-        ...runtimeConfig.gateway,
-        controlUi: {
-          ...runtimeConfig.gateway?.controlUi,
-          allowedOrigins: seededControlUiAllowedOrigins,
-        },
-      },
-    };
-    copyConfigResolutionFacts(runtimeConfig, withOrigins);
     return withOrigins;
   };
   const applyReloadableGatewayAuthRefs = (config: OpenClawConfig): OpenClawConfig =>
@@ -486,7 +483,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
     };
   };
   await setAppliedRuntimeConfigSnapshot(cfgAtStart, configSnapshot.sourceConfig);
-  applyLoggingConfig(cfgAtStart.logging);
   initializePublishedConfigRuntimeEnv(configSnapshot.sourceConfig, {
     ownedEnv: collectConfigRuntimeEnvOwnership(
       configSnapshot.sourceConfig,
@@ -516,16 +512,18 @@ async function prepareGatewayServerBootstrapSelected(input: {
       if (minimalTestGateway || opts.updateCanary) {
         return [];
       }
-      await startupTrace.measure("state.desktop-approval-admission", async () => {
-        const { migrateLegacyDesktopStreamOptOuts } =
-          await import("../infra/device-pairing-node-desktop-migration.js");
-        const retired = await migrateLegacyDesktopStreamOptOuts(cfgAtStart);
-        if (retired > 0) {
-          log.warn(
-            `Preserved disabled desktop access for ${retired} paired node(s); approve their updated desktop capability to enable sharing.`,
-          );
-        }
-      });
+      if (gatewaySubsystems.nodes) {
+        await startupTrace.measure("state.desktop-approval-admission", async () => {
+          const { migrateLegacyDesktopStreamOptOuts } =
+            await import("../infra/device-pairing-node-desktop-migration.js");
+          const retired = await migrateLegacyDesktopStreamOptOuts(cfgAtStart);
+          if (retired > 0) {
+            log.warn(
+              `Preserved disabled desktop access for ${retired} paired node(s); approve their updated desktop capability to enable sharing.`,
+            );
+          }
+        });
+      }
       return startupTrace.measure("sessions.admission", async () => {
         const { prepareGatewayStartupSessions } = await startupTrace.measure(
           "sessions.admission-import",

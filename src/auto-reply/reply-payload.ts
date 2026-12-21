@@ -232,6 +232,13 @@ export type SessionWriterDeliveryAuthority = {
   storePath?: string;
 };
 
+export type ReplyInputLane = {
+  release: () => void;
+  retainDelivery: (error: unknown) => boolean;
+  releaseDedupe?: () => void;
+  adoptionFailure?: { error: unknown };
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeRendered?: true;
   silentReply?: true;
@@ -262,6 +269,7 @@ export type ReplyPayloadMetadata = {
   commandReply?: true;
   inlineCommandReply?: true;
   contextFreeCommand?: true;
+  queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
@@ -313,7 +321,7 @@ export type ReplyPayloadMetadata = {
   nonTerminalToolErrorWarning?: boolean;
   hostNotice?: true;
   modelFallbackNotice?: true;
-  queueAdmissionNotice?: true | "queued";
+  queueAdmissionNotice?: true | "queued" | "stuck";
 };
 
 const replyPayloadMetadata = resolveGlobalSingleton(
@@ -484,6 +492,13 @@ export function selectAutomationReplyPayloads(
       : payloads;
 }
 
+/** Queue status shown while the input waits; never part of the later answer. */
+export function isQueueStatusNotice(
+  notice: ReplyPayloadMetadata["queueAdmissionNotice"],
+): notice is "queued" | "stuck" {
+  return notice === "queued" || notice === "stuck";
+}
+
 export function markReplyPayloadForSourceSuppressionDelivery<T extends object>(payload: T): T {
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
@@ -532,13 +547,14 @@ export function isHostNoticePayload(payload: ReplyPayload): boolean {
 }
 
 export const isReplyPayloadTerminalContent = (payload: ReplyPayload): boolean => {
+  const metadata = getReplyPayloadMetadata(payload);
   const supplement = getReplyPayloadTtsSupplement(payload);
   return (
-    getReplyPayloadMetadata(payload)?.independentDeliveryIntentId === undefined &&
+    metadata?.independentDeliveryIntentId === undefined &&
+    metadata?.sourceReplyFinal !== false &&
     payload.isReasoning !== true &&
     payload.isCommentary !== true &&
-    (!isReplyPayloadStatusNotice(payload) ||
-      getReplyPayloadMetadata(payload)?.commandReply === true) &&
+    (!isReplyPayloadStatusNotice(payload) || metadata?.commandReply === true) &&
     (!supplement ||
       (supplement.visibleTextAlreadyDelivered !== true &&
         Boolean(readNonBlankString(payload.text))))

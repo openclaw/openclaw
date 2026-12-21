@@ -351,7 +351,7 @@ final class RootSearchModel {
         await skills
     }
 
-    private func load(_ kind: NativeToolSettingsScreen.Kind, agentID: String, namesOnly: Bool, request: Request) async {
+    private func load(_ kind: NativeToolSettingsKind, agentID: String, namesOnly: Bool, request: Request) async {
         var params: [String: AnyCodable] = namesOnly ? ["projection": AnyCodable("names")] : [:]
         if kind == .skills { params["agentId"] = AnyCodable(agentID) }
         let read = OpenClawChatGatewayRequest(method: kind.readMethod, params: params, timeoutMs: 15000)

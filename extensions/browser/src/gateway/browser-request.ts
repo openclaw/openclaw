@@ -20,6 +20,13 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import { createBrowserControlContext } from "../browser-control-state.js";
+import { browserLoginForm } from "../browser-login-form.js";
+import {
+  closeBrowserLogin,
+  finishBrowserLogin,
+  refreshBrowserLoginTimeout,
+  resolveBrowserPanelSessionKey,
+} from "../browser-login.js";
 import {
   BROWSER_PROXY_COMMAND,
   BROWSER_PROXY_UPLOAD_COMMAND,
@@ -39,7 +46,12 @@ import {
   isBrowserProxyUploadRequest,
   prepareBrowserProxyUploadRequest,
 } from "../browser-proxy-upload.js";
-import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
+import {
+  browserLoginForSession,
+  createBrowserTabObservation,
+  stopBrowserTabObservations,
+  getOptionalBrowserStateRuntime,
+} from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
@@ -50,9 +62,9 @@ import {
   normalizeBrowserRequestPath,
   resolveRequestedBrowserProfile,
 } from "../browser/request-policy.js";
+import { withBrowserRequestScope } from "../browser/request-scope.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
-import { resolveBrowserSessionKey } from "../browser/session-tab-identity.js";
 import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
@@ -71,9 +83,8 @@ const browserTabScopeSchema = z.strictObject({
     .string()
     .trim()
     .min(1)
-    .max(512)
     .refine(
-      (value) => Boolean(resolveBrowserSessionKey(value)),
+      (value) => Boolean(resolveBrowserPanelSessionKey(value)),
       "Browser tab scope requires an agent-qualified session key",
     ),
   referencedTabs: z
@@ -164,8 +175,24 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
+  const operatorUi =
+    client?.internal?.authenticatedControlUi === true && client.internal.syntheticClient !== true;
+  const panelSessionKey =
+    operatorUi && connectionSignal
+      ? resolveBrowserPanelSessionKey(tabScope?.sessionKey)
+      : undefined;
 
-  // Apply session membership only after the execution owner has completed the route.
+  const signInStatus = (sessionKey: string) => {
+    const login = browserLoginForSession(sessionKey);
+    if (!login || login.closed) {
+      return { login: null };
+    }
+    return {
+      login: login.manual ? { id: login.id, tab: login.tab } : null,
+      ...(!login.sending && !login.manual && { pendingLoginId: login.id }),
+    };
+  };
+
   const applyTabScope = async (scopeParams: {
     result: unknown;
     nodeTarget?: BrowserNodeTarget;
@@ -178,11 +205,19 @@ export async function handleBrowserGatewayRequest({
     }
     const requestedProfile = resolveRequestedBrowserProfile({ query, body });
     assertRequesterCurrent();
+    if (panelSessionKey && methodRaw === "GET" && path === "/control") {
+      return { ...asNullableRecord(scopeParams.result), ...signInStatus(panelSessionKey) };
+    }
     const listTabs = methodRaw === "GET" && path === "/tabs";
     const openTab = methodRaw === "POST" && path === "/tabs/open";
+    const openedTab =
+      methodRaw === "POST" && path === "/operator/input"
+        ? asNullableRecord(asNullableRecord(scopeParams.result)?.openedTab)
+        : undefined;
+    const openedTargetId = normalizeOptionalString(openedTab?.targetId);
     const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
     const touchTab = methodRaw === "POST" && (path === "/navigate" || path === "/tabs/focus");
-    if (!listTabs && !openTab && !closeTab && !touchTab) {
+    if (!listTabs && !openTab && !openedTargetId && !closeTab && !touchTab) {
       return scopeParams.result;
     }
     const authority = {
@@ -209,7 +244,6 @@ export async function handleBrowserGatewayRequest({
                 value,
                 targetId,
                 tabId: normalizeOptionalString(tab?.tabId),
-                // Only operator listings contain these; they belong to no session.
                 operatorOnly: isOperatorOnlyBrowserPageUrl(normalizeOptionalString(tab?.url)),
               },
             ]
@@ -225,6 +259,14 @@ export async function handleBrowserGatewayRequest({
         }),
       );
       assertRequesterCurrent();
+      const login = panelSessionKey ? browserLoginForSession(panelSessionKey) : undefined;
+      const reservedTargetId =
+        !nodeRoute &&
+        login &&
+        !login.closed &&
+        normalizeOptionalLowercaseString(login.tab.profile) === profile
+          ? login.tab.targetId
+          : undefined;
       const referenced = new Set(
         (tabScope.referencedTabs ?? [])
           .filter((tab) => {
@@ -253,11 +295,18 @@ export async function handleBrowserGatewayRequest({
           .filter(
             (tab) =>
               tab.operatorOnly ||
+              tab.targetId === reservedTargetId ||
               tracked.has(tab) ||
               referenced.has(tab.targetId) ||
               Boolean(tab.tabId && referenced.has(tab.tabId)),
           )
-          .map((tab) => tab.value),
+          .map((tab) => {
+            const held =
+              !nodeRoute && getOptionalBrowserStateRuntime()?.loginRequests?.get(tab.targetId);
+            return held && (!operatorUi || !held.manual)
+              ? { targetId: tab.targetId, tabId: tab.tabId, urlUnavailableReason: "private" }
+              : tab.value;
+          }),
       };
     }
 
@@ -270,8 +319,12 @@ export async function handleBrowserGatewayRequest({
       registry,
       authority,
     });
-    if (openTab) {
-      // Session tab records reach agent tools; operator-only pages stay out of them.
+    if (openedTargetId) {
+      await sessionTabs.trackOpened(
+        { ...openedTab, targetId: openedTargetId, resolvedProfile: scopeParams.profile },
+        scopeParams.closeTab,
+      );
+    } else if (openTab) {
       if (
         !isOperatorOnlyBrowserPageUrl(
           normalizeOptionalString(asNullableRecord(scopeParams.result)?.url),
@@ -309,6 +362,134 @@ export async function handleBrowserGatewayRequest({
   }
   if (methodRaw !== "GET" && methodRaw !== "POST" && methodRaw !== "DELETE") {
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
+    return;
+  }
+  if (path === "/login/form" || path === "/login/view") {
+    const runtime = getOptionalBrowserStateRuntime();
+    const login = panelSessionKey && browserLoginForSession(panelSessionKey, runtime);
+    if (
+      !runtime ||
+      !login ||
+      !connectionSignal ||
+      explicitNode ||
+      requestedNode ||
+      methodRaw !== "POST" ||
+      login.closed ||
+      login.sending ||
+      login.id !== asNullableRecord(body)?.id
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      if (path === "/login/form") {
+        const result = await browserLoginForm(
+          login.sessionKey,
+          "submit",
+          body,
+          assertRequesterCurrent,
+          requestSignal,
+          () => closeBrowserLogin(login.tab.targetId),
+        );
+        if (
+          !result?.readyToCheck ||
+          !(await finishBrowserLogin(login.sessionKey, login.id, false, assertRequesterCurrent))
+        ) {
+          reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
+          return;
+        }
+        respond(true, { ok: true });
+        return;
+      }
+      await browserLoginForm(
+        login.sessionKey,
+        "view",
+        undefined,
+        assertRequesterCurrent,
+        requestSignal,
+      );
+      assertRequesterCurrent();
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t open the sign-in tab. Try again.");
+      return;
+    }
+    if (
+      login.submitting ||
+      login.closed ||
+      login.sending ||
+      browserLoginForSession(login.sessionKey) !== login
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
+      return;
+    }
+    if (!login.manual) {
+      login.manual = true;
+      stopBrowserTabObservations(runtime, login.tab.targetId);
+    }
+    refreshBrowserLoginTimeout(login);
+    runtime.gatewayEvents?.emit("login_view_changed", login.sessionKey, {
+      scope: "operator.admin",
+    });
+    respond(true, { ok: true });
+    return;
+  }
+  if (path === "/login") {
+    if (panelSessionKey && methodRaw === "GET") {
+      assertRequesterCurrent();
+      const login = browserLoginForSession(panelSessionKey);
+      if (login && !login.closed && !login.sending && query?.card === true) {
+        const form = login.manual
+          ? null
+          : await browserLoginForm(
+              panelSessionKey,
+              "prepare",
+              undefined,
+              assertRequesterCurrent,
+              requestSignal,
+            ).catch(() => null);
+        assertRequesterCurrent();
+        if (login === browserLoginForSession(panelSessionKey) && !login.closed && !login.sending) {
+          respond(true, {
+            ...signInStatus(panelSessionKey),
+            site: new URL(login.origin).host,
+            ...(!login.manual && form?.canSubmit && { canSubmit: true }),
+          });
+          return;
+        }
+      }
+      respond(true, signInStatus(panelSessionKey));
+      return;
+    }
+    const id = normalizeOptionalString(asNullableRecord(body)?.id);
+    if (
+      !panelSessionKey ||
+      !id ||
+      (methodRaw !== "POST" && methodRaw !== "DELETE") ||
+      (methodRaw === "POST" && !browserLoginForSession(panelSessionKey)?.manual)
+    ) {
+      reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in request in the Browser panel.");
+      return;
+    }
+    try {
+      assertRequesterCurrent();
+      if (
+        !(await finishBrowserLogin(
+          panelSessionKey,
+          id,
+          methodRaw === "DELETE",
+          assertRequesterCurrent,
+        ))
+      ) {
+        reject(ErrorCodes.UNAVAILABLE, "Release browser control before handing back the tab.", {
+          details: { code: "USER_HAS_CONTROL" },
+        });
+        return;
+      }
+      respond(true, { ok: true });
+    } catch {
+      reject(ErrorCodes.UNAVAILABLE, "Couldn’t notify the agent. Try again.");
+    }
     return;
   }
   if (path === "/dashboard") {
@@ -402,9 +583,6 @@ export async function handleBrowserGatewayRequest({
   }
   const cfg = getRuntimeConfig();
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
-  // System-profile listing and import can only run where the local Keychain and
-  // Chrome profiles live, so they must never route to a browser node. Force
-  // host-local dispatch even when gateway.nodes.browser auto-selects a node.
   const forceHostLocal =
     Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
   if (forceHostLocal && explicitNode) {
@@ -420,8 +598,6 @@ export async function handleBrowserGatewayRequest({
             nodes?: Array<{ nodeId: string; displayName?: string }>;
           }>("node.list", {}, { signal: requestSignal });
           const names = new Map(catalog?.nodes?.map((node) => [node.nodeId, node.displayName]));
-          // The catalog owns approved names and operator renames. Live sessions
-          // still supply the command surface used by the invocation checks.
           return context.nodeRegistry
             .listConnected()
             .map((node) => Object.assign({}, node, { displayName: names.get(node.nodeId) }));
@@ -547,8 +723,6 @@ export async function handleBrowserGatewayRequest({
     const allowAutomaticHostFallback =
       !explicitNode && !configuredNode && isBrowserControlHostUnavailableError(res.error);
     if (allowAutomaticHostFallback && !res.ok) {
-      // This node-host error is raised before route dispatch. Other failures
-      // stay on the node path because retrying could duplicate an action.
       logger.warn(
         `browser node ${nodeTarget.displayName ?? nodeTarget.nodeId} control host unavailable; falling back to Gateway host`,
       );
@@ -614,9 +788,6 @@ export async function handleBrowserGatewayRequest({
     }
   }
 
-  // `browser.request` already requires operator.admin. The owning host may run
-  // profile administration; the node-proxy branch above stays denied because
-  // `browser.proxy` is a separate remote-host authority.
   const ready = await startBrowserControlServiceFromConfig();
   if (!ready) {
     reject(ErrorCodes.UNAVAILABLE, await describeBrowserControlUnavailable());
@@ -631,7 +802,6 @@ export async function handleBrowserGatewayRequest({
     return;
   }
 
-  // Invalidation precedes the socket's close event; retain live authority separately.
   const requesterSignal = connectionSignal;
   const requester =
     client && requesterSignal
@@ -642,12 +812,7 @@ export async function handleBrowserGatewayRequest({
             client.invalidated !== true &&
             !requesterSignal.aborted &&
             hasCurrentClientAuthority?.() !== false,
-          // Chrome settings pages are operator-only: only an authenticated Control UI
-          // socket qualifies; agent tools (synthetic clients), CLI and nodes never do.
-          ...(client.internal?.authenticatedControlUi === true &&
-          client.internal.syntheticClient !== true
-            ? { operatorUi: true as const }
-            : {}),
+          ...(operatorUi ? { operatorUi: true as const } : {}),
         }
       : undefined;
   let resolvedProfile: string | undefined;
@@ -673,14 +838,21 @@ export async function handleBrowserGatewayRequest({
       assertCurrent,
     });
   let result;
+  const toolTab = createBrowserTabObservation(operatorUi);
   try {
     await assertCurrent();
-    result = timeoutMs
-      ? await withTimeout(dispatch, timeoutMs, "browser request")
-      : await dispatch();
+    result = await withBrowserRequestScope({ toolTab }, async () =>
+      timeoutMs ? await withTimeout(dispatch, timeoutMs, "browser request") : await dispatch(),
+    );
+    toolTab.signal.throwIfAborted();
   } catch (err) {
-    reject(ErrorCodes.UNAVAILABLE, formatErrorMessage(err));
+    reject(
+      ErrorCodes.UNAVAILABLE,
+      toolTab.signal.aborted ? "Wait for sign-in to finish." : formatErrorMessage(err),
+    );
     return;
+  } finally {
+    toolTab.release();
   }
 
   if (result.status >= 400) {

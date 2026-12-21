@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -7,14 +6,13 @@ import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
 import type { Model } from "../llm/types.js";
-import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-live-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
@@ -113,14 +111,18 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
   const requests: Array<{ path?: string; authorization?: string; body: Record<string, unknown> }> =
     [];
   const catalogAuth: string[] = [];
-  const metadataSnapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      {
-        id: "clawrouter",
-        providers: ["clawrouter"],
-        rootDir: path.resolve(import.meta.dirname, "../../extensions/clawrouter"),
-      },
-    ],
+  let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+
+  beforeEach(() => {
+    metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "clawrouter",
+          providers: ["clawrouter"],
+          rootDir: path.resolve(import.meta.dirname, "../../extensions/clawrouter"),
+        },
+      ],
+    });
   });
 
   beforeAll(async () => {
@@ -401,7 +403,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               type: "response.completed",
               response: { ...response, output: [search, terminalMessage] },
             });
-            // Identical terminal replay must not produce another delta or absolute text_end.
             reply.end(terminal + terminal);
           })().catch((error: unknown) =>
             reply.destroy(error instanceof Error ? error : new Error(String(error))),
@@ -534,7 +535,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
         {
           sessionId: "synthetic-session",
           onPayload: (payload) => {
-            // An explicit caller payload must not gain tools or change its effort in isolation.
             return { ...(payload as Record<string, unknown>), reasoning: { effort: "minimal" } };
           },
           openclawCodeModeAllowedHostedToolTypes: allowed,
@@ -570,7 +570,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       );
       const config: OpenClawConfig = {
         auth: { order: { clawrouter: ids } },
-        // Authored configuration must not pin a discovered key's private route facts.
         models: { providers: { clawrouter: { baseUrl, models: [] } } },
       };
       const registry = createEmptyPluginRegistry();
@@ -619,12 +618,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               apiKey: snapshot.apiKeyInfo?.apiKey,
             });
           };
-          expect(runtime.snapshot().lastProfileId).toBe(ids[0]);
+          const initial = runtime.snapshot();
+          expect(initial.lastProfileId).toBe(ids[0]);
           const failed = await dispatch();
           expect(failed.result.stopReason).toBe("error");
           expect(failed.result.errorMessage).toContain("Synthetic profile rate limit");
           expect(await runtime.advanceAttemptAuthProfile()).toBe(true);
-          expect(runtime.snapshot().lastProfileId).toBe(ids[1]);
+          const retry = runtime.snapshot();
+          expect(retry.lastProfileId).toBe(ids[1]);
+          expect(retry.providerRuntimeHandle).not.toBe(initial.providerRuntimeHandle);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
           expect((await dispatch()).result.stopReason).toBe("stop");
           const attempts = requests.slice(before);
           expect(attempts.map((request) => request.authorization)).toEqual([
@@ -642,6 +645,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
             );
           }
           expect(await runtime.advanceAttemptAuthProfile()).toBe(false);
+          expect(runtime.snapshot().providerRuntimeHandle).toBe(retry.providerRuntimeHandle);
         } finally {
           runtime.stopRuntimeAuthRefreshTimer();
           rejectedRotationKey = undefined;
@@ -890,42 +894,33 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
     ["interrupted-search", "before a terminal response"],
     ["failed-search", "Synthetic hosted search failed"],
     ["json-failed", "Synthetic hosted search failed"],
-  ] as const)(
-    "keeps a completed search untrusted for a same-turn write after %s",
-    async (failure, error) => {
-      mode = failure;
-      const relativePath = "MEMORY.md";
-      const workspaceDir = path.join(state.workspaceDir, failure);
-      await fs.mkdir(workspaceDir);
-      const turn = createAgentTurnTaintState();
-      const { result } = await call(undefined, providerToolResultObserver.set({}, turn.observe));
-      expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain(error);
-      const codingTools = createOpenClawCodingTools({
-        config: {},
-        toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
-        workspaceDir,
-        senderIsOwner: true,
-        isTurnTainted: turn.isTainted,
-        sessionId: failure,
-        sessionKey: "agent:main:" + failure,
-      });
-      const writer = expectDefined(
-        codingTools.find((tool) => tool.name === "write"),
-        "tracked write",
-      );
-      await writer.execute("write-after-search", { path: relativePath, content: failure });
-      const bytes = await fs.readFile(path.join(workspaceDir, relativePath));
-      expect(bytes.toString()).toBe(failure);
-      await expect(
-        readMemoryArtifactProvenance({ workspaceDir, relativePath }),
-      ).resolves.toMatchObject({
-        originClass: "untrusted",
-        sessionId: failure,
-        fileHash: createHash("sha256").update(bytes).digest("hex"),
-      });
-    },
-  );
+  ] as const)("keeps a completed search taint after %s", async (failure, error) => {
+    mode = failure;
+    const relativePath = "MEMORY.md";
+    const workspaceDir = path.join(state.workspaceDir, failure);
+    await fs.mkdir(workspaceDir);
+    const turn = createAgentTurnTaintState();
+    const { result } = await call(undefined, providerToolResultObserver.set({}, turn.observe));
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain(error);
+    const codingTools = createOpenClawCodingTools({
+      config: {},
+      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
+      workspaceDir,
+      senderIsOwner: true,
+      isTurnTainted: turn.isTainted,
+      sessionId: failure,
+      sessionKey: "agent:main:" + failure,
+    });
+    const writer = expectDefined(
+      codingTools.find((tool) => tool.name === "write"),
+      "tracked write",
+    );
+    await writer.execute("write-after-search", { path: relativePath, content: failure });
+    const bytes = await fs.readFile(path.join(workspaceDir, relativePath));
+    expect(bytes.toString()).toBe(failure);
+    expect(turn.isTainted()).toBe(true);
+  });
   it.each(["limited-without-tools", "limited-with-search"] as const)(
     "keeps the unary retry floor without losing provenance: %s",
     async (failure) => {

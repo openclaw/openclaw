@@ -1,18 +1,3 @@
-/**
- * Owner benchmark for keyed subagent changes followed by a 100-row parent page.
- * --flow event instead consumes only the changed child and its parent.
- * 10,000 synthetic resident sessions / 100 agents; real registry read index,
- * row metadata context, relationship reader, and row materialization/presentation.
- * No Gateway, sockets, database, or model calls; this is owner evidence only.
- *
- * Save the original context and read-index modules before editing, then run:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-consume-measure.ts \
- *   --base-context .local/buf517/base-context.ts --base-index .local/buf517/base-index.ts
- * Omit both --base-* options for candidate. Repeat with --allocation separately;
- * alternate base/candidate then candidate/base. Default: 3,000 calls per arm.
- * Acceptance: equal verification/final digests, fewer unrelated row refreshes,
- * lower CPU/allocation per call. Setup, warmup, and byte verification are excluded.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
@@ -192,7 +177,12 @@ const relationships = createSessionRowRelationReads({
   rows,
   byParent,
   dirty,
-  pendingLinks: new Set<string>(),
+  storePaths: () => new Set(Array.from(rows.values(), (row) => row.storeTarget.storePath)),
+  matchStoredKey(storePath, key) {
+    const row = byKey.get(key);
+    return row?.storeTarget.storePath === storePath ? [row] : [];
+  },
+  pendingMetadata: new Set<string>(),
   referenced,
   readEntry: (row) => row.storedEntry,
   acquireEntry: (row) => row,

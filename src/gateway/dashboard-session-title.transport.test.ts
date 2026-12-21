@@ -531,6 +531,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Release planning\n\nThis names the topic.",
       "Release planning",
     ],
+    ["fullwidth introduction before the title", "建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["fullwidth introduction without a title", "建议的会话标题：", null],
+    ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
 
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
@@ -594,8 +597,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           }
           expect(deriveSessionTitle(persisted), name).toBe(title);
           const branchName = slugifyWorktreeTitle(title);
-          expect(branchName, name).toBeDefined();
-          expect(validateName(branchName!), name).toBe(branchName);
+          if (branchName !== undefined) {
+            expect(validateName(branchName), name).toBe(branchName);
+          } else {
+            expect(title, name).not.toMatch(/[a-z0-9]/i);
+          }
         }
       },
     );

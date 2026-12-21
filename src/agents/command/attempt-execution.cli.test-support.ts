@@ -47,8 +47,6 @@ export function resetCliAttemptFixtureDatabases(suiteRoot: string): void {
 }
 
 export function createCliImageCapabilityPlugins(model: string) {
-  // MCP still builds message schemas before applying the read-only grant.
-  // Keep this capability test independent of bundled Discord action discovery.
   const plugin: ChannelPlugin = {
     ...createChannelTestPluginBase({ id: "discord" }),
     actions: { describeMessageTool: () => null },
@@ -327,7 +325,6 @@ export function registerCommandCliAdmissionTests({
       return makeCliResult("started");
     });
     await runCli({ onExecutionStarted, onAgentEvent: callbacks.onAgentEvent, emitLifecycleStart });
-    // Gateway clients (`openclaw agent` following a yielded turn) wait for this start.
     expect(order).toEqual(["admitted", "start", "executing"]);
     const observePhase = firstRunCliAgentArg().onExecutionPhase;
     if (typeof observePhase !== "function") {

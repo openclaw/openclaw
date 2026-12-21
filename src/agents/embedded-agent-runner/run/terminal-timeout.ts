@@ -2,8 +2,10 @@ import {
   getReplyPayloadMetadata,
   isHostNoticePayload,
   isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
 } from "../../../auto-reply/reply-payload.js";
 import { formatDurationHuman } from "../../../infra/format-time/format-duration.js";
+import { ERROR_DETAILS_SEPARATOR } from "../../../shared/provider-run-failure-presentation.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
@@ -46,7 +48,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       return (
         !isHostNoticePayload(payload) &&
         isReplyPayloadTerminalContent(payload) &&
-        metadata?.sourceReplyFinal !== false &&
         metadata?.precedingInputAnswer !== true
       );
     }) &&
@@ -76,6 +77,11 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
           `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
           "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
+  const payload = { text: timeoutText, isError: true };
+  const detail = timeoutText.split(ERROR_DETAILS_SEPARATOR)[1];
+  if (detail) {
+    setReplyPayloadMetadata(payload, { providerFailure: { reason: "timeout", rawError: detail } });
+  }
   const livenessState =
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
@@ -103,7 +109,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       ...(input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout && !timeoutFinal
         ? []
         : input.terminalPrepared.payloadsWithToolMedia || []),
-      { text: timeoutText, isError: true },
+      payload,
     ],
     meta: {
       modelFallbackStopReason: "agent_run_terminal_timeout",

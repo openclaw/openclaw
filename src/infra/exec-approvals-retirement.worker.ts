@@ -49,7 +49,6 @@ function retireAgentPolicies(
             : input.entries;
         const agents = { ...current.file.agents };
         for (const [key, policy] of entries) {
-          // The journal authorizes only this agent's aliases. Restoration cannot overwrite a new policy.
           if (
             !matches(key) ||
             (input.action === "restore" &&

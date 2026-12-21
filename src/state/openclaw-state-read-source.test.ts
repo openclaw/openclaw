@@ -263,8 +263,9 @@ it.each([true, false])(
 
 it("keeps lazy reads with their captured generation when another generation dispatches them", async () => {
   const { location, authority } = readFixture();
-  const firstUrl = new URL("file:///synthetic/first/state-reader.mjs");
-  const secondUrl = new URL("file:///synthetic/second/state-reader.mjs");
+  const workerName = resolveRuntimeProcessEntrypointUrl("stateRead").pathname.split("/").at(-1);
+  const firstUrl = new URL(`file:///synthetic/first/${workerName}`);
+  const secondUrl = new URL(`file:///synthetic/second/${workerName}`);
   await withReadGeneration(firstUrl, async (first) => {
     expect(mock.create).not.toHaveBeenCalled();
     expect(mock.selectSqlite).not.toHaveBeenCalled();

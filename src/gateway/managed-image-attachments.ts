@@ -14,6 +14,7 @@ import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveDeliveryQueueStateEnv } from "../infra/delivery-queue-sqlite.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
@@ -427,7 +428,11 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
         unavailable: false,
       },
       async (scope, assertCurrent) => {
-        const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+        const index = await readManagedOutgoingAttachmentIndex(
+          scope,
+          messageIds,
+          scheduled ? { records, assertCurrent } : undefined,
+        );
         assertCurrent();
         return index ?? false;
       },
@@ -637,10 +642,42 @@ async function loadPendingPreparedAttachmentIds(stateDir: string): Promise<Set<s
 async function readManagedOutgoingAttachmentIndex(
   scope: SessionTranscriptReadScope,
   messageIds: Set<string>,
+  scheduled?: { records: ReadonlyMap<string, ManagedImageRecord>; assertCurrent: () => void },
 ): Promise<Set<string> | null> {
   const index = new Set<string>();
   const requestedIds = [...messageIds];
+  const collect = (messages: readonly unknown[]) => {
+    for (const message of messages) {
+      const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
+      if (typeof messageId !== "string" || !messageIds.has(messageId)) {
+        continue;
+      }
+      for (const ref of collectManagedOutgoingAttachmentRefs(
+        readAssistantDisplayContent(message),
+        scope.sessionKey,
+      )) {
+        index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
+      }
+    }
+  };
   try {
+    if (
+      scheduled &&
+      requestedIds.length <= SOURCE_PAGE_MAX_MESSAGES &&
+      !isIncognitoSessionKey(scope.sessionKey)
+    ) {
+      const candidates = await readSessionMessagesWithSourceAsync(scope, {
+        mode: "probe-active-ids",
+        messageIds: requestedIds,
+      });
+      collect(candidates.messages);
+      if ([...scheduled.records.keys()].every((ref) => index.has(ref))) {
+        return index;
+      }
+      // A partial match can never authorize deletion. Check the usual source pages again.
+      scheduled.assertCurrent();
+      index.clear();
+    }
     for (let start = 0; start < requestedIds.length; start += SOURCE_PAGE_MAX_MESSAGES) {
       const pages = iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, scope, {
         allowResetArchiveFallback: true,
@@ -648,21 +685,20 @@ async function readManagedOutgoingAttachmentIndex(
         messageIds: requestedIds.slice(start, start + SOURCE_PAGE_MAX_MESSAGES),
       });
       for await (const { messages } of pages) {
-        for (const message of messages) {
-          const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
-          if (typeof messageId !== "string" || !messageIds.has(messageId)) {
-            continue;
-          }
-          for (const ref of collectManagedOutgoingAttachmentRefs(
-            readAssistantDisplayContent(message),
-            scope.sessionKey,
-          )) {
-            index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
-          }
-        }
+        collect(messages);
       }
     }
   } catch (error) {
+    if (
+      scheduled &&
+      isSessionTranscriptProjectionUnavailableError(error) &&
+      error.reason === "rebuilding"
+    ) {
+      createSubsystemLogger("media").warn(
+        "Keeping outgoing attachments until the session transcript finishes rebuilding",
+      );
+      return null;
+    }
     if (extractErrorCode(error) !== "TRANSCRIPT_SOURCE_MESSAGE_TOO_LARGE") {
       throw error;
     }

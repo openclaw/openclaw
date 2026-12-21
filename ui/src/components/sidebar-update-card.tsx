@@ -44,7 +44,6 @@ import { UpdateGitRevisions } from "./solid/update-git-revisions.tsx";
 import "./tooltip.ts";
 
 registerEnglishCatalog(registerSidebarAttentionEnglish);
-// Update titles and finishing-campaign copy.
 registerEnglishCatalog(registerUpdateActionsEnglish);
 
 export type SidebarUpdateCardProps = {
@@ -88,7 +87,6 @@ export function SidebarUpdateCard(
     equals: (before, after) => before.required === after.required,
   });
   const [refreshInFlight, setRefreshInFlight] = createSignal(() => {
-    // Re-entering recovery starts with a fresh retry surface.
     refreshScope();
     return false;
   });
@@ -98,8 +96,6 @@ export function SidebarUpdateCard(
     refreshScope();
     return undefined;
   });
-  // A reload guard explains its own block (for example, an unsent message), so
-  // only an unreachable document is this notice's failure.
   const refreshProblem = createMemo(
     () =>
       refreshCompletion()?.result.then((reloading) =>
@@ -139,8 +135,6 @@ export function SidebarUpdateCard(
     props.statusBanner?.source === "read" || !props.updateRun ? props.statusBanner : null;
   function renderStatus() {
     const statusBanner = visibleStatusBanner();
-    // The Gateway recorded this outcome; unlike the client's own update
-    // metadata it stays true even when this client is stale.
     return statusBanner ? (
       <div
         class={["sidebar-update-card__status", `sidebar-update-card__status--${statusBanner.tone}`]}
@@ -174,8 +168,6 @@ export function SidebarUpdateCard(
       ? (props.updateRun ?? null)
       : null,
   );
-  // A finishing restart completes what the finished run left owed, so its countdown leads
-  // and that outcome stays beside it. Release campaigns keep the recorded run first.
   const finishedRunBehindRestart = createMemo(() => {
     const run = visibleRun();
     return run && run.status !== "running" && isFinishingUpdateCampaign(props.updateSchedule)
@@ -184,8 +176,6 @@ export function SidebarUpdateCard(
   });
   const leadingRun = () => (finishedRunBehindRestart() ? null : visibleRun());
 
-  // A finishing restart has no target to refresh, so opening it keeps its countdown in view;
-  // starting the update still checks first.
   const expansionChecksTarget = () =>
     Boolean(props.onCheckStatus) &&
     !nativeUpdateAvailable() &&
@@ -208,7 +198,6 @@ export function SidebarUpdateCard(
       return false;
     }
     targetCheckPending = true;
-    // Observe the owner operation, not the action whose settlement these reads can hold.
     const completion = (async () => check())().catch(() => false);
     setTargetCompletion({ result: completion });
     try {
@@ -223,7 +212,6 @@ export function SidebarUpdateCard(
     const busy = props.updateBusy || campaign?.state === "applying";
     const viaNativeApp = hasNativeUpdateBridge();
     const canStart = () => (viaNativeApp ? props.canNativeUpdate : props.canUpdate);
-    // Native-app updates own their discovery; Gateway freshness cannot gate them.
     if (busy || !canStart() || (!viaNativeApp && !(await checkTarget()))) {
       return;
     }
@@ -261,7 +249,6 @@ export function SidebarUpdateCard(
       watchUpdateProgress: props.watchUpdateProgress,
       updateAvailable: props.updateAvailable ?? null,
       updateSchedule: props.updateSchedule ?? null,
-      // Keep the preflight owner; a lost native bridge needs fresh Gateway reconfirmation.
       viaNativeApp,
     });
   }
@@ -277,7 +264,6 @@ export function SidebarUpdateCard(
       return;
     }
     refreshPending = scope;
-    // A successful reload owns this affordance until document unload, not promise settlement.
     setRefreshInFlight(true);
     const completion = (async () => (await props.onRefresh?.()) ?? false)().catch(() => false);
     setRefreshCompletion({ result: completion });
@@ -305,7 +291,6 @@ export function SidebarUpdateCard(
     if (run) {
       const view = projectUpdateRun(run, props.connected ?? true);
       return {
-        // The Inbox row already renders a status icon. The report keeps its own mark.
         title: view.headline.replace(/^[✅⚠ℹ↩⬆]\uFE0F? /u, ""),
         detail:
           props.statusBanner?.source === "read"
@@ -473,7 +458,6 @@ export function SidebarUpdateCard(
   function RefreshCard() {
     const problem = () => (refreshInFlight() ? undefined : refreshProblem());
     const title = () => t("connection.workspace.reload.title");
-    // Progress and problems replace the title; the pill keeps one line.
     const detail = () =>
       refreshInFlight()
         ? t("common.refreshing")
@@ -523,7 +507,7 @@ export function SidebarUpdateCard(
     const view = createMemo(() => projectUpdateRun(current.run, props.connected ?? true));
     return (
       <div class="sidebar-update-card" role="status" aria-live="polite">
-        {/* Beside a campaign, that campaign's card owns the shared status. */}
+        {}
         {current.beside ? null : renderStatus()}
         <button
           ref={sidebarAttentionFocusRef()}
@@ -556,7 +540,6 @@ export function SidebarUpdateCard(
   function AvailableCard() {
     const campaign = () => props.updateSchedule?.campaign;
     const busy = () => props.updateBusy || campaign()?.state === "applying";
-    // Expansion queues the target check; its first frame must already be busy.
     const checking = () =>
       checkingTarget() || (props.compact && !expanded() && expansionChecksTarget());
     const canUpdate = () => (nativeUpdateAvailable() ? props.canNativeUpdate : props.canUpdate);
@@ -607,7 +590,6 @@ export function SidebarUpdateCard(
         </button>
       );
     }
-    // An outcome with nothing left to act on is the whole card.
     return (
       <Show when={Boolean(props.statusBanner || actionable())}>
         <div
@@ -665,7 +647,6 @@ export function SidebarUpdateCard(
   }
 
   function Card() {
-    // Branch components retain their controls while the current run publishes progress.
     return (
       <Show
         when={props.refreshRequired}

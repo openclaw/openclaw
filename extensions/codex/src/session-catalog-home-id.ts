@@ -7,17 +7,14 @@ function canonicalCodexCatalogHome(value: string): string {
   try {
     return fs.realpathSync.native(resolved);
   } catch {
-    // Homes not created yet use their resolved path until native startup creates them.
     return resolved;
   }
 }
 
-/** One canonical identity for catalog discovery and durable ownership rows. */
 export function codexCatalogHomeId(codexHome: string): string {
   return codexCatalogHomeIdFromCanonicalPath(canonicalCodexCatalogHome(codexHome));
 }
 
-/** Hashes lifecycle-prepared paths without repeating filesystem discovery. */
 export function codexCatalogHomeIdFromCanonicalPath(codexHome: string): string {
   return sha256Hex(`openclaw:codex-session-catalog-home:v1\0${codexHome}`);
 }

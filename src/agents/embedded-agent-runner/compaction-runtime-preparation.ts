@@ -34,6 +34,7 @@ import {
   resolveCompactionTargetRuntime,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { prepareSharedNativeLoginAuth } from "./run/auth-plan.js";
 
 export function resolveCompactionRuntimeSelection(params: {
   config?: OpenClawConfig;
@@ -192,23 +193,34 @@ export async function prepareCompactionHarnessAuth(params: {
     try {
       return {
         ok: true as const,
-        auth: prepareAgentRuntimeAuth({
-          provider: params.provider,
-          modelId: params.modelId,
-          modelApi: params.model?.api,
-          modelBaseUrl: params.model?.baseUrl,
-          config: params.config,
-          agentId: params.runtimePolicyAgentId,
-          env: process.env,
-          agentDir: params.agentDir,
-          workspaceDir: params.workspaceDir,
-          authProfileStore: runtimeAuthProfileStore,
-          sessionAuthProfileId: params.authProfileId,
-          sessionAuthProfileSource: params.authProfileIdSource,
-          harnessId: harness.id,
-          harnessRuntime: harness.id,
-          harnessAuthBootstrap: harness.authBootstrap,
-        }),
+        auth:
+          (params.authProfileIdSource === "user" && params.authProfileId
+            ? undefined
+            : prepareSharedNativeLoginAuth({
+                harness,
+                provider: params.provider,
+                modelId: params.modelId,
+                config: params.config,
+                agentId: params.runtimePolicyAgentId,
+                workspaceDir: params.workspaceDir,
+              })) ??
+          prepareAgentRuntimeAuth({
+            provider: params.provider,
+            modelId: params.modelId,
+            modelApi: params.model?.api,
+            modelBaseUrl: params.model?.baseUrl,
+            config: params.config,
+            agentId: params.runtimePolicyAgentId,
+            env: process.env,
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            authProfileStore: runtimeAuthProfileStore,
+            sessionAuthProfileId: params.authProfileId,
+            sessionAuthProfileSource: params.authProfileIdSource,
+            harnessId: harness.id,
+            harnessRuntime: harness.id,
+            harnessAuthBootstrap: harness.authBootstrap,
+          }),
       };
     } catch (error) {
       if (isAbortError(error)) {

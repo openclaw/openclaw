@@ -28,6 +28,15 @@ export type ChatMetadataSessionEntry = Partial<
   Pick<SessionEntry, (typeof chatMetadataSessionFields)[number]>
 >;
 
+export function readChatMetadataSessionField(
+  entry: ChatMetadataSessionEntry | undefined,
+  field: (typeof chatMetadataSessionFields)[number],
+) {
+  return field === "agentHarnessId" && entry?.modelSelectionLocked !== true
+    ? undefined
+    : entry?.[field];
+}
+
 export type ChatMetadataReadParams = {
   agentId: string;
   includeModels?: boolean;

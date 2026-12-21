@@ -9,11 +9,12 @@ import type {
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { formatUiError } from "../format-error.ts";
 import type { SessionCreateParams, SessionCreateRequestOptions } from "./create.ts";
-import type {
-  SessionPatch,
-  SessionPatchOptions,
-  SessionPatchResult,
-  SessionPatchRoute,
+import {
+  changesSessionPlacement,
+  type SessionPatch,
+  type SessionPatchOptions,
+  type SessionPatchResult,
+  type SessionPatchRoute,
 } from "./patch.ts";
 import { mapSessionResultRows } from "./reconcile.ts";
 import { createSessionArchiveState } from "./session-archive-state.ts";
@@ -27,6 +28,7 @@ import {
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
+  optimisticSessionRowFields,
   resolvePendingConversation,
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
@@ -92,7 +94,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
     rowPatches,
     identity: (row) => pendingRowIdentity(host.snapshot(), row),
   };
-  const hasPendingRowPatches = () => rowPatches.some((owner) => owner.hasPending());
+  const hasPendingRowPatches = (identity?: string) =>
+    rowPatches.some((owner) => owner.hasPending(identity));
   const applyPendingRow = (
     row: GatewaySessionRow,
     sourceAgentId?: string | null,
@@ -100,7 +103,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
     if (!hasPendingRowPatches()) {
       return row;
     }
-    // Field projections preserve identity and publish only after the row is complete.
     const identity = pendingRowIdentity(host.snapshot(), row, sourceAgentId);
     return rowPatches.reduce((current, owner) => owner.applyRow(current, identity), row);
   };
@@ -145,7 +147,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
     try {
       return (await createResult(params, options))?.key ?? null;
     } catch {
-      // Key-only callers consume the owner's published error; result callers retain its cause.
       return null;
     }
   };
@@ -171,8 +172,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       patchParams.label !== undefined ||
       patchParams.icon !== undefined ||
       patchParams.color !== undefined ||
-      options.previewSidebarRoot ||
-      patchParams.category !== undefined ||
+      changesSessionPlacement(patchParams) ||
       patchParams.snoozedUntil !== undefined ||
       patchParams.pinned !== undefined ||
       patchParams.unread === false ||
@@ -231,15 +231,9 @@ export function createSessionMutations(host: SessionMutationsHost) {
         );
       }
       modelPatch.start();
-      // Sidebar rows read `pinned` straight off the snapshot, so a pin/unpin has
-      // no visible outcome until this flip; the Gateway patch and its list
-      // refresh confirm it afterwards.
       if (patchParams.pinned !== undefined && !pinPatchToken && pendingTarget) {
         pinPatchToken = optimisticPins.start(pendingTarget, nextPinned);
       }
-      // Mark-unread needs the Gateway-issued marker before an active pane can
-      // distinguish the explicit reminder from new activity. Reads are safe
-      // to project immediately because their observed marker remains attached.
       if (patchParams.unread === false && !unreadPatchToken && pendingTarget) {
         unreadPatchToken = optimisticUnread.prepare(() => false)(pendingTarget);
       }
@@ -307,7 +301,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
         ([target, tokens]) =>
           target && tokens.some(([owner, token]) => token && owner.owns(target, token)),
       );
-    // Receipt admission must not wait for either the predecessor or a cold chunk.
     const unsubscribeReceipt = options.waitFor
       ? options.predecessorReceipt?.subscribe(adoptPredecessorReceipt)
       : undefined;
@@ -403,7 +396,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
       return host.connection.isCurrent(scope) ? "completed" : "uncertain";
     } catch (error) {
       reportError(scope, error);
-      // Reset can commit before awaited lifecycle work rejects; never infer safe retry.
       return "uncertain";
     }
   };
@@ -468,7 +460,7 @@ export function createSessionMutations(host: SessionMutationsHost) {
       host.retirePullRequestSummary(key);
       archiveState.clear(key);
       preparedWorkSessionKeys.delete(key.trim());
-      modelOverrides.set(key, undefined);
+      modelOverrides.retire(key);
     },
     patch,
     patchNow,
@@ -485,19 +477,21 @@ export function createSessionMutations(host: SessionMutationsHost) {
     acknowledgeHiddenRuns,
     assignOwner,
     patchRowLocal,
-    /** Confirmed archive facts precede in-flight row intents on every presentation. */
     applyRow: (row: GatewaySessionRow, sourceAgentId?: string | null) =>
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
       row: GatewaySessionRow,
-      names: readonly string[],
-      sourceAgentId?: string | null,
+      sourceAgentId: string | null | undefined,
+      fields?: readonly string[],
     ) {
       if (!hasPendingRowPatches()) {
         return;
       }
       const snapshot = host.snapshot();
       const identity = pendingRowIdentity(snapshot, row, sourceAgentId);
+      if (!identity || !hasPendingRowPatches(identity)) {
+        return;
+      }
       const current = host.findRow(
         (candidate, agentId) =>
           candidate.sessionId === row.sessionId &&
@@ -510,6 +504,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
       ) {
         return;
       }
+      const names =
+        fields ??
+        (row.rowMode
+          ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
+          : optimisticSessionRowFields);
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }
@@ -524,10 +523,18 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       return mapSessionResultRows(archived, (row) => applyPendingRow(row, sourceAgentId));
     },
+    pendingInvolvement(key: string, agentId: string) {
+      if (!involvement.hasPending()) {
+        return undefined;
+      }
+      const target = resolvePendingConversation(host.snapshot(), key, agentId);
+      return target ? involvement.read(target.identity) : undefined;
+    },
     observeArchiveState: archiveState.observe,
     observeArchiveRead: archiveState.observeRead,
     confirmArchiveState: archiveState.confirm,
     reset,
+    isModelPatchPending: modelOverrides.isPending,
     retireModelOverride: modelOverrides.retire,
     archiveVisibility(this: void, key: string): SessionArchiveVisibility | undefined {
       const target = optimisticArchive.hasPending()
@@ -563,7 +570,6 @@ export function createSessionMutations(host: SessionMutationsHost) {
       }
       archiveState.clearAll();
       preparedWorkSessionKeys.clear();
-      // Same-owner reconnect keeps queued row changes over the retained presentation.
       const state = host.readState();
       host.publish({ ...state, modelOverrides: {} });
     },

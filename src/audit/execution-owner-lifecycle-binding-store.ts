@@ -17,7 +17,6 @@ type ExecutionOwnerLifecycleDatabase = Pick<
   "execution_owner_lifecycle_bindings"
 >;
 
-/** Only an enabled binding write allocates this existing optional table. */
 const ensureNativeExecutionOwnerLifecycleBindingSchema = createSqliteSchemaEnsurer(
   () => getOpenClawStateFeatureSchemaSql(EXECUTION_OWNER_LIFECYCLE_BINDING_TABLE),
   { tables: [EXECUTION_OWNER_LIFECYCLE_BINDING_TABLE] },
@@ -31,7 +30,6 @@ export function ensureExecutionOwnerLifecycleBindingSchema(db: EngineConnection)
   }
 }
 
-/** The first admitted execution owns this diagnostic link for the receipt's lifetime. */
 export function bindExecutionOwnerLifecycleMetadata(params: {
   db: EngineConnection;
   ownerKind: ExecutionOwnerLifecycleKind;
@@ -68,12 +66,10 @@ export function bindExecutionOwnerLifecycleMetadata(params: {
     : "mismatch";
 }
 
-/** Removes exact owner metadata without allocating the opt-in table. */
 export function deleteExecutionOwnerLifecycleMetadata(params: {
   db: EngineConnection;
   ownerKind: ExecutionOwnerLifecycleKind;
   ownerIds: readonly string[];
-  /** Connection-owned schema fact; deletion never allocates opt-in metadata. */
   executionOwnerLifecycleBindings: boolean;
 }): void {
   if (params.ownerIds.length === 0 || !params.executionOwnerLifecycleBindings) {

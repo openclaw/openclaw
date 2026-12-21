@@ -93,3 +93,40 @@ describe("resolveConfiguredModelEntries", () => {
     expect(metadata(entries)).toEqual([[key, [alias], configuredTags]]);
   });
 });
+
+it("retains both catalog endpoints and picker settings for nested model IDs", () => {
+  const cfg = {
+    models: {
+      providers: {
+        lab: {
+          baseUrl: "http://localhost:11434",
+          models: [
+            modelDefinition("vision"),
+            modelDefinition("lab/vision", { baseUrl: "http://localhost:11435" }),
+          ],
+        },
+      },
+    },
+    agents: {
+      defaults: {
+        model: "literal",
+        models: {
+          "lab/vision": { alias: "plain" },
+          "lab/lab/vision": { alias: "literal", pickerRuntimes: ["openclaw"] },
+        },
+      },
+    },
+  };
+  expect(collectConfiguredCatalogModels(cfg).filter((row) => row.provider === "lab")).toEqual([
+    { provider: "lab", modelId: "vision", baseUrl: "http://localhost:11434" },
+    { provider: "lab", modelId: "lab/vision", baseUrl: "http://localhost:11435" },
+  ]);
+  const { byKey } = resolveConfiguredModelEntries({ cfg, allowPluginNormalization: false });
+  expect(byKey.get("lab/lab/vision")).toMatchObject({
+    aliases: ["literal"],
+    pickerRuntimes: ["openclaw"],
+    tags: configuredTags,
+  });
+  expect(byKey.get("lab/vision")?.aliases).toEqual(["plain"]);
+  expect(byKey.get("lab/vision")?.pickerRuntimes).toBeUndefined();
+});

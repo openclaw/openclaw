@@ -1,13 +1,3 @@
-// Append-only audit log for file-transfer operations.
-//
-// Records every decision (allow/deny/error) at the gateway-side tool
-// layer. Lands at ~/.openclaw/audit/file-transfer.jsonl. Rotation is
-// caller's responsibility — the file grows unbounded.
-//
-// Log records do NOT include file contents or hashes of secrets. They do
-// include canonical paths and sha256 of the payload, so treat the audit
-// file as sensitive.
-
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,10 +30,8 @@ type FileTransferAuditRecord = {
   sizeBytes?: number;
   sha256?: string;
   durationMs?: number;
-  // Tying back to the agent that initiated the op
   requesterAgentId?: string;
   sessionKey?: string;
-  // Reason text for denials
   reason?: string;
 };
 
@@ -65,11 +53,6 @@ function auditFilePath(dir: string): string {
   return path.join(dir, "file-transfer.jsonl");
 }
 
-/**
- * Append an audit record. Best-effort — failures are logged through console capture and
- * never propagated to the caller (the caller's operation is the source of
- * truth, not the audit write).
- */
 export async function appendFileTransferAudit(
   record: Omit<FileTransferAuditRecord, "timestamp">,
 ): Promise<void> {

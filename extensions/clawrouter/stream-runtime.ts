@@ -83,9 +83,6 @@ function sanitizeBoundedId(value: string | undefined, policy: BoundedIdPolicy): 
   ) {
     return normalized;
   }
-  // Hash UTF-16 code units losslessly: UTF-8 string hashing replaces lone
-  // surrogates with U+FFFD. The reserved encoded suffix keeps a rewritten ID
-  // from aliasing an otherwise safe input that already looks encoded.
   const hash = createHash("sha256")
     .update(Buffer.from(normalized, "utf16le"))
     .digest("hex")
@@ -119,12 +116,40 @@ const cohereCompatibility = buildProviderStreamFamilyHooks("cohere-compatibility
 const xaiReasoning = buildProviderStreamFamilyHooks("xai-responses-reasoning");
 const log = createSubsystemLogger("clawrouter-stream");
 
+function inlineResponsesAudio(payload: unknown, replacement: unknown) {
+  const body = readRecord(replacement ?? payload);
+  if (!Array.isArray(body?.input)) {
+    return replacement;
+  }
+  let input: unknown[] | undefined;
+  for (const [index, item] of body.input.entries()) {
+    const message = readRecord(item);
+    if (message?.role !== "user" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let content: unknown[] | undefined;
+    for (const [offset, part] of message.content.entries()) {
+      const block = readRecord(part);
+      const audio = block?.type === "input_audio" ? readRecord(block.input_audio) : undefined;
+      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
+        continue;
+      }
+      content ??= [...message.content];
+      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
+      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
+    }
+    if (content) {
+      input ??= [...body.input];
+      input[index] = { ...message, content };
+    }
+  }
+  return input ? { ...body, input } : replacement;
+}
+
 export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
 ): StreamFn {
-  // Same Claude contract as the native Anthropic provider: extended thinking needs a
-  // final user turn, and the transport strips prefill only for some Claude families.
   const claudeStream = createAnthropicThinkingPrefillPayloadWrapper(streamFn, (stripped) => {
     log.warn(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
@@ -168,7 +193,6 @@ export function wrapClawRouterStream(
     }
     const tiers = resolveClawRouterServiceTiers(model);
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
-    // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
@@ -178,7 +202,6 @@ export function wrapClawRouterStream(
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
                 (payload, replacement) => {
-                  // The caller owns explicit tiers, including async replacements.
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
                     throw new Error(
@@ -215,13 +238,26 @@ export function wrapClawRouterStream(
       headers,
       options,
     });
-    const response = stream({ ...preparedModel, headers }, context, requestOptions);
+    const response = stream(
+      { ...preparedModel, headers },
+      context,
+      model.api === "openai-responses" && model.id.startsWith("openai/")
+        ? {
+            ...requestOptions,
+            onPayload: wrapProviderPayloadHook(
+              requestOptions?.onPayload,
+              inlineResponsesAudio,
+              undefined,
+              true,
+            ),
+          }
+        : requestOptions,
+    );
     if (preparedModel.id === model.id) {
       return response;
     }
     return restoreClawRouterResponseModel(response, model);
   };
-  // Evaluate catalog facts before dispatch removes private route metadata.
   return createOpenAIHostedWebSearchWrapper(
     routedStream,
     ({ model }) =>

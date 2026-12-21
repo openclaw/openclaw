@@ -874,20 +874,80 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
   );
 
   it("keeps refused compaction definitions without granting replay access", async () => {
-    const source = createStubTool("exec");
+    const actual = await vi.importActual<typeof import("../system-prompt-config.js")>(
+      "../system-prompt-config.js",
+    );
+    buildConfiguredAgentSystemPromptMock.mockImplementation(
+      actual.buildConfiguredAgentSystemPrompt,
+    );
+    const source = createStubTool("screen");
     const refused = markAgentToolExecutionUnavailable(
       copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
     );
-    createOpenClawCodingToolsMock.mockReturnValueOnce([createStubTool("read"), refused]);
+    createOpenClawCodingToolsMock.mockReturnValueOnce([createStubTool("portal"), refused]);
 
     const result = await compactWorkspace();
 
     expect(result.ok).toBe(true);
+    const created = await createAgentSessionMock.mock.results[0]?.value;
+    const prompt = created?.session.agent.state.systemPrompt;
+    expect(prompt).toContain("App previews: `portal`");
+    expect(prompt).not.toContain("Control UI panels: `screen`");
     expect(mockCallArg(createAgentSessionMock)).toMatchObject({
-      customTools: expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
+      customTools: expect.arrayContaining([expect.objectContaining({ name: "screen" })]),
     });
     expect(mockCallArg(sanitizeSessionHistoryMock)).toMatchObject({
-      allowedToolNames: new Set(["read"]),
+      allowedToolNames: new Set(["portal"]),
+    });
+  });
+
+  it.each([
+    ["list", ["read", "tts"]],
+    ["exact", { mode: "exact", allow: ["read", "tts"] }],
+  ] as const)(
+    "prepares the %s grant before Lean filters compaction tools",
+    async (_name, toolsAllow) => {
+      const result = await compactWorkspace({
+        config: { agents: { defaults: { experimental: { localModelLean: true } } } },
+        toolsAllow,
+      });
+      expect(result.ok, result.reason).toBe(true);
+      expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+        runtimeToolAllowlist: ["read", "tts"],
+        conversationCapabilityProfile: {
+          policy: {
+            explicitToolOverrideAllowlist: expect.arrayContaining(["tts"]),
+          },
+        },
+      });
+    },
+  );
+
+  it("rebuilds scheduled capabilities with the creator group and no second sender filter", async () => {
+    const scheduledToolPolicy = {
+      version: 1,
+      mode: "account",
+      ownerSessionKey: "agent:main:whatsapp:group:team",
+      ownerAccountId: "default",
+    };
+    const result = await compactWorkspace({
+      config: {
+        tools: { toolsBySender: { "*": { deny: ["read"] } } },
+        channels: { whatsapp: { groups: { team: { tools: { allow: ["read"] } } } } },
+      },
+      messageProvider: "whatsapp",
+      agentAccountId: "delivery",
+      scheduledToolPolicy,
+      senderIsOwner: false,
+      toolsAllow: ["read", "sessions_search", "sessions_history"],
+    });
+    expect(result.ok, result.reason).toBe(true);
+    expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+      scheduledToolPolicy,
+      conversationCapabilityProfile: {
+        sender: { isOwner: false },
+        policy: { groupPolicy: { allow: ["read"] }, senderPolicy: undefined },
+      },
     });
   });
 

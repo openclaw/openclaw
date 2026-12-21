@@ -172,7 +172,7 @@ function options() {
   };
 }
 
-function start(params: Parameters<typeof startOpenClawStateLeaseHeartbeat>[0] = options()) {
+function start(params: Parameters<typeof startOpenClawStateLeaseHeartbeat>[0]) {
   return (activeHeartbeat = startOpenClawStateLeaseHeartbeat(params));
 }
 
@@ -187,7 +187,7 @@ async function readyHeartbeat(
   return { params, heartbeat, worker };
 }
 
-async function constructedWorker(expiresAt = Date.now() + 60_000) {
+async function constructedWorker(expiresAt: number) {
   const worker = controls.workers[0];
   assert(worker, "Expected a controlled heartbeat worker");
   if (worker.data.deferActivation && !worker.activationSeen) {

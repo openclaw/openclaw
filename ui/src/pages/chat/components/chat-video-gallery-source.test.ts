@@ -124,7 +124,6 @@ it("renews a selected video's ticket without interrupting playback and releases 
   expect(media.src).toContain("mediaTicket=A");
   media.dispatchEvent(new Event("seeking"));
   expect(media.src).toContain("mediaTicket=B");
-  // A native source swap resets the position and pauses until metadata arrives.
   media.currentTime = 0;
   paused = true;
   media.dispatchEvent(new Event("loadedmetadata"));
@@ -136,16 +135,12 @@ it("renews a selected video's ticket without interrupting playback and releases 
   disconnect = undefined;
   expect(media.hasAttribute("src")).toBe(false);
   expect(pause).toHaveBeenCalled();
-  // The transcript remains alive. Measure the selected connection's synchronous
-  // release without counting timers started by other UI work during playback.
   expect(vi.getTimerCount()).toBe(timersBeforeClose - 1);
   await vi.advanceTimersByTimeAsync(300_000);
   expect(resolve).toHaveBeenCalledTimes(2);
 });
 
 it("aborts selected rendition preparation and never assigns a late source after close", async () => {
-  // The inline expansion callback is invoked directly; this test isolates the
-  // modal connection from inline viewport/readiness, covered by player tests.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(null, { status: 200 })),

@@ -18,6 +18,7 @@ import aiBuildConfigs from "../../tsdown.ai.config.ts";
 import buildConfigs from "../../tsdown.config.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { typeCheckSources } from "../helpers/typescript.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const parse = createStandaloneSourceParser();
@@ -25,12 +26,7 @@ const parse = createStandaloneSourceParser();
 function fixture() {
   const sourceRoot = dirs.make("source-transform-");
   const runtimeRoot = dirs.make("source-transform-runtime-");
-  const write = (relative: string, contents: string) => {
-    const filename = path.join(sourceRoot, relative);
-    fs.mkdirSync(path.dirname(filename), { recursive: true });
-    fs.writeFileSync(filename, contents);
-    return filename;
-  };
+  const { write } = fixtureFiles(sourceRoot);
   return { sourceRoot, runtimeRoot, write };
 }
 
@@ -88,7 +84,6 @@ function shadow(process: { env: { NODE_ENV: string } }): boolean {
     ).toBe(unrelated);
   });
 
-  // esbuild and Bun share this rule: imports after an exit load, imports in a dead branch do not.
   const dynamicImports = (contents: string) =>
     Object.values(
       buildSync({
@@ -428,6 +423,11 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
         config: { plugins: [{ name: "unknown", buildStart() {} }] },
       }),
     ).rejects.toThrow("unknown.buildStart");
+    await expect(
+      classifyStandaloneSourcePlugins({
+        plugins: [{ name: "openclaw:worker-deploy", buildEnd() {} }],
+      }),
+    ).rejects.toThrow("openclaw:worker-deploy.buildEnd");
     const deferred = await adapter.transform({
       filename: "main.ts",
       contents: "",

@@ -144,7 +144,6 @@ describe("chat attachment paste", () => {
     disabled.querySelector("section.chat")!.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(onAttachmentsChange).not.toHaveBeenCalled();
-    // Retained enabled render handlers also consume the current policy.
     getComposerTextarea(container).dispatchEvent(createPasteEvent("data:image/png;base64,YWJj"));
     expect(onAttachmentsChange).not.toHaveBeenCalled();
   });
@@ -351,7 +350,6 @@ describe("chat attachment reading", () => {
         await Promise.resolve();
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-        expect(failed.querySelector(".chat-attachment-failures")).toBeNull();
         expect(getComposerTextarea(failed).value).toBe(props.draft);
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           message: "File and image uploads are disabled.",

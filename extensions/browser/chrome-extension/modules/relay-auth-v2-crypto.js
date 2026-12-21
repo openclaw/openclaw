@@ -1,7 +1,5 @@
 import { normalizeRelayQuery } from "./relay-url.js";
 
-// Browser-native proof primitives shared by the extension auth client and its vectors.
-
 export const RELAY_AUTH_LABEL = "openclaw.browser-relay.auth";
 export const RELAY_AUTH_VERSION = 2;
 

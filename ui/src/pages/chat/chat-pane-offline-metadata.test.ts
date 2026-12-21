@@ -447,7 +447,6 @@ it("a queued delete discards and rolls back the open chat's queued reaction and 
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   h.draw();
   expect(h.messages.querySelector(".chat-reaction-tab")).toBeNull();
-  // Replacing the delete exposes the rolled-back row, not its abandoned name.
   await h.sessions.patch(
     "agent:main:current",
     { archived: false },

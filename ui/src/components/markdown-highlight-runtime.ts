@@ -35,11 +35,6 @@ for (const [language, definition] of Object.entries({
 }
 hljs.registerAliases("shell", { languageName: "bash" });
 
-/**
- * Highlight a snippet; output is escaped hljs markup safe for unsafeHTML in a code block.
- * Unlabeled fences stay plain unless they parse as JSON: hljs auto-detection scores English
- * prose as Python above real code ("from", "with", "not"), coloring prompts and notes.
- */
 export function highlightCodeHtml(text: string, lang: string): string {
   let language = lang.trim().toLowerCase();
   try {
@@ -50,8 +45,6 @@ export function highlightCodeHtml(text: string, lang: string): string {
     if (language && hljs.getLanguage(language)) {
       return hljs.highlight(text, { language, ignoreIllegals: true }).value;
     }
-  } catch {
-    // Fall back to escaped plaintext; malformed input should not break chat rendering.
-  }
+  } catch {}
   return escapeHtml(text);
 }

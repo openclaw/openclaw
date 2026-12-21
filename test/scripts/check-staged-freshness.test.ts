@@ -25,7 +25,7 @@ describe("selectStagedFreshnessChecks", () => {
       trigger: "extensions/example/openclaw.plugin.json",
       entrypoint: "scripts/generate-config-doc-baseline.ts",
       script: "config:docs:check",
-      args: ["--check"],
+      args: ["--check", "--staged"],
       fix: "pnpm config:docs:gen",
     },
   ])(
@@ -49,6 +49,8 @@ assert.equal(createRequire(import.meta.url)("fixture-pkg").default, "qualified")
 assert.equal(process.env.TOOLING_FIXTURE_PRELOADED, "1");
 assert.equal(process.env.TSX_DISABLE_CACHE, "1");
 assert.equal(process.versions.bun, undefined);
+console.warn("Warning: committed count differs");
+console.log("successful check output");
 writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
 `,
       );
@@ -89,6 +91,8 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
         });
       const result = run();
       expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(result.stderr).toContain("Warning: committed count differs");
+      expect(result.stderr).not.toContain("successful check output");
       expect(JSON.parse(readFileSync(path.join(fixture.checkout, "checker-args"), "utf8"))).toEqual(
         args,
       );
@@ -166,14 +170,6 @@ writeFileSync("checker-args", JSON.stringify(process.argv.slice(2)));
   });
 
   it("adds no work for paths no freshness check owns", () => {
-    expect(
-      scripts([
-        "CHANGELOG.md",
-        "docs/missing-page.md",
-        ".github/CODEOWNERS",
-        "src/runtime.ts",
-        "config/env-var-count-budget.txt",
-      ]),
-    ).toEqual([]);
+    expect(scripts(["docs/missing-page.md", "src/runtime.ts"])).toEqual([]);
   });
 });

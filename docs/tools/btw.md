@@ -11,7 +11,13 @@ session** without adding it to conversation history. It is modeled after
 Claude Code's `/btw`, adapted to OpenClaw's Gateway and multi-channel
 architecture.
 
-The two side-question contracts are deliberately separate. BTW is a one-shot question on the session's actual model, preserving harness behavior and Codex thread-fork continuity for channel ingress (WhatsApp, Telegram, and Discord), the TUI, and embedded `tui --local`; the TUI stays on BTW by design. Side chat uses a persistent, read-only RPC thread for Control UI-class clients. Its first question lazily prepares bounded visible context from the selected session; a temporary history failure remains retryable and does not run as an empty session. Channels cannot use Side chat because they do not have an RPC connection.
+Every side question is a fork of the current chat. Channel ingress (WhatsApp,
+Telegram, Discord), the TUI, and embedded `tui --local` ask one question per
+`/btw`. Control UI-class clients use Side chat, a persistent thread on the same
+fork: each question forks the chat's latest saved state and carries the
+person's earlier side questions and answers as reference text after the cached
+prefix. Channels cannot use Side chat because they do not have an RPC
+connection.
 
 ```text
 /btw what changed?
@@ -20,33 +26,40 @@ The two side-question contracts are deliberately separate. BTW is a one-shot que
 
 ## What it does
 
-1. Snapshots the current session as background context (including any
-   in-flight main-run prompt).
-2. Runs a separate, one-shot side query telling the model to answer only the
-   side question and not resume or steer the main task.
-3. Delivers the answer as a live side result, not a normal assistant message.
-4. Never writes the question or answer to session history or `chat.history`.
+1. Forks the current session: the same model, system prompt, tool
+   definitions, and current context, with the side question appended as the next
+   user message. After compaction, this is the summary and kept messages, not
+   the older full history. The request keeps the session's prompt prefix, so
+   providers with prompt caching can reuse the cached prefix.
+2. Tells the model to answer only the side question and not resume or steer
+   the main task.
+3. Runs read-only tools (for example `read`, `ls`, `sessions_history`, and web
+   reads) when the chat's tool policy allows them. Tools that change files or
+   state stay defined so the prompt prefix does not change, but calls to them
+   are refused. Codex harness sessions are the exception: their side thread
+   keeps the parent thread's native tools (see below).
+4. Delivers the answer as a live side result, not a normal assistant message.
+5. Never writes the question, answer, or tool calls to session history or
+   `chat.history`.
 
-The main run, if one is active, is left untouched.
+The main run, if one is active, is left untouched. The fork sees the
+transcript as last saved. A run saves its prompt before its first model call,
+so `/btw` works during a chat's first turn after that point. When a main run
+is active, its current prompt is appended to the side question as
+reference text, after the cached prefix; the model is told that the main
+agent is working on it and that its steps so far are not visible.
 
-On direct-provider runtimes with block streaming, a failed block delivery does
-not prevent attempts to send later blocks. The failure is logged and, after
-pending block callbacks finish, the complete answer is returned for final
-delivery. This can repeat blocks that already arrived; it does not restart the
-model request or affect the main run.
+Refused tool calls tell the model the same thing the side question does: do
+not continue, resume, or complete the unfinished task.
 
-Images attached to the `/btw` message are sent with the side question on
-direct-provider runtimes and on the Codex harness. This includes a photo with a
-`/btw` caption, or media from the replied-to message when the channel supplies
-it as reply context. Other harnesses receive the images as an optional input
-and may ignore them. CLI runtimes receive a text note with the number of
-omitted images instead. An image that media understanding already described is
-not attached, because its description lives in the main conversation prompt,
-not in the side question.
+Chats whose model runs on a CLI backend use the backend's fork only when the
+backend declares subscription-auth dispatch. For any other CLI backend, `/btw`
+replies with an error that names the backend and suggests asking in the chat
+instead.
 
-When their runtime supplies usage, completed direct-provider and harness side
-questions report it through the configured [diagnostics pipeline](/gateway/opentelemetry).
-This does not add the exchange to session history or session-derived `/usage cost` totals.
+Completed side questions report usage through the configured
+[diagnostics pipeline](/gateway/opentelemetry). This does not add the exchange
+to session history or session-derived `/usage cost` totals.
 
 For Codex harness sessions, BTW forks the active Codex app-server thread into
 an ephemeral child thread instead of running a separate provider call. This
@@ -55,18 +68,14 @@ thread keeps the parent thread's current approval policy, sandbox, and native
 tool surface. The forked thread gets a boundary prompt telling the model that
 everything before it is inherited reference context, not active instructions,
 and that only messages after the boundary are live. `/btw` requires an
-existing Codex thread; send a normal message first.
+existing Codex thread; send a normal message first. Images attached to the
+`/btw` message are sent with the side question on every runtime, including when
+Claude CLI recovers an expired native checkpoint from saved chat history.
 
 Eligible Codex side questions can use the same OpenClaw Gateway shell tools as
 the main thread. Canceling a side question or reaching its timeout stops native
 background terminals owned by the side thread before releasing it. Main-thread
 terminals and OpenClaw-managed background jobs keep their existing lifetime.
-
-For CLI runtime aliases, BTW invokes the owning CLI backend in one-shot
-side-question mode: it seeds sanitized conversation context into a fresh CLI
-invocation with tool bundling and reusable session state disabled, and adds
-any no-resume/no-tools flags the backend supports. Direct (non-CLI) runtimes
-use a direct one-shot provider call instead.
 
 ## What it does not do
 
@@ -110,9 +119,9 @@ stay out of session history and the main run is left untouched.
 
 ## When to use it
 
-Use `/btw` for a quick clarification, a factual side answer while a long run
-is still in progress, or a temporary answer that should not enter future
-session context.
+Use `/btw` for a quick clarification, a look at a file the session is working
+on, a factual side answer while a long run is still in progress, or a
+temporary answer that should not enter future session context.
 
 ```text
 /btw what file are we editing?
@@ -130,7 +139,7 @@ context, ask normally in the main session instead.
     Native command catalog and chat directives.
   </Card>
   <Card title="Thinking levels" href="/tools/thinking" icon="brain">
-    Reasoning effort levels for the side-question model call.
+    Reasoning effort levels for model calls.
   </Card>
   <Card title="Session" href="/concepts/session" icon="comments">
     Session keys, history, and persistence semantics.

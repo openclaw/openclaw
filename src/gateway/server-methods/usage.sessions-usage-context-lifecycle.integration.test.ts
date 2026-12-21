@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   patchSessionEntryCore,
@@ -36,7 +37,7 @@ it.for([
   "revocation after context read",
   "page backfill after revocation",
 ] as const)(
-  "does not expose revoked usage context after %s",
+  "exposes usage context only within the access admitted for each request after %s",
   async (change, { signal, onTestFinished }) => {
     const reset = change === "session reset";
     const revoke = change === "revocation after context read";
@@ -249,9 +250,41 @@ it.for([
         sql?.restore();
       }
       expect(respond).toHaveBeenCalledOnce();
-      const [ok, payload] = expectDefined(respond.mock.calls[0], "usage response");
-      expect(ok).toBe(true);
-      const result = payload as SessionsUsageResult;
+      const [admittedOk, admittedPayload] = expectDefined(respond.mock.calls[0], "usage response");
+      expect(admittedOk).toBe(true);
+      let result = admittedPayload as SessionsUsageResult;
+      if (afterContext) {
+        expect(result.sessions.map((row) => row.key)).toEqual(
+          backfill ? [scope.sessionKey] : [scope.sessionKey, sibling.sessionKey],
+        );
+        expect(result.totals.totalTokens).toBe(40);
+        restoreSummaryLoader?.();
+        restoreTargetReader?.();
+        const next = vi.fn();
+        await expectDefined(
+          coreGatewayHandlers["sessions.usage"],
+          "registered usage handler",
+        )({
+          req: { type: "req", id: "context-lifecycle-next", method: "sessions.usage" },
+          params: {
+            agentId: "main",
+            range: "all",
+            limit: backfill ? 1 : 2,
+            includeContextWeight: true,
+          },
+          respond: next,
+          client,
+          isWebchatConnect: () => false,
+          context: bindSessionRowProjection(
+            { getRuntimeConfig: () => config } as GatewayRequestContext,
+            () => projection,
+          ),
+        });
+        expect(next).toHaveBeenCalledOnce();
+        const [ok, payload] = expectDefined(next.mock.calls[0], "next usage response");
+        expect(ok).toBe(true);
+        result = payload as SessionsUsageResult;
+      }
       expect(result.sessions.map((row) => row.key)).toEqual(
         reset ? [scope.sessionKey, sibling.sessionKey] : [sibling.sessionKey],
       );
@@ -283,14 +316,13 @@ it.for([
   { revoke: true, offset: 0 },
   { revoke: true, offset: 10 },
 ] as const)(
-  "publishes overview accounting only for sessions visible after aggregation (revoke=$revoke, offset=$offset)",
+  "publishes overview accounting for the sessions visible at admission (revoke=$revoke, offset=$offset)",
   async ({ revoke, offset }, { onTestFinished }) => {
     const state = await createOpenClawTestState({
       label: "usage-overview-revocation",
       prepareProfileCatalog: true,
     });
-    const aggregated = createDeferred();
-    const release = createDeferred();
+    const aggregatedGate = createEnteredGate();
     const owned: { projection?: SessionRowProjection; releaseProfileCatalog?: () => void } = {};
     const workerRun = vi.spyOn(WorkerTaskPool.prototype, "run");
     const dispatches = () =>
@@ -314,15 +346,14 @@ it.for([
             async run(rows) {
               reportRuns += 1;
               const slice = await created.run(rows);
-              aggregated.resolve();
-              await release.promise;
+              await aggregatedGate.hold();
               return slice;
             },
           }
         );
       });
     onTestFinished(async () => {
-      release.resolve();
+      aggregatedGate.release();
       reporter.mockRestore();
       workerRun.mockRestore();
       owned.projection?.dispose();
@@ -418,7 +449,7 @@ it.for([
       }),
     );
     await Promise.race([
-      aggregated.promise,
+      aggregatedGate.entered,
       request.then(() => {
         throw new Error("Usage request returned before the report hold");
       }),
@@ -430,13 +461,42 @@ it.for([
       );
       invalidateOperatorRolePolicy(viewer.id);
     }
-    release.resolve();
+    aggregatedGate.release();
     await request;
     expect(reportRuns).toBe(offset === 0 ? 2 : 1);
     expect(respond).toHaveBeenCalledOnce();
     const [ok, payload] = expectDefined(respond.mock.calls[0], "usage response");
     expect(ok).toBe(true);
-    const result = payload as SessionsUsageResult;
+    let result = payload as SessionsUsageResult;
+    expect(result.totals.totalTokens).toBe(40);
+    expect(result.sessions.map((row) => row.key)).toEqual(
+      offset === 0 ? sessions.map(({ sessionKey }) => sessionKey) : [],
+    );
+    if (revoke) {
+      const next = vi.fn();
+      await expectDefined(
+        coreGatewayHandlers["sessions.usage"],
+        "registered usage handler",
+      )({
+        req: { type: "req", id: "overview-revocation-next", method: "sessions.usage" },
+        params: {
+          agentId: "main",
+          range: "all",
+          projection: "overview",
+          query: "model:synthetic",
+          includeContextWeight: false,
+          offset,
+        },
+        respond: next,
+        client,
+        isWebchatConnect: () => false,
+        context,
+      });
+      expect(next).toHaveBeenCalledOnce();
+      const [nextOk, nextPayload] = expectDefined(next.mock.calls[0], "next usage response");
+      expect(nextOk).toBe(true);
+      result = nextPayload as SessionsUsageResult;
+    }
     const visible = revoke ? sessions.slice(1) : sessions;
     expect(result.totals.totalTokens).toBe(visible.reduce((sum, { tokens }) => sum + tokens, 0));
     expect(result.aggregates.sessionCount).toBe(visible.length);

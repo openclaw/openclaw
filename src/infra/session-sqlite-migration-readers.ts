@@ -1,4 +1,3 @@
-/** Read-only source and SQLite readers for session migration. */
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -81,7 +80,6 @@ type TranscriptEventCountResult =
 const JSONL_READ_CHUNK_BYTES = 64 * 1024;
 const MAX_LEGACY_COMPACTION_TARGETS = 100_000;
 
-/** Validate an unregistered primary without retaining transcript payloads in memory. */
 export function readLegacyPrimaryTranscriptIdentity(
   filePath: string,
   originalPath: string,
@@ -108,7 +106,6 @@ export function readLegacyPrimaryTranscriptIdentity(
       ) {
         return undefined;
       }
-      // Shared aliases retained by an earlier migration are not unregistered primaries.
       if (id !== filenameId && retainedSharedAliasIds?.has(id)) {
         return undefined;
       }
@@ -180,12 +177,8 @@ export function createTranscriptEventReader(
   originalSourcePath = transcriptPath,
 ): (append: (event: TranscriptEvent) => void) => () => void {
   return (append) => {
-    // Production import owns the process-wide Gateway/SQLite-maintenance lock
-    // through commit and archive. Fingerprints catch non-cooperating external edits.
     const plan = planTranscriptImport(transcriptPath, allowMalformedPrefix);
     assertTranscriptFileUnchanged(transcriptPath, sourceFingerprint);
-    // V1 compactions refer to original row indexes. Hash the original source path
-    // so archive verification reproduces import IDs without retaining the transcript.
     const idPrefix = createHash("sha256")
       .update(originalSourcePath)
       .update("\0")
@@ -222,7 +215,6 @@ export function createTranscriptEventReader(
         recognizedEvent = event;
       } else {
         const classified = classifySessionFileEntry(event, plan.sourceVersion);
-        // Runtime retains normalized opaque rows; import preserves their loaded bytes.
         recognizedEvent = classified.recognized ? classified.entry : undefined;
       }
 
@@ -302,8 +294,6 @@ function planTranscriptImport(
     if (plan.headerIndex < 0 && isRecord(event) && event.type === "session") {
       plan.headerIndex = originalIndex;
       plan.sourceVersion = typeof event.version === "number" ? event.version : 1;
-      // Only v1 needs future row indexes before migration. Newer files validate
-      // the same target limit while streaming, before any canonical write.
       if (plan.sourceVersion >= 2) {
         return plan;
       }
@@ -351,7 +341,6 @@ function* iterateTranscriptEvents(
     if (!allowMalformedPrefix || error instanceof TranscriptImportLimitError) {
       throw error;
     }
-    // The caller records the malformed transcript issue; keep the readable prefix.
   }
 }
 
@@ -367,7 +356,6 @@ export function readSqliteEntryCount(target: SessionStoreTarget): number {
   return result.ok ? (result.value ?? 0) : 0;
 }
 
-/** The local PostgreSQL anchor locates the agent store but contains no session rows. */
 export function readSessionImportValidationSnapshot(
   target: SessionStoreTarget,
   env: NodeJS.ProcessEnv,
@@ -521,15 +509,18 @@ function resolveSessionIdentityProjection(database: EngineConnection) {
     : undefined;
 }
 
-export function readOnlySqliteDbStats(target: SessionStoreTarget): ReadOnlySqliteDbStatsResult {
+export function readOnlySqliteDbStats(
+  target: SessionStoreTarget,
+  check: "quick" | "full",
+): ReadOnlySqliteDbStatsResult {
   const sqlitePath = resolveTargetSqlitePath(target);
   const result = readSessionDatabase(sqlitePath, (database) => {
     const hasTranscriptEvents = tableExists(database, "transcript_events");
-    const integrityRow = database.prepare("PRAGMA quick_check").get();
+    const pragma = check === "full" ? "integrity_check" : "quick_check";
+    const integrityRow = database.prepare(`PRAGMA ${pragma}`).get();
     let totalRow: { row_bytes?: unknown } | undefined;
     let largestRows: Array<{ events?: unknown; row_bytes?: unknown; session_id?: unknown }> = [];
     if (hasTranscriptEvents) {
-      // Logical payload bytes exclude JSONL separators; identity rows retain the database's encoding.
       const eventBytes = tableHasColumn(database, "transcript_events", "event_zstd")
         ? transcriptEventReadBytesSql().compile(getSessionKysely(database)).sql
         : "octet_length(event_json)";
@@ -550,8 +541,7 @@ export function readOnlySqliteDbStats(target: SessionStoreTarget): ReadOnlySqlit
     }
     return {
       dbSizeBytes: safeStatSync(sqlitePath)?.size ?? 0,
-      integrityCheck:
-        typeof integrityRow?.quick_check === "string" ? integrityRow.quick_check : undefined,
+      integrityCheck: typeof integrityRow?.[pragma] === "string" ? integrityRow[pragma] : undefined,
       largestSessions: largestRows.flatMap((row) => {
         if (typeof row.session_id !== "string") {
           return [];
@@ -598,11 +588,6 @@ export function resolveTargetSqlitePath(
   return resolveOpenClawAgentSqlitePath(resolveTargetSqliteOptions(target, env));
 }
 
-/**
- * Projects each caller's ordered targets onto existing physical databases.
- * Keep target selection with the caller: canonical repair selects owners,
- * while ordinary row repairs enumerate candidates. First physical path wins.
- */
 export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
@@ -656,8 +641,6 @@ function* iterateJsonlLinesSync(filePath: string): Generator<string> {
         break;
       }
       const parts = decoder.decode(buffer.subarray(0, bytesRead), { stream: true }).split("\n");
-      // Only the first complete line can span chunks. Keep unterminated giant
-      // records fragmented until a newline arrives instead of repeatedly joining them.
       if (parts.length > 1 && fragments.length > 0) {
         fragments.push(parts[0]!);
         parts[0] = fragments.join("");

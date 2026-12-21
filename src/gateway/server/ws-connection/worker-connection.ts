@@ -38,6 +38,12 @@ import {
   WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
 } from "../../../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_METHOD } from "../../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_TIMING_PROTOCOL_FEATURE,
+} from "../../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { GATEWAY_STARTUP_RETRY_AFTER_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { wantsToolAttemptEvents } from "../../../agents/tool-attempt-events.js";
@@ -60,6 +66,7 @@ import {
   runWorkerTurnAdmissionContinuation,
 } from "../../worker-environments/placement-turn-claim-events.js";
 import { isReplayableWorkerTranscriptCommitError } from "../../worker-environments/transcript-commit-failure.js";
+import { captureWorkerTurnSteering } from "../../worker-environments/worker-turn-run-owner.js";
 import type { PublicWorkerIngressContext } from "../public-worker-ingress-context.js";
 import { createWorkerFrameWriteObserver } from "../worker-frame-write.js";
 import { raiseGatewayReceiverPayloadLimit } from "../ws-receiver.js";
@@ -97,6 +104,7 @@ const workerMethods = new Set<string>([
   WORKER_TOOL_ADMISSION_METHOD,
   WORKER_TOOL_ADMISSION_CANCEL_METHOD,
   WORKER_MODEL_OBSERVATION_METHOD,
+  WORKER_TURN_STEER_RECEIPT_METHOD,
 ]);
 
 type WorkerWsMessageHandlerParams = {
@@ -126,6 +134,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
   let disposed = false;
   let modelReportsSupported = false;
   let transcriptCommitFailed = false;
+  let releaseSteerSink: (() => void) | undefined;
   const toolOperations = new Set<string>();
   const toolAdmissionOperations = new Map<string, (reason: "cancelled" | "timed_out") => boolean>();
   const connectionToolLifetime = new AbortController();
@@ -134,6 +143,7 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     disposed = true;
+    releaseSteerSink?.();
     connectionToolLifetime.abort(new Error("Worker tool connection closed"));
     clearTimeout(expiryTimer);
     toolOperations.clear();
@@ -401,6 +411,16 @@ export function attachWorkerWsMessageHandler(params: WorkerWsMessageHandlerParam
       return;
     }
     params.advanceHandshakePhase("ready");
+    if (
+      admission.identity.sessionId !== null &&
+      admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_PROTOCOL_FEATURE)
+    ) {
+      releaseSteerSink = captureWorkerTurnSteering(admission.identity)?.attach(
+        (frame) => !disposed && !params.isClosed() && params.send(frame).kind === "sent",
+        admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE),
+        admission.identity.protocolFeatures.includes(WORKER_TURN_STEER_TIMING_PROTOCOL_FEATURE),
+      );
+    }
     expiryTimer = setTimeout(
       () => {
         const failure = params.service?.validateWorkerConnection(admission.identity);

@@ -1,10 +1,3 @@
-// Opt-in, one fresh-process sample through the real public bridge and media worker.
-// Fixture: "What is seven plus five?"; raw mono 8 kHz mu-law, at most 5 seconds.
-// Convert once: ffmpeg -i question.wav -ac 1 -ar 8000 -c:a pcm_mulaw -f mulaw question.ulaw
-// With OPENAI_API_KEY supplied by the caller, run from each pinned checkout:
-// node --import ./scripts/tsx.mjs scripts/perf/gpt-live-telephony-input.ts --live --input question.ulaw
-// Run five baseline/candidate pairs serially using the same fixture bytes.
-// The latency endpoint is model audio arrival in onAudio, NOT handset playback.
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { loadavg } from "node:os";

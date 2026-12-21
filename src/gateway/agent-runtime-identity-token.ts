@@ -45,6 +45,8 @@ type AgentRuntimeCronSelfManagementContext = {
   expiresAtMs: number;
 };
 
+type AgentRuntimeMessageActionBearer = AgentRuntimeMessageActionContext & { expiresAtMs: number };
+
 export type AgentRuntimeIdentity = {
   kind: "agentRuntime";
   agentId: string;
@@ -61,7 +63,7 @@ export type AgentRuntimeIdentity = {
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
   gatewayUiCommandTarget?: GatewayUiCommandTarget;
-  messageActionContext?: AgentRuntimeMessageActionContext;
+  messageActionContext?: AgentRuntimeMessageActionBearer;
   cronSelfManagementContext?: AgentRuntimeCronSelfManagementContext;
   cronToolsAllowCapture?: "final-executable-surface";
   cronExecToolTarget?: { host: "gateway"; ask?: "always" };
@@ -320,7 +322,7 @@ function encodePayload(payload: AgentRuntimeIdentityTokenPayload): string {
 function decodeMessageActionContext(
   value: z.infer<typeof messageActionContextSchema>,
   nowMs: number,
-): AgentRuntimeMessageActionContext | undefined {
+): AgentRuntimeMessageActionBearer | undefined {
   if (nowMs >= value.expiresAtMs) {
     return undefined;
   }
@@ -464,7 +466,9 @@ export type AgentRuntimeIdentityTokenParams = Omit<
   | "executionIdentity"
   | "cronSelfManagementContext"
   | "approvalRequesterProfileId"
+  | "messageActionContext"
 > & {
+  messageActionContext?: AgentRuntimeMessageActionContext;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   cronSelfManagementJobId?: string;
   executionLineageHandoffId?: string;
@@ -534,10 +538,7 @@ function prepareAgentRuntimeIdentityTokenPayload(
   const messageActionContext = params.messageActionContext
     ? {
         ...params.messageActionContext,
-        expiresAtMs: Math.min(
-          params.messageActionContext.expiresAtMs,
-          Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
-        ),
+        expiresAtMs: Date.now() + MESSAGE_ACTION_TOKEN_TTL_MS,
       }
     : undefined;
   const turnSourceAccountId = normalizeOptionalAccountId(params.turnSourceAccountId);
@@ -603,27 +604,12 @@ function prepareAgentRuntimeIdentityTokenPayload(
   };
 }
 
-export function measureAgentRuntimeIdentityTokenBytes(
-  params: AgentRuntimeIdentityTokenParams,
-): number {
-  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-  return Buffer.byteLength(`${payload}.${signPayload("", payload)}`, "utf8");
-}
-
 export async function mintAgentRuntimeIdentityToken(
   params: AgentRuntimeIdentityTokenParams,
 ): Promise<string> {
-  return (await prepareAgentRuntimeIdentityTokenSigner())(params);
-}
-
-export async function prepareAgentRuntimeIdentityTokenSigner(): Promise<
-  (params: AgentRuntimeIdentityTokenParams) => string
-> {
   const secret = await requireSharedAgentRuntimeIdentitySecret();
-  return (params) => {
-    const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
-    return `${payload}.${signPayload(secret, payload)}`;
-  };
+  const payload = encodePayload(prepareAgentRuntimeIdentityTokenPayload(params));
+  return `${payload}.${signPayload(secret, payload)}`;
 }
 
 export async function verifyAgentRuntimeIdentityToken(

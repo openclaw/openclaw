@@ -12,8 +12,9 @@ export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDefer
 export { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE };
 export const NATIVE_HISTORICAL_TOOL_CALL: unique symbol = Symbol("nativeHistoricalToolCall");
 
+export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };
 export type VideoContent = Omit<Llm.ImageContent, "type"> & { type: "video" };
-export type MediaContent = Llm.ImageContent | VideoContent;
+export type MediaContent = Llm.ImageContent | AudioContent | VideoContent;
 export type ModelInputContent = Llm.TextContent | MediaContent;
 export type ProviderUserMessage = Omit<Llm.UserMessage, "content"> & {
   content: string | ModelInputContent[];

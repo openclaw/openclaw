@@ -169,8 +169,6 @@ describe("ollama.pull.start", () => {
     });
   });
 
-  // Ollama stops the download with its request; llmman's worker outlives the request, so the
-  // Gateway can only report that it stopped watching.
   const OUTCOMES = [
     { provider: "ollama", model: "gemma4:e4b", outcome: "cancelled" },
     { provider: "llmman", model: "qwen3.8", outcome: "detached" },
@@ -249,7 +247,7 @@ describe("ollama.pull.start", () => {
     );
   });
 
-  it("registers both methods as administrator operations", () => {
+  it("registers every method as an administrator operation", () => {
     const { registerGatewayMethod } = setup({} as OpenClawConfig);
 
     expect(
@@ -257,6 +255,7 @@ describe("ollama.pull.start", () => {
     ).toEqual([
       ["ollama.pull.start", "operator.admin"],
       ["ollama.pull.cancel", "operator.admin"],
+      ["ollama.pull.search", "operator.admin"],
     ]);
   });
 });

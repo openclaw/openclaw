@@ -15,14 +15,14 @@
   padding: 12px;
   color: var(--text);
   text-decoration: none;
-}
 
-.session-automation-mobile__list-row + .session-automation-mobile__list-row::before {
-  position: absolute;
-  inset: 0 12px auto;
-  height: 1px;
-  background: var(--mobile-list-separator, var(--border-strong));
-  content: "";
+  & + .session-automation-mobile__list-row::before {
+    position: absolute;
+    inset: 0 12px auto;
+    height: 1px;
+    background: var(--mobile-list-separator, var(--border-strong));
+    content: "";
+  }
 }
 
 .session-automation-mobile__note {

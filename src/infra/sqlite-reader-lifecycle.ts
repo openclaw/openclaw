@@ -63,13 +63,22 @@ export type SqliteReaderDiagnostics = {
   activeReaders: SqliteReaderDiagnostic[];
 };
 
+type SqliteOperationTransactions = {
+  count: number;
+  admissionWaitMs?: number;
+  lockWaitMs?: number;
+  commitMs?: number;
+  nativeCommitMs?: number;
+  lockHolderOperation?: string;
+};
+
 const readerOwners = new AsyncContext<
   SqliteReaderOwner & {
     timing: {
       preparedAtMs: number;
       hostAdmissionWaitMs: number;
       databaseAdmissionWaitMs: number;
-      transactions: { count: number };
+      transactions: SqliteOperationTransactions;
       holdContext?: SqliteOperationHoldContext;
       hydrationActiveEvents?: number;
       hydrationMetadataRows?: number;

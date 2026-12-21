@@ -15,12 +15,10 @@ const statusLabel = {
 export type SearchTestOutcomeProps = {
   pending?: boolean;
   result?: SearchTestOutcome | null;
-  /** What this route tests, shown until a result names the provider that answered. */
   route: string;
   providerLabel: (id: string) => string;
 };
 
-/** The test's state, in the place a row title takes. */
 export function SearchTestStatus(props: SearchTestOutcomeProps) {
   const status = () => (props.pending ? "pending" : (props.result?.status ?? "untested"));
   return (
@@ -33,7 +31,6 @@ export function SearchTestStatus(props: SearchTestOutcomeProps) {
   );
 }
 
-/** Settings shows the test receipt, not the result pages or the transient error explanation. */
 export function SearchTestDetail(props: SearchTestOutcomeProps) {
   const text = () => {
     const last = props.pending ? null : props.result;

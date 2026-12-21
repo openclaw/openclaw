@@ -14,31 +14,25 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-/** One ordered runtime attachment; array position is its alignment identity. */
 export type MediaFact = {
   path?: string;
   url?: string;
   contentType?: string;
   kind?: MediaKind;
   fileName?: string;
-  /** Composer attachment provenance for display; never part of model input. */
   origin?: "paste" | "file";
   sizeBytes?: number;
   durationMs?: number;
   width?: number;
   height?: number;
+  nativeAudio?: true;
+  audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
-  /** Supplemental quote provenance; absent on current-message media. */
   source?: "quote";
   workspaceDir?: string;
-  /** Internal proof that this exact fact was covered by a legacy staged projection. */
   staged?: boolean;
-  // Declared field, not a symbol: suppression must survive every fact copy or
-  // reprojection boundary; described images otherwise rehydrate or count failed.
-  // Structured persistence may retain it; legacy Media* projections never emit it.
   hydrationSuppressed?: boolean;
-  /** Run-only: this turn could not read the attachment. Never persisted, so later turns retry it. */
   unresolvedThisTurn?: boolean;
 };
 
@@ -48,7 +42,6 @@ export type MediaFactInput = {
 
 const RUNTIME_PROMPT_MEDIA_FACTS = Symbol.for("openclaw.runtimePromptMediaFacts");
 
-/** Attaches facts to a runtime prompt message without changing serialized/model-visible bytes. */
 export function attachRuntimePromptMediaFacts<T extends object>(
   message: T,
   media: readonly MediaFact[],
@@ -60,7 +53,6 @@ export function attachRuntimePromptMediaFacts<T extends object>(
   }
   Object.defineProperty(message, RUNTIME_PROMPT_MEDIA_FACTS, {
     configurable: true,
-    // Symbols survive in-memory projections without entering transcript JSON.
     enumerable: true,
     writable: true,
     value: normalized,
@@ -73,11 +65,6 @@ export function readRuntimePromptMediaFacts(message: object): MediaFact[] | unde
   return Array.isArray(media) ? (media as MediaFact[]) : undefined;
 }
 
-/**
- * Pair run-only skips by source and occurrence; recorded facts remain retryable.
- * Staged copies retain media:// URLs. URL-less remote restaging can miss a match
- * and retry this turn; a failed read stays visible through the existing notice.
- */
 export function applyRunHydrationSuppression(
   recorded: readonly MediaFact[],
   run: readonly MediaFact[] | undefined,
@@ -98,7 +85,6 @@ export function applyRunHydrationSuppression(
   });
 }
 
-/** Reads the canonical persisted media envelope without consulting legacy top-level fields. */
 export function readPersistedMediaFacts(message: object): MediaFact[] | undefined {
   const media = readPersistedMediaFactInputs(message);
   return media?.map((entry, index) => normalizeMediaFact<MediaFactInput>(entry, index));
@@ -137,7 +123,6 @@ export const PERSISTED_LEGACY_MEDIA_KEYS = [
   "MediaWorkspaceDir",
 ] as const;
 
-/** Returns whether a top-level retired carrier contains an attachment fact worth migrating. */
 export function hasMeaningfulRetiredMediaCarrier(message: object): boolean {
   const record = message as Record<string, unknown>;
   const retired: Record<string, unknown> = {};
@@ -186,7 +171,6 @@ type CanonicalizedPersistedMediaMessage<T extends object> = {
   message: T;
 };
 
-/** Canonicalizes persisted user-message media; ambiguous sparse legacy arrays are rejected. */
 export function canonicalizePersistedUserMessageMedia<T extends object>(
   message: T,
 ): CanonicalizedPersistedMediaMessage<T> {
@@ -255,6 +239,8 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.durationMs ? { durationMs: fact.durationMs } : {}),
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
+      ...(fact.nativeAudio ? { nativeAudio: true } : {}),
+      ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
@@ -289,7 +275,6 @@ export function stripLegacyMediaContextFields(ctx: Record<string, unknown>): voi
   }
 }
 
-/** Returns whether a declared MIME only describes otherwise unclassified binary bytes. */
 function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
   const normalizedContentType = normalizeMimeType(contentType);
   return (
@@ -298,7 +283,6 @@ function isGenericBinaryMediaContentType(contentType?: string | null): boolean {
   );
 }
 
-/** Resolves attachment kind from authoritative facts before source or filename hints. */
 export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefined {
   if (fact.kind && fact.kind !== "unknown") {
     return fact.kind;
@@ -309,7 +293,6 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
     if (mimeKind) {
       return mimeKind;
     }
-    // Legacy channel-mode projections persist bare image or sticker kind as MediaType.
     return isMediaKind(normalizedContentType) ? normalizedContentType : undefined;
   }
   const source = normalizeOptionalString(fact.path) ?? normalizeOptionalString(fact.url);
@@ -319,7 +302,6 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
   for (const candidate of [fact.path, fact.url, fact.fileName, source]) {
     const inferredMime = mimeTypeFromFilePath(candidate);
     if (inferredMime !== undefined) {
-      // A recognized source, including SVG, takes precedence over later filename hints.
       return inferredMime === "image/svg+xml" ? undefined : kindFromMime(inferredMime);
     }
     const extension = getFileExtension(candidate);
@@ -330,13 +312,11 @@ export function resolveMediaFactKind(fact: MediaFactInput): MediaKind | undefine
   return undefined;
 }
 
-/** Returns whether a fact can produce native image input. */
 export function isImageMediaFact(fact: MediaFactInput): boolean {
   const kind = resolveMediaFactKind(fact);
   return kind === "image" || kind === "sticker";
 }
 
-/** Returns whether a fact can produce native video input. */
 export function isVideoMediaFact(fact: MediaFactInput): boolean {
   return resolveMediaFactKind(fact) === "video";
 }
@@ -376,8 +356,6 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   index: number,
   defaults: MediaFactDefaults<TInput> = {},
 ): MediaFact {
-  // Sparse arrays serialize missing attachment positions as null; persisted
-  // slots must remain empty facts instead of crashing transcript hydration.
   const input = asNonArrayRecord(media) as TInput;
   const workspaceDir = normalizeOptionalString(input.workspaceDir) ?? defaults.workspaceDir;
   const contentType = normalizeOptionalString(input.contentType);
@@ -398,6 +376,8 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
+    ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
@@ -407,9 +387,14 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   };
 }
 
-/** True when every path-bearing canonical fact has explicit staging proof. */
+export function isWorkspaceMediaCandidate(fact: MediaFactInput): boolean {
+  return fact.nativeAudio !== true;
+}
+
 export function hasStagedMediaFacts(media: readonly MediaFactInput[] | null | undefined): boolean {
-  const stageable = normalizeMediaFacts(media).filter((fact) => Boolean(fact.path));
+  const stageable = normalizeMediaFacts(media).filter(
+    (fact) => fact.path && isWorkspaceMediaCandidate(fact),
+  );
   return (
     stageable.length > 0 &&
     stageable.every((fact) => Boolean(fact.workspaceDir) || fact.staged === true)
@@ -425,9 +410,6 @@ export function normalizeMediaFacts<TInput extends MediaFactInput>(
     : [];
 }
 
-// Empty slots exist only to keep legacy parallel-array positions aligned;
-// presence/counting sites must ignore them or blank projections ({MediaPaths: [""]})
-// route media-less messages into inbound-media handling.
 export function isMeaningfulMediaFact(fact: MediaFact): boolean {
   return Boolean(
     fact.path?.trim() ||
@@ -491,12 +473,10 @@ function resolveMediaFactsWithPrecedence(
   });
 }
 
-/** Normalizes canonical facts or, for compatibility callers, legacy parallel fields. */
 export function resolveMediaFacts(source: MediaFactSource): MediaFact[] {
   return resolveMediaFactsWithPrecedence(source, false);
 }
 
-/** Adopts staged legacy paths positionally while retaining canonical fact metadata and count. */
 export function resolveStagedMediaFacts(source: MediaFactSource): MediaFact[] {
   return resolveMediaFactsWithPrecedence(source, true);
 }

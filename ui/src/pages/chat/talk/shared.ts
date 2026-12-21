@@ -27,7 +27,6 @@ export type RealtimeTalkTranscript = {
   role: "user" | "assistant";
   text: string;
   final: boolean;
-  /** Literal fragments append; complete snapshots replace without inferred turn boundaries. */
   textMode?: "verbatim" | "snapshot";
   itemId?: string;
   transcriptId?: string;
@@ -45,7 +44,6 @@ export type RealtimeTalkTranscriptItem =
 
 export type RealtimeTalkCallbacks = {
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
-  /** The Gateway accepted a consult run; the chat owns it from here, even after the call ends. */
   onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   onInputNotice?: (detail: string) => void;
   onVideoCapability?: (capable: boolean) => void;
@@ -53,7 +51,9 @@ export type RealtimeTalkCallbacks = {
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
   onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
-  onTalkEvent?: (event: { type: "session.ready" | "session.closed" }) => void;
+  onTalkEvent?: (
+    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
+  ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
 };
@@ -80,6 +80,8 @@ export type RealtimeTalkGatewayRelaySessionResult = Extract<
 export type RealtimeTalkTransportStartResult = "ready" | "cancelled";
 
 export type RealtimeTalkTransport = {
+  /** Stop can deliver final provider transcripts before its promise settles. */
+  drainsTranscriptsOnStop?: boolean;
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;
@@ -160,7 +162,6 @@ function getTerminalAgentWaitError(result: AgentWaitResult | undefined): Error |
     : undefined;
 }
 
-// Settlement releases this wait's Gateway subscription, abort listener, and timers together.
 export function waitForChatResult(params: {
   client: GatewayBrowserClient;
   runId: string;
@@ -308,9 +309,7 @@ export async function steerRealtimeTalkActiveConsult(params: {
         params.speakControlResult(buildRealtimeVoiceAgentControlSpeechMessage(message));
       }
     }
-  } catch {
-    // Steering failure must not reject the transport's fire-and-forget callback.
-  }
+  } catch {}
 }
 
 export async function submitRealtimeTalkAgentControl(params: {
@@ -341,7 +340,6 @@ export async function submitRealtimeTalkAgentControl(params: {
   await params.submit(params.callId, result);
 }
 
-// Owns the consult's abort listener until its acknowledged run and result settle.
 export async function submitRealtimeTalkConsult(params: {
   ctx: RealtimeTalkTransportContext;
   args: unknown;
@@ -350,7 +348,6 @@ export async function submitRealtimeTalkConsult(params: {
   relaySessionId?: string;
   submitAbortResult?: boolean;
   signal?: AbortSignal;
-  /** Stops waiting for the answer on transport teardown without aborting the agent run. */
   detachSignal?: AbortSignal;
 }): Promise<void> {
   const { ctx, callId, submit } = params;
@@ -374,7 +371,6 @@ export async function submitRealtimeTalkConsult(params: {
   };
   const abortRun = () => {
     aborted = true;
-    // Relay lifetimes belong to the Gateway; aborting this browser wait must not cancel them.
     if (run && !params.relaySessionId) {
       void ctx.client
         .request("chat.abort", {
@@ -404,8 +400,6 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.detachSignal?.aborted) {
       return;
     }
-    // Cancellation must not hide the acknowledgement that owns the Gateway run.
-    // Explicit cancellation aborts the started consult; transport detach lets it finish.
     run = await ctx.client.request<TalkClientToolCallResult>("talk.client.toolCall", {
       sessionKey: ctx.sessionKey,
       ...(ctx.voiceSessionId ? { voiceSessionId: ctx.voiceSessionId } : {}),
@@ -414,7 +408,6 @@ export async function submitRealtimeTalkConsult(params: {
       args,
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
     });
-    // Report the run before any abort or detach check: the chat must be able to Stop it.
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
       abortRun();

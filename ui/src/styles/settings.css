@@ -315,28 +315,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   transition: none;
 }
 
-.settings-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: var(--space-3);
-  margin: 0 0 var(--space-5);
-}
-
-.settings-summary__tile {
-  padding: var(--space-3) var(--space-4);
-}
-
-.settings-summary dt {
-  color: var(--muted);
-  font-size: var(--control-ui-text-sm);
-}
-
-.settings-summary dd {
-  margin: var(--space-2) 0 0;
-  font-size: var(--control-ui-text-lg);
-  font-weight: 600;
-}
-
 .settings-workspace,
 .settings-workspace__body {
   width: 100%;
@@ -944,8 +922,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   }
 }
 
-/* Generated nesting indents per level, and only from the start edge, so controls keep
-   their column at every depth. */
 .cfg-subrows {
   padding-inline-start: var(--space-4);
 }
@@ -982,8 +958,6 @@ openclaw-appearance-background .settings-background-preview .session-background_
   width: 340px;
 }
 
-/* Generated settings line up down a group: every field control fills one column at
-   the row's end, so text, selects and segmented options share both edges. */
 @media not all and (max-width: 640px) {
   .settings-row--field:not(.settings-row--stacked) {
     --settings-field-width: 280px;
@@ -1337,6 +1311,11 @@ textarea.settings-input {
   color: var(--text-strong);
 }
 
+[data-github-connection="agent"] > .settings-row .settings-status > :last-child {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .shell--embed-settings {
   --settings-control-height: 44px;
 
@@ -1360,11 +1339,6 @@ textarea.settings-input {
 
   .settings-secret > :is(input, textarea) {
     padding-right: calc(44px + var(--space-2));
-  }
-
-  .settings-section__help-button > span {
-    width: var(--chrome-icon-size);
-    height: var(--chrome-icon-size);
   }
 }
 
@@ -1394,11 +1368,6 @@ textarea.settings-input {
 
     .settings-secret > :is(input, textarea) {
       padding-right: calc(var(--settings-touch-control-height) + var(--space-2));
-    }
-
-    .settings-section__help-button > span {
-      width: var(--chrome-icon-size);
-      height: var(--chrome-icon-size);
     }
   }
 }
@@ -1647,11 +1616,7 @@ textarea.settings-input {
 openclaw-approvals-page .data-table-pagination {
   border-top: 0;
   padding-inline: calc(var(--space-1) + var(--space-2));
-}
-
-openclaw-approvals-page .data-table-pagination__info {
-  margin-inline-end: auto;
-  text-align: start;
+  justify-content: flex-end;
 }
 
 .approval-log {

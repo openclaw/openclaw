@@ -80,7 +80,7 @@ it("rechecks status after eligibility and rejects active local sessions before e
   );
   expect(createSessionEntry).not.toHaveBeenCalled();
   expect(control.archiveThread).not.toHaveBeenCalled();
-  expect(control.readThread).toHaveBeenNthCalledWith(1, "thread-1", true);
+  expect(control.readThread).toHaveBeenNthCalledWith(1, "thread-1", false);
   expect(control.readThread).toHaveBeenNthCalledWith(2, "thread-1", false);
   expect(control.requireEligibleThread).toHaveBeenCalledWith("thread-1");
 });

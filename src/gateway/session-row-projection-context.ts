@@ -146,6 +146,9 @@ export function createSessionRowProjectionContext(
     get current(): SessionListRowContext {
       return current;
     },
+    get runLinkRevision() {
+      return subagentIndex.revision;
+    },
     subagentInputs,
     get configuredAgentIds() {
       return configuredAgentIds;

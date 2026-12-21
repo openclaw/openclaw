@@ -23,7 +23,9 @@ import {
   resolveAgentWorkspaceDir,
 } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
+import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
+import { resolveSharedNativeLoginRoute } from "./harness/support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
@@ -86,12 +88,24 @@ export function createModelCatalogView(params: {
   cfg: OpenClawConfig;
   catalog: ModelCatalogEntry[];
   routeVariants?: readonly ModelCatalogEntry[];
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses"> | null;
   keyOf?: ReturnType<typeof createModelCatalogIdentityKeyResolver>;
 }) {
   const keyOf = params.keyOf ?? createModelCatalogIdentityKeyResolver();
   const variantsByKey = groupRecords(params.routeVariants ?? params.catalog, keyOf);
+  const harnesses = indexFirstByKey(
+    params.pluginRegistry?.agentHarnesses ?? [],
+    ({ harness }) => harness.id,
+  );
   const variantsOf = (entry: Pick<ModelCatalogEntry, "provider" | "id">, key = keyOf(entry)) =>
     variantsByKey.get(key);
+  const isExplicitOnlyForProvider = (runtimeId: string, provider: string) => {
+    const registration = harnesses.get(runtimeId);
+    return (
+      registration &&
+      resolveAgentHarnessAutoSelectionHint({ harness: registration.harness, provider })
+    );
+  };
   const resolveOverrides = createConfiguredModelCatalogOverridesResolver({
     cfg: params.cfg,
   });
@@ -139,7 +153,9 @@ export function createModelCatalogView(params: {
     implicitNativeRuntime(entry: Pick<ModelCatalogEntry, "provider" | "id">) {
       const runtimes = new Set(
         variantsOf(entry)?.flatMap((variant) =>
-          variant.nativeRuntime ? [variant.nativeRuntime] : [],
+          variant.nativeRuntime && !isExplicitOnlyForProvider(variant.nativeRuntime, entry.provider)
+            ? [variant.nativeRuntime]
+            : [],
         ),
       );
       return runtimes.size === 1 ? runtimes.values().next().value : undefined;
@@ -171,10 +187,12 @@ export function createModelCatalogView(params: {
 export function createModelCatalogSnapshotView(
   cfg: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
+  pluginRegistry?: Pick<PluginRegistry, "agentHarnesses">,
 ) {
   return createModelCatalogView({
     cfg,
     catalog: snapshot.entries,
+    pluginRegistry,
     routeVariants: snapshot.routeVariants.length > 0 ? snapshot.routeVariants : snapshot.entries,
   });
 }
@@ -252,6 +270,8 @@ export function prepareModelCatalogView(params: {
   const routes = createModelCatalogView({
     cfg: params.cfg,
     catalog,
+    pluginRegistry:
+      params.pluginRegistry ?? (params.observationConfig ? undefined : getActivePluginRegistry()),
     routeVariants: params.snapshot.routeVariants,
   });
   const runtimePolicies = new WeakMap<
@@ -270,6 +290,7 @@ export function prepareModelCatalogView(params: {
   }
   return {
     providerEndpoints,
+    variantsOf: routes.variantsOf,
     snapshot: params.snapshot,
     catalog,
     defaultModel,
@@ -312,9 +333,9 @@ export function prepareModelCatalogView(params: {
         entry.nativeRuntime === runtime ||
         routes.variantsOf(entry)?.some((variant) => variant.nativeRuntime === runtime) === true;
       const provider = normalizeProviderId(entry.provider);
+      const sameProvider =
+        !params.profileProvider || normalizeProviderId(params.profileProvider) === provider;
       if (prepared.hostConfigured === undefined) {
-        const sameProvider =
-          !params.profileProvider || normalizeProviderId(params.profileProvider) === provider;
         const configured = resolveMergedModelProviderConfig(params.cfg, provider);
         const modelKey = (id: string) =>
           stripSelfProviderModelPrefix(provider, splitTrailingAuthProfile(id).model.trim()).trim();
@@ -346,19 +367,36 @@ export function prepareModelCatalogView(params: {
           }),
         );
       }
-      if (
-        prepared.hostConfigured ||
-        (host.selectedAuthMode &&
-          (host.selectedCredential?.source !== "harness" || !observedNative))
-      ) {
-        return host;
-      }
       const registry = params.observationConfig
         ? params.pluginRegistry
         : (params.pluginRegistry ?? getActivePluginRegistry());
       const harness = registry?.agentHarnesses.find(
         (registration) => registration.harness.id === runtime,
       )?.harness;
+      const sharedLogin =
+        observedNative &&
+        (runtimeId === runtime ||
+          host.requestedRuntimeId === runtime ||
+          prepared.policy.runtimeSource !== "implicit") &&
+        harness !== undefined &&
+        resolveSharedNativeLoginRoute({
+          harness,
+          provider,
+          modelId: entry.id,
+          config: params.cfg,
+          agentId: params.agentId,
+        }) !== undefined;
+      if (sharedLogin && sameProvider && params.pinnedProfileId) {
+        return { ...host, availability: false };
+      }
+      if (
+        !sharedLogin &&
+        (prepared.hostConfigured ||
+          (host.selectedAuthMode &&
+            (host.selectedCredential?.source !== "harness" || !observedNative)))
+      ) {
+        return host;
+      }
       if (
         !harness?.readModelCatalogReadiness &&
         !observedNative &&
@@ -372,16 +410,17 @@ export function prepareModelCatalogView(params: {
         ready =
           isCurrent() &&
           harness?.authBootstrap === "harness" &&
-          harness.supports({
-            provider,
-            modelId: entry.id,
-            requestedRuntime: runtime,
-            modelProvider: {
-              preparedAuth: { source: "harness" },
-              endpointOverrides: "none",
-              requestTransportOverrides: "none",
-            },
-          }).supported;
+          (sharedLogin ||
+            harness.supports({
+              provider,
+              modelId: entry.id,
+              requestedRuntime: runtime,
+              modelProvider: {
+                preparedAuth: { source: "harness" },
+                endpointOverrides: "none",
+                requestTransportOverrides: "none",
+              },
+            }).supported);
         const observation = ready
           ? harness?.readModelCatalogReadiness?.({
               config: params.observationConfig ?? params.cfg,

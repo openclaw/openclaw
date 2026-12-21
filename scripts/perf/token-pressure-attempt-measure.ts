@@ -1,21 +1,3 @@
-/**
- * Synthetic long-session replay through the real AgentSession loop, attempt prompt
- * submission, stream observer, context guards, and foreground compaction budget.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/token-pressure-attempt-measure.ts \
- *   --mode timing --requests 32 --output /path/to/result.json
- * --base-dir loads pinned snapshots of the ownerPaths listed below. Run A/A, then alternating A/B
- * in separate processes, at least five samples each. Repeat --mode allocation
- * and --mode counts; counting hooks are absent from timing/allocation runs.
- * Acceptance: identical pressure/budget vectors, fewer scanned characters per
- * request, lower CPU/allocation, no >20% latency regression. Setup is excluded.
- * This measures the real in-memory attempt request path, not Gateway I/O,
- * startup, provider network latency, or durable SQLite/workspace scale.
- * --large-results uses 120 megabyte-scale CJK tool results and checks projection bytes.
- * Counts include character floors as well as token pressure.
- * Tools use the production finalizer; --mutable-tools covers raw SDK declarations.
- * --projected-history seeds 1,500 messages and installs the real replay converter.
- * --mode profile writes a warm main-thread CPU profile alongside --output.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -324,7 +306,6 @@ const projectionState = createToolResultPromptProjectionState();
 const contextGuards = installEmbeddedAttemptContextGuards({
   activeSession: session,
   agentDir: "/synthetic-pressure/agent",
-  // Prepared auth/admission resources are unused by this in-memory boundary replay.
   attempt: attempt as Parameters<typeof installEmbeddedAttemptContextGuards>[0]["attempt"],
   computerContextEpoch: { value: 0 },
   dropThinkingBlocksForEstimate: false,
@@ -371,7 +352,6 @@ session.agent.streamFn = (_model, context) => {
   stream.end(message);
   return stream;
 };
-// The guard installers consume prepared attempt facts; real session/tool state remains owned by AgentSession.
 const input = {
   attempt,
   runAbortController: new AbortController(),
@@ -415,7 +395,7 @@ contextGuards.observeRequestPressure = async (request) => {
   const cpu = process.threadCpuUsage(cpuStart);
   precheckCpuUs += cpu.user + cpu.system;
   precheckMs.push(performance.now() - started);
-  pressures.push(pressure);
+  pressures.push(typeof pressure === "number" ? pressure : pressure.estimatedPromptTokens);
   return pressure;
 };
 const streamGuards = installEmbeddedAttemptStreamGuards(input, {
@@ -438,7 +418,6 @@ const unsubscribe = session.subscribe((event) => {
     modelState.captureModelEvent(event);
   }
 });
-// Match each revision's foreground preparation composition; all estimates come from production owners.
 const tokenPressure = await import("../../src/agents/sessions/context-token-pressure.js");
 const estimateFixed =
   typeof tokenPressure.createFixedRequestTokenEstimator === "function"
@@ -504,7 +483,6 @@ async function replay() {
     toolResultAggregateMaxChars: 4_000_000,
     toolResultPromptProjectionState: projectionState,
     trajectoryRecorder: null,
-    transcriptLeafId: null,
     onFinalPromptText: noop,
     persistToolResultProjections: async () => {},
     prepareRequestTokenPressure,
@@ -564,7 +542,6 @@ try {
   assert.equal(pressures.length, requestCount);
   assert(pressures[0]! >= 100_000, "fixture must exceed 100k estimated tokens");
   if (values.mode === "counts" && !values["base-dir"] && !values["mutable-tools"]) {
-    // Two requests warm projections of the initial history and first appended result.
     const tail = requestScans.slice(2);
     assert(
       tail.every(({ chars }) => chars < pendingText.length * 4 + 10_000),

@@ -52,7 +52,12 @@ import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contra
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "../state/openclaw-agent-db-lease.js";
 import { AGENT_FTS_SCHEMAS } from "../state/openclaw-agent-fts-schema.js";
+import {
+  hasSessionWindowOrphans,
+  sessionWindowOrphansBlockMigration,
+} from "../state/openclaw-agent-session-window-repair.js";
 import type { OpenClawDatabaseSchemaPreflight } from "../state/openclaw-database-preflight.types.js";
+import { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
@@ -164,6 +169,7 @@ export async function backupDoctorMigrationDatabases(params: {
   versionMigrationsOnly?: boolean;
   check?: "quick" | "full";
   repair?: { key: string; validate?: (database: DatabaseSync) => void };
+  sqliteAuthority?: DoctorSqliteMaintenanceAuthority;
 }): Promise<
   MigrationMessages & {
     versionMigrations?: NonNullable<OpenClawDatabaseSchemaPreflight["pendingMigrations"]>;
@@ -171,6 +177,26 @@ export async function backupDoctorMigrationDatabases(params: {
   }
 > {
   const sharedPath = resolveOpenClawStateSqlitePath(params.env);
+  const postgresPaths = new Map(
+    [
+      ...new Set([
+        ...params.pendingDatabasePaths,
+        ...params.databasePaths,
+        ...(isStatePostgres() ? [sharedPath] : []),
+      ]),
+    ].flatMap((pathname) => {
+      const input = pathname === sharedPath ? stateEngineInput() : agentEngineInput();
+      return input ? [[pathname, input] as const] : [];
+    }),
+  );
+  if (postgresPaths.size === 0 && params.sqliteAuthority) {
+    return backupDoctorSqliteDatabases({
+      env: params.env,
+      pendingDatabasePaths: params.pendingDatabasePaths,
+      databasePaths: params.databasePaths,
+      authority: params.sqliteAuthority,
+    });
+  }
   const pending = new Set(params.pendingDatabasePaths);
   if (await needsSharedStateMigrationBackup(sharedPath)) {
     pending.add(sharedPath);
@@ -225,14 +251,6 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks.set(realpathSync.native(pathname), integrity);
     }
   }
-  const postgresPaths = new Map(
-    [
-      ...new Set([...pending, ...params.databasePaths, ...(isStatePostgres() ? [sharedPath] : [])]),
-    ].flatMap((pathname) => {
-      const input = pathname === sharedPath ? stateEngineInput() : agentEngineInput();
-      return input ? [[pathname, input] as const] : [];
-    }),
-  );
   if (postgresPaths.size > 0) {
     const { backupDoctorPostgresMigration } = await import("./doctor-postgres-migration.js");
     const changes: string[] = [];
@@ -281,7 +299,8 @@ export async function backupDoctorMigrationDatabases(params: {
     }
   }
   const backup = async () => {
-    if (migrationTables.size > 0) {
+    // Only an explicit check scans the live source; automatic callers verify the backup copies.
+    if (migrationTables.size > 0 && params.check) {
       await withSqliteIntegrityWorkerScope(
         () => maintenance.assertAdmission(),
         async () => {
@@ -315,12 +334,46 @@ export async function backupDoctorMigrationDatabases(params: {
       integrityChecks,
     });
   };
+  // Backup verification checks the foreign keys a migration validates, so the migration's orphan
+  // window repair runs first. A quarantined store stays untouched until checked Doctor recovery.
+  const orphanTargets = (params.check ? [] : (params.agentDatabaseTargets ?? [])).filter(
+    (target) => {
+      const migration = params.pendingMigrations?.find((entry) => entry.path === target.path);
+      if (
+        migration?.kind !== "agent" ||
+        !sessionWindowOrphansBlockMigration({
+          ...migration,
+          versionMigrationOnly: params.versionMigrationsOnly,
+        }) ||
+        readOpenClawDatabaseQuarantineFailure("agent", target.path, {
+          env: params.env,
+          fresh: true,
+        })
+      ) {
+        return false;
+      }
+      using database = openNodeSqliteDatabase(target.path, { readOnly: true });
+      return hasSessionWindowOrphans(database);
+    },
+  );
+  const orphanChanges =
+    orphanTargets.length > 0
+      ? await (
+          await import("../infra/state-migrations.session-window-repair.js")
+        ).repairDoctorSessionWindowsBeforeMigration({
+          env: params.env,
+          targets: orphanTargets,
+          fullCheck: false,
+        })
+      : [];
   let result: MigrationMessages;
   try {
     result = await backup();
+    result.changes = [...orphanChanges, ...result.changes];
   } catch (error) {
     if (
       error instanceof DoctorMaintenanceRefusalError ||
+      !params.check ||
       !params.agentDatabaseTargets?.length ||
       !collectNestedErrorCandidates(error).some(
         (cause) => cause instanceof Error && isTerminalSqliteIntegrityError(cause),
@@ -333,6 +386,7 @@ export async function backupDoctorMigrationDatabases(params: {
     const changes = await repairDoctorSessionWindowsBeforeMigration({
       env: params.env,
       targets: params.agentDatabaseTargets,
+      fullCheck: true,
     });
     if (changes.length === 0) {
       throw error;
