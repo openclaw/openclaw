@@ -388,7 +388,6 @@ export function createCodexSessionCatalogControl(params: {
           }
         },
         readNative: async (query, remainingRows, foreground) => {
-          // Activity can outlive the discovery request that bound this resident index.
           if (
             !foreground &&
             binding.source &&
