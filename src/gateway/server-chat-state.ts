@@ -118,7 +118,7 @@ type ChatRunRecord = assistantText.ChatRunBufferState & {
   bufferIsCurrent?: () => boolean;
   releaseBufferAuthority?: () => void;
   liveTextGroup?: AbortController;
-  liveTextEpoch?: { transcriptHandoff?: true };
+  liveTextEpoch?: { transcriptHandoff?: true; needsSnapshot?: boolean };
   planSnapshot?: ChatRunPlanSnapshot;
   progressSnapshot?: ChatRunProgressSnapshot;
   canvasBlocks?: ChatCanvasBlock[];

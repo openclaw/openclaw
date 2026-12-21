@@ -250,6 +250,33 @@ it("preserves live ordering across one shared import and retires superseded pane
   }
 });
 
+it("refreshes history only for a forward gap in the selected run", async () => {
+  pendingImport.release();
+  const runId = "streaming";
+  const pane = await harness(runId);
+  const { sessionKey } = pane.state;
+  pane.chat(runId, "delta", "First");
+  await vi.waitFor(() => expect(pane.state.chatRunId).toBe(runId));
+  const request = vi
+    .spyOn(pane.state.client!, "request")
+    .mockResolvedValue(activeHistory(sessionKey, runId, "Question", "First and second"));
+  const gap = {
+    sessionKey,
+    runId,
+    stream: "error",
+    ts: 1,
+    data: { reason: "seq gap", expected: 3, received: 4 },
+  };
+  pane.send("agent", { ...gap, sessionKey: "agent:main:other" });
+  pane.send("agent", { ...gap, runId: "other" });
+  pane.send("agent", { ...gap, data: { ...gap.data, received: 2 } });
+  const reads = () => request.mock.calls.filter(([method]) => method === "chat.history");
+  expect(reads()).toHaveLength(0);
+  pane.send("agent", gap);
+  await vi.waitFor(() => expect(pane.state.chatStream).toBe("First and second"));
+  expect(reads()).toHaveLength(1);
+});
+
 it.each(["selected", "replacement"] as const)(
   "keeps a Matrix DM pending reload when a foreign terminal matches the %s pane",
   async (paneKind) => {

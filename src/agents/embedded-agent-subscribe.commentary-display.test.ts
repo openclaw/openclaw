@@ -2,6 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { projectInFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../gateway/server-chat.agent-events.test-helpers.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { createSubscribedSessionHarness } from "./embedded-agent-subscribe.e2e-harness.js";
 import { createOpenAiResponsesTextBlock } from "./embedded-agent-subscribe.openai-responses.test-helpers.js";
 import {
@@ -13,12 +14,15 @@ import {
 import { createEnteredGate } from "./entered-gate.test-support.js";
 
 type Options = Omit<Parameters<typeof createSubscribedSessionHarness>[0], "runId">;
-function commentaryHarness(options: Options) {
+function commentaryHarness(options: Options, dropDelta?: string) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   vi.setSystemTime(new Date("2026-05-09T00:00:00.000Z"));
   const gateway = createAgentEventTestHarness();
   gateway.register("run", "main", "run");
   const unsubscribe = subscribeAgentEvents((event) => {
+    if (dropDelta && event.stream === "assistant" && event.data.delta === dropDelta) {
+      return;
+    }
     if (event.runId === "run") {
       return gateway.handler(event);
     }
@@ -56,6 +60,20 @@ function textBlock(text: string, id: string, phase: "commentary" | "final_answer
   return { ...createOpenAiResponsesTextBlock({ text, id, phase }), type: "text" as const };
 }
 describe("commentary preambles", () => {
+  it("restores missing answer text after a gap followed by usage", async () => {
+    const { emit, subscription, snapshot } = commentaryHarness({}, " on Thursday");
+    const message = (text: string) => textMessage(text, "openai-completions");
+    emit({ type: "message_start", message: message("") });
+    update(emit, message("Meet"), { type: "text_delta", delta: "Meet" });
+    update(emit, message("Meet on Thursday"), { type: "text_delta", delta: " on Thursday" });
+    await subscription.waitForPendingEvents();
+    expect(await snapshot()).toBe("Meet");
+    emitAgentEvent({ runId: "run", stream: "usage", data: { outputTokens: 4 } });
+    update(emit, message("Meet on Thursday at noon."), { type: "text_delta", delta: " at noon." });
+    await subscription.waitForPendingEvents();
+    expect(await snapshot()).toBe("Meet on Thursday at noon.");
+  });
+
   it.each(["anthropic-messages", "openai-responses"] as const)(
     "coalesces %s commentary and preserves its complete boundary text",
     async (api) => {

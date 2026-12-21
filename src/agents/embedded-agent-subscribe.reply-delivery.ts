@@ -270,7 +270,12 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
                 text: display.text,
                 replace: displayData?.replace === true,
               }
-            : { itemId: assistantItemId, delta: displayData?.delta ?? "", replace: false };
+            : {
+                itemId: assistantItemId,
+                delta: displayData?.delta ?? "",
+                snapshot: display.text,
+                replace: false,
+              };
         if (eventData && !eventData.replace) {
           assistantProjection.rawDelta = eventData.delta;
         }

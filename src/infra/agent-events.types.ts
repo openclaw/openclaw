@@ -59,6 +59,7 @@ export type AgentAssistantProjection = {
   itemId: string;
   replace: boolean;
   rawDelta?: string;
+  snapshot?: string;
 } & ({ text: string; delta?: never } | { delta: string; text?: never });
 
 export type AgentEventRuntimePayload = AgentEventPayload & {

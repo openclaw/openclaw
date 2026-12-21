@@ -124,17 +124,12 @@ function finalAssistantReplyHasPullRequestLink(
   );
 }
 
-function observerDigestMatchesAuthoritativeRun(
-  state: ChatPageHost,
-  digest: SessionObserverDigest,
-): boolean {
+function matchesActiveRun(state: ChatPageHost, runId: string | undefined): boolean {
   if (state.chatRunId) {
-    return digest.runId === state.chatRunId;
+    return runId === state.chatRunId;
   }
   const session = selectedChatSessionRow(state);
-  return Boolean(
-    session?.hasActiveRun && digest.runId && session.activeRunIds?.includes(digest.runId),
-  );
+  return Boolean(session?.hasActiveRun && runId && session.activeRunIds?.includes(runId));
 }
 
 export function handleChatLiveEvent(
@@ -322,7 +317,7 @@ function applyPageGatewayEvent(
     if (
       !payload ||
       !uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
-      !observerDigestMatchesAuthoritativeRun(state, payload)
+      !matchesActiveRun(state, payload.runId)
     ) {
       return;
     }
@@ -340,6 +335,23 @@ function applyPageGatewayEvent(
   if (event.event === "agent" || event.event === "session.tool") {
     // SAFETY: AgentEvent streams; the reducer checks session, sequence, and stream-specific data.
     const payload = event.payload as AgentEventPayload | undefined;
+    if (
+      event.event === "agent" &&
+      payload?.stream === "error" &&
+      payload.data?.reason === "seq gap"
+    ) {
+      const { expected, received } = payload.data;
+      if (
+        typeof expected === "number" &&
+        typeof received === "number" &&
+        received > expected &&
+        uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) &&
+        matchesActiveRun(state, payload.runId)
+      ) {
+        refreshChatEventHistory(state, isPresented(), true);
+      }
+      return;
+    }
     if (
       payload?.stream === "notice" &&
       payload.data.phase === "chat_error" &&

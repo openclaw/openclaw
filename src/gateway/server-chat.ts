@@ -1045,7 +1045,7 @@ export function createAgentEventHandler({
       }
       const run = chatRunState.runs.get(clientRunId);
       if (run) {
-        run.liveTextEpoch = {};
+        run.liveTextEpoch = { needsSnapshot: evt.seq > last + 1 };
       }
     }
     if (!unownedStatus) {
@@ -1103,6 +1103,10 @@ export function createAgentEventHandler({
       const appendBase =
         !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
       const run = chatRunState.getOrCreate(clientRunId);
+      if (run.liveTextEpoch?.needsSnapshot && !suppressAssistant && evt.assistantProjection) {
+        input.text = evt.assistantProjection.snapshot ?? evt.assistantProjection.text;
+        run.liveTextEpoch.needsSnapshot = false;
+      }
       const hadRawText = Boolean(run.rawBuffer);
       preambleClears.delete(run);
       const clearing =
