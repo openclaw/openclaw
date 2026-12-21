@@ -190,33 +190,11 @@ export function soleActiveRunId(row?: GatewaySessionRow | null) {
   return row.activeRunIds?.length === 1 ? row.activeRunIds[0] : undefined;
 }
 
-export function resolveChatRunStartedAt(
-  { chatRunClock: clock, sessionKey }: RunLifecycleHost,
-  runId: string | null | undefined,
-  row?: GatewaySessionRow | null,
-  snapshotStart?: number,
-) {
-  if (snapshotStart && snapshotStart > 0 && snapshotStart <= Date.now()) {
-    return snapshotStart;
-  }
-  if (!runId) {
-    return null;
-  }
-  if (clock?.sessionKey === sessionKey && clock.runId === runId) {
-    return clock.startedAt;
-  }
-  return runId === soleActiveRunId(row) &&
-    row?.startedAt &&
-    row.startedAt > 0 &&
-    row.startedAt <= Date.now()
-    ? row.startedAt
-    : null;
-}
-
 export function adoptStartedChatRun(
   host: RunLifecycleHost & Parameters<typeof reduceChatSessionProjection>[0],
   runId: string,
   startedAt?: number,
+  rowStart?: number,
 ): void {
   if (host.chatRunStatus?.runId === runId || host.lastLocalTerminalReconcile?.runId === runId) {
     return;
@@ -239,7 +217,7 @@ export function adoptStartedChatRun(
       host.providerPolicyNotice = null;
     }
   }
-  setActiveChatRun(host, runId, startedAt);
+  setActiveChatRun(host, runId, startedAt, rowStart);
   setChatRunOwner(host, runId);
   if (!adopted || host.chatStream == null) {
     host.chatStream = "";

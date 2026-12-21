@@ -9,6 +9,7 @@ import type { ChatContextHandoff, CompactionStatus } from "./tool-stream-contrac
 export type BuildChatItemsProps = ChatInputPlacementProps &
   ChatThreadDisplayProps & {
     paneId: string;
+    provisionalStart?: boolean;
     sessionKey: string;
     archiveNotice?: Extract<ChatItem, { kind: "notice" }>;
     compactionStatus?: CompactionStatus | null;

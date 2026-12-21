@@ -135,6 +135,7 @@ export function buildChatItems(
       handedOff ? segments.filter((segment) => segment.runId !== handedOff) : segments,
       handedOff ? tools.filter((message) => message.runId !== handedOff) : tools,
       props.initialTurnId ?? null,
+      props.provisionalStart,
     );
     return progress;
   };

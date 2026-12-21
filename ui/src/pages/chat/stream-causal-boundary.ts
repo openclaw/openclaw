@@ -8,6 +8,7 @@ import { streamSegmentHasItemId, type ChatStreamSegment } from "../../lib/chat/c
 import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 
 export type StreamCausalBoundaryState = {
+  sessionKey?: string;
   chatMessages?: unknown[];
   chatRunId?: string | null;
   chatStreamSegments?: ChatStreamSegment[];
@@ -15,8 +16,22 @@ export type StreamCausalBoundaryState = {
 
 type StreamRolloverState = Pick<
   import("./tool-stream-contract.ts").ToolStreamHost,
-  "chatRunId" | "chatStream" | "chatRunClock" | "chatStreamSegments"
+  "sessionKey" | "chatRunId" | "chatStream" | "chatRunClock" | "chatStreamSegments"
 >;
+
+export function validRunStart(value: unknown) {
+  return typeof value === "number" && value > 0 && value <= Date.now() ? value : null;
+}
+
+export function matchingRunClock(state: Partial<StreamRolloverState>, runId = state.chatRunId) {
+  const clock = state.chatRunClock;
+  return clock && clock.sessionKey === state.sessionKey && clock.runId === runId ? clock : null;
+}
+
+export function readOwnedChatRunStartedAt(state: Partial<StreamRolloverState>) {
+  const clock = matchingRunClock(state);
+  return clock?.provisional ? null : validRunStart(clock?.startedAt);
+}
 
 export function replaceChatStream(
   state: Pick<StreamRolloverState, "chatRunId" | "chatStream" | "chatStreamSegments">,
@@ -145,7 +160,7 @@ export function retainPersistedStreamPrefix(
       ...(host.chatStreamSegments ?? []),
       {
         text,
-        ts: host.chatRunClock?.startedAt ?? Date.now(),
+        ts: readOwnedChatRunStartedAt(host) ?? Date.now(),
         runId: host.chatRunId,
         persisted: true,
       },

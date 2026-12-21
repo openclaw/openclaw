@@ -37,7 +37,7 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import { steerTargetRunId } from "./stream-causal-boundary.ts";
+import { matchingRunClock, steerTargetRunId, validRunStart } from "./stream-causal-boundary.ts";
 import type {
   ChatContextHandoff,
   ToolStreamHost,
@@ -499,12 +499,18 @@ export function setActiveChatRun(
   owner: ChatSessionProjectionOwner,
   runId: string,
   startedAt?: number,
+  rowStart?: number,
 ): void {
-  const clock = owner.chatRunClock;
-  const start = owner.chatQueue?.find((item) => item.sendRunId === runId)?.createdAt ?? startedAt;
-  if (clock?.sessionKey !== owner.sessionKey || clock.runId !== runId) {
+  const { sessionKey } = owner;
+  const queued = owner.chatQueue?.find((item) => item.sendRunId === runId);
+  const start = validRunStart(queued?.createdAt) ?? validRunStart(startedAt);
+  if (start) {
+    owner.chatRunClock = { sessionKey, runId, startedAt: start };
+  } else if (!validRunStart(matchingRunClock(owner, runId)?.startedAt)) {
     owner.chatRunClock =
-      start === undefined ? null : { sessionKey: owner.sessionKey, runId, startedAt: start };
+      rowStart && validRunStart(rowStart)
+        ? { sessionKey, runId, startedAt: rowStart, provisional: true }
+        : null;
   }
   if (owner.chatRunId === runId) {
     return;

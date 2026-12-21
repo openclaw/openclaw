@@ -17,6 +17,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
   lastUserMessageIndex,
+  readOwnedChatRunStartedAt,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
@@ -143,7 +144,7 @@ export function visibleAssistantStreamParts(
         text: visible,
         replacementText: state.chatStream,
         source: "current",
-        timestamp: state.chatRunClock?.startedAt ?? Date.now(),
+        timestamp: readOwnedChatRunStartedAt(state) ?? Date.now(),
         runId: state.chatRunId ?? undefined,
       });
     }

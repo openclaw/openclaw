@@ -51,6 +51,7 @@ import {
   mayRestoreOwnCancelledInputs,
   readChatInputRunIds,
 } from "./chat-pending-inputs.ts";
+import { clearWorkingProgress } from "./chat-progress.ts";
 import { observeReconnectHistoryIdentity } from "./chat-reconnect-reply.ts";
 import { isChatRunRecoveryStatus, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
@@ -352,6 +353,16 @@ export async function hydrateChatHistory(
           sessionInfo: response.sessionInfo,
         }
       : null;
+    if (!state.chatRunId) {
+      const { sessionInfo: row } = response;
+      const clock = state.chatRunClock;
+      if (!run && row && !isSessionRunStateActive(row)) {
+        clearWorkingProgress(sessionKey);
+      }
+      if (clock && (clock.sessionKey !== sessionKey || !row?.activeRunIds?.includes(clock.runId))) {
+        state.chatRunClock = null;
+      }
+    }
     const runProjectionsBeforeApply = readRuns();
     const applyRun = (
       currentRunProjections: typeof runProjectionsBeforeApply,
@@ -602,13 +613,6 @@ export async function hydrateChatHistory(
       }
       if (!state.chatRunId) {
         state.chatStream = null;
-        if (
-          !run &&
-          !isSessionRunStateActive(res.sessionInfo ?? {}) &&
-          state.chatRunClock?.sessionKey === sessionKey
-        ) {
-          state.chatRunClock = null;
-        }
       }
     }
 

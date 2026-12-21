@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-// @vitest-environment node
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
+// @vitest-environment node
+import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
   appendTerminalAssistantMessage as appendTerminal,
   historyReplacedVisibleStream,
@@ -75,7 +76,7 @@ function idle<T extends Record<string, unknown>>(overrides: T) {
   return {
     chatStream: null,
     chatRunClock: null,
-    chatStreamSegments: [],
+    chatStreamSegments: [] as StreamReconciliationState["chatStreamSegments"],
     chatToolMessages: [],
     toolStreamById: new Map<string, ToolStreamEntry>(),
     toolStreamOrder: [],
@@ -132,6 +133,23 @@ function createConcurrentToolStreamState() {
   };
   return { state, toolCallId, foregroundIdentity, backgroundIdentity, foregroundMessage };
 }
+
+it.each([
+  ["other", "run"],
+  ["main", "old"],
+])("rejects a foreign clock for %s/%s", (sessionKey, runId) => {
+  const state = idle({
+    sessionKey: "main",
+    chatRunId: "run",
+    chatStream: "Checking",
+    chatRunClock: { sessionKey, runId, startedAt: 10 },
+  });
+  const before = Date.now();
+  expect(visibleParts(state, visibleStreamOptions)[0].timestamp).toBeGreaterThanOrEqual(before);
+  retainPersistedStreamPrefix(state);
+  expect(state.chatStreamSegments).toMatchObject([{ runId: "run", ts: expect.any(Number) }]);
+  expect(state.chatStreamSegments[0]?.ts).toBeGreaterThanOrEqual(before);
+});
 
 it("settles a paged steered run before unrelated input", () => {
   const messages = [

@@ -19,7 +19,7 @@ import {
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
-  resolveChatRunStartedAt,
+  soleActiveRunId,
   reconcileChatRunFromSessionRow,
   setChatRunError,
 } from "./run-lifecycle.ts";
@@ -103,11 +103,9 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
-    : undefined;
-  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
-  const inFlightRunId = run?.runId?.trim() ?? soleActiveRunId;
+  const activeRunIds = sessionInfo?.activeRunIds;
+  const sole = soleActiveRunId(sessionInfo);
+  const inFlightRunId = run?.runId?.trim() ?? sole;
   if (!inFlightRunId) {
     if (
       !sessionInfo ||
@@ -232,16 +230,12 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    const startedAt = resolveChatRunStartedAt(state, inFlightRunId, sessionInfo, run?.startedAt);
-    state.chatRunClock =
-      startedAt === null
-        ? null
-        : {
-            sessionKey: state.sessionKey,
-            runId: inFlightRunId,
-            startedAt,
-          };
-    adoptStartedChatRun(state, inFlightRunId);
+    adoptStartedChatRun(
+      state,
+      inFlightRunId,
+      run?.startedAt,
+      sole === inFlightRunId ? sessionInfo?.startedAt : undefined,
+    );
   }
   if (!run || state.chatRunId !== inFlightRunId) {
     return;

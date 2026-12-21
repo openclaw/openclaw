@@ -174,6 +174,7 @@ export type ChatThreadProps = Omit<
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
     stream: string | null;
     streamStartedAt: number | null;
+    provisionalStart?: boolean;
     runId?: string | null;
     runUsageById?: ReadonlyMap<string, RunOutputUsage>;
     queue: ChatQueueItem[];

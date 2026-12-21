@@ -42,9 +42,39 @@ describe("compaction savings", () => {
 });
 
 describe("resolveWorkingProgress", () => {
-  it("replaces a provisional start with a later owned start without changing the row", () => {
-    const row = progress("run", 25_000, [], [], []);
-    expect(progress("run", 95_000, [], [], [])).toEqual({ ...row, startedAt: 95_000 });
+  it("ticks while a supplied start is in the future", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100_000);
+    const first = progress("run", 110_000, [], [], []);
+    vi.setSystemTime(105_000);
+    expect(progress("run", 110_000, [], [], [])).toEqual(first);
+  });
+  it.each(["direct", "delta", "row"])("does not backdate a fresh turn (%s)", (source) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(60_000);
+    const row = progress(null, null, [], [], []);
+    vi.setSystemTime(2_885_000);
+    if (source !== "direct") {
+      expect(progress("fresh", null, [], [], [], null, false).startedAt).toBe(2_885_000);
+    }
+    expect(progress("fresh", 2_880_000, [], [], [], null, source === "row")).toMatchObject({
+      key: row.key,
+      startedAt: 2_880_000,
+    });
+  });
+  it("retains an anonymous row only until a different owner is known", () => {
+    const old = progress("old", 100, [], [], []);
+    expect(progress(null, null, [], [], []).key).toBe(old.key);
+    expect(progress("fresh", 200, [], [], []).key).not.toBe(old.key);
+  });
+  it("keeps the provisional start through a tool receipt until the snapshot corrects it", () => {
+    const tool = { runId: "live", __openclawToolStreamReceivedAt: 100_000 };
+    const row = progress("live", 25_000, [], [], [], null, true);
+    expect(progress("live", 25_000, [], [], [tool], null, true)).toEqual(row);
+    expect(progress("live", 95_000, [], [], [tool], null, false)).toEqual({
+      ...row,
+      startedAt: 95_000,
+    });
   });
   beforeEach(() => resetWorkingProgress());
   afterEach(() => {
@@ -87,7 +117,7 @@ describe("resolveWorkingProgress", () => {
   );
 
   it.each(["failed", "held", "waiting-idle", "waiting-reconnect"] as const)(
-    "retains matching durable timing from a %s send until its start is known",
+    "retains matching durable timing from a %s send after the run is identified",
     (sendState) => {
       const queue = ["old-run", "active-run"].map((id, i) =>
         send(
@@ -97,7 +127,7 @@ describe("resolveWorkingProgress", () => {
           sendState === "waiting-reconnect" ? undefined : "Review required",
         ),
       );
-      expect(progress("active-run", null, queue, [], [])).toMatchObject({
+      expect(progress("active-run", 3_000, queue, [], [])).toMatchObject({
         runId: "active-run",
         startedAt: 2_000,
       });
@@ -109,7 +139,7 @@ describe("resolveWorkingProgress", () => {
     const submitted = progress(null, null, queue, [], []);
     const segments = [{ runId: "old-run", ts: 1_000 }];
     expect(progress(null, null, queue, segments, [])).toEqual(submitted);
-    expect(progress("new-run", null, [], segments, [])).toEqual(submitted);
+    expect(progress("new-run", 61_000, [], segments, [])).toEqual(submitted);
     expect(submitted).toMatchObject({ runId: "new-run", startedAt: 60_000 });
   });
 
@@ -119,7 +149,7 @@ describe("resolveWorkingProgress", () => {
       expect(
         progress(
           "active-run",
-          null,
+          3_000,
           [],
           [
             { runId, ts: 500 },
@@ -172,10 +202,10 @@ describe("resolveWorkingProgress", () => {
     for (let index = 0; index < 40; index++) {
       resolveWorkingProgress(`agent:main:other-${index}`, `run-${index}`, 3_000, [], [], []);
       if (index % 5 === 0) {
-        expect(progress("current-run", null, [], [], [])).toEqual(current);
+        expect(progress("current-run", 9_000, [], [], [])).toEqual(current);
       }
     }
-    expect(progress("current-run", null, [], [], [])).toEqual(current);
+    expect(progress("current-run", 9_000, [], [], [])).toEqual(current);
     expect(resolveWorkingProgress(retired, "retired-run", 9_000, [], [], [])).toMatchObject({
       runId: "retired-run",
       startedAt: 9_000,

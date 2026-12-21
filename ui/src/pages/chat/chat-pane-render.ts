@@ -30,11 +30,7 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import {
-  chatHistoryRequests,
-  getAcceptedChatHistorySession,
-  isInitialChatHistoryUnavailable,
-} from "./chat-history-state.ts";
+import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
@@ -56,6 +52,7 @@ import {
   dismissChatError,
   resolveChatPaneFollowUpMode,
 } from "./chat-pane-state.ts";
+import { isSubmitting } from "./chat-progress.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -75,10 +72,10 @@ import {
   dismissChatRunError,
   hasAbortableSessionRun,
   hasDirectSessionRun,
-  resolveChatRunStartedAt,
   soleActiveRunId,
 } from "./run-lifecycle.ts";
 import { lockChatScroll, scheduleChatScroll } from "./scroll.ts";
+import { matchingRunClock, validRunStart } from "./stream-causal-boundary.ts";
 import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
@@ -210,15 +207,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       channelAvatar: selectedSession ?? undefined,
     };
     const projectionRunId = resolveChatProjectionRunId({
-      localRunId: state.chatRunId,
+      localRunId: state.chatRunId ?? state.chatQueue.find(isSubmitting)?.sendRunId,
       activeRunIds: selectedSession?.activeRunIds,
       queue: state.chatQueue,
     });
-    const activeRunId = projectionRunId ?? soleActiveRunId(selectedSession) ?? null;
-    const historySession = getAcceptedChatHistorySession(state);
-    const clockSession = historySession?.activeRunIds?.includes(activeRunId ?? "")
-      ? historySession
-      : selectedSession;
+    const sole = soleActiveRunId(selectedSession);
+    const activeRunId = projectionRunId ?? sole ?? null;
+    const clock = matchingRunClock(state, activeRunId);
+    const ownedStart = clock?.provisional ? null : validRunStart(clock?.startedAt);
+    const rowStart =
+      activeRunId === sole
+        ? validRunStart(selectedSession?.startedAt)
+        : !selectedSession
+          ? validRunStart(clock?.startedAt)
+          : null;
     const historyHasMore = catalogKey
       ? Boolean(this.history.catalogCursor)
       : chatHistoryOlderSelector(state) !== null;
@@ -518,8 +520,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         return catalog ? null : state.chatStream;
       },
       reasoning: catalog ? null : state.chatReasoning,
-      streamStartedAt: catalog ? null : resolveChatRunStartedAt(state, activeRunId, clockSession),
-      runId: catalog ? null : projectionRunId,
+      streamStartedAt: catalog ? null : (ownedStart ?? rowStart),
+      provisionalStart: !ownedStart && (!projectionRunId || rowStart !== null),
+      runId: catalog ? null : activeRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
       followUpMode: state.chatFollowUpMode,

@@ -1642,12 +1642,13 @@ describe("loadChatHistory retry handling", () => {
   it("places materialized streamed text after a persisted user prompt with a later clock", async () => {
     const userTimestamp = 200;
     const streamTimestamp = 100;
+    vi.spyOn(Date, "now").mockReturnValue(streamTimestamp);
     const persistedUser = userText("first", { seq: 1 }, userTimestamp);
     const { state } = createHistorySnapshot([persistedUser], {
       chatMessages: [persistedUser],
       chatRunId: null,
       chatStream: "Partial answer before history catch-up.",
-      chatRunClock: { sessionKey: "main", runId: "previous", startedAt: streamTimestamp },
+      chatRunClock: { sessionKey: "main", runId: "previous", startedAt: 50 },
     });
     await loadChatHistory(state);
     expectTranscript(

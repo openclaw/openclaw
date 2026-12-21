@@ -4,6 +4,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import { validRunStart } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
@@ -51,13 +52,11 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress & { rowRunId: string | null }>();
+const workingProgressBySession = new Map<
+  string,
+  WorkingProgress & { rowRunId: string | null; observed: boolean }
+>();
 const idleObservedAtBySession = new Map<string, number>();
-export function clearAnonymousWorkingProgress(sessionKey: string) {
-  if (workingProgressBySession.get(sessionKey)?.runId === null) {
-    workingProgressBySession.delete(sessionKey);
-  }
-}
 
 let anonymousWorkingProgressId = 0;
 
@@ -203,10 +202,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
     hasInlineSubmission(item) &&
-    (item.sendState === "waiting-model" ||
-      item.sendState === "submitting" ||
-      item.sendState === "sending" ||
-      isQueuedSendInlineState(item))
+    (item.sendState === "waiting-model" || isSubmitting(item) || isQueuedSendInlineState(item))
   );
 }
 
@@ -218,75 +214,69 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
+  provisional?: boolean,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
-  const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
-  const queuedProgress =
-    pendingSends.find((item) => item.sendState === "submitting" || item.sendState === "sending") ??
-    pendingSends[0];
-  const queuedRunId = queuedProgress?.sendRunId ?? queuedProgress?.pendingRunId;
-  const idleObservedAt = runId
-    ? undefined
-    : getSessionCacheValue(idleObservedAtBySession, sessionKey);
-  const observedSinceIdle = (at: unknown) =>
-    idleObservedAt === undefined || (typeof at === "number" && at > idleObservedAt);
+  const submitted = visibleSends.find(isSubmitting);
+  const queued = submitted ?? visibleSends.find((item) => !isQueuedSendInlineState(item));
+  const queuedId = queued?.sendRunId ?? queued?.pendingRunId;
+  const idle = runId ? undefined : getSessionCacheValue(idleObservedAtBySession, sessionKey);
   const activity = [
     ...toolMessages.map((message) => {
       const tool = asRecord(message);
       return { runId: tool?.runId, ts: tool?.["__openclawToolStreamReceivedAt"] };
     }),
     ...streamSegments,
-  ].filter((item) => observedSinceIdle(item.ts));
-  const activityRunId = activity.findLast(
-    (item) => typeof item.runId === "string" && item.runId,
-  )?.runId;
-  const submitted =
-    queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending";
-  const explicitRunId =
-    runId ??
-    (submitted ? queuedRunId : undefined) ??
-    (typeof activityRunId === "string" ? activityRunId : undefined) ??
-    queuedRunId ??
-    null;
+  ].filter(({ ts }) => idle === undefined || (typeof ts === "number" && ts > idle));
+  const last = activity.findLast((item) => typeof item.runId === "string" && item.runId)?.runId;
+  const id =
+    runId ?? (submitted && queuedId) ?? (typeof last === "string" ? last : queuedId) ?? null;
   const cached = workingProgressBySession.get(sessionKey);
-  const candidates = [
-    cached?.runId === explicitRunId ? cached.startedAt : undefined,
-    runId || !explicitRunId || placementTurnId === queuedProgress?.id ? streamStartedAt : undefined,
-    ...visibleSends
-      .filter(
-        (item) =>
-          item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
-      )
-      .filter((item) =>
-        explicitRunId
-          ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
-          : item === queuedProgress,
-      )
-      .map((item) => item.createdAt),
-    ...activity
-      .filter((item) => !explicitRunId || item.runId === explicitRunId)
-      .map((item) => item.ts),
-  ].filter((value): value is number => typeof value === "number" && value >= 0);
-  const startedAt = Math.min(
-    Date.now(),
-    ...(runId && streamStartedAt !== null && streamStartedAt >= 0 ? [streamStartedAt] : candidates),
-  );
+  const rowRunId = id ?? cached?.rowRunId ?? null;
+  const sameRow = !cached?.rowRunId || cached.rowRunId === rowRunId;
   const key =
-    (!explicitRunId || !cached?.runId || cached.runId === explicitRunId
-      ? cached?.key
-      : undefined) ??
+    (sameRow ? cached?.key : undefined) ??
     `stream-working:${JSON.stringify([
       sessionKey,
-      explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
+      id ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
-  const rowRunId = explicitRunId ?? cached?.rowRunId ?? null;
+  const now = Date.now();
+  const stream =
+    runId || !id || placementTurnId === queued?.id ? validRunStart(streamStartedAt) : null;
+  const observed = provisional === undefined && stream === now;
+  const sameClock =
+    cached?.runId === id || (!cached?.rowRunId && !queued && (observed || provisional));
+  let start = cached?.runId === id && !cached.observed ? cached.startedAt : null;
+  for (const item of visibleSends) {
+    if (item.id === placementTurnId && stream && !isQueuedSendInlineState(item)) {
+      continue;
+    }
+    if (id ? (item.sendRunId ?? item.pendingRunId) === id : item === queued) {
+      start = Math.min(start ?? now, validRunStart(item.createdAt) ?? now);
+    }
+  }
+  for (const item of activity) {
+    if (!id || item.runId === id) {
+      start = Math.min(start ?? now, validRunStart(item.ts) ?? now);
+    }
+  }
+  if (stream && !provisional && !observed) {
+    start = Math.min(start ?? now, stream);
+  }
+  const startedAt = start ?? (sameClock && cached?.observed ? cached.startedAt : now);
   setSessionCacheValue(workingProgressBySession, sessionKey, {
     key,
-    runId: explicitRunId,
-    startedAt,
+    runId: id,
     rowRunId,
+    startedAt,
+    observed: start === null,
   });
-  return { key, runId: rowRunId, startedAt };
+  const displayStart = provisional && stream ? Math.min(start ?? stream, stream) : startedAt;
+  return { key, runId: rowRunId, startedAt: displayStart };
+}
+
+export function isSubmitting(item: ChatQueueItem) {
+  return item.sendState === "submitting" || item.sendState === "sending";
 }
 
 export function clearWorkingProgress(sessionKey: string): void {

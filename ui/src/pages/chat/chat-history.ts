@@ -19,7 +19,6 @@ import {
   setChatHistoryLoad,
 } from "./chat-history-state.ts";
 import { readChatInputRunIds } from "./chat-pending-inputs.ts";
-import { clearAnonymousWorkingProgress } from "./chat-progress.ts";
 import { pendingReconnectPaint } from "./chat-reconnect-reply.ts";
 import type { ChatRunStartupPhase } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
@@ -200,7 +199,6 @@ export async function loadChatHistory(
         if (opts.deferBranches !== true) {
           void refreshChatBranches(state, { ifStale: true });
         }
-        clearAnonymousWorkingProgress(sessionKey);
         setChatHistoryLoad(state, {
           phase: "committed",
           sessions,

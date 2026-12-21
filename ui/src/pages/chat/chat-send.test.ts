@@ -1826,8 +1826,9 @@ describe("handleSendChat", () => {
   ])(
     "preserves pre-ACK activity through $adoption adoption after $previousRunId",
     async ({ previousRunId, adoption }) => {
-      let now = 100_000;
-      vi.spyOn(Date, "now").mockImplementation(() => ++now);
+      vi.spyOn(Date, "now").mockImplementation(() =>
+        Math.ceil(performance.timeOrigin + performance.now()),
+      );
       const acknowledgement = createDeferred<{ status: string; runId: string }>();
       const host = makeChatHost({
         requestHandlers: { "chat.send": () => acknowledgement.promise },

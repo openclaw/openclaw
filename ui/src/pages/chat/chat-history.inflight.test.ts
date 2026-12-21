@@ -28,6 +28,7 @@ import {
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock } from "./chat-host.test-support.ts";
+import { resolveWorkingProgress } from "./chat-progress.ts";
 import {
   admitChatSubmission,
   readChatSessionProjectionScope,
@@ -768,6 +769,28 @@ it.each([
   history.inFlightRun.startedAt = 95_000;
   await loadChatHistory(state);
   expect(state.chatRunClock?.startedAt).toBe(95_000);
+});
+
+it("keeps anonymous work across active history but drops a foreign clock", async () => {
+  const history = activeHistory("live");
+  history.inFlightRun = undefined;
+  history.sessionInfo!.activeRunIds = ["live", "other"];
+  const state = createState(history);
+  state.chatRunClock = { sessionKey: "foreign", runId: "live", startedAt: 1 };
+  const progress = () => resolveWorkingProgress(state.sessionKey, null, null, [], [], []);
+  const row = progress();
+  await loadChatHistory(state);
+  expect.soft(progress()).toEqual(row);
+  expect(state.chatRunClock).toBeNull();
+});
+
+it("does not install a clock for a locally settled snapshot", async () => {
+  const history = activeHistory("done");
+  history.inFlightRun!.startedAt = 100;
+  const state = createState(history);
+  state.chatRunStatus = { runId: "done", sessionKey: "main", phase: "done", occurredAt: 200 };
+  await loadChatHistory(state);
+  expect(state).toMatchObject({ chatRunId: null, chatRunClock: null });
 });
 
 it("recovers the start when a delta beats untimed history", async () => {

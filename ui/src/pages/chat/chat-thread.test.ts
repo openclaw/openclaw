@@ -664,7 +664,7 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
-  it.each([-1, 110_000])("ignores an out-of-range working start of %i", (streamStartedAt) => {
+  it.each([-1, 0, 110_000])("ignores an out-of-range working start of %i", (streamStartedAt) => {
     vi.spyOn(Date, "now").mockReturnValue(100_000);
     expect(readingIndicator({ stream: "", streamStartedAt })?.startedAt).toBe(100_000);
   });
@@ -689,7 +689,7 @@ describe("buildCachedChatItems working spark", () => {
         }),
       ],
     });
-    const acknowledged = project({ runId: "run-1", stream: "", streamStartedAt: null });
+    const acknowledged = project({ runId: "run-1", stream: "", streamStartedAt: 2_000 });
     expect(pending.indicator.startedAt).toBe(1_000);
     expect(acknowledged.indicator).toMatchObject({
       key: pending.indicator.key,
@@ -767,7 +767,7 @@ describe("buildCachedChatItems working spark", () => {
     vi.setSystemTime(60_500);
     expect(
       indicatorFor({ runId: "second-run", stream: "", streamStartedAt: 60_500 }),
-    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_500 });
+    ).toMatchObject({ key: admitted.key, runId: "second-run", startedAt: 60_000 });
   });
 
   it("yields to the initial-load skeleton on an empty thread", () => {
