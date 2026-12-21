@@ -441,6 +441,32 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     }),
   );
+  it("dictates in a reclaimed workspace even when the model accepts recordings", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({
+          ...row,
+          placement: { ...createActiveSessionPlacement(), state: "reclaimed" as const },
+        })),
+      });
+      await expect
+        .poll(() => page.locator('[data-chat-model-select="true"]').textContent())
+        .toContain("Voice");
+      const mic = page.locator(".chat-send-btn--voice");
+      await expect.poll(() => mic.getAttribute("aria-label")).toBe("Dictation");
+      await mic.click();
+      await admit();
+      await page.getByRole("status").filter({ hasText: "Listening…" }).waitFor();
+      await button(page, "Stop and keep text").click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("spoken words", true);
+      await close();
+      await expectDraft(textarea, "spoken words");
+      expect(await textarea.isEditable()).toBe(true);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it.each(["chat", "new"] as const)(
     "dictates into the %s draft when uploads are disabled on an audio model",
     (route) =>
