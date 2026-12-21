@@ -656,6 +656,14 @@ it("keeps suggestions reachable until focus leaves search for the date filters",
   expect($(".knowledge-suggestion")).toBeNull();
   expect(input.value).toBe("River project");
   expect(since.value).toBe("2026-11-01");
+  input.focus();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const escape = () =>
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  expect(escape()).toBe(false);
+  expect(escape()).toBe(true);
 });
 
 it("explains the ranked search display limit when another page exists", async () => {
