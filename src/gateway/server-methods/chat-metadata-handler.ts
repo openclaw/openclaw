@@ -24,7 +24,7 @@ import { readWorkerPlacementIdentity } from "../worker-environments/placement-pr
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
-import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
+import { ChatMetadataStaleError, ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { prepareChatMetadataSessionRead } from "./chat-metadata-session-read.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
@@ -220,18 +220,18 @@ export const handleChatMetadataRequest = createPreparedReadHandler(
       throw error;
     }
   },
-  (error, { req, respond }) => {
-    if (error instanceof ChatMetadataStartingError) {
-      respond(
+  (error, { req: { method }, respond }) => {
+    const starting = error instanceof ChatMetadataStartingError;
+    if (starting || error instanceof ChatMetadataStaleError) {
+      return respond(
         false,
         undefined,
         errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
-          details: { ...gatewayStartupUnavailableDetails(), method: req.method },
+          details: starting ? { ...gatewayStartupUnavailableDetails(), method } : undefined,
         }),
       );
-      return;
     }
     if (error instanceof SessionMutationAuthorizationChangedError) {
       respond(false, undefined, error.error);

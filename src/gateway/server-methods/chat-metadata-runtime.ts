@@ -34,6 +34,7 @@ import {
   captureGenerationFacts,
   ChatMetadataOwnerRetiredError,
   ChatMetadataSnapshotUnavailableError,
+  ChatMetadataStaleError,
   ChatMetadataStartingError,
   generationFactsMatch,
   type PreparedGenerationFacts,
@@ -370,6 +371,7 @@ export function createGatewayChatMetadataRuntime(params: {
   const readCurrent = async <Result>(
     agentId: string,
     project: (generation: PreparedMetadataGeneration) => Promise<PreparedProjection<Result>>,
+    retry?: { generation: PreparedMetadataGeneration; error: ChatMetadataStaleError },
   ): Promise<Result> => {
     assertOpen();
     if (!hasPublished && !lastError) {
@@ -389,25 +391,29 @@ export function createGatewayChatMetadataRuntime(params: {
     if (!generation) {
       throw lastError ?? new ChatMetadataSnapshotUnavailableError();
     }
-    const readProjection = await project(generation).catch((error: unknown) => {
-      if (error instanceof ChatMetadataOwnerRetiredError && current) {
-        const id = normalizeAgentId(agentId);
-        const ownerForAgent = (facts: PreparedGenerationFacts) =>
-          facts.agents.find((agent) => agent.agentId === id)?.owner;
-        const retired = ownerForAgent(generation.facts);
-        const successor = ownerForAgent(current.facts);
-        if (successor && successor.isCurrent !== retired?.isCurrent) {
-          return project(current);
-        }
+    if (retry?.error instanceof ChatMetadataOwnerRetiredError) {
+      const id = normalizeAgentId(agentId);
+      const owner = (read: PreparedMetadataGeneration) =>
+        read.facts.agents.find((agent) => agent.agentId === id)?.owner.isCurrent;
+      const successor = owner(generation);
+      if (!successor || successor === owner(retry.generation)) {
+        throw retry.error;
       }
-      throw error;
-    });
-    assertOpen();
-    if (!readProjection.isCurrent()) {
-      throw new ChatMetadataSnapshotUnavailableError();
     }
-    assertAgentDatabaseReadAdmitted(agentId);
-    return readProjection.read();
+    try {
+      const projection = await project(generation);
+      assertOpen();
+      if (!projection.isCurrent()) {
+        throw new ChatMetadataStaleError();
+      }
+      assertAgentDatabaseReadAdmitted(agentId);
+      return projection.read();
+    } catch (error) {
+      if (retry || !(error instanceof ChatMetadataStaleError)) {
+        throw error;
+      }
+      return readCurrent(agentId, project, { generation, error });
+    }
   };
 
   const publishedModelLists = new Map<
@@ -463,18 +469,11 @@ export function createGatewayChatMetadataRuntime(params: {
     }
     let generation: PreparedMetadataGeneration | undefined;
     let result: ModelsListResult | undefined;
-    const readPrepared = () =>
-      readCurrent(request.agentId, async (read) => {
+    try {
+      result = await readCurrent(request.agentId, async (read) => {
         generation = read;
         const prepared = await read.modelLists.read(request);
         return prepared ?? { isCurrent: () => true, read: () => undefined };
-      });
-    try {
-      result = await readPrepared().catch((error: unknown) => {
-        if (error instanceof ChatMetadataSnapshotUnavailableError) {
-          return readPrepared();
-        }
-        throw error;
       });
     } catch (error) {
       const fallback =

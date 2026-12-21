@@ -127,6 +127,30 @@ afterEach(async () => {
 });
 
 describe("chat metadata store", () => {
+  it("retries a transient command read once without startup details", async () => {
+    vi.useFakeTimers();
+    mount();
+    const error = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "refreshing",
+      retryable: true,
+      retryAfterMs: 0,
+    });
+    request
+      .mockRejectedValueOnce(startupPending())
+      .mockRejectedValueOnce(error)
+      .mockResolvedValue(metadata("fresh"));
+    const reading = load();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await reading;
+    expect(peek()).toEqual(metadata("fresh"));
+    request.mockRejectedValue(error);
+    const failed = expect(revalidate()).rejects.toBe(error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await failed;
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
   it("keeps the startup catalog when cron bindings load and refreshes on a catalog change", async () => {
     mount(retained);
     const snapshot = beginModelCatalogSnapshot(client, retained);

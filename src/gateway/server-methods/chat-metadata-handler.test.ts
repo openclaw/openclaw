@@ -41,6 +41,28 @@ import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } f
 
 type MetadataFixture = ReturnType<typeof createPersonalMetadataFixture>;
 
+it("reports a retired command owner as retryable without claiming startup", async () => {
+  const config = { agents: { entries: { main: {} } } };
+  const harness = createChatMetadataHarness(config);
+  harness.setOwner({ ...harness.getPreparedOwner()!, isCurrent: () => false });
+  await harness.refresh();
+  const respond = vi.fn<RespondFn>();
+  await callMetadata({
+    params: { agentId: "main", includeModels: false },
+    context: createDirectChatContext({
+      getRuntimeConfig: () => config,
+      readChatMetadata: harness.runtime.read,
+    }),
+    respond,
+  });
+  expect(respond).toHaveBeenCalledWith(false, undefined, {
+    code: "UNAVAILABLE",
+    message: expect.stringContaining("owner retired"),
+    retryable: true,
+    retryAfterMs: 0,
+  });
+});
+
 it("serves commands independently of another agent's remembered model list", async ({ signal }) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const fixture = createOtherAgentChatMetadataFixture(signal);

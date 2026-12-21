@@ -42,7 +42,8 @@ export class ChatMetadataSnapshotUnavailableError extends Error {
   }
 }
 
-export class ChatMetadataOwnerRetiredError extends ChatMetadataSnapshotUnavailableError {}
+export class ChatMetadataStaleError extends ChatMetadataSnapshotUnavailableError {}
+export class ChatMetadataOwnerRetiredError extends ChatMetadataStaleError {}
 
 export function assertPreparedAgentCurrent(agent: ChatMetadataProjectionFacts) {
   if (!agent.owner.isCurrent()) {
