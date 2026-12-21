@@ -50,6 +50,7 @@ import {
   resolveSessionSubscriptionKey,
   resolveSessionSubscriptionKeys,
 } from "./session-subscription-keys.js";
+import { projectCommittedTranscriptMessage } from "./session-transcript-entry-message.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import {
   readSessionMessageByIdAsync,
@@ -463,7 +464,13 @@ async function handleTranscriptUpdateBroadcast(
   let publicationFailed = false;
   let messageSeq = asPositiveSafeInteger(update.messageSeq);
   let transcriptPosition: TranscriptDisplayPosition | undefined;
-  if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
+  if (message !== undefined && update.anchor?.displaySeq !== undefined) {
+    const committed = projectCommittedTranscriptMessage(message, update.anchor);
+    message = committed.message;
+    messageSeq = committed.seq;
+    transcriptPosition = committed.transcriptPosition;
+  } else if (message !== undefined && update.messageId && completeTarget && targetSessionId) {
+    // SDK compatibility path: plugins that don't pass the append's anchor yet keep their stored position.
     try {
       const stored = await readSessionMessageByIdAsync(
         {

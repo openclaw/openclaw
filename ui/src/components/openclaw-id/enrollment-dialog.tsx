@@ -30,6 +30,7 @@ type EnrollmentView =
   | "openclawId.enrollmentDenied"
   | "openclawId.enrollmentReadError"
   | "openclawId.enrollmentApprovalError"
+  | "openclawId.enrollmentWaitingForDevice"
   | "openclawId.errorApprovalExpired";
 
 export function EnrollmentReview(props: {
@@ -79,7 +80,7 @@ export function EnrollmentReview(props: {
     active = true;
     if (!previous) {
       setConfirmed(false);
-      setView("common.loading");
+      setView(device && !deny ? "openclawId.enrollmentWaitingForDevice" : "common.loading");
     }
     try {
       if (device) {
@@ -236,7 +237,9 @@ export function EnrollmentReview(props: {
           <button
             type="button"
             class="btn"
-            disabled={view() === "common.loading"}
+            disabled={
+              view() === "common.loading" || view() === "openclawId.enrollmentWaitingForDevice"
+            }
             onClick={() => {
               props.onRefresh?.();
               void update();

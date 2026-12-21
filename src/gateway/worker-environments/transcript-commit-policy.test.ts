@@ -109,9 +109,11 @@ describe.each([false, true])("worker mirror policy (recovery: %s)", (recoverPers
       ok: true,
       lifecycleRevision: "fixture",
       messages: messages.map((message, index) =>
-        Object.assign(
-          { appended: false, message, messageId: ["result", "final"][index] },
-          !recoverPersistedBatch ? { messageSeq: 3 + index * 2 } : {},
+        expect.objectContaining(
+          Object.assign(
+            { appended: false, message, messageId: ["result", "final"][index] },
+            !recoverPersistedBatch ? { messageSeq: 3 + index * 2 } : {},
+          ),
         ),
       ),
     });
