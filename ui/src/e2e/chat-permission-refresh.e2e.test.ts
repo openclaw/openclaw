@@ -6,6 +6,7 @@ import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { ControlUiMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
+  captureUiProofEnabled,
   chatSessionListResponse,
   controlUiSessionUrl,
   createChatFlowE2eSuite,
@@ -40,13 +41,6 @@ suite.define(() => {
             sessions: [session],
             sessionKey: session.key,
             historyMessages: [{ role: "assistant", content: reply, timestamp: 1000 }],
-            methodResponses: {
-              "sessions.list": {
-                cases: [
-                  { match: { spawnedBy: session.key }, response: chatSessionListResponse([]) },
-                ],
-              },
-            },
           });
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
           const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
@@ -69,7 +63,7 @@ suite.define(() => {
           await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("full");
           await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
           const timing = trigger.locator("[data-chat-permission-next-turn]");
-          const checkTiming = async () => {
+          const checkTiming = async (state: string) => {
             await expect.poll(() => timing.isVisible()).toBe(true);
             expect(await timing.textContent()).toBe("Changes may apply next turn.");
             const [button, note] = await Promise.all([trigger.boundingBox(), timing.boundingBox()]);
@@ -77,9 +71,7 @@ suite.define(() => {
             expect(note!.x + note!.width).toBeLessThanOrEqual(button!.x + button!.width);
             expect(button!.x).toBeGreaterThanOrEqual(0);
             expect(button!.x + button!.width).toBeLessThanOrEqual(width);
-          };
-          const capture = async (state: string) => {
-            if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            if (captureUiProofEnabled) {
               const frame = await takeControlUiScreenshotFrame(page, pane, [editor, message], {
                 animations: "disabled",
               });
@@ -89,8 +81,7 @@ suite.define(() => {
               );
             }
           };
-          await capture("closed");
-          await checkTiming();
+          await checkTiming("closed");
           if (width <= 400) {
             const [model, mic, stop, shell] = await Promise.all([
               composer.locator(".chat-controls__model-trigger").boundingBox(),
@@ -106,20 +97,13 @@ suite.define(() => {
           if (width <= 400) {
             await expect.poll(() => composer.getAttribute("data-composer-resting")).toBe("true");
           }
-          await capture("unfocused");
-          await checkTiming();
-          await gateway.setSessionsListResponse(
-            chatSessionListResponse([
-              { ...session, permissionMode: "full", hasActiveRun: false, updatedAt: 2 },
-            ]),
-          );
+          await checkTiming("unfocused");
+          const idle = { ...session, permissionMode: "full", hasActiveRun: false, updatedAt: 2 };
+          await gateway.setSessionsListResponse(chatSessionListResponse([idle]));
           await gateway.emitGatewayEvent("sessions.changed", {
-            ...session,
+            ...idle,
             sessionKey: session.key,
             reason: "patch",
-            permissionMode: "full",
-            hasActiveRun: false,
-            updatedAt: 2,
           });
           await expect.poll(() => timing.count()).toBe(0);
           if (width <= 400) {
