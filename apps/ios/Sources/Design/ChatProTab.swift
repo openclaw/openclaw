@@ -19,6 +19,7 @@ struct ChatProTab: View {
     @AppStorage(ChatPreferences.keepsCommentaryKey) private var keepsCommentary = true
     @AppStorage(ChatEndPullShortcut.storageKey) private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
     @AppStorage(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    @AppStorage("talk.button.enabled") private var talkButtonEnabled = true
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
@@ -512,9 +513,10 @@ struct ChatProTab: View {
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
-                talkControl: Self.shouldExposeCaptureControl(
-                    isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
-                    isCaptureInFlight: self.appModel.talkMode.isEnabled)
+                talkControl: (self.talkButtonEnabled || self.appModel.talkMode.isEnabled) &&
+                    Self.shouldExposeCaptureControl(
+                        isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
+                        isCaptureInFlight: self.appModel.talkMode.isEnabled)
                     ? Self.talkControl(appModel: self.appModel)
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
