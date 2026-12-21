@@ -16,6 +16,7 @@ import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -60,6 +61,7 @@ import {
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import {
+  estimateProjectedRequestTokenPressure,
   resolvePersistedRequestAnchor,
   type RequestContextObservation,
 } from "./preemptive-compaction.js";
@@ -488,6 +490,25 @@ export function installEmbeddedAttemptStreamGuards(
         fixedTokenPressure,
         previousRequest,
       });
+      const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
+      if (onContextLimit) {
+        const window = Math.min(
+          attempt.contextTokenBudget ?? Number.POSITIVE_INFINITY,
+          model.contextWindow ?? Number.POSITIVE_INFINITY,
+        );
+        if (pressure.estimatedPromptTokens >= window) {
+          const fixedTokens = estimateProjectedRequestTokenPressure({
+            context: { ...context, messages: [] },
+            model,
+            fixedTokenPressure,
+          }).estimatedPromptTokens;
+          const remaining = window - fixedTokens;
+          onContextLimit(
+            request.requestIndex === 1 ? (remaining > 0 ? remaining : window) : undefined,
+          );
+          throw new SessionForkContextLimitError();
+        }
+      }
       if (accountingStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
       }

@@ -53,12 +53,23 @@ export type SessionTranscriptModelContext = {
   forkFacts?: SessionModelContextForkFacts;
 };
 
-export type SessionModelContextForkRead = "latest-message" | "turn" | "token-pressure";
+export type SessionForkHistoryBudget = {
+  maxTokens: number;
+  maxEvents: number;
+  requireUser?: true;
+};
+
+export type SessionModelContextForkRead =
+  | "latest-message"
+  | "turn"
+  | "token-pressure"
+  | SessionForkHistoryBudget;
 
 export type SessionModelContextForkFacts = {
   latestMessageId?: string;
   turn?: SessionForkTurn;
   tokenPressure?: SessionModelContextTokenPressure;
+  historyFits?: boolean;
 };
 
 export type SessionModelContextTokenPressure = {

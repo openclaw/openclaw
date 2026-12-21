@@ -615,16 +615,18 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
-  attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
-    api: attempt.model.api,
-    agentId: input.sessionAgentId,
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-    wireModelId: attempt.model.id,
-    baseUrl: attempt.model.baseUrl,
-    authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
-  });
+  attempt.promptCacheKey = attempt.sessionForkRequest?.recentHistory
+    ? undefined
+    : resolveSessionBoundaryPromptCacheKey({
+        api: attempt.model.api,
+        agentId: input.sessionAgentId,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        wireModelId: attempt.model.id,
+        baseUrl: attempt.model.baseUrl,
+        authProfileId: attempt.authProfileId,
+        promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
+      });
 
   const bootstrapStartedAt = Date.now();
   await input.withOwnedTranscriptWrite(async () => {

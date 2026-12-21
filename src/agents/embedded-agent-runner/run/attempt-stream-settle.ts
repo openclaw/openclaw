@@ -439,6 +439,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   const streamExtraParamsOverride = {
     ...attempt.streamParams,
+    ...(attempt.sessionForkRequest?.recentHistory ? { cacheRetention: "none" } : {}),
     fastMode: attempt.fastMode,
     ...(attempt.provider === "openai" && attempt.cyberAccessProgram !== undefined
       ? { accessPrograms: { cyber: attempt.cyberAccessProgram } }

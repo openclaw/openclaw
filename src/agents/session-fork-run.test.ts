@@ -345,6 +345,7 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
         entry,
       },
       prompt: "what is it doing?",
+      sideForkHistory: "full",
       tools: [],
       currentModel: model,
       toolRefusalNote: "Do not continue the task.",
@@ -365,6 +366,7 @@ it("keeps compacted context and the tool refusal note in the fork run", async ()
     expect(contexts.map(({ events }) => events.length > 0)).toEqual([false, false, true]);
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       prompt: "what is it doing?",
+      disableCompactionRecovery: true,
       sessionForkRequest: { toolRefusalNote: "Do not continue the task." },
     });
     expect(spy.mock.calls[0]?.[0]?.silentExpected).toBe(true);
@@ -633,9 +635,13 @@ describe("fork history bound", () => {
     contextWindow: number;
     resultChars: number;
     userChars?: number;
+    sideForkHistory?: "full" | "recent";
+    assembledContextLimit?: number;
   }) {
     let history: string[] = [];
-    let call: Parameters<typeof embeddedAgent.runEmbeddedAgent>[0] | undefined;
+    const requests: Array<
+      Parameters<typeof embeddedAgent.runEmbeddedAgent>[0]["sessionForkRequest"]
+    > = [];
     await withSessionState(`bounded-${params.resultChars}`, async ({ scope, state: fixture }) => {
       const manager = SessionManager.open(scope);
       await manager.appendCustomEntryAsync("openclaw.system-prompt", {
@@ -679,7 +685,11 @@ describe("fork history bound", () => {
         timestamp: 4,
       });
       const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockImplementation(async (run) => {
-        call = run;
+        requests.push(run.sessionForkRequest);
+        if (params.assembledContextLimit && requests.length === 1) {
+          run.sessionForkRequest?.onContextLimit?.(params.assembledContextLimit);
+          throw new Error("The assembled request exceeds the context limit");
+        }
         history = (run.sessionManager?.buildSessionContext().messages ?? []).map((message) =>
           JSON.stringify(message),
         );
@@ -702,16 +712,52 @@ describe("fork history bound", () => {
           model: { provider: "openai", model: "gpt-test" },
           workspaceDir: fixture.workspaceDir,
           timeoutMs: 30_000,
+          sideForkHistory: params.sideForkHistory,
         },
         async (res) => res,
       );
       if (!outcome.ok) {
+        if (!params.assembledContextLimit) {
+          expect(spy).not.toHaveBeenCalled();
+        }
         throw outcome.error instanceof Error ? outcome.error : new Error(String(outcome.error));
       }
-      expect(spy).toHaveBeenCalledOnce();
     });
-    return { history, pin: call?.sessionForkRequest?.pin };
+    return { history, requests, pin: requests.at(-1)?.pin };
   }
+
+  it("refuses an oversized user question before admitting the model", async () => {
+    await expect(
+      forkHistory({ contextWindow: 20_000, resultChars: 1_500_000, sideForkHistory: "full" }),
+    ).rejects.toMatchObject({ name: "SessionForkContextLimitError" });
+  });
+
+  it("admits a bounded Advisor review without the source cache identity", async () => {
+    const { history, requests } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 1_500_000,
+      sideForkHistory: "recent",
+    });
+    expect(history.join("\n")).toContain("stock is low");
+    expect(history.join("\n")).toContain("Tool result body omitted from this bounded context");
+    expect(requests).toEqual([
+      { recentHistory: true, onContextLimit: expect.any(Function), ownOutputLimit: false },
+    ]);
+  });
+
+  it("tries recent Advisor context after the full request is refused before dispatch", async () => {
+    const { history, requests } = await forkHistory({
+      contextWindow: 20_000,
+      resultChars: 10_000,
+      sideForkHistory: "recent",
+      assembledContextLimit: 10_000,
+    });
+    expect(requests).toEqual([
+      expect.objectContaining({ pin: expect.objectContaining({ prefix: "Pinned system prompt" }) }),
+      { recentHistory: true, onContextLimit: expect.any(Function), ownOutputLimit: false },
+    ]);
+    expect(history.join("\n")).toContain("stock is low");
+  });
 
   it("omits tool-result bodies from a source history the fork model cannot fit", async () => {
     const { history, pin } = await forkHistory({ contextWindow: 20_000, resultChars: 1_500_000 });
