@@ -50,44 +50,55 @@ internal class ChatAttachmentExporter(
   private val state = ChatAttachmentTransfers()
   val transfers: StateFlow<Map<String, ChatAttachmentTransfer>> = state.transfers
   private val jobs = ConcurrentHashMap<String, Job>()
-  private val staged = ConcurrentHashMap<String, StagedChatAttachment>()
-  @Volatile private var lastOwner: String? = null
+  private val staged = ConcurrentHashMap<OwnedKey, StagedChatAttachment>()
+  private val resultOwners = ConcurrentHashMap<String, String>()
 
   /**
-   * Attachment references are scoped to a Gateway, session and agent, so cached copies and finished
-   * results must not carry across them. Files already handed to other apps are left in place.
+   * Attachment references are scoped to a Gateway, session and agent. Cached copies and finished
+   * results therefore remember the owner that started their transfer, even if it finishes after the
+   * user switched away. Files already handed to other apps are left in place.
    */
-  @Synchronized
-  private fun resetForOwner() {
-    val current = owner()
-    if (lastOwner != null && lastOwner != current) {
-      staged.clear()
-      state.clearFinished()
-    }
-    lastOwner = current
+  private data class OwnedKey(
+    val owner: String,
+    val key: String,
+  )
+
+  private fun forgetOtherOwners(current: String) {
+    staged.keys.removeIf { it.owner != current }
+  }
+
+  private fun publish(
+    key: String,
+    startedBy: String,
+    result: () -> Unit,
+  ) {
+    resultOwners[key] = startedBy
+    result()
   }
 
   /** Finished results belong to the owner that produced them, so another session must not show or open them. */
   fun transferFor(
     all: Map<String, ChatAttachmentTransfer>,
     key: String,
-  ): ChatAttachmentTransfer? = all[key]?.takeIf { it is ChatAttachmentTransfer.Active || lastOwner == owner() }
+  ): ChatAttachmentTransfer? = all[key]?.takeIf { it is ChatAttachmentTransfer.Active || resultOwners[key] == owner() }
 
   /** Starts one save per attachment that is not already transferring. */
   fun save(descriptors: List<ChatAttachmentDescriptor>) {
-    resetForOwner()
+    val startedBy = owner()
+    forgetOtherOwners(startedBy)
     descriptors.forEach { descriptor ->
       if (!state.begin(descriptor.key, ChatAttachmentAction.Save)) return@forEach
       // Undispatched so the fetch resolves the chat session that was visible at the tap.
       scope.launch(start = CoroutineStart.UNDISPATCHED) {
         jobs[descriptor.key] = currentCoroutineContext().job
         try {
-          state.saved(descriptor.key, saveToDownloads(descriptor))
+          val saved = saveToDownloads(descriptor)
+          publish(descriptor.key, startedBy) { state.saved(descriptor.key, saved) }
         } catch (cancelled: CancellationException) {
-          state.cancelled(descriptor.key, staged.containsKey(descriptor.key))
+          publish(descriptor.key, startedBy) { state.cancelled(descriptor.key, staged.containsKey(OwnedKey(startedBy, descriptor.key))) }
           throw cancelled
         } catch (failure: Exception) {
-          state.failed(descriptor.key, ChatAttachmentAction.Save, chatAttachmentFailure(failure))
+          publish(descriptor.key, startedBy) { state.failed(descriptor.key, ChatAttachmentAction.Save, chatAttachmentFailure(failure)) }
         } finally {
           jobs.remove(descriptor.key)
         }
@@ -100,12 +111,14 @@ internal class ChatAttachmentExporter(
     descriptor: ChatAttachmentDescriptor,
     action: ChatAttachmentAction,
   ): StagedChatAttachment? {
-    resetForOwner()
-    staged[descriptor.key]?.takeIf { it.file.isFile }?.let { reusable ->
-      state.stagedIfIdle(descriptor.key)
+    val startedBy = owner()
+    forgetOtherOwners(startedBy)
+    val stagedKey = OwnedKey(startedBy, descriptor.key)
+    staged[stagedKey]?.takeIf { it.file.isFile }?.let { reusable ->
+      publish(descriptor.key, startedBy) { state.stagedIfIdle(descriptor.key) }
       return reusable
     }
-    staged.remove(descriptor.key)
+    staged.remove(stagedKey)
     if (!state.begin(descriptor.key, action)) return null
     jobs[descriptor.key] = currentCoroutineContext().job
     // External URI grants outlive the chat. Unique directories keep a later export from replacing
@@ -125,16 +138,16 @@ internal class ChatAttachmentExporter(
         progressReporter(descriptor.key),
       )
       val ready = StagedChatAttachment(checkNotNull(file), mimeType)
-      staged[descriptor.key] = ready
-      state.staged(descriptor.key)
+      staged[stagedKey] = ready
+      publish(descriptor.key, startedBy) { state.staged(descriptor.key) }
       return ready
     } catch (cancelled: CancellationException) {
       directory.deleteRecursively()
-      state.cancelled(descriptor.key, staged.containsKey(descriptor.key))
+      publish(descriptor.key, startedBy) { state.cancelled(descriptor.key, staged.containsKey(stagedKey)) }
       throw cancelled
     } catch (failure: Exception) {
       directory.deleteRecursively()
-      state.failed(descriptor.key, action, chatAttachmentFailure(failure))
+      publish(descriptor.key, startedBy) { state.failed(descriptor.key, action, chatAttachmentFailure(failure)) }
       return null
     } finally {
       jobs.remove(descriptor.key)
@@ -152,7 +165,7 @@ internal class ChatAttachmentExporter(
     key: String,
     action: ChatAttachmentAction,
     failure: ChatAttachmentFailure,
-  ) = state.failed(key, action, failure)
+  ) = publish(key, owner()) { state.failed(key, action, failure) }
 
   private fun progressReporter(key: String): (Long, Long?) -> Unit {
     var reported = 0L

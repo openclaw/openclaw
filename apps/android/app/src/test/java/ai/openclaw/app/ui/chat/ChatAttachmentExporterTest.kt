@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -295,6 +296,56 @@ class ChatAttachmentExporterTest {
       owner = "gateway-a|b|main"
 
       assertNull(exporter.transferFor(exporter.transfers.value, video.key))
+    }
+
+  @Test
+  fun aSaveFinishingInAnotherSessionIsOnlyShownToTheSessionThatStartedIt() =
+    runBlocking<Unit> {
+      var owner = "gateway-a|a|main"
+      val midway = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val document = checkNotNull(ChatMessageContent(type = "file", mimeType = "application/pdf", fileName = "doc.pdf", artifactId = "artifact-2").toAttachmentDescriptor())
+      val heldVideo = serving(midway = midway, release = release)
+      val pdf = serving(mimeType = "application/pdf")
+      val fetch: ChatAttachmentFetch = { descriptor, openSink, onProgress ->
+        (if (descriptor.key == video.key) heldVideo else pdf)(descriptor, openSink, onProgress)
+      }
+      val exporter = ChatAttachmentExporter(app, scope, fetch) { owner }
+
+      exporter.save(listOf(video))
+      withTimeout(10_000) { midway.await() }
+      owner = "gateway-a|b|main"
+      exporter.save(listOf(document))
+      exporter.awaitTransfer(document.key) { it is ChatAttachmentTransfer.Saved }
+      release.complete(Unit)
+      exporter.awaitTransfer(video.key) { it is ChatAttachmentTransfer.Saved }
+
+      assertNull(exporter.transferFor(exporter.transfers.value, video.key))
+      assertTrue(exporter.transferFor(exporter.transfers.value, document.key) is ChatAttachmentTransfer.Saved)
+      owner = "gateway-a|a|main"
+      assertTrue(exporter.transferFor(exporter.transfers.value, video.key) is ChatAttachmentTransfer.Saved)
+    }
+
+  @Test
+  fun aStageFinishingInAnotherSessionIsNotReusedThere() =
+    runBlocking<Unit> {
+      var owner = "gateway-a|a|main"
+      val calls = AtomicInteger()
+      val midway = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls, midway = midway, release = release)) { owner }
+
+      val first = scope.async { exporter.stage(video, ChatAttachmentAction.Share) }
+      withTimeout(10_000) { midway.await() }
+      owner = "gateway-a|b|main"
+      release.complete(Unit)
+      checkNotNull(first.await())
+      assertNull(exporter.transferFor(exporter.transfers.value, video.key))
+
+      val second = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
+
+      assertEquals(2, calls.get())
+      assertTrue(checkNotNull(first.await()).file != second.file)
     }
 
   @Test
