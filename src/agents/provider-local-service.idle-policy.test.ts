@@ -129,6 +129,26 @@ describe("provider local service unload timer", () => {
     await expectStoppedAfter(pid, MINUTE);
   });
 
+  it("applies a provider idleStopMs edit to an idle server", async () => {
+    setUnloadAfter(0, 0);
+    const { lease, pid } = await startService();
+    lease.release();
+    await expectRunningAfter(pid, 5 * MINUTE);
+    setRuntimeConfigSnapshot({
+      models: {
+        localModels: { unloadAfterMs: { pluggedIn: 0, onBattery: 0 } },
+        providers: {
+          [PROVIDER_ID]: {
+            baseUrl: "",
+            models: [],
+            localService: { command: "", idleStopMs: MINUTE },
+          },
+        },
+      },
+    });
+    await expectStoppedAfter(pid, MINUTE);
+  });
+
   it("unloads promptly after waking when the wall-clock deadline passed during sleep", async () => {
     setUnloadAfter(MINUTE, MINUTE);
     const { lease, pid } = await startService();
