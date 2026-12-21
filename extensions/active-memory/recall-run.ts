@@ -8,7 +8,6 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   cleanupSessionLifecycleArtifacts,
-  formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
   prepareSessionEntryPatch,
   rethrowIncognitoSessionError,
@@ -160,18 +159,13 @@ export async function runRecallSubagent(params: {
   const artifactSessionFile =
     persistedDir !== undefined ? path.join(persistedDir, `${subagentSessionId}.jsonl`) : undefined;
   const storePath = params.storePath;
-  const runtimeSessionFile = formatSqliteSessionFileMarker({
-    agentId: params.agentId,
-    sessionId: subagentSessionId,
-    storePath,
-  });
-  const runtimeSource: ActiveMemoryTranscriptSource = {
+  const runtimeSource = {
     agentId: params.agentId,
     sessionId: subagentSessionId,
     sessionKey: subagentSessionKey,
     storePath,
   };
-  const transcriptSources = [runtimeSource];
+  const transcriptSources: ActiveMemoryTranscriptSource[] = [runtimeSource];
 
   let harnessHasUsableMemoryResult = false;
   let harnessHasUnavailableMemorySearchResult = false;
@@ -228,7 +222,6 @@ export async function runRecallSubagent(params: {
     const runtimeEntry: SessionEntry = {
       pluginOwnerId: params.api.id,
       sessionId: subagentSessionId,
-      sessionFile: runtimeSessionFile,
       updatedAt: Date.now(),
       ...(incognito ? { incognito: true } : {}),
     };
@@ -268,16 +261,10 @@ export async function runRecallSubagent(params: {
         sessionId: subagentSessionId,
         sessionKey: subagentSessionKey,
         agentId: params.agentId,
-        sessionTarget: {
-          agentId: params.agentId,
-          sessionId: subagentSessionId,
-          sessionKey: subagentSessionKey,
-          storePath,
-        },
+        sessionTarget: runtimeSource,
         messageChannel,
         messageProvider,
         senderId: params.senderId,
-        sessionFile: runtimeSessionFile,
         workspaceDir,
         agentDir,
         config: params.runtimeConfig,

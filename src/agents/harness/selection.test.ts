@@ -11,7 +11,10 @@ import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import type {
+  TranscriptEntryAnchor,
+  TranscriptTurnAdmission,
+} from "../../config/sessions/transcript-entry-anchor.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
@@ -37,6 +40,7 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
@@ -73,9 +77,14 @@ import {
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
+import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { createOpenClawOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import {
+  createOpenClawOnlyToolConstructionPlan,
+  createPluginOnlyToolConstructionPlan,
+} from "../test-helpers/tool-construction-plan.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import {
@@ -87,7 +96,7 @@ import type { SystemAgentToolOptions } from "../tools/system-agent-tool.js";
 import { assembleHarnessContextEngine } from "./context-engine-lifecycle.js";
 import { createContextEngineRequiringAssembly } from "./context-engine-lifecycle.test-support.js";
 import type { ContextEngineLogicalTurnLease } from "./context-engine-logical-turn.js";
-import { createTurnLease } from "./context-engine-turn.test-support.js";
+import { createTurnLease, createTurnTarget } from "./context-engine-turn.test-support.js";
 import { prepareAgentHarnessNativeToolPolicies } from "./execution-environment.js";
 import { testTool } from "./host-capability.shard.test-support.js";
 import { resolveAgentHarnessPolicy } from "./policy.js";
@@ -139,12 +148,7 @@ const contextEngineTurnAttemptMocks = vi.hoisted(() => ({
 }));
 const builtInHarnesses = vi.hoisted(() => new WeakSet<object>());
 
-function createTranscriptRecorder(
-  admission: ReturnType<typeof createTranscriptAnchor> & {
-    logicalTurnId: string;
-    role: "user";
-  },
-): UserTurnTranscriptRecorder {
+function createTranscriptRecorder(admission: TranscriptTurnAdmission): UserTurnTranscriptRecorder {
   const message = { role: "user" as const, content: "hello", timestamp: 1 };
   return {
     message,
@@ -297,22 +301,46 @@ function createAttemptParams(config?: OpenClawConfig): EmbeddedRunAttemptParams 
   return createHarnessAttemptParams(selectionAdmittedRunContext, config);
 }
 
-function createTranscriptAnchor(
-  entryId: string,
-  rawSeq: number,
-  activeMessagePosition: number,
-): TranscriptEntryAnchor {
+function createTranscriptSession(sessionId = "session-1") {
   return {
-    agentId: "main",
-    sessionId: "session-1",
-    sessionKey: "agent:main:session-1",
-    storePath: "/tmp/openclaw-agent.sqlite",
+    ...createTurnTarget("/tmp/openclaw-agent.sqlite", sessionId),
     generation: "generation-1",
-    entryId,
-    effectiveParentId: rawSeq === 1 ? null : "user-1",
-    rawSeq,
-    activeMessagePosition,
   };
+}
+
+function createTranscriptAdmission(
+  logicalTurnId: string,
+  sessionId?: string,
+): TranscriptTurnAdmission {
+  return {
+    ...createTranscriptSession(sessionId),
+    entryId: "user-1",
+    effectiveParentId: null,
+    rawSeq: 1,
+    activeMessagePosition: 0,
+    logicalTurnId,
+    role: "user",
+  };
+}
+
+function createTerminalAnchor(sessionId?: string): TranscriptEntryAnchor {
+  return {
+    ...createTranscriptSession(sessionId),
+    entryId: "assistant-1",
+    effectiveParentId: "user-1",
+    rawSeq: 2,
+    activeMessagePosition: 1,
+  };
+}
+
+function createRecordedContextAttempt(logicalTurnId: string) {
+  const admission = createTranscriptAdmission(logicalTurnId);
+  const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+  params.sessionKey = admission.sessionKey;
+  params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
+  const record = vi.fn();
+  params.onContextEngineTurnCandidate = record;
+  return { admission, params, record };
 }
 
 function registerHarness(overrides: Partial<AgentHarness> = {}) {
@@ -1096,12 +1124,8 @@ describe("runAgentHarnessAttempt", () => {
   ] as const)(
     "records terminal context for $selection with $ownership ownership only with complete anchors: $boundary",
     async ({ boundary, selection, ownership }) => {
-      const admission = {
-        ...createTranscriptAnchor("user-1", 1, 0),
-        logicalTurnId: "scheduled-turn",
-        role: "user" as const,
-      };
-      const terminal = createTranscriptAnchor("assistant-1", 2, 1);
+      const admission = createTranscriptAdmission("scheduled-turn");
+      const terminal = createTerminalAnchor();
       const onContextEngineTurnCandidate = vi.fn();
       const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
       const runtimeModelSelection =
@@ -1119,12 +1143,7 @@ describe("runAgentHarnessAttempt", () => {
       }
       params.agentHarnessRuntimeOverride = "codex";
       params.sessionKey = admission.sessionKey;
-      params.sessionTarget = {
-        agentId: admission.agentId,
-        sessionId: admission.sessionId,
-        sessionKey: admission.sessionKey,
-        storePath: admission.storePath,
-      };
+      params.sessionTarget = createTurnTarget(admission.storePath, admission.sessionId);
       params.bootstrapContextRunKind = "cron";
       params.model = { ...params.model, contextWindow: 180_000 };
       params.modelContextWindow = 200_000;
@@ -1191,17 +1210,8 @@ describe("runAgentHarnessAttempt", () => {
   ] as const)(
     "hands accepted native context only its bounded assembly settings: $change",
     async ({ change, tokenBudget, expectedBudget }) => {
-      const admission = {
-        ...createTranscriptAnchor("user-1", 1, 0),
-        logicalTurnId: "bounded-turn",
-        role: "user" as const,
-      };
-      const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
-      params.sessionKey = admission.sessionKey;
+      const { params, record } = createRecordedContextAttempt("bounded-turn");
       params.contextTokenBudget = tokenBudget;
-      params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
-      const record = vi.fn();
-      params.onContextEngineTurnCandidate = record;
       const engine = createContextEngineRequiringAssembly();
       if (change === "assembly failure") {
         engine.assemble = async () => {
@@ -1238,7 +1248,7 @@ describe("runAgentHarnessAttempt", () => {
             ...(change === "observed window"
               ? { contextTokens: 475_000, contextTokensSource: "runtime" as const }
               : {}),
-            contextEngineTerminalAnchor: createTranscriptAnchor("assistant-1", 2, 1),
+            contextEngineTerminalAnchor: createTerminalAnchor(),
             runtimeModelSelection: {
               provider: change === "provider" ? "other-provider" : attempt.provider,
               model: change === "model" ? "other-model" : attempt.modelId,
@@ -1273,16 +1283,7 @@ describe("runAgentHarnessAttempt", () => {
   it.each(["failed", "aborted"] as const)(
     "does not reuse assembly from a %s attempt in its retry",
     async (terminalKind) => {
-      const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
-      const admission = {
-        ...createTranscriptAnchor("user-1", 1, 0),
-        logicalTurnId: "retry-turn",
-        role: "user" as const,
-      };
-      params.sessionKey = admission.sessionKey;
-      params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
-      const record = vi.fn();
-      params.onContextEngineTurnCandidate = record;
+      const { params, record } = createRecordedContextAttempt("retry-turn");
       let attemptCount = 0;
       registerHarness({
         runAttempt: async (attempt) => {
@@ -1302,12 +1303,12 @@ describe("runAgentHarnessAttempt", () => {
                 terminalKind === "failed"
                   ? { kind: "failed", source: "prompt", error: new Error("fixture failure") }
                   : { kind: "aborted", source: "external" },
-              contextEngineTerminalAnchor: createTranscriptAnchor("assistant-1", 2, 1),
+              contextEngineTerminalAnchor: createTerminalAnchor(),
             };
           }
           return {
             ...createAttemptResult(attempt.sessionId),
-            contextEngineTerminalAnchor: createTranscriptAnchor("assistant-1", 2, 1),
+            contextEngineTerminalAnchor: createTerminalAnchor(),
           };
         },
       });
@@ -1345,11 +1346,7 @@ describe("runAgentHarnessAttempt", () => {
         }
         return {
           ...createAttemptResult(attempt.sessionId),
-          contextEngineTerminalAnchor: {
-            ...createTranscriptAnchor("assistant-1", 2, 1),
-            sessionId: attempt.sessionId,
-            sessionKey: `agent:main:${attempt.sessionId}`,
-          },
+          contextEngineTerminalAnchor: createTerminalAnchor(attempt.sessionId),
         };
       },
     });
@@ -1369,22 +1366,11 @@ describe("runAgentHarnessAttempt", () => {
         await prepared.admit("plugin-harness", sessionId),
         providerRuntimeConfig("codex", "codex"),
       );
-      const admission = {
-        ...createTranscriptAnchor("user-1", 1, 0),
-        sessionId,
-        sessionKey: `agent:main:${sessionId}`,
-        logicalTurnId: sessionId,
-        role: "user" as const,
-      };
+      const admission = createTranscriptAdmission(sessionId, sessionId);
       params.sessionId = admission.sessionId;
       params.sessionKey = admission.sessionKey;
       params.sessionFile = `/tmp/${sessionId}.jsonl`;
-      params.sessionTarget = {
-        agentId: admission.agentId,
-        sessionId: admission.sessionId,
-        sessionKey: admission.sessionKey,
-        storePath: admission.storePath,
-      };
+      params.sessionTarget = createTurnTarget(admission.storePath, admission.sessionId);
       params.abortSignal = abort.signal;
       params.contextTokenBudget = tokenBudget;
       params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
@@ -1429,39 +1415,25 @@ describe("runAgentHarnessAttempt", () => {
   ] as const)(
     "records context-engine completion capacity for %s",
     async (_case, reported, source, cap, resolvedBudget, budget, window) => {
-      const admission = {
-        ...createTranscriptAnchor("user-1", 1, 0),
-        logicalTurnId: "native-owned-turn",
-        role: "user" as const,
-      };
-      const onContextEngineTurnCandidate = vi.fn();
-      const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+      const { admission, params, record } = createRecordedContextAttempt("native-owned-turn");
       registerHarness({
         runAttempt: async () => ({
           ...createAttemptResult("session-1"),
           contextTokens: reported,
           contextTokensSource: source,
-          contextEngineTerminalAnchor: createTranscriptAnchor("assistant-1", 2, 1),
+          contextEngineTerminalAnchor: createTerminalAnchor(),
         }),
       });
       params.agentHarnessRuntimeOverride = "codex";
-      params.sessionKey = admission.sessionKey;
-      params.sessionTarget = {
-        agentId: admission.agentId,
-        sessionId: admission.sessionId,
-        sessionKey: admission.sessionKey,
-        storePath: admission.storePath,
-      };
+      params.sessionTarget = createTurnTarget(admission.storePath, admission.sessionId);
       params.modelContextWindow = 200_000;
       params.contextTokenBudget = resolvedBudget;
       params.authoredContextTokenCap = cap;
-      params.userTurnTranscriptRecorder = createTranscriptRecorder(admission);
-      params.onContextEngineTurnCandidate = onContextEngineTurnCandidate;
 
       await runAgentHarnessAttempt(params);
 
-      expect(onContextEngineTurnCandidate).toHaveBeenCalledOnce();
-      expect(onContextEngineTurnCandidate.mock.calls[0]?.[0]?.runtimeContext).toEqual({
+      expect(record).toHaveBeenCalledOnce();
+      expect(record.mock.calls[0]?.[0]?.runtimeContext).toEqual({
         provider: params.provider,
         modelId: params.modelId,
         modelContextWindow: window,
@@ -1529,11 +1501,7 @@ describe("runAgentHarnessAttempt", () => {
         return createAttemptResult("session-1");
       },
     });
-    const admission = {
-      ...createTranscriptAnchor("user-1", 1, 0),
-      logicalTurnId: "turn-1",
-      role: "user" as const,
-    };
+    const admission = createTranscriptAdmission("turn-1");
     const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
     params.agentHarnessRuntimeOverride = "codex";
     params.contextEngineLogicalTurnLease = lease;
@@ -1860,21 +1828,7 @@ describe("runAgentHarnessAttempt", () => {
   });
 
   it("passes partial conversation policy to harnesses that enforce it exactly", async () => {
-    const received: Array<{
-      conversationToolPolicy: EmbeddedRunAttemptParams["conversationToolPolicy"];
-      pluginHarnessToolPolicyRestricted: boolean | undefined;
-      pluginHarnessToolPolicyScope: EmbeddedRunAttemptParams["pluginHarnessToolPolicyScope"];
-      toolsAllow: string[] | undefined;
-    }> = [];
-    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (attempt) => {
-      received.push({
-        conversationToolPolicy: attempt.conversationToolPolicy,
-        pluginHarnessToolPolicyRestricted: attempt.pluginHarnessToolPolicyRestricted,
-        pluginHarnessToolPolicyScope: attempt.pluginHarnessToolPolicyScope,
-        toolsAllow: attempt.toolsAllow,
-      });
-      return createAttemptResult("codex");
-    });
+    const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));
     registerHarness({
       conversationToolPolicySupport: "exact",
       supports: (ctx) =>
@@ -1882,15 +1836,34 @@ describe("runAgentHarnessAttempt", () => {
       runAttempt,
     });
 
-    for (const toolsAllow of [undefined, ["Read", "Bash"]]) {
+    for (const toolsAllow of [undefined, ["Read", "Bash"], exactToolGrant(["read"])]) {
       await runAgentHarnessAttempt({
         ...createAttemptParams(),
         conversationToolPolicy: { deny: ["exec"] },
-        toolsAllow,
+        ...projectToolGrant(toolsAllow),
       });
     }
 
-    expect(received).toEqual([
+    const restricted = prepareAgentRunAdmission({
+      cfg: {},
+      facts: {
+        runId: "restricted",
+        agentId: "main",
+        ingress: { kind: "system", boundary: "harness-selection-test", state: "present" },
+      },
+      operationalRunInstance: createOperationalRunInstanceRef("restricted"),
+      executionGrant: { permissionMode: "full", permissionCeiling: "guarded" },
+    });
+    try {
+      await runAgentHarnessAttempt({
+        ...createHarnessAttemptParams(await restricted.admit("plugin-harness")),
+        ...projectToolGrant(exactToolGrant(["read", "write"])),
+      });
+    } finally {
+      restricted.close();
+    }
+
+    expect(runAttempt.mock.calls.map(([attempt]) => attempt)).toMatchObject([
       {
         conversationToolPolicy: { deny: ["exec"] },
         pluginHarnessToolPolicyRestricted: true,
@@ -1902,6 +1875,17 @@ describe("runAgentHarnessAttempt", () => {
         pluginHarnessToolPolicyRestricted: true,
         pluginHarnessToolPolicyScope: "turn",
         toolsAllow: ["Read", "Bash"],
+      },
+      {
+        conversationToolPolicy: { deny: ["exec"] },
+        pluginHarnessToolPolicyRestricted: true,
+        pluginHarnessToolPolicyScope: "turn",
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
+      },
+      {
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
       },
     ]);
   });
@@ -2207,6 +2191,64 @@ describe("runAgentHarnessAttempt", () => {
       }
     },
   );
+
+  it.each([
+    { name: "ordinary", policy: {}, eligible: true },
+    { name: "wildcard runtime allowlist", policy: { toolsAllow: ["*"] }, eligible: true },
+    {
+      name: "finite runtime allowlist",
+      policy: { toolsAllow: ["file_fetch"] },
+      eligible: undefined,
+    },
+    {
+      name: "group-restricted",
+      policy: { conversationToolPolicy: { deny: ["exec"] } },
+      eligible: undefined,
+    },
+  ] satisfies Array<{
+    name: string;
+    policy: Partial<EmbeddedRunAttemptParams>;
+    eligible: true | undefined;
+  }>)("gives $name host-created tools the prepared steering fact", async ({ policy, eligible }) => {
+    const sessionKey = "agent:main:session-1";
+    let identity: ReturnType<typeof getGatewayToolCallerIdentity>;
+    using resolvePluginTools = vi
+      .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+      .mockResolvedValue([
+        {
+          ...createStubTool("file_fetch"),
+          execute: async () => {
+            identity = getGatewayToolCallerIdentity();
+            return { content: [], details: {} };
+          },
+        },
+      ]);
+    registerHarness({
+      conversationToolPolicySupport: "exact",
+      supports: (ctx) =>
+        ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+      runAttempt: async (attempt) => {
+        const forwarded = { sessionEventSteerEligible: true } as Record<string, unknown>;
+        const tools =
+          (await attempt.hostCapabilities?.createToolSurfaceAsync?.({
+            ...forwarded,
+            sessionKey,
+            runSessionKey: sessionKey,
+            runtimeToolAllowlist: ["file_fetch"],
+            includeCoreTools: false,
+            toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
+          })) ?? [];
+        await tools.find((tool) => tool.name === "file_fetch")?.execute("tool-call", {});
+        return createAttemptResult("codex");
+      },
+    });
+
+    await runAgentHarnessAttempt({ ...createAttemptParams(), sessionKey, ...policy });
+
+    expect(resolvePluginTools).toHaveBeenCalled();
+    expect(identity).toBeDefined();
+    expect(identity?.sessionEventSteerEligible).toBe(eligible);
+  });
 
   it("adds chat policy wording for plugin harness group deny-all", async () => {
     const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async () => createAttemptResult("codex"));

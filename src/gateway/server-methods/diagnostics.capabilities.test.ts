@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { profileRequest } from "./diagnostics.test-support.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 
 beforeEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
 afterEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
@@ -9,21 +10,16 @@ afterEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
 it("serves process capabilities to read-only operators and rejects missing authority", async () => {
   const allowed = profileRequest({ method: "diagnostics.capabilities", scopes: ["operator.read"] });
   await allowed.pending;
-  expect(allowed.respond).toHaveBeenCalledWith(
-    true,
+  expectRpcResult(
+    allowed.respond,
     expect.objectContaining({
       schemaVersion: 1,
       process: expect.objectContaining({ platform: process.platform, arch: process.arch }),
     }),
-    undefined,
   );
   const denied = profileRequest({ method: "diagnostics.capabilities", scopes: [] });
   await denied.pending;
-  expect(denied.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "FORBIDDEN" }),
-  );
+  expectRpcError(denied.respond, { code: "FORBIDDEN" });
 });
 
 it("rejects capability parameters instead of starting an active probe", async () => {
@@ -33,12 +29,8 @@ it("rejects capability parameters instead of starting an active probe", async ()
     params: { probe: true },
   });
   await call.pending;
-  expect(call.respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "INVALID_REQUEST",
-      message: expect.stringContaining("empty params"),
-    }),
-  );
+  expectRpcError(call.respond, {
+    code: "INVALID_REQUEST",
+    message: expect.stringContaining("empty params"),
+  });
 });

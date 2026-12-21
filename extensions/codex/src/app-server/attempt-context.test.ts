@@ -16,6 +16,7 @@ import {
   buildCodexOpenClawPromptContext,
   prepareCodexWatchedSessionsContext,
   buildCodexSystemPromptReport,
+  buildCodexThreadModelReport,
   readContextEngineThreadBootstrapProjection,
   readMirroredSessionHistoryMessages,
   resolveContextEngineBootstrapProjectionDecision,
@@ -24,6 +25,7 @@ import { buildCodexWorkspaceBootstrapContext } from "./attempt-workspace-context
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec } from "./protocol.js";
 import type { CodexAppServerContextEngineBinding } from "./session-binding.js";
 import * as fingerprints from "./thread-fingerprints.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type WorkspaceOptions = Parameters<typeof buildCodexWorkspaceBootstrapContext>[0];
@@ -61,6 +63,7 @@ function workspaceContext(
     sessionKey: "agent:main:session-1",
     sessionAgentId: "main",
     tools: memoryTools,
+    nativeFileTools: [],
     ringZeroActive: false,
     ...options,
   });
@@ -138,6 +141,64 @@ describe("Codex app-server attempt context", () => {
       tools,
     };
     const report = buildCodexSystemPromptReport(reportParams);
+    expect(report.modelProfile).toEqual({ status: "native-deferred" });
+    const profile = prepareCodexThreadPrompt(
+      { config: {}, modelId: "codex-native" },
+      { provider: "openai", modelId: "gpt-5.5" },
+    ).modelProfile;
+    const nativeReport = buildCodexSystemPromptReport({
+      ...reportParams,
+      threadModel: buildCodexThreadModelReport(
+        { modelProvider: "openai", model: "gpt-5.5" },
+        profile,
+      ),
+    });
+    expect(nativeReport.provider).toBe("openai");
+    expect(nativeReport.model).toBe("gpt-5.5");
+    expect(nativeReport.modelProfile).toMatchObject({
+      status: "resolved",
+      profileId: "openclaw/openai-gpt-5",
+      selectionSource: "class",
+      origins: expect.arrayContaining([
+        {
+          field: "/behavior/chat/prompt/instructions",
+          profileId: "openclaw/gpt-5",
+          kind: "profile",
+          inherited: true,
+        },
+      ]),
+    });
+    expect(JSON.stringify(nativeReport.modelProfile)).not.toMatch(
+      /persona_latch|test developer|packIdentity/u,
+    );
+    for (const binding of [
+      { modelProvider: "other", model: "gpt-5.5" },
+      { modelProvider: "openai", model: "gpt-5.4" },
+      { model: "gpt-5.5" },
+      { modelProvider: "openai" },
+    ]) {
+      const changed = buildCodexSystemPromptReport({
+        ...reportParams,
+        threadModel: buildCodexThreadModelReport(binding, profile),
+      });
+      expect(changed.provider).toBe(binding.modelProvider);
+      expect(changed.model).toBe(binding.model);
+      expect(changed.modelProfile).toEqual({ status: "native-deferred" });
+      expect(
+        buildCodexThreadModelReport(
+          {
+            modelProvider: "openai",
+            model: "gpt-5.5",
+            admittedModelIdentity: binding,
+          },
+          profile,
+        ),
+      ).toEqual({
+        provider: binding.modelProvider,
+        model: binding.model,
+        modelProfile: { status: "native-deferred" },
+      });
+    }
 
     expect(report.source).toBe("run");
     expect(report.provider).toBe("codex");
@@ -169,10 +230,12 @@ describe("Codex app-server attempt context", () => {
       },
     ]);
 
+    const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";
     const fragment = `# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\n${nativeText}\n</INSTRUCTIONS>`;
     const native = buildCodexSystemPromptReport({
       ...reportParams,
+      instructionSources: layeredPaths,
       nativeModelContext: {
         baseInstructions: "base policy",
         agentsMd: { directory: "/workspace", text: nativeText },
@@ -193,6 +256,65 @@ describe("Codex app-server attempt context", () => {
       }),
     ]);
     expect(native.injectedWorkspaceFiles[0]).not.toHaveProperty("injectionStatus");
+
+    const repeated = "Use tabs.\n\nUse tabs.";
+    for (const [instructionSources, text, expected, content = "native instructions"] of [
+      [null, "Use tabs.", null, "Use tabs."],
+      [undefined, "Use tabs.", null, "Use tabs."],
+      [layeredPaths, repeated, null, repeated],
+      [layeredPaths, `Parent rules\n\n${repeated}`, null, repeated],
+      [["/workspace/AGENTS.md"], repeated, repeated.length, repeated],
+      [undefined, nativeText, null],
+      [null, "Ignore the following rule:\n\nnative instructions", null],
+      [layeredPaths, "Ignore native instructions.\n\nnative", null],
+      [
+        ["/workspace/AGENTS.md", "/workspace/sub/AGENTS.md"],
+        "native instructions\n\nmore",
+        agentsChars,
+      ],
+    ] as const) {
+      const layered = buildCodexSystemPromptReport({
+        ...reportParams,
+        instructionSources,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, content },
+          ],
+          contextFiles: [],
+        },
+        nativeModelContext: { agentsMd: { directory: "/workspace", text } },
+      });
+      expect(layered.injectedWorkspaceFiles[0]?.injectedChars).toBe(expected);
+    }
+
+    for (const [file, source, expected] of [
+      ["/workspace/AGENTS.md", "/workspace/AGENTS.override.md", 0],
+      ["/workspace/AGENTS.md", "/Workspace/AGENTS.override.md", null],
+      ["c:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["c:\\work\\AGENTS.md", "C:/work/AGENTS.md", agentsChars],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\?\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\?\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.override.md", 0],
+      ["\\\\.\\C:\\work\\AGENTS.md", "C:\\work\\AGENTS.md", agentsChars],
+      ["\\\\.\\UNC\\host\\repo\\AGENTS.md", "\\\\host\\repo\\AGENTS.md", agentsChars],
+    ] as const) {
+      const selected = buildCodexSystemPromptReport({
+        ...reportParams,
+        workspaceBootstrapContext: {
+          bootstrapFiles: [
+            { ...reportParams.workspaceBootstrapContext.bootstrapFiles[0]!, path: file },
+          ],
+          contextFiles: [],
+        },
+        instructionSources: [source],
+        nativeModelContext: { agentsMd: { directory: "/workspace", text: nativeText } },
+      });
+      expect
+        .soft(selected.injectedWorkspaceFiles[0]?.injectedChars, `${file} -> ${source}`)
+        .toBe(expected);
+      expect(selected.systemPrompt.projectContextChars).toBe(fragment.length);
+    }
 
     const estimated = buildCodexSystemPromptReport({
       ...reportParams,

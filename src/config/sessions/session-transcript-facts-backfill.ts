@@ -1,7 +1,11 @@
 import { addAbortListener } from "node:events";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
-import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
+import { createPermitPool } from "../../shared/permit-pool.js";
+import {
+  AGENT_DATABASE_PREPARATION_CONCURRENCY,
+  type OpenClawAgentDatabaseOptions,
+} from "../../state/openclaw-agent-db-contract.js";
 import {
   openOpenClawAgentSqliteWorkerStoreV2,
   type OpenClawAgentSqliteWorkerStoreV2,
@@ -14,6 +18,7 @@ import type {
 import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
+const backfillWriters = createPermitPool(AGENT_DATABASE_PREPARATION_CONCURRENCY);
 const MAX_YIELD_MS = 30_000;
 
 function yieldAfter(executionMs: number, minimumMs = 250): number {
@@ -45,12 +50,14 @@ export function createSessionTranscriptFactsBackfill(params: {
   let pauses = 0;
   let lastReport = 0;
   let contentionDelayMs = 250;
+  const nextContentionDelay = () => Math.min(5_000, contentionDelayMs * 2);
   let writeExecutionMs = 0;
   let intervalBatches = 0;
   let intervalBatchMs = 0;
   let intervalWriteMs = 0;
   let intervalMaxWriteMs = 0;
   let closed = false;
+  let releaseWriter: (() => void) | null = null;
   let client:
     | Promise<OpenClawAgentSqliteWorkerStoreV2<TranscriptActiveFactsBackfillOperations>>
     | undefined;
@@ -58,10 +65,19 @@ export function createSessionTranscriptFactsBackfill(params: {
     params.signal.throwIfAborted();
     params.assertCurrent();
   };
+  const closeWriter = async () => {
+    try {
+      await (await client)?.close();
+    } finally {
+      client = undefined;
+      releaseWriter?.();
+      releaseWriter = null;
+    }
+  };
   const close = async () => {
     closed = true;
     abortListener[Symbol.dispose]();
-    await (await client)?.close();
+    await closeWriter();
   };
   const abortListener = addAbortListener(params.signal, () => {
     void close().catch((error: unknown) =>
@@ -171,6 +187,11 @@ export function createSessionTranscriptFactsBackfill(params: {
         }
         probeNext = false;
       }
+      releaseWriter ??= backfillWriters.tryAcquire();
+      if (!releaseWriter) {
+        contentionDelayMs = nextContentionDelay();
+        return { complete: false, delayMs: contentionDelayMs };
+      }
       client ??= openOpenClawAgentSqliteWorkerStoreV2<TranscriptActiveFactsBackfillOperations>(
         params.database,
         { version: 2, assertCurrent },
@@ -194,7 +215,7 @@ export function createSessionTranscriptFactsBackfill(params: {
         assertCurrent,
         { signal: params.signal },
       );
-      contentionDelayMs = batch.busy ? Math.min(5_000, contentionDelayMs * 2) : 250;
+      contentionDelayMs = batch.busy ? nextContentionDelay() : 250;
       const delayMs = Math.max(
         yieldAfter(Math.max(batch.elapsedMs, writeExecutionMs)),
         contentionDelayMs,
@@ -218,6 +239,8 @@ export function createSessionTranscriptFactsBackfill(params: {
       if (complete) {
         sessions = [];
         await close();
+      } else if (batch.busy || probeNext) {
+        await closeWriter();
       }
       return { complete, delayMs };
     } catch (error) {

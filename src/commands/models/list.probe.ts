@@ -38,6 +38,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
   resolveUsableCustomProviderApiKey,
 } from "../../agents/model-auth.js";
+import { scopeModelCatalogAuth } from "../../agents/model-catalog-auth-scope.js";
 import { findNormalizedProviderValue, normalizeProviderId } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { prepareLocalCapabilityAccountSecrets } from "../../cli/capability-cli/local-account-secrets.js";
@@ -70,6 +71,7 @@ import { formatMs } from "./shared.js";
 export { redactAuthProbeError };
 
 export type AuthProbeStatus =
+  | "skipped"
   | "ok"
   | "auth"
   | "rate_limit"
@@ -247,9 +249,41 @@ export async function buildProbeTargets(params: {
   const requestedProviders = providerFilterKey
     ? providers.filter((provider) => normalizeProviderId(provider) === providerFilterKey)
     : providers;
+  const chatStore = scopeModelCatalogAuth({
+    config: cfg,
+    store,
+    agentId: params.agentId,
+    agentDir,
+    probeCandidates: candidates,
+  });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
-    requestedProviders.filter((provider) => !candidates.has(normalizeProviderId(provider))),
+    requestedProviders.filter((provider) => {
+      if (candidates.has(normalizeProviderId(provider))) {
+        return false;
+      }
+      if (chatStore === store) {
+        return true;
+      }
+      const profiles = Object.entries(store.profiles).filter(
+        ([id, profile]) =>
+          (!profileFilter.size || profileFilter.has(id)) &&
+          resolveProviderIdForAuth(profile.provider, authAliasLookupParams) ===
+            resolveProviderIdForAuth(provider, authAliasLookupParams),
+      );
+      const direct =
+        options.includeDirectKeys === true &&
+        profileFilter.size === 0 &&
+        (hasConfiguredSecretInput(
+          resolveMergedModelProviderEntry(cfg, provider)?.providerConfig.apiKey,
+          cfg.secrets?.defaults,
+        ) ||
+          resolveEnvApiKey(provider, process.env, authAliasLookupParams) ||
+          hasSyntheticLocalProviderAuthConfig({ cfg, provider }));
+      return (
+        Boolean(direct) || profiles.length === 0 || profiles.some(([id]) => chatStore.profiles[id])
+      );
+    }),
   );
   const targets: AuthProbeTarget[] = [];
   const results: AuthProbeResult[] = [];
@@ -382,6 +416,17 @@ export async function buildProbeTargets(params: {
 
     for (const profileId of filteredProfiles) {
       const profile = store.profiles[profileId];
+      if (!chatStore.profiles[profileId]) {
+        results.push({
+          provider: providerKey,
+          profileId,
+          label: resolveAuthProfileDisplayLabel({ cfg, store, profileId }),
+          source: "profile",
+          mode: profile?.type,
+          status: "skipped",
+        });
+        continue;
+      }
       const profileModel = selectProbeModel({
         provider: providerKey,
         candidates,
@@ -477,7 +522,11 @@ export async function buildProbeTargets(params: {
         const view = target.recovery?.authStore ?? store;
         if (isProfileInCooldown(view, profileId, undefined, profileModel.model)) {
           const reason =
-            resolveProfilesUnavailableReason({ store, profileIds: [profileId] }) ?? "unknown";
+            resolveProfilesUnavailableReason({
+              store: view,
+              profileIds: [profileId],
+              forModel: profileModel.model,
+            }) ?? "unknown";
           results.push(
             buildProbeResult(target, { status: PROBE_STATUS_BY_FAILOVER_REASON[reason] }),
           );

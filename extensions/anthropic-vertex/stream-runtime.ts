@@ -10,6 +10,7 @@ import {
   resolveClaudeOpus5ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   requiresClaudeMandatoryAdaptiveThinking,
+  supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicThinkingOptions,
@@ -57,12 +58,41 @@ const defaultAnthropicVertexStreamDeps: AnthropicVertexStreamDeps = {
   streamAnthropic: streamDefault,
 };
 
+function defaultVertexReasoning(model: Model<"anthropic-messages">) {
+  if (resolveClaudeSonnet5ModelIdentity(model) || resolveClaudeOpus5ModelIdentity(model)) {
+    // A listed manual-only deployment needs a level to reserve its budget.
+    // Adaptive deployments instead inherit the generation-specific effort.
+    return supportsClaudeAdaptiveThinking(model) ? undefined : "high";
+  }
+  return requiresClaudeMandatoryAdaptiveThinking(model) ? undefined : "off";
+}
+
+export function resolveAnthropicVertexOptions(model: Model, options?: Parameters<StreamFn>[2]) {
+  // SAFETY: Vertex always sends Anthropic Messages, including normalized model aliases.
+  const transportModel = (
+    model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
+  ) as Model<"anthropic-messages">;
+  const reasoning = options?.reasoning ?? defaultVertexReasoning(transportModel);
+  const opts: Parameters<typeof applyAnthropicThinkingOptions>[1] = {
+    maxTokens: Math.floor(
+      clampMaxTokensToModel(transportModel, options?.maxTokens ?? transportModel.maxTokens),
+    ),
+  };
+  applyAnthropicThinkingOptions(
+    transportModel,
+    opts,
+    { reasoning, thinkingBudgets: options?.thinkingBudgets },
+    "provider",
+  );
+  return { transportModel, opts };
+}
+
 export function createAnthropicVertexStreamFn(
   projectId: string | undefined,
   region: string,
   baseURL?: string,
   deps: AnthropicVertexStreamDeps = defaultAnthropicVertexStreamDeps,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): StreamFn {
   const adcConfig = resolveAnthropicVertexAdcCredentials(env);
   const googleAuth = new deps.GoogleAuth({
@@ -80,27 +110,16 @@ export function createAnthropicVertexStreamFn(
   });
 
   return (model, context, options) => {
-    const transportModel = (
-      model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
-    ) as Model<"anthropic-messages">;
-    const adaptiveDefaultClaude5 =
-      resolveClaudeSonnet5ModelIdentity(transportModel) !== undefined ||
-      resolveClaudeOpus5ModelIdentity(transportModel) !== undefined;
-    const reasoning =
-      options?.reasoning ??
-      (adaptiveDefaultClaude5
-        ? "high"
-        : requiresClaudeMandatoryAdaptiveThinking(transportModel)
-          ? undefined
-          : "off");
+    const { transportModel, opts: reply } = resolveAnthropicVertexOptions(model, options);
     const opts: AnthropicVertexTransportOptions = copyProviderAcceptanceObserver(options, {
       client,
       ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
-      maxTokens: Math.floor(
-        clampMaxTokensToModel(transportModel, options?.maxTokens ?? transportModel.maxTokens),
-      ),
+      ...reply,
       signal: options?.signal,
       cacheRetention: options?.cacheRetention,
+      ...(options?.cacheRetentionDefault !== undefined
+        ? { cacheRetentionDefault: options.cacheRetentionDefault }
+        : {}),
       sessionId: options?.sessionId,
       headers: options?.headers,
       onPayload: options?.onPayload,
@@ -109,12 +128,6 @@ export function createAnthropicVertexStreamFn(
       metadata: options?.metadata,
     });
 
-    applyAnthropicThinkingOptions(
-      transportModel,
-      opts,
-      { reasoning, thinkingBudgets: options?.thinkingBudgets },
-      "provider",
-    );
     return deps.streamAnthropic(transportModel, context, opts);
   };
 }
@@ -139,7 +152,7 @@ function resolveAnthropicVertexSdkBaseUrl(baseUrl?: string): string | undefined 
 
 export function createAnthropicVertexStreamFnForModel(
   model: { baseUrl?: string },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   deps?: AnthropicVertexStreamDeps,
 ): StreamFn {
   return createAnthropicVertexStreamFn(

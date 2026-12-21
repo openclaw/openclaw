@@ -294,6 +294,17 @@ extension OpenClawChatViewModel {
                     }
                 }
             }
+            if !self.reconciledOutboxBranchScopes.isSuperset(of: grouped.keys) {
+                let statuses = await outbox.loadCommandStatusesIfAvailable()
+                guard self.healthOK, self.hasCurrentSessionMetadata, !self.isTransportDetached else { return }
+                let unresolvedIDs = Set(grouped.filter { !self.reconciledOutboxBranchScopes.contains($0.key) }
+                    .values.joined().map(\.id))
+                guard let statuses, !statuses.contains(where: { $0.status != .failed && unresolvedIDs.contains($0.id) })
+                else {
+                    self.scheduleOutboxRetry(afterAttempts: 1)
+                    return
+                }
+            }
             self.flushOutboxIfNeeded()
         }
     }
@@ -886,15 +897,24 @@ extension OpenClawChatViewModel {
         for command in commands.sorted(by: { $0.createdAt < $1.createdAt }) {
             if self.cancelingOutboxCommandIDs.contains(command.id) { continue }
             let key = Self.outboxUserIdempotencyKey(command.id)
-            if let existing = next.first(where: { $0.idempotencyKey == key }) {
-                self.mapOutboxCommand(command, to: existing.id)
+            if let index = next.firstIndex(where: { $0.role.lowercased() == "user" && $0.idempotencyKey == key }) {
+                let id = next[index].id
+                if self.isShowingCachedTranscript, !command.attachments.isEmpty,
+                   self.outboxCommandIDsByMessageID[id] == nil
+                {
+                    next[index] = Self.cachedMessage(
+                        next[index],
+                        pending: Self.outboxUserMessage(for: command),
+                        visibleID: id)
+                }
+                self.mapOutboxCommand(command, to: id)
                 continue
             }
             let message = Self.outboxUserMessage(for: command)
             next.append(message)
             self.mapOutboxCommand(command, to: message.id)
         }
-        self.replaceMessages(next)
+        self.replaceMessages(next, restoringCache: self.isShowingCachedTranscript)
     }
 
     private static func outboxUserMessage(for command: OpenClawChatOutboxCommand) -> OpenClawChatMessage {
@@ -1021,21 +1041,22 @@ extension OpenClawChatViewModel {
         // Health is intentionally established before sessions.list. Replays
         // need the current connection's model/runtime metadata first.
         guard self.hasCurrentSessionMetadata else { return }
-        guard self.outboxFlushTask == nil else {
+        guard self.outboxDeliveryTask == nil else {
             // Coalesce triggers that land mid-pass (tap-to-retry, enqueue
             // race) so their commands are not stranded until the next
             // health transition.
             self.isOutboxFlushRequestedWhileActive = true
             return
         }
-        self.outboxFlushTask = Task { [weak self] in
-            await self?.performOutboxFlush()
+        self.outboxDeliveryTask = Task { [weak self] in
             guard let self else { return }
-            self.outboxFlushTask = nil
+            await self.performOutboxFlush()
+            self.outboxDeliveryTask = nil
             if self.isOutboxFlushRequestedWhileActive {
                 self.isOutboxFlushRequestedWhileActive = false
                 self.flushOutboxIfNeeded()
             }
+            await self.outboxConfirmationTask?.value
         }
     }
 
@@ -1173,7 +1194,26 @@ extension OpenClawChatViewModel {
                 break flushLoop
             }
         }
-        await self.refreshHistoriesAfterOutboxFlush(targets: confirmationTargets, routeLease: routeLease)
+        self.scheduleOutboxConfirmation(targets: confirmationTargets, routeLease: routeLease)
+    }
+
+    private func scheduleOutboxConfirmation(
+        targets: [OutboxDeliveryTarget: Set<String>],
+        routeLease: OpenClawChatTransportRouteLease)
+    {
+        guard !targets.isEmpty else { return }
+        self.pendingOutboxConfirmation = (targets, routeLease)
+        guard self.outboxConfirmationTask == nil else { return }
+        self.outboxConfirmationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.outboxConfirmationTask = nil }
+            while let confirmation = self.pendingOutboxConfirmation {
+                self.pendingOutboxConfirmation = nil
+                await self.refreshHistoriesAfterOutboxFlush(
+                    targets: confirmation.targets,
+                    routeLease: confirmation.routeLease)
+            }
+        }
     }
 
     private func deliverOutboxCommand(

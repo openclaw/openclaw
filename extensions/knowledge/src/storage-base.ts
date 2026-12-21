@@ -111,7 +111,36 @@ export class StorageBase {
   }
   protected assertNoPendingPublication(db: DatabaseSync) {
     if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+      if (!db.isTransaction && this.publisherRootChanged(db)) {
+        throw new Error(
+          "Knowledge publication blocked because the vault root identity changed. Ask the store owner to review recovery before retrying. No partial catalog returned.",
+        );
+      }
       throw blocked();
+    }
+  }
+  private publisherRootChanged(db: DatabaseSync): boolean {
+    try {
+      const pending = executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select((eb) =>
+            eb
+              .fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.rootIdentity")])
+              .as("root"),
+          )
+          .where("state", "!=", "published")
+          .where("state", "in", ["accepted", "bulk"])
+          .limit(1),
+      );
+      return (
+        typeof pending?.root === "string" &&
+        /^\d+:\d+$/.test(pending.root) &&
+        pending.root !== new PublicationFiles(this.config.root).identity()
+      );
+    } catch {
+      return false;
     }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {
@@ -381,7 +410,7 @@ export class StorageBase {
     db: DatabaseSync,
     scope: string,
     records: LoadedRecord[],
-    provenance: string,
+    provenance: string | ((recordId: string) => string),
     agentId?: string,
   ) {
     const sql = getNodeSqliteKysely<StorageTables>(db);
@@ -399,9 +428,14 @@ export class StorageBase {
         }));
       executeSqliteQuerySync(
         db,
-        sql
-          .insertInto("history")
-          .values(rows.map((r) => ({ ...r, at, provenance, agent_id: agentId ?? null }))),
+        sql.insertInto("history").values(
+          rows.map((r) => ({
+            ...r,
+            at,
+            provenance: typeof provenance === "string" ? provenance : provenance(r.id),
+            agent_id: agentId ?? null,
+          })),
+        ),
       );
       executeSqliteQuerySync(
         db,
@@ -632,6 +666,7 @@ export class StorageBase {
                 ),
             ).rows.map((row) => [row.id, row]),
           );
+          const changed: LoadedRecord[] = [];
           for (const r of records.filter(
             (record) => record.valid && idCounts.get(record.id) === 1,
           )) {
@@ -642,7 +677,7 @@ export class StorageBase {
               r.revision = Math.max(r.revision, prior.revision);
             }
             if (!prior || prior.hash !== r.hash || prior.path !== r.path) {
-              this.recordObservations(db, key, [r], prior ? "external-edit" : "observed");
+              changed.push(r);
               continue;
             }
             const writer = writers.get(r.id);
@@ -654,6 +689,11 @@ export class StorageBase {
             if (writer.agent_id) {
               r.writtenByAgentId = writer.agent_id;
             }
+          }
+          if (changed.length) {
+            this.recordObservations(db, key, changed, (id) =>
+              observations.has(id) ? "external-edit" : "observed",
+            );
           }
           const removed = [...observations.values()]
             .filter((prior) => prior.hash !== "" && !idCounts.has(prior.id))

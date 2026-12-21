@@ -1,6 +1,7 @@
 import type { FileChooser, Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { captureComposerProof } from "./browser-talk-start-stop.fixtures.ts";
 import {
   attachmentBrowser,
   attachmentImage,
@@ -11,10 +12,13 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: { args: ["--use-fake-device-for-media-stream"] },
+  browserLaunchOptions: {
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+  },
 });
 
 type ChatFixture = {
@@ -143,6 +147,230 @@ async function expectPickerAtPlusButton(chooser: FileChooser) {
 }
 
 suite.define(() => {
+  it.each(["chat", "new"])("keeps the %s mic on dictation by default", async (route) => {
+    await suite.withPage({ viewport: { width: 820, height: 860 } }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + route);
+      await page
+        .getByRole("button", { name: route === "chat" ? "Dictation" : "Dictate", exact: true })
+        .waitFor();
+      expect(await page.getByRole("button", { name: "Record audio", exact: true }).count()).toBe(0);
+    });
+  });
+  it.each(["chat", "new"])(
+    "sends the %s mic as audio directly without a transcript",
+    async (route) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+          await page.goto(suite.server.baseUrl + route);
+          await page.getByRole("button", { name: "Record audio", exact: true }).click();
+          await expect
+            .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+            .toBe(true);
+          await page.getByRole("button", { name: "Send", exact: true }).click();
+          const method = route === "new" ? "sessions.create" : "chat.send";
+          const request = await gateway.waitForRequest(method);
+          expect(request.params).toMatchObject({
+            message: "",
+            attachments: [
+              {
+                type: "native-audio",
+                mimeType: "audio/wav",
+                content: expect.stringMatching(/^UklGR/u),
+              },
+            ],
+          });
+          expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+          expect(await gateway.getRequests(method)).toHaveLength(1);
+        },
+      );
+    },
+  );
+  it("shows the voice bubble without file controls while a recording is still sending", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          audioRecordingsEnabled: true,
+          deferredMethods: ["chat.send"],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await page.getByRole("button", { name: "Record audio", exact: true }).click();
+        const send = page.getByRole("button", { name: "Send", exact: true });
+        await expect.poll(() => send.isEnabled()).toBe(true);
+        await send.click();
+        await gateway.waitForRequest("chat.send");
+        const pending = page.locator(".chat-group.user");
+        await pending.getByRole("button", { name: "Play", exact: true }).waitFor();
+        expect(
+          await pending
+            .locator(".chat-bubble")
+            .evaluate((bubble) => getComputedStyle(bubble).opacity),
+        ).toBe("1");
+        await pending.screenshot({ path: `${suite.artifactDir}/pending-mic.png` });
+        expect(await pending.locator(".chat-assistant-attachment-card__header").count()).toBe(0);
+        expect(await pending.getByRole("button", { name: /download|expand/i }).count()).toBe(0);
+        expect(await pending.textContent()).not.toContain(".wav");
+        await pending.locator(".chat-voice-clip .chat-audio-player__waveform").waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        await gateway.resolveDeferred("chat.send");
+      },
+    );
+  });
+
+  it("retains a playable unsent mic clip across a Gateway disconnect", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+        await page.goto(suite.server.baseUrl + "chat");
+        const draft = page.locator(".agent-chat__composer-shell textarea").first();
+        await draft.fill("Keep this text");
+        const mic = page.getByRole("button", { name: "Record audio", exact: true });
+        await mic.click();
+        await expect
+          .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+          .toBe(true);
+        await gateway.closeLatest(1006, "Connection dropped");
+        await gateway.waitForRequest("connect", { after: 1 });
+        await expect.poll(() => mic.isEnabled()).toBe(true);
+        const preview = page.locator(".chat-attachments-preview audio");
+        await expect.poll(() => preview.count()).toBe(1);
+        await preview.evaluate((audio: HTMLAudioElement) => audio.play());
+        await expect
+          .poll(() => preview.evaluate((audio: HTMLAudioElement) => audio.currentTime))
+          .toBeGreaterThan(0);
+        expect(await draft.inputValue()).toBe("Keep this text");
+        await captureComposerProof(suite, page, "mic-reconnected.png");
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+      },
+    );
+  });
+  it("shows microphone recovery without transcription setup when recording is denied", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+      await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => {
+          throw new DOMException("Permission denied", "NotAllowedError");
+        };
+      });
+      const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+      await page.goto(suite.server.baseUrl + "chat");
+      const mic = page.getByRole("button", { name: "Record audio", exact: true });
+      await mic.click();
+      await page
+        .getByText(/permission denied|microphone access is blocked/i)
+        .first()
+        .waitFor();
+      const message = await page.locator(".agent-chat__composer-shell").first().textContent();
+      expect(message).toContain(
+        "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
+      );
+      expect(message).not.toMatch(/transcription settings/i);
+      await captureComposerProof(suite, page, "mic-permission.png");
+      expect(await mic.isEnabled()).toBe(true);
+      expect(await gateway.getRequests("chat.send")).toEqual([]);
+      expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+    });
+  });
+  it("records a playable WAV attachment without dictating or sending on stop", async () => {
+    await suite.withPage(
+      { viewport: { width: 400, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+        await page.goto(suite.server.baseUrl + "chat");
+        const draft = page.locator(".agent-chat__composer-shell textarea").first();
+        const trigger = page.getByRole("button", { name: "Record audio", exact: true });
+        const recording = page.getByRole("button", { name: "Stop recording", exact: true });
+        const preview = page.locator(".chat-attachments-preview audio");
+        const start = async () => {
+          await trigger.press("Enter");
+          await recording.waitFor();
+          await expect
+            .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+            .toBe(true);
+        };
+        await draft.fill("Keep this caption");
+        await start();
+        await page.keyboard.press("Escape");
+        await trigger.waitFor();
+        await expect
+          .poll(() => trigger.evaluate((button) => button === document.activeElement))
+          .toBe(true);
+        expect(await preview.count()).toBe(0);
+        await start();
+        await page.getByRole("button", { name: "Stop recording" }).press("Enter");
+        await trigger.waitFor();
+        await preview.evaluate((audio: HTMLAudioElement) => audio.play());
+        await expect
+          .poll(() => preview.evaluate((audio: HTMLAudioElement) => audio.currentTime))
+          .toBeGreaterThan(0);
+        expect(await draft.inputValue()).toBe("Keep this caption");
+        expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await waitForCommittedComposerDraft(
+          page,
+          "chat:v3:agent:main:main\u0000agent:main",
+          "Keep this caption",
+          1,
+        );
+        await page.reload();
+        await preview.waitFor();
+        const question = "/btw What is making this sound?";
+        await draft.fill(question);
+        const send = page.getByRole("button", { name: "Send message", exact: true });
+        await send.click();
+        await page
+          .getByText(/Side chat cannot send recordings/)
+          .first()
+          .waitFor({ timeout: 5000 });
+        expect(await draft.inputValue()).toBe(question);
+        expect(await preview.count()).toBe(1);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await draft.fill("Keep this caption");
+        await send.click();
+        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+          message: "Keep this caption",
+          attachments: [
+            {
+              type: "native-audio",
+              origin: "file",
+              fileName: expect.stringMatching(/\.wav$/u),
+              mimeType: "audio/wav",
+              content: expect.stringMatching(/^UklGR/u),
+            },
+          ],
+        });
+      },
+    );
+  });
+
+  it("stages only complete WAV samples within the New Session upload limit", async () => {
+    await suite.withPage(
+      { viewport: { width: 820, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          attachmentMaxBytes: 12_289,
+          audioRecordingsEnabled: true,
+        });
+        await page.goto(suite.server.baseUrl + "new");
+        await page.getByRole("button", { name: "Record audio", exact: true }).click();
+        const preview = page.locator(".chat-attachments-preview audio");
+        await page.getByText("Recording stopped at the attachment size limit.").waitFor();
+        const size = await preview.evaluate(async (audio: HTMLAudioElement) => {
+          const response = await fetch(audio.src);
+          return (await response.blob()).size;
+        });
+        expect(size).toBe(12_288);
+        await page.getByRole("button", { name: /Remove recording-.*\.wav/u }).click();
+        await preview.waitFor({ state: "detached" });
+        expect(await gateway.getRequests("sessions.create")).toEqual([]);
+      },
+    );
+  });
+
   it("opens the camera when composer capabilities arrive during the click", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, permissions: ["camera"], serviceWorkers: "block" },

@@ -92,6 +92,22 @@ type RealtimeProviderWithConfig<TConfig extends Record<string, unknown>> = Voice
   resolveConfigAsync?: (ctx: { cfg: OpenClawConfig; rawConfig: TConfig }) => Promise<TConfig>;
 };
 
+function voiceProviderConfigContext<T extends Record<string, unknown>>(
+  cfg: OpenClawConfig,
+  rawConfig: T,
+  requestedModel?: string,
+  defaultModel?: string,
+) {
+  // Existing resolvers expect the selected model on rawConfig. Providers with
+  // nested settings also need to distinguish a request from a voice default.
+  const model = requestedModel ?? (rawConfig.model === undefined ? defaultModel : undefined);
+  return {
+    cfg,
+    rawConfig: model ? { ...rawConfig, model } : rawConfig,
+    ...(requestedModel ? { requestedModel } : {}),
+  };
+}
+
 async function resolveConfiguredVoiceModelDefaultRef<
   TConfig extends Record<string, unknown>,
 >(params: {
@@ -117,16 +133,16 @@ async function resolveConfiguredVoiceModelDefaultRef<
         providerConfigs: params.providerConfigs,
         provider,
       });
-      const rawConfigWithModel = {
-        ...rawConfig,
-        model:
-          params.requestedModel ?? (rawConfig.model === undefined ? ref.model : rawConfig.model),
-      };
+      const context = voiceProviderConfigContext(
+        params.config,
+        rawConfig,
+        params.requestedModel,
+        ref.model,
+      );
       const providerConfig =
         (provider.resolveConfigAsync
-          ? await provider.resolveConfigAsync({ cfg: params.config, rawConfig: rawConfigWithModel })
-          : provider.resolveConfig?.({ cfg: params.config, rawConfig: rawConfigWithModel })) ??
-        rawConfigWithModel;
+          ? await provider.resolveConfigAsync(context)
+          : provider.resolveConfig?.(context)) ?? context.rawConfig;
       if (
         !(await configuredOrFalseAsync(() =>
           provider.isConfiguredAsync
@@ -281,12 +297,13 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
       provider,
       configuredProviderId: params.configuredProviderId,
     });
-    const model =
-      params.requestedModel ?? (rawConfig.model === undefined ? params.defaultModel : undefined);
-    const rawConfigWithModel = model ? { ...rawConfig, model } : rawConfig;
-    const providerConfig =
-      provider.resolveConfig?.({ cfg: params.config, rawConfig: rawConfigWithModel }) ??
-      rawConfigWithModel;
+    const context = voiceProviderConfigContext(
+      params.config,
+      rawConfig,
+      params.requestedModel,
+      params.defaultModel,
+    );
+    const providerConfig = provider.resolveConfig?.(context) ?? context.rawConfig;
     if (
       await configuredOrFalseAsync(() =>
         provider.isConfiguredAsync
@@ -307,6 +324,38 @@ export async function resolveConfiguredRealtimeTranscriptionProvider(params: {
     );
   }
   throw new Error("No realtime transcription provider registered");
+}
+
+export async function resolveLocalRecordingCaptionModel(config: OpenClawConfig, agentId: string) {
+  const selection = await buildTalkTranscriptionConfig(config, undefined, undefined, agentId);
+  if (selection.source === "media-understanding") {
+    return undefined;
+  }
+  const { provider } = await resolveConfiguredRealtimeTranscriptionProvider({
+    config,
+    configuredProviderId: selection.provider,
+    providerConfigs: selection.providers,
+    defaultModel: selection.model,
+  });
+  if (provider.local !== true) {
+    return undefined;
+  }
+  const { resolvePluginCapabilityProvider } =
+    await import("../../plugins/capability-provider-runtime.js");
+  const file = resolvePluginCapabilityProvider({
+    key: "mediaUnderstandingProviders",
+    providerId: provider.id,
+    cfg: config,
+  });
+  const model = file?.defaultModels?.audio ?? provider.defaultModel;
+  if (
+    !model ||
+    !file?.capabilities?.includes("audio") ||
+    !(file.transcribeAudio || file.transcribeAudioWithContext)
+  ) {
+    return undefined;
+  }
+  return { provider: file.id, model };
 }
 
 const DEFAULT_REALTIME_INSTRUCTIONS = [

@@ -33,6 +33,7 @@ import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-work
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import {
+  generatedAttachmentReference,
   mediaUrlsFromGeneratedAttachments,
   type AgentGeneratedAttachment,
 } from "../generated-attachments.js";
@@ -422,6 +423,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
   if (!target || !requesterEntry || !isSourceCurrent()) {
     return { status: "permanent_failure" };
   }
+  let attachments = params.attachments;
   if (!reviewCandidate && params.status === "ok" && mediaUrls.length > 0) {
     const sent = new Set<string>();
     const events = await prepareSessionTranscriptHydration(target)
@@ -440,8 +442,16 @@ async function wakeMediaGenerationTaskCompletionOnce(
         }
       }
     }
-    if (mediaUrls.every((url) => sent.has(normalizeMediaReferenceForComparison(url)))) {
-      return { status: "delivered" };
+    if (sent.size > 0) {
+      const unsent = (url: string) => !sent.has(normalizeMediaReferenceForComparison(url));
+      mediaUrls = mediaUrls.filter(unsent);
+      if (mediaUrls.length === 0) {
+        return { status: "delivered" };
+      }
+      attachments = attachments?.filter((attachment) => {
+        const url = generatedAttachmentReference(attachment);
+        return !url || unsent(url);
+      });
     }
   }
   const requesterBinding: SessionDeliveryRequesterBinding = {
@@ -502,9 +512,7 @@ async function wakeMediaGenerationTaskCompletionOnce(
             ...mediaUrls.map((url) => JSON.stringify(url)),
           ].join("\n")
         : params.result,
-      ...(!reviewCandidate && params.attachments?.length
-        ? { attachments: params.attachments }
-        : {}),
+      ...(!reviewCandidate && attachments?.length ? { attachments } : {}),
       ...(!reviewCandidate && mediaUrls.length ? { mediaUrls } : {}),
       replyInstruction: [
         ...(imageInspectionUnavailable

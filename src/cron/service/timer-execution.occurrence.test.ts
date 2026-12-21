@@ -118,7 +118,7 @@ describe("scheduled occurrence admission", () => {
       ).resolves.toMatchObject({
         status: "error",
         error: expect.stringContaining(
-          "I did not run this automation. The automation's human owner no longer exists.",
+          "OpenClaw did not run this automation. The automation's human owner no longer exists.",
         ),
         executionStarted: false,
       });

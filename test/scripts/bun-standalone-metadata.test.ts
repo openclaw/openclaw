@@ -1260,7 +1260,6 @@ describe("standalone image metadata", () => {
         Ge: pathToFileURL,
         Je: stat,
       });
-      // Captured worker output retains the owner name and shortens imported filesystem helpers.
       const contents =
         shape !== "compiled"
           ? ownerSource(
@@ -1628,7 +1627,6 @@ function loadLegacySessionSurface(rootPath: string) {
     const filename = path.join(runtime, "dist/hooks-loader.js");
     const transformed = adapter.transform({
       filename,
-      // Literal dependencies are bundled normally; this extracted owner uses the fixture namespace.
       contents: ownerSource("src/hooks/loader.ts", "prepareInternalHooks").replace(
         'import("./workspace.js")',
         "Promise.resolve({ prepareWorkspaceHookEntries })",

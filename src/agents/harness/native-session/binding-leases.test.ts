@@ -16,6 +16,7 @@ import {
 } from "../../../plugin-state/plugin-state-store.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
+import { restoreTimersAndMocks } from "../../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { holdStateDatabaseWriteTransaction } from "../../../test-utils/state-database-contention.js";
 import { combineNativeSessionBindingAuthority } from "./binding-authority.js";
@@ -53,10 +54,7 @@ function withLease<T>(
   return owner.withLease(key, run, { prepareLease: prepareBindingTestLease, ...options });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("native session binding leases", () => {
   let state: ReturnType<typeof createLeaseFixture>["state"];

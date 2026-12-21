@@ -292,6 +292,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
   const stateBusy = errors.some(
     (error) => error instanceof Error && error.name === "GatewayStateOwnerContentionError",
   );
+  const credentialBusy = errors.some(
+    (error) => error instanceof Error && error.name === "ClientCredentialBusyError",
+  );
+  const credentialBusyHint =
+    "[openclaw] Another OpenClaw process is using the local client credentials. Wait for it to finish before trying again.";
   const stateRefusal =
     findStartupMaintenanceRequiredError(options.error) ??
     errors.find(
@@ -327,12 +332,17 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
           commandPath[1] === "start") ||
         commandPath[0] === "connect" ||
         isForegroundGatewayRunArgv(argv);
+    let nextStep = `[openclaw] For help, run \`${formatCliCommand("openclaw doctor", env)}\`.`;
+    if (stateBusy) {
+      nextStep =
+        "[openclaw] Another OpenClaw process is using your data. Wait for it to finish before trying again.";
+    } else if (credentialBusy) {
+      nextStep = credentialBusyHint;
+    }
     return [
       `[openclaw] ${options.title}`,
       ...(showReason ? [reason(options.error)] : []),
-      stateBusy
-        ? "[openclaw] Another OpenClaw process is using your data. Wait for it to finish before trying again."
-        : `[openclaw] For help, run \`${formatCliCommand("openclaw doctor", env)}\`.`,
+      nextStep,
     ];
   }
   const lines = [`[openclaw] ${options.title}`, reason(options.error)];
@@ -346,8 +356,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     }
   }
 
-  if (!stateBusy) {
+  if (!stateBusy && !credentialBusy) {
     lines.push(`[openclaw] Try: ${formatCliCommand("openclaw doctor", env)}`);
+  }
+  if (credentialBusy) {
+    lines.push(credentialBusyHint);
   }
   lines.push(`[openclaw] Help: ${formatCliCommand("openclaw --help", env)}`);
   return lines;

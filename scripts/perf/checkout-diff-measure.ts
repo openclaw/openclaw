@@ -12,7 +12,10 @@ import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import type { GitCheckoutDiffInput } from "../../src/infra/git-read-operations.js";
+import type {
+  GitCheckoutDiffInput,
+  GitReadOperations,
+} from "../../src/infra/git-read-operations.js";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const operationChannel = channel("openclaw.git.operation");
@@ -218,6 +221,18 @@ const filesystemCounts = { lstat: 0, realpath: 0, opendir: 0, directoryRead: 0 }
 let diffOwnerLoads = 0;
 let revisionsOwnerLoads = 0;
 let revisionOwnerLoads = 0;
+let positionalRevisionOwner = false;
+function usesPositionalRevisionArguments(
+  read: unknown,
+): read is (
+  cwd: string,
+  paths: string[],
+  summaryOnly?: boolean,
+  timing?: undefined,
+  refreshIndex?: boolean,
+) => Promise<GitReadOperations["checkout.revision"]["output"]> {
+  return positionalRevisionOwner && typeof read === "function";
+}
 assert(!values["revisions-owner"] || values.boundary === "owner");
 assert(!values["prepared-status"] || (values.boundary === "owner" && !values.mutate));
 assert(!values["revision-owner"] || values.boundary === "revision");
@@ -235,10 +250,12 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     "../../src/gateway/control-ui-session-diff-revision.ts",
     import.meta.url,
   ).href;
+  const checkoutUrl = new URL("../../src/sessions/session-git-checkout.ts", import.meta.url).href;
   const gitUrl = new URL("../../src/agents/worktrees/git.ts", import.meta.url).href;
   const originalGitUrl = `${gitUrl}?benchmark-original`;
   const wrapperUrl = "openclaw-benchmark:git-observer";
   const fsWrapperUrl = "openclaw-benchmark:fs-observer";
+  const fsPromisesWrapperUrl = "openclaw-benchmark:fs-promises-observer";
   const contextWrapperUrl = "openclaw-benchmark:revision-context";
   channel("openclaw.benchmark.diff-filesystem").subscribe((name) => {
     filesystemCounts[name as keyof typeof filesystemCounts]++;
@@ -252,10 +269,14 @@ if (values.boundary === "owner" || values.boundary === "revision") {
     : undefined;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === ownerUrl) {
-        if (specifier === (revisionBoundary ? "node:fs" : "node:fs/promises")) {
-          return { url: fsWrapperUrl, shortCircuit: true };
-        }
+      if (
+        specifier === "node:fs" &&
+        (context.parentURL === checkoutUrl || (revisionBoundary && context.parentURL === ownerUrl))
+      ) {
+        return { url: fsWrapperUrl, shortCircuit: true };
+      }
+      if (!revisionBoundary && context.parentURL === ownerUrl && specifier === "node:fs/promises") {
+        return { url: fsPromisesWrapperUrl, shortCircuit: true };
       }
       if (context.parentURL === statusOwnerUrl && specifier.endsWith("/git-worker-context.js")) {
         return { url: contextWrapperUrl, shortCircuit: true };
@@ -270,6 +291,12 @@ if (values.boundary === "owner" || values.boundary === "revision") {
       }
       if (url === ownerUrl && source !== undefined) {
         if (revisionBoundary) {
+          const signature =
+            /\breadCheckoutDiffRevision\s*\(\s*cwd\s*:\s*string\s*,\s*(previousPaths\s*:|\{)/u.exec(
+              source,
+            );
+          assert(signature, "Expected a checkout revision owner with paths or options");
+          positionalRevisionOwner = signature[1] !== "{";
           revisionOwnerLoads++;
         } else {
           diffOwnerLoads++;
@@ -291,18 +318,25 @@ if (values.boundary === "owner" || values.boundary === "revision") {
           `,
         };
       }
-      if (url === fsWrapperUrl) {
+      if (url === fsWrapperUrl || url === fsPromisesWrapperUrl) {
         return {
           format: "module",
           shortCircuit: true,
-          source: revisionBoundary
-            ? `
+          source:
+            url === fsWrapperUrl
+              ? `
             import fs from "node:fs";
             import { channel } from "node:diagnostics_channel";
             const observed = channel("openclaw.benchmark.diff-filesystem");
+            const realpath = (read) => (...args) => {
+              observed.publish("realpath");
+              return read(...args);
+            };
             export default { ...fs,
               lstatSync: (...args) => { observed.publish("lstat"); return fs.lstatSync(...args); },
-              realpathSync: (...args) => { observed.publish("realpath"); return fs.realpathSync(...args); },
+              realpathSync: Object.assign(realpath(fs.realpathSync), {
+                native: realpath(fs.realpathSync.native),
+              }),
               opendirSync: (...args) => {
                 observed.publish("opendir");
                 const directory = fs.opendirSync(...args);
@@ -312,7 +346,7 @@ if (values.boundary === "owner" || values.boundary === "revision") {
               },
             };
           `
-            : `
+              : `
             import fs from "node:fs/promises";
             import { channel } from "node:diagnostics_channel";
             const observe = (name, args) => {
@@ -641,13 +675,15 @@ async function measure() {
   const prepared = values["prepared-status"]
     ? await (
         await import("../../src/gateway/control-ui-session-diff-revision.js")
-      ).readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+      ).readCheckoutDiffRevision(repo, input)
     : undefined;
   if (values["prepared-status"]) {
     assert(prepared?.worktreeStatus, "Expected the production status inventory");
   }
   const request = readCheckoutDiffRevision
-    ? () => readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+    ? usesPositionalRevisionArguments(readCheckoutDiffRevision)
+      ? () => readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+      : () => readCheckoutDiffRevision(repo, input)
     : collectCheckoutDiff
       ? () => collectCheckoutDiff({ ...input, worktreeStatus: prepared?.worktreeStatus })
       : values.boundary === "read"

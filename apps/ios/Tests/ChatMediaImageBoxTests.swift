@@ -674,9 +674,132 @@ final class TranscriptImageShareTests: XCTestCase {
         await fulfillment(of: [handled], timeout: 2)
         let page = try XCTUnwrap(viewer.pager.viewControllers?.first)
         XCTAssertTrue(
-            page.view.subviews.compactMap { $0 as? UILabel }
-                .contains { $0.text == String(localized: "Couldn’t load image.") },
+            page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" },
             "Undecodable original must show an error")
+        XCTAssertNil(viewer.chrome.shareImage)
+    }
+
+    func testFailedPreviewKeepsTheCanvasAvailableToDismissAnEmptyComment() async throws {
+        let handled = expectation(description: "Original failed")
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "preview", label: "Photo", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: preview,
+            usesReducedThumbnails: true,
+            display: { _, _, receive in
+                await receive(.unavailable)
+                handled.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        viewer.chrome.commentOpen = true
+        await fulfillment(of: [handled], timeout: 2)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        let canvas = try XCTUnwrap(page.scrollView)
+        XCTAssertFalse(canvas.isHidden)
+        XCTAssertTrue(canvas.imageView.isHidden)
+        XCTAssertTrue(page.view.subviews.contains { $0.accessibilityIdentifier == "chat-image-viewer-load-failure" })
+        viewer.pageDidTap(page)
+        XCTAssertFalse(viewer.chrome.commentOpen)
+    }
+
+    func testRemovalAfterLateThumbnailShowsMessage() async throws {
+        typealias Receive = @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void
+        let started = expectation(description: "Original requested")
+        var original: Receive?
+        var thumbnail: Receive?
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 40, height: 30)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        }
+        let pixels = try XCTUnwrap(preview.cgImage)
+        let items = (0..<4).map {
+            ChatImageViewerItem(artifactId: "photo-\($0)", label: "Photo", title: nil, pixelSize: nil)
+        }
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 3,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            stripLoad: { _ in nil },
+            display: { id, variant, receive in
+                guard id == "photo-3" else { return true }
+                if variant == .original {
+                    original = receive
+                    started.fulfill()
+                } else {
+                    thumbnail = receive
+                }
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [started], timeout: 2)
+        await viewer.loadStripThumbnails(visible: [3])
+        let sendOriginal = try XCTUnwrap(original)
+        let sendThumbnail = try XCTUnwrap(thumbnail)
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        await sendOriginal(.unavailable)
+        await sendThumbnail(.image(pixels))
+        XCTAssertNotNil(page.image)
+        XCTAssertNil(viewer.chrome.shareImage)
+
+        func assertRemoved(_ page: ChatImageViewerPageController, line: UInt = #line) {
+            XCTAssertNil(page.image, line: line)
+            XCTAssertNil(page.shareImage, line: line)
+            XCTAssertNil(viewer.chrome.shareImage, line: line)
+            XCTAssertNil(viewer.chrome.strip[3], line: line)
+            XCTAssertTrue(
+                page.view.subviews.compactMap { $0 as? UILabel }
+                    .contains { $0.text == String(localized: "Image removed.") },
+                line: line)
+        }
+        await sendThumbnail(.removed)
+        assertRemoved(page)
+        await sendThumbnail(.image(pixels))
+        assertRemoved(page)
+        await sendOriginal(.image(pixels))
+        assertRemoved(page)
+        viewer.showPage(0)
+        viewer.showPage(3)
+        try assertRemoved(XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController))
+    }
+
+    func testStripFallbackFinishingAfterRemovalDoesNotRestorePreview() async throws {
+        let started = expectation(description: "Original requested")
+        var receiveOriginal: (@MainActor @Sendable (OpenClawChatImageUpdate) async -> Void)?
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3)).image { _ in }
+        let items = ["first", "second"].map {
+            ChatImageViewerItem(artifactId: $0, label: "Photo", title: nil, pixelSize: nil)
+        }
+        var completedFallback = false
+        let viewer = ChatImageViewerController(
+            items: items,
+            index: 0,
+            thumbnail: nil,
+            usesReducedThumbnails: true,
+            stripLoad: { id in
+                guard id == "first", let receiveOriginal else { return nil }
+                await receiveOriginal(.removed)
+                completedFallback = true
+                return preview
+            },
+            display: { id, variant, receive in
+                guard id == "first", variant == .original else { return false }
+                receiveOriginal = receive
+                started.fulfill()
+                return true
+            },
+            load: { _ in nil })
+        viewer.loadViewIfNeeded()
+        await fulfillment(of: [started], timeout: 2)
+        await viewer.loadStripThumbnails(visible: [0])
+        let page = try XCTUnwrap(viewer.pager.viewControllers?.first as? ChatImageViewerPageController)
+        XCTAssertTrue(completedFallback)
+        XCTAssertNil(page.image)
+        XCTAssertNil(viewer.chrome.strip[0])
         XCTAssertNil(viewer.chrome.shareImage)
     }
 

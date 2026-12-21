@@ -14,6 +14,7 @@ export type CronAddOptions = {
   pluginCommand?: CronStoredJob["pluginCommand"];
   pluginCommandSourceDigest?: string;
   operatorSource?: NonNullable<CronStoredJob["operatorSource"]>["source"];
+  directGatewayCapture?: boolean;
   operatorSourceExecutionRevision?: string;
   inferenceBinding?: null;
   sourceConversation?: CronStoredJob["sourceConversation"];
@@ -23,6 +24,7 @@ export type CronAddOptions = {
   matchesExisting?: (job: CronJob) => boolean;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
+  validateJob?: (job: CronStoredJob) => void;
   onPlanRejected?: () => void;
   systemOwned?: boolean;
   createdActor?: SessionCreatedActor;

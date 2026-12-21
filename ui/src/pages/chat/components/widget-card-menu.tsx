@@ -6,7 +6,7 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatToolWidgetsEnglish);
 
-export type WidgetAction = "copy" | "download" | "raw-details";
+type WidgetAction = "copy" | "download" | "raw-details";
 export type WidgetRawDetailsLabel =
   | "chat.toolCards.hideRawDetails"
   | "chat.toolCards.showRawDetails";

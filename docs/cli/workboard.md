@@ -13,8 +13,12 @@ Enable the plugin before using the command:
 
 ```bash
 openclaw plugins enable workboard
-openclaw gateway restart
 ```
+
+Enablement applies to a running Gateway automatically; otherwise it takes
+effect at the next Gateway start. Starting worker runs needs a running Gateway
+(`openclaw workboard dispatch`); offline commands like `list` read the store
+directly.
 
 ## Usage
 
@@ -144,7 +148,10 @@ authorized workspace. See [Worker selection](/plugins/workboard#worker-selection
 for recovery steps. To pause scheduled dispatch for the card, archive it in the
 Control UI and restore it after the fix.
 
-If worker start fails after a card is claimed, Workboard blocks that card and clears the claim. It records the failure in card execution and worker-log metadata.
+If a worker fails to start after claim, the dispatch output reports the reason
+in text or in the JSON `startFailures` array. If Workboard records the block,
+it clears the claim and saves the reason in the card comments. It does not add
+a separate worker-log entry for this failure.
 
 If the card's fixed worker session is archived, dispatch refuses before claiming
 the card, leaves its retry budget unchanged, and records recovery guidance in the

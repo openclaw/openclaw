@@ -3,6 +3,7 @@ import type { CommandEntry } from "../../../../packages/gateway-protocol/src/ind
 import type { CommandArgValues } from "../../../../src/auto-reply/commands-args.types.js";
 import {
   buildBuiltinChatCommands,
+  canRunWithoutModel,
   shouldForwardModelCommandToServer,
 } from "../../../../src/auto-reply/commands-registry.shared.js";
 import type { ChatCommandDefinition } from "../../../../src/auto-reply/commands-registry.types.js";
@@ -41,7 +42,6 @@ export type SlashCommandDef = {
   executeLocal?: boolean;
   modelIndependent?: ChatCommandDefinition["modelIndependent"];
   argOptions?: string[];
-  allowsInlineMultiWordArgs?: boolean;
   tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
@@ -142,8 +142,6 @@ const COMMAND_PRESENTATION: Partial<Record<string, Pick<SlashCommandDef, "icon" 
   elevated: { category: "model" },
   queue: { category: "model" },
 };
-
-const INLINE_MULTI_WORD_COMMANDS = new Set(["dashboard"]);
 
 const LOCAL_COMMANDS = new Set([
   "btw",
@@ -268,7 +266,6 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    allowsInlineMultiWordArgs: INLINE_MULTI_WORD_COMMANDS.has(command.key),
     tier: source === "local" ? mapTier(command) : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
@@ -419,17 +416,19 @@ export function getSlashCommandCompletions(
   filter: string,
   options?: {
     inlineOnly?: boolean;
+    commands?: readonly SlashCommandDef[];
     allowImmediateInlineCommands?: boolean;
   },
 ): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter);
+  const catalog = options?.commands ?? SLASH_COMMANDS;
   let commands = options?.inlineOnly
-    ? SLASH_COMMANDS.filter(
+    ? catalog.filter(
         (command) =>
           isReferenceableSkill(command) ||
           (executesInlineImmediately(command) && options.allowImmediateInlineCommands !== false),
       )
-    : SLASH_COMMANDS;
+    : catalog;
   commands = lower
     ? commands.filter(
         (command) => getSlashCommandRelevance(command, lower) < NON_MATCHING_COMMAND_RANK,
@@ -457,6 +456,7 @@ export type InlineSlashCompletion = {
 export function findInlineSlashCompletion(
   text: string,
   caret = text.length,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): InlineSlashCompletion | null {
   const boundedCaret = Math.max(0, Math.min(caret, text.length));
   const prefix = text.slice(0, boundedCaret);
@@ -476,7 +476,7 @@ export function findInlineSlashCompletion(
   const query = match[1] ?? "";
   if (end > boundedCaret) {
     const word = normalizeLowercaseStringOrEmpty(text.slice(start + 1, end).replace(/:$/u, ""));
-    if (!SLASH_COMMANDS.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
+    if (!commands.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
       end = boundedCaret;
     }
   }
@@ -586,10 +586,5 @@ export function isModelIndependentChatCommand(text: string): boolean {
         isModelIndependentDirectiveCommand(name, parsed.args))
     );
   }
-  return (
-    policy === "always" ||
-    (policy === "no-args"
-      ? parsed.args === ""
-      : typeof policy === "function" && policy(parsed.args))
-  );
+  return canRunWithoutModel(policy, parsed.args);
 }

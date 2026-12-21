@@ -381,9 +381,13 @@ it("keeps temporary native inspections from hardlinking rehearsal companions", a
   });
 });
 
-it.each(["state root", "temporary placement", "publication root"] as const)(
+it.each([
+  ["state root", [0, 0]],
+  ["temporary placement", [1, 1]],
+  ["publication root", [0, null]],
+] as const)(
   "keeps native admission in its selected %s within one cache",
-  async (change) => {
+  async (change, persistedCaptureIndexes) => {
     await withOpenClawTestState({ label: "native-admission-storage" }, async (state) => {
       const runtimeTemp = state.path("capture-temp");
       fs.mkdirSync(runtimeTemp);
@@ -391,16 +395,17 @@ it.each(["state root", "temporary placement", "publication root"] as const)(
         const fixture = createFixture(state.path("installed"), false);
         const otherState = state.path("other-state");
         const firstRoots = resolvePluginInstallRoots(state.env);
-        const scopes = [false, true].map((second) => ({
+        const scopes = persistedCaptureIndexes.map((expectedIndex, index) => ({
+          expectedIndex,
           storage: {
-            stateDir: second && change === "state root" ? otherState : state.stateDir,
+            stateDir: index === 1 && change === "state root" ? otherState : state.stateDir,
             placement:
-              second && change === "temporary placement"
+              index === 1 && change === "temporary placement"
                 ? ("temporary" as const)
                 : ("state" as const),
           },
           roots:
-            second && change === "publication root"
+            index === 1 && change === "publication root"
               ? { ...firstRoots, stateDir: otherState }
               : firstRoots,
         }));
@@ -435,12 +440,17 @@ it.each(["state root", "temporary placement", "publication root"] as const)(
           }
           expect(capturedPaths[0]).not.toBe(capturedPaths[1]);
           await settlePluginNativeAdmissions(cache);
-          for (const [index, { roots }] of scopes.entries()) {
+          for (const { roots, expectedIndex } of scopes) {
             const persisted = await readPersistedInstalledPluginIndex({ stateDir: roots.stateDir });
+            expect(persisted?.plugins).toHaveLength(1);
             const receipt = Object.values(persisted?.plugins[0]?.sourceAdmissions ?? {})[0];
-            const expected =
-              change === "publication root" ? capturedPaths[index] : capturedPaths[1];
-            expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(expected);
+            if (expectedIndex === null) {
+              expect(receipt).toBeUndefined();
+            } else {
+              expect(receipt?.nativeArtifacts[fixture.filename]?.capturedPath).toBe(
+                capturedPaths[expectedIndex],
+              );
+            }
           }
           expectBytes(capturedPaths[0]!, fixture.bytes);
         } finally {

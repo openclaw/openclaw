@@ -24,8 +24,13 @@ export type InternalRealtimeVoiceProviderCapabilities = RealtimeVoiceProviderCap
   voicesByModel?: Record<string, readonly string[]>;
   modelFamilySettings?: TalkCatalogResult["realtime"]["providers"][number]["modelFamilySettings"];
   supportsAgentConsult?: false;
+  supportsPromptedSpeech?: false;
+  /** Operator guidance when the model cannot guarantee a configured call opening. */
+  initialGreetingUnavailableReason?: string;
   handlesAgentConsult?: boolean;
   supportsGatewayControl?: boolean;
+  /** A non-default browser signaling protocol must be advertised by the connecting client. */
+  browserSessionProtocol?: string;
 };
 
 export function resolveRealtimeVoiceProviderBrain(

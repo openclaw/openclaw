@@ -13,6 +13,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -48,6 +49,7 @@ import {
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
+import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -227,13 +229,7 @@ function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: st
       return configured.replace(/\/+$/u, "");
     }
   }
-  if (location === "global") {
-    return "https://aiplatform.googleapis.com";
-  }
-  if (location === "eu" || location === "us") {
-    return `https://aiplatform.${location}.rep.googleapis.com`;
-  }
-  return `https://${location}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(location);
 }
 
 export function buildGoogleGenerativeAiParams(
@@ -314,6 +310,7 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
     modelId: params.model.id,
     thinkingLevel: "off",
+    thinkingLevelMap: params.model.thinkingLevelMap,
   });
   if (!thinkingLevel) {
     return undefined;
@@ -677,7 +674,12 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
             ...(perUserQuota
-              ? { perUserQuota }
+              ? {
+                  perUserQuota,
+                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
+                    model.id,
+                  ),
+                }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
@@ -693,10 +695,6 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 planAuthError === "scope-missing"
                   ? "google_plan_scope_missing"
                   : "google_plan_client_disabled";
-              if (planAuthError === "scope-missing") {
-                const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
-                await requestGooglePlanReconsent();
-              }
             }
           }
           if (!first.done && first.value.type === "error" && !perUserQuota) {

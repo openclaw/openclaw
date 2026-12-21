@@ -19,6 +19,7 @@ export type AcpPendingPrompt = {
   sessionKey: string;
   ledgerSessionId?: string;
   idempotencyKey: string;
+  replyRunId?: string;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;
@@ -27,6 +28,8 @@ export type AcpPendingPrompt = {
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
   sentText?: string;
+  retainedTextAfterReset?: string;
+  liveTextInterval?: { cumulativeBeforeTool: string; retainedPrefix: string };
   textLengthBeforeTool?: number | Promise<number | string | undefined>;
   recoverToolResults?: Promise<void>;
   sentPreambles?: Map<string, string>;
@@ -60,3 +63,33 @@ export type AcpAgentWaitResult = {
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;
 };
+
+export function cumulativeSentText(pending: AcpPendingPrompt): string {
+  const sent = pending.sentText ?? "";
+  const interval = pending.liveTextInterval;
+  if (!interval) {
+    return sent;
+  }
+  const tail = sent.slice(interval.retainedPrefix.length);
+  return tail
+    ? interval.cumulativeBeforeTool + "\n\n" + tail.replace(/^\n{1,2}/u, "")
+    : interval.cumulativeBeforeTool;
+}
+
+export function activeReplyRunId(pending: AcpPendingPrompt): string {
+  return pending.replyRunId ?? pending.idempotencyKey;
+}
+
+export function isTerminalAgentWaitResult(
+  result: AcpAgentWaitResult | undefined,
+  deadlineExpired: boolean,
+): result is AcpAgentWaitResult {
+  const disposition = result?.terminalReply?.disposition;
+  return (
+    result?.status === "ok" ||
+    result?.status === "error" ||
+    (result?.status === "timeout" &&
+      (disposition === "visible" ||
+        (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
+  );
+}

@@ -5,7 +5,10 @@ import { readAdmittedRunOperatorAuthority } from "../agents/admitted-run-context
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { runEmbeddedAgent } from "../agents/embedded-agent.js";
-import { resolveGatewayToolOperatorSelection } from "../agents/tools/gateway-caller-context.js";
+import {
+  resolveGatewayToolOperatorSelection,
+  withGatewayToolCallerIdentity,
+} from "../agents/tools/gateway-caller-context.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -59,6 +62,7 @@ import {
 } from "./device-revocation.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   isNamedOperatorRoleEnforcementEnabled,
   isOperatorRoleEnforcedFor,
@@ -387,6 +391,118 @@ it.for([
       });
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(effects).toEqual(["spawned", "spawned"]);
+    });
+  },
+);
+
+it.for([false, true])(
+  "admits delayed plugin replies after their request ends without restoring revoked access: %s",
+  async (revoked, { signal, onTestFinished }) => {
+    await runEventFixture("delayed-plugin-requester", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, {
+        ...config,
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      const profile = ensureProfileForEmail("delayed-plugin@example.test");
+      const source = await recoveryFixture(state.stateDir, profile.id, {
+        config: cfg,
+        device: pairedOperator(),
+        scopes: writerScopes,
+      });
+      const request = captureGatewayDeviceRevocation(
+        source.context,
+        { deviceId: pairedOperator().deviceId, role: "operator" },
+        () => true,
+      );
+      spawn.mockReset().mockImplementation(async (_input, context) => {
+        context.assertActive();
+        expect(resolveGatewayToolOperatorSelection().operatorAuthority).toMatchObject({
+          profileId: profile.id,
+          scopes: writerScopes,
+        });
+        return { status: "accepted", runId: "delayed-plugin-child" };
+      });
+      vi.mocked(runEmbeddedAgent)
+        .mockReset()
+        .mockImplementation(async (params) => {
+          const { tools, close } = await openEventToolHost(params, "delayed plugin reply", {
+            includeOpenClawTools: true,
+          });
+          try {
+            await expect(
+              tools
+                .find((tool) => tool.name === "sessions_spawn")!
+                .execute("delayed-spawn", {
+                  task: "Continue the original requested work",
+                }),
+            ).resolves.toMatchObject({ details: { status: "accepted" } });
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Delayed event replied" }], meta: { durationMs: 1 } };
+        });
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          {
+            context: source.context,
+            resolveGatewayContext: source.context.resolveGatewayContext,
+            client: source.client,
+            hasCurrentClientAuthority: request.isCurrent,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: source.target.agentId,
+                sessionKey: source.target.sessionKey,
+                operatorAuthority: source.sourceAuthority,
+                gatewayContextResolver: source.context.resolveGatewayContext,
+                requesterOrigin: {
+                  operatorProfileId: profile.id,
+                  sessionKey: source.target.sessionKey,
+                },
+              },
+              async () => {
+                const target = await captureSessionEventTargetForHost(
+                  source.target.agentId,
+                  source.target.sessionKey,
+                );
+                request.release();
+                expect(request.isCurrent()).toBe(false);
+                if (revoked) {
+                  setUserProfileRole(profile.id, "reader");
+                }
+                for (const text of ["First delayed event", "Second delayed event"]) {
+                  const receipt = enqueueSessionEventForHost(text, {
+                    ...source.target,
+                    source: "plugin",
+                    expectedTarget: target,
+                    abortSignal: signal,
+                    deliver: false,
+                  });
+                  const outcome = await withinTest(receipt.settled, signal);
+                  expect(outcome, outcome.terminalOutcome?.error ?? outcome.error).toMatchObject(
+                    revoked
+                      ? { status: "failed", executionStarted: false }
+                      : {
+                          status: "completed",
+                          executionStarted: true,
+                          summary: "Delayed event replied",
+                        },
+                  );
+                  if (revoked) {
+                    expect(outcome.error).toContain(
+                      operatorRefusalText("role-denies", "run your queued request"),
+                    );
+                  }
+                }
+              },
+            ),
+        );
+        expect(spawn).toHaveBeenCalledTimes(revoked ? 0 : 2);
+      } finally {
+        request.release();
+      }
     });
   },
 );
@@ -895,6 +1011,7 @@ it.for([
   ["trusted-proxy", "pending-removed"],
   ["trusted-proxy", "pending-rescheduled"],
   ["trusted-proxy", "pending-one-shot"],
+  ["trusted-proxy", "failed-one-shot"],
   ["trusted-proxy", "demoted"],
   ["paired-token", "revoked"],
   ["local-none", "restart"],
@@ -1226,7 +1343,7 @@ it.for([
         );
         expect(ownerControl).toMatchObject({ ok: true, ran: true });
         expect(ensureProfileForEmail("owner-control@example.test").role).toBe("reader");
-        if (lifecycle === "pending-one-shot") {
+        if (lifecycle === "pending-one-shot" || lifecycle === "failed-one-shot") {
           const patch = {
             schedule: { kind: "at" as const, at: new Date(now + 60_000).toISOString() },
             payload: {
@@ -1313,6 +1430,62 @@ it.for([
           await withinTest(holdStarted.promise, signal);
         }
         now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 60_000) + 1;
+        const openInbox = async () => {
+          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
+          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
+          const { createCorePluginStateKeyedStore } =
+            await import("../plugin-state/plugin-state-store.js");
+          return createCorePluginStateKeyedStore<{ text: string }>({
+            ownerId: "core:cron-deferred-notices",
+            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
+            retention: "retained",
+            env: state.env,
+          });
+        };
+        if (lifecycle === "failed-one-shot") {
+          const worker = await import("../plugin-state/plugin-state-worker-client.js");
+          using read = vi
+            .spyOn(worker, "listPluginStateInWorker")
+            .mockRejectedValueOnce(new Error("Invalid input"));
+          await withPluginRuntimeGatewayContextResolver(
+            resolveGatewayContext,
+            () => cron.run(job.id, "due"),
+            { inheritRequestScope: false },
+          );
+          expect(read).toHaveBeenCalledOnce();
+          const failed = cron.getJob(job.id);
+          expect.assert(failed);
+          expect(failed).toMatchObject({
+            enabled: false,
+            state: { lastRunStatus: "error" },
+          });
+          expect(observed.some((entry) => entry.marker === "WAKE-DEFERRED")).toBe(false);
+          const store = await openInbox();
+          const before = await store.entries();
+          expect(before).toHaveLength(1);
+          const schedule = { kind: "every" as const, everyMs: 120_000 };
+          const edited = structuredClone(failed);
+          applyJobPatch(
+            edited,
+            { schedule },
+            { defaultAgentId: "main", scheduleValidationNowMs: now },
+          );
+          const mutation = await import("../cron/service/runtime-mutation.js");
+          using _ = vi
+            .spyOn(mutation, "runCronRuntimeMutation")
+            .mockRejectedValueOnce(new Error("edit rejected"));
+          await expect(
+            cron.update(
+              job.id,
+              { schedule },
+              {
+                operatorSource: ownerSource,
+                operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(edited),
+              },
+            ),
+          ).rejects.toThrow("edit rejected");
+          expect(await store.entries()).toEqual(before);
+        }
         const running = withPluginRuntimeGatewayContextResolver(
           resolveGatewayContext,
           () => cron.run(job.id, "force"),
@@ -1321,16 +1494,7 @@ it.for([
         if (held) {
           const receipt = await withinTest(deferredReceipt.promise, signal);
           await expect(withinTest(receipt.accepted, signal)).resolves.toEqual({ ok: true });
-          const { sha256Hex } = await import("@openclaw/normalization-core/node-crypto");
-          const { resolveDefaultCronStorePath } = await import("../cron/store/paths.js");
-          const { createCorePluginStateKeyedStore } =
-            await import("../plugin-state/plugin-state-store.js");
-          const store = createCorePluginStateKeyedStore<{ text: string }>({
-            ownerId: "core:cron-deferred-notices",
-            namespace: sha256Hex(JSON.stringify([resolveDefaultCronStorePath(state.env), job.id])),
-            retention: "retained",
-            env: state.env,
-          });
+          const store = await openInbox();
           expect((await store.entries()).map(({ value }) => value.text)).toEqual(["WAKE-DEFERRED"]);
           await adapter.restoreDeferredSessionEvents({
             ...job,
@@ -1369,6 +1533,11 @@ it.for([
           await withinTest(Promise.all([held.settled, beforeRetirement]), signal);
         }
         const runResult = await withinTest(running, signal);
+        if (lifecycle === "failed-one-shot") {
+          expect(handoff.mock.calls.filter(([text]) => text === "WAKE-DEFERRED")).toHaveLength(1);
+          const receipt = await withinTest(deferredReceipt.promise, signal);
+          await withinTest(receipt.settled, signal);
+        }
         if (lifecycle === "pending-rescheduled") {
           expect(observed.find((entry) => entry.marker === "WAKE-DEFERRED")).toBeUndefined();
           now = (cron.getJob(job.id)?.state.nextRunAtMs ?? now + 120_000) + 1;

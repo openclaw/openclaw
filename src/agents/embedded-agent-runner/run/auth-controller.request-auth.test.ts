@@ -1,4 +1,5 @@
 import "../../auth-profiles/external-auth.test-support.js";
+import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { getProviderRequestAuth } from "../../../plugins/provider-auth-authority.js";
@@ -210,7 +211,9 @@ it.each([
       const profileThinking = scenario === "profile-thinking";
       const model = profileThinking
         ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
-        : authState.models.runtime;
+        : directTransport
+          ? { ...authState.models.runtime, parameterCount: 50_000_000_001 }
+          : authState.models.runtime;
       const preparedModelProfile = profileThinking
         ? prepareThinkingProfileFixture({
             provider,
@@ -470,9 +473,26 @@ it.each([
           }
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
+            assert(current.preparedModelProfile);
+            expect(current.preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe(
+              "large",
+            );
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,
+              runParams: {
+                ...transportInput.runParams,
+                config: {
+                  ...transportInput.runParams.config,
+                  agents: {
+                    ...transportInput.runParams.config?.agents,
+                    defaults: {
+                      ...transportInput.runParams.config?.agents?.defaults,
+                      modelProfile: "fixture/missing",
+                    },
+                  },
+                },
+              },
               refreshTransport: {
                 provider,
                 modelId: model.id,

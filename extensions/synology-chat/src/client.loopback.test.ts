@@ -292,9 +292,10 @@ describe("Synology Chat client loopback", () => {
           deliveryResult: {
             visibleReplySent: true,
             content: "x".repeat(2_000),
-            receipt: { threadId: "42", platformMessageIds: [] },
+            receipt: { platformMessageIds: [] },
           },
         });
+        await expect(delivery).rejects.not.toHaveProperty("deliveryResult.receipt.threadId");
       }
       expect(payloads).toEqual([
         { file_url: hostedCapabilityUrl, text: "x".repeat(2_000), user_ids: [42] },
@@ -342,8 +343,12 @@ describe("Synology Chat client loopback", () => {
         channel: "synology-chat",
         messageId: ids[0] ?? "",
         target: { kind: "chat", id: "123456" },
-        receipt: { platformMessageIds: ids, threadId: "123456" },
+        receipt: { platformMessageIds: ids },
       });
+      expect(result?.receipt).not.toHaveProperty("threadId");
+      for (const part of result?.receipt.parts ?? []) {
+        expect(part).not.toHaveProperty("threadId");
+      }
       expect(result?.receipt.parts.map((part) => part.platformMessageId)).toEqual(ids);
       if (missingChunk === 0) {
         expect(result?.receipt.parts).toEqual([]);

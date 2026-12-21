@@ -1,3 +1,4 @@
+import { CronDeclarativeAddResultSchema } from "../packages/gateway-protocol/src/schema/cron.js";
 import { ErrorCodes } from "../packages/gateway-protocol/src/schema/error-codes.js";
 import { ProtocolSchemas } from "../packages/gateway-protocol/src/schema/protocol-schemas.js";
 import {
@@ -170,6 +171,20 @@ function namedSchema(
   );
 }
 
+function nullableScalar(schema: JsonSchema): JsonSchema | undefined {
+  const isScalar = (type: JsonSchema["type"]) =>
+    type === "string" || type === "integer" || type === "number" || type === "boolean";
+  if (Array.isArray(schema.type) && schema.type.length === 2 && schema.type.includes("null")) {
+    const type = schema.type.find((value) => value !== "null");
+    return isScalar(type) ? { ...schema, type } : undefined;
+  }
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (variants?.length !== 2 || !variants.some((variant) => variant.type === "null")) {
+    return undefined;
+  }
+  return variants.find((variant) => isScalar(variant.type));
+}
+
 function swiftType(schema: JsonSchema, required: boolean, allowStructuralNamed = false): string {
   const schemaTypes = schema.type;
   const normalizedSchema =
@@ -219,6 +234,20 @@ function swiftType(schema: JsonSchema, required: boolean, allowStructuralNamed =
   return isOptional ? `${base}?` : base;
 }
 
+function swiftPropertyType(schema: JsonSchema, required: boolean): string {
+  const scalar = required ? nullableScalar(schema) : undefined;
+  // Epoch milliseconds must retain their range on 32-bit Watch clients.
+  if (scalar?.type === "integer") {
+    return "Int64?";
+  }
+  return scalar ? `${swiftType(scalar, true, true)}?` : swiftType(schema, required, true);
+}
+
+function swiftDecodeType(schema: JsonSchema, required: boolean): string {
+  const type = swiftPropertyType(schema, required);
+  return required ? type : type.slice(0, -1);
+}
+
 function stringEnumCases(schema: JsonSchema): string[] | undefined {
   if (schema.type === "string" && schema.enum) {
     const cases = schema.enum.filter((value): value is string => typeof value === "string");
@@ -241,7 +270,7 @@ function swiftInitializerParam(params: {
   schema: JsonSchema;
   required: boolean;
 }): string {
-  const type = swiftType(params.schema, params.required, true);
+  const type = swiftPropertyType(params.schema, params.required);
   return params.required ? `${params.name}: ${type}` : `${params.name}: ${type} = nil`;
 }
 
@@ -286,7 +315,7 @@ function emitStruct(
   );
   for (const property of properties) {
     lines.push(
-      `    public let ${property.name}: ${swiftType(property.schema, property.required, true)}`,
+      `    public let ${property.name}: ${swiftPropertyType(property.schema, property.required)}`,
     );
     if (!strict) {
       lines.push(...swiftCompatibilityPropertyLines(name, property.key));
@@ -341,7 +370,7 @@ function emitStruct(
               return `        let ${decodedName} = ${decodedValue}\n        guard ${absent}${decodedName} == ${swiftLiteralSource(literal)} else {\n            throw DecodingError.dataCorruptedError(\n                forKey: .${propName},\n                in: container,\n                debugDescription: "Expected ${key} to equal ${String(literal)}"\n            )\n        }\n        self.${propName} = ${required.has(key) ? swiftLiteralSource(literal) : decodedName}`;
             }
             const decode = required.has(key) ? "decode" : "decodeIfPresent";
-            return `        self.${propName} = try container.${decode}(${swiftType(propSchema, true, true)}.self, forKey: .${propName})`;
+            return `        self.${propName} = try container.${decode}(${swiftDecodeType(propSchema, required.has(key))}.self, forKey: .${propName})`;
           })
           .join("\n") +
         "\n    }\n\n" +
@@ -422,16 +451,22 @@ function emitStructCustomCodable(
   props: Record<string, JsonSchema>,
   required: Set<string>,
 ): string {
-  if (name !== "AgentsUpdateParams" || !props.model) {
+  const nullableModel = name === "AgentsUpdateParams" && props.model !== undefined;
+  // Synthesized Optional Codable accepts missing keys and omits nil values.
+  // Required nullable fields must instead decode and encode an explicit key.
+  if (
+    !nullableModel &&
+    !Object.entries(props).some(([key, schema]) => required.has(key) && nullableScalar(schema))
+  ) {
     return "";
   }
   const decodedProperties = Object.entries(props).map(([key, propSchema]) => {
     const propName = swiftStoredPropertyName(name, key);
-    if (key === "model") {
+    if (nullableModel && key === "model") {
       return `        self.${propName} = container.contains(.${propName})\n            ? try container.decode(AnyCodable.self, forKey: .${propName})\n            : nil`;
     }
     const decode = required.has(key) ? "decode" : "decodeIfPresent";
-    return `        self.${propName} = try container.${decode}(${swiftType(propSchema, true, true)}.self, forKey: .${propName})`;
+    return `        self.${propName} = try container.${decode}(${swiftDecodeType(propSchema, required.has(key))}.self, forKey: .${propName})`;
   });
   const encodedProperties = Object.keys(props).map((key) => {
     const propName = swiftStoredPropertyName(name, key);
@@ -808,6 +843,7 @@ export function generateSwiftProtocol(): string {
   for (const [name, schema] of definitions) {
     registerNamedSchema(name, schema, objectAliases.get(schema) ?? name);
   }
+  schemaNameByObject.set(CronDeclarativeAddResultSchema.properties.job, "CronJob");
 
   const parts: string[] = [];
   parts.push(header);

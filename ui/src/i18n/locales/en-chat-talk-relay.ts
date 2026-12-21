@@ -4,8 +4,10 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     composer: {
-      realtimeTalkCancellationRejected: "Realtime output cancellation was not accepted.",
-      realtimeTalkMissingTurnIdentity: "Realtime output is missing its turn identity.",
+      realtimeTalkCancellationRejected:
+        "Talk ended because OpenClaw couldn’t confirm that the voice reply had stopped.",
+      realtimeTalkMissingTurnIdentity:
+        "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
       realtimeTalkRelayUnresponsive:
         "Talk ended because the Gateway has not acknowledged microphone audio for 30 seconds. Check the connection and start Talk again.",
     },

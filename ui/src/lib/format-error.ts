@@ -5,16 +5,21 @@ import {
   stringifyNonErrorCause,
 } from "@openclaw/normalization-core/error-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { t } from "../i18n/index.ts";
 import { redactToolDetail } from "./browser-redact.ts";
 import {
   isProgrammingError,
   readErrorDisplayOverride,
   reportProgrammingError,
 } from "./connection-error.ts";
+import { isArchivedSessionLabelInUseError } from "./gateway-errors.ts";
 
 export { UserFacingError } from "./connection-error.ts";
 
 export function formatUiError(error: unknown, fallback = ""): string {
+  if (isArchivedSessionLabelInUseError(error)) {
+    return t("sessionsView.archivedSessionNameInUse");
+  }
   const override = readErrorDisplayOverride(error, fallback);
   if (override !== undefined) {
     return override;

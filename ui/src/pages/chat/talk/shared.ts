@@ -51,7 +51,9 @@ export type RealtimeTalkCallbacks = {
   onTranscript?: (entry: RealtimeTalkTranscript) => void;
   onTranscriptOrder?: (items: ReadonlyArray<{ itemId: string; order: number }>) => void;
   onTranscriptItem?: (item: RealtimeTalkTranscriptItem) => void;
-  onTalkEvent?: (event: { type: "session.ready" | "session.closed" }) => void;
+  onTalkEvent?: (
+    event: { type: "session.ready" } | { type: "session.closed"; outcome?: "completed" },
+  ) => void;
   onVideoStream?: (stream: MediaStream | null) => void;
   onVideoError?: (error: unknown) => void;
 };
@@ -78,6 +80,8 @@ export type RealtimeTalkGatewayRelaySessionResult = Extract<
 export type RealtimeTalkTransportStartResult = "ready" | "cancelled";
 
 export type RealtimeTalkTransport = {
+  /** Stop can deliver final provider transcripts before its promise settles. */
+  drainsTranscriptsOnStop?: boolean;
   start(): Promise<RealtimeTalkTransportStartResult>;
   activate?: () => void;
   stop(options?: RealtimeVoiceCloseOptions & { emitClosed?: boolean }): void | Promise<void>;

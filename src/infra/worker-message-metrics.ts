@@ -146,6 +146,9 @@ function recordAuthorityPayload(
         publication: {
           ...facts.publication,
           snapshot: withoutField(facts.publication.snapshot, "entry"),
+          ...(Object.hasOwn(facts.publication, "preimage")
+            ? { preimage: withoutField(facts.publication.preimage, "entry") }
+            : {}),
         },
       }).byteLength;
       bytes = [total - other, other];
@@ -211,6 +214,14 @@ export function recordWorkerMessage(
   if (sampledAuthorityMessage && kind === "authority" && direction === "from_worker") {
     recordAuthorityPayload(counter, sampledAuthorityMessage, requestClass);
   }
+}
+
+export function getReceivedWorkerMessageCount(): number {
+  let messages = 0;
+  for (const directions of counters.values()) {
+    messages += directions.from_worker?.messages ?? 0;
+  }
+  return messages;
 }
 
 export function getWorkerMessageMetrics(): WorkerMessageMetric[] {

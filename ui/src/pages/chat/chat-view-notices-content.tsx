@@ -523,7 +523,11 @@ function ProviderPolicyNoticeView(props: { notice: ProviderPolicyNotice }) {
   const namesModel = () => props.notice.state !== "buffering" && props.notice.state !== "blocked";
   const body = () =>
     namesModel() && !model()
-      ? t("chat.providerPolicy.fallbackUnknownBody")
+      ? t(
+          props.notice.state === "unavailable"
+            ? "chat.providerPolicy.unavailableUnknownBody"
+            : "chat.providerPolicy.fallbackUnknownBody",
+        )
       : t(`chat.providerPolicy.${props.notice.state}Body`, { model: model() ?? "" });
   return (
     <StatusNotice

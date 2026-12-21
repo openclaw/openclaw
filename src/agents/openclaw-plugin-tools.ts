@@ -40,7 +40,10 @@ import type { OpenClawPluginToolContext } from "../plugins/types.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { sanitizeNodeIdFragment, sanitizeServerName } from "./agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "./agent-tool-availability.js";
-import { bindAgentToolExecutionLocation } from "./agent-tool-metadata.js";
+import {
+  bindAgentToolExecutionLocation,
+  bindAgentToolNodeInvocation,
+} from "./agent-tool-metadata.js";
 import { resolveApiKeyForProfile, resolveAuthProfileOrder } from "./auth-profiles.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isKnownCoreToolId } from "./core-tool-facts.js";
@@ -62,13 +65,16 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { bindSessionExec } from "./plugin-session-exec.js";
 import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { markToolExecutionRefused } from "./tool-effect-receipt.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { listsFixedToolSet } from "./tool-search-config.js";
 import { jsonResult, type AnyAgentTool } from "./tools/common.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
+import { readGatewayNodeInvokePolicyDenial } from "./tools/gateway-transport-errors.js";
 import { callGatewayTool } from "./tools/gateway.js";
 import { hasProviderAuthForTool } from "./tools/model-config.helpers.js";
 import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
@@ -109,6 +115,28 @@ function registerNodeToolElicitation(
   });
   const release = registry.mcpElicitation.register({ id, node, signal: stopSignal, handle });
   return { id, [Symbol.dispose]: release };
+}
+
+function returnNodeInvokePolicyDenialAsRefusal(
+  execute: AnyAgentTool["execute"],
+): AnyAgentTool["execute"] {
+  return async (...args) => {
+    try {
+      return await execute(...args);
+    } catch (error) {
+      const reason = readGatewayNodeInvokePolicyDenial(error);
+      if (reason === undefined) {
+        throw error;
+      }
+      return markToolExecutionRefused(
+        {
+          content: [{ type: "text" as const, text: reason }],
+          details: { status: "blocked", reason },
+        },
+        { kind: "blocked", reason },
+      );
+    }
+  };
 }
 
 function isAgentToolResult(value: unknown): value is AgentToolResult<unknown> {
@@ -507,6 +535,17 @@ function* resolveOpenClawPluginToolSteps(
     ...pluginToolInputs,
     bindExecutionCapabilities(assertCurrent, signal, entry) {
       const capabilities = bindExecutionCapabilities(assertCurrent, signal);
+      const { pluginExecutionAuthority: authority, resolveSessionExec: resolve } =
+        params.options ?? {};
+      if (authority && resolve && !sandbox?.enabled && entry.workspaceAccess === "execute") {
+        capabilities.sessionExec = bindSessionExec({
+          owner: assertCurrent,
+          authority,
+          resolve,
+          assertCurrent,
+          signals: [signal, params.options?.abortSignal],
+        });
+      }
       if (
         scopedSandbox &&
         (entry.pluginId !== scopedSandbox.pluginId || !entry.names.includes(scopedSandbox.toolName))
@@ -688,12 +727,16 @@ function* resolveOpenClawPluginToolSteps(
         return descriptor.mcp ? setMcpCodeModeGuestResultFromAgentResult(result) : result;
       },
     };
+    if (descriptor.mcp) {
+      tool.execute = returnNodeInvokePolicyDenialAsRefusal(tool.execute);
+    }
     if (mcpTool && availabilityConfig?.mcp?.apps?.enabled) {
       bindAgentToolExecutionLocation(tool, {
         kind: "gateway",
         timeout: { minimumMs: NODE_MCP_TOOL_CALL_GATEWAY_TIMEOUT_MS + MCP_ELICITATION_TIMEOUT_MS },
       });
     }
+    bindAgentToolNodeInvocation(tool, { nodeId: entry.nodeId, command: entry.command });
     setPluginToolMeta(tool, {
       pluginId: descriptor.pluginId,
       optional: false,

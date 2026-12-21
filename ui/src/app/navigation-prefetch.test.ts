@@ -26,7 +26,7 @@ const manifest = {
   "chat-next": ["assets/chat-controls-1234abcd.js"],
   "chat-session-menu": ["assets/chat-session-menu-1234abcd.js"],
   "sidebar-menus": ["assets/sidebar-menus-1234abcd.js"],
-  appearance: ["assets/appearance-1234abcd.js"],
+  profile: ["assets/profile-1234abcd.js"],
   debug: ["assets/debug-1234abcd.js"],
   "advanced-next": ["assets/security-1234abcd.js", "assets/security-1234abcd.css"],
   "templates-next": ["assets/templates-next-1234abcd.js"],
@@ -475,7 +475,7 @@ it.each(["topbar-search", "sidebar-brand__search", "shell-chrome-controls__searc
     hints().forEach((link) => link.dispatchEvent(new Event("load")));
     await idle();
     expect(hints().map((link) => link.href)).toContain(
-      new URL("/control/assets/appearance-1234abcd.js", location.origin).href,
+      new URL("/control/assets/profile-1234abcd.js", location.origin).href,
     );
 
     trigger.dataset.value = "command:debug-overlay";

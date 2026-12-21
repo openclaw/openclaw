@@ -3,7 +3,7 @@ import {
   type AgentMessage,
   cancelPendingAgentQuestionForSession,
   claimPendingAgentQuestionAnswer,
-  type queueAgentHarnessMessage,
+  type setActiveEmbeddedRun,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -19,7 +19,8 @@ import type { CodexAppServerRequestParams, CodexUserInput } from "./protocol.js"
 
 const CODEX_STEER_ALL_DEBOUNCE_MS = 500;
 const CODEX_STEER_TERMINAL_DRAIN_MS = 1_000;
-type AgentHarnessQueueMessageOptions = NonNullable<Parameters<typeof queueAgentHarnessMessage>[2]>;
+type Injection = NonNullable<Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]>;
+type AgentHarnessQueueMessageOptions = NonNullable<Parameters<Injection["queueMessage"]>[1]>;
 export type CodexSteeringPreparation = Parameters<
   NonNullable<NativeSessionBindingAuthority["withPreparedCurrent"]>
 >[1][number];
@@ -93,7 +94,6 @@ export class CodexSteeringAcceptedUnconfirmedError extends Error {
 
 export type CodexSteeringQueueOptions = Pick<
   AgentHarnessQueueMessageOptions,
-  | "currentInboundContext"
   | "debounceMs"
   | "images"
   | "imageOrder"
@@ -105,7 +105,11 @@ export type CodexSteeringQueueOptions = Pick<
   | "onQueueSettled"
   | "userTurnTranscriptRecorder"
   | "waitForTranscriptCommit"
->;
+> & {
+  currentInboundContext?: AgentHarnessQueueMessageOptions["currentInboundContext"] & {
+    refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+  };
+};
 
 type CodexSteeringCommitItem = Pick<
   CodexSteeringQueueOptions,
@@ -300,6 +304,12 @@ export function createCodexSteeringQueue(params: {
           continue;
         }
         try {
+          if (item.currentInboundContext?.refreshQueuedMessage) {
+            const edit = await item.currentInboundContext.refreshQueuedMessage(item.text);
+            if (edit) {
+              item.text = edit.prompt;
+            }
+          }
           prepared.push(
             Object.assign(item, {
               prepared: await params.prepareMessage(item.text, item, () => {

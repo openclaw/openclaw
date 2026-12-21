@@ -9,6 +9,11 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalManager, ExecApprovalRecord } from "../exec-approval-manager.js";
 import {
+  withoutParticipationExtensions,
+  supportsApprovalReviewEvidence,
+  withParticipantSessionGrant,
+} from "../exec-approval-participation-detail.js";
+import {
   canResolveParticipationExecApproval,
   participationApprovalTurnActor,
 } from "../exec-approval-participation.js";
@@ -342,7 +347,7 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     approvalKind?: ChannelApprovalKind;
     id: string;
     canDecide?: boolean;
-    request: TPayload;
+    request: unknown;
     createdAtMs: number;
     expiresAtMs: number;
   }>
@@ -371,8 +376,15 @@ export async function listVisiblePendingApprovalRequests<TPayload>(params: {
     .map((record) => {
       const { id, request, createdAtMs, expiresAtMs } = record;
       const turnActor = participationApprovalTurnActor(record);
+      const reviewed = withParticipantSessionGrant(
+        turnActor ? { ...request, turnActor } : request,
+        record,
+      );
+      const listed = supportsApprovalReviewEvidence(params.client?.connect.caps)
+        ? reviewed
+        : withoutParticipationExtensions(reviewed, true);
       const approval = Object.assign(
-        { id, request: turnActor ? { ...request, turnActor } : request, createdAtMs, expiresAtMs },
+        { id, request: listed, createdAtMs, expiresAtMs },
         record.participation ? { canDecide: true } : {},
       );
       return params.approvalKind

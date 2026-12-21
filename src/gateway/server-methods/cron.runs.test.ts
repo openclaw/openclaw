@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -9,16 +8,11 @@ import {
   deleteSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
-import { cronRunLogEntryToDetail } from "../../cron/run-history-detail.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
-import { scriptEvidenceDefinition } from "../../cron/script-offer.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import type { CronRunHistoryWrite } from "../../cron/store/run-history.types.js";
-import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
-import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureUserProfilesSchema } from "../../state/user-profiles-schema.js";
@@ -101,8 +95,6 @@ async function withCronHistory(
     unresolvedDefault?: boolean;
     agentId?: string;
     scheduled?: boolean;
-    humanOwned?: boolean;
-    hostExecutionDisabled?: boolean;
   } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
@@ -139,7 +131,6 @@ async function withCronHistory(
       cronEnabled: false,
       enqueueSystemEvent: vi.fn(),
       runIsolatedAgentJob: vi.fn(),
-      hostExecutionDisabled: options.hostExecutionDisabled,
     });
     try {
       const jobs = [];
@@ -151,18 +142,6 @@ async function withCronHistory(
           },
           options.scheduled
             ? {
-                ...(options.humanOwned
-                  ? {
-                      createdActor: {
-                        type: "human",
-                        source: "profile",
-                        id: expectDefined(
-                          (sessionKey === ownKey ? owner : foreign).authenticatedUserProfile,
-                          "human owner",
-                        ).profileId,
-                      } as const,
-                    }
-                  : {}),
                 scheduledToolPolicy: {
                   version: 1,
                   mode: "account",
@@ -518,183 +497,45 @@ describe("cron.runs session visibility", () => {
       }),
   );
 
-  async function recordDiskCheckRuns({
-    jobId,
-    cron,
-    rows,
-    storePath,
-  }: Parameters<Parameters<typeof withCronHistory>[0]>[0]) {
-    const message = "Run `cat disk.txt`. If usage is at or above 85, say so.";
-    const { payload } = await cron.update(jobId, { payload: { kind: "agentTurn", message } });
-    const definition = payload.kind === "agentTurn" ? scriptEvidenceDefinition(payload) : "";
-    const ownRun = expectDefined(rows[1], "own run");
-    persistRuns(
-      [62, 91, 70, 88, 55, 93].map((usage, index) => {
-        const entry = makeRun(jobId, `disk-${index}`, {
-          sessionKey: ownRun.sessionKey,
-          ts: ownRun.endedAt + 100 + index,
-          ...(usage >= 85 ? { summary: `Disk usage is ${usage}%.` } : {}),
-        });
-        const record = historyRecord(entry, storePath, "main", `cron:${jobId}:disk-${index}`);
-        const reading = { args: { command: "cat disk.txt" }, value: usage };
-        record.detail = cronRunLogEntryToDetail(entry, {
-          storeKey: ownRun.storeKey,
-          scriptEvidence: { definition, reading },
-        });
-        return record;
-      }),
-    );
-  }
-
-  async function expectNoOffer(
-    query: (params: Record<string, unknown>) => Promise<ReturnType<typeof vi.fn<RespondFn>>>,
-    jobId: string,
-  ) {
-    const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
-    expect(reply).toMatchObject({ entries: expect.arrayContaining([expect.any(Object)]) });
-    expect(reply).not.toHaveProperty("scriptOffer");
-  }
-
-  it("offers a script for the current job version only while the job can take one", () =>
-    withCronHistory(async (fixture) => {
-      const { jobId, cron, query } = fixture;
-      await recordDiskCheckRuns(fixture);
-      const offered = await query({ id: jobId });
-      const job = expectDefined(cron.getJob(jobId), "job");
-      expectReply(
-        offered,
-        expect.objectContaining({
-          scriptOffer: expect.objectContaining({
-            configRevision: resolveCronJobConfigRevision(job),
-          }),
-        }),
-      );
-
-      await cron.update(jobId, { trigger: { script: "return true" } });
-      await expectNoOffer(query, jobId);
-    }));
-
-  it.each([
-    ["a cyber access program", { cyberAccessProgram: "standard" }],
-    ["an event schedule", { schedule: { kind: "event", source: "fixture-events", options: {} } }],
-  ] as const)("makes no script offer for a job with %s", (_label, patch) =>
-    withCronHistory(async (fixture) => {
-      await recordDiskCheckRuns(fixture);
-      const registry = createEmptyPluginRegistry();
-      registry.services.push({
-        id: "fixture-events",
-        pluginId: "fixture-events",
-        source: "test",
-        origin: "workspace",
-        service: { id: "fixture-events", start() {} },
-      });
-      await withPluginRuntimeRegistryScope(registry, () =>
-        fixture.cron.update(fixture.jobId, patch),
-      );
-      await expectNoOffer(fixture.query, fixture.jobId);
-    }),
-  );
-
-  it("withdraws an offer and refuses its saved script after binding the parent workspace", () =>
-    withCronHistory(
-      async (fixture) => {
-        const { cron, jobId, query, owner, storePath } = fixture;
-        await recordDiskCheckRuns(fixture);
-        const reply = (await query({ id: jobId })).mock.calls[0]?.[1];
-        const offer =
-          isRecord(reply) && isRecord(reply.scriptOffer) ? reply.scriptOffer : undefined;
-        if (typeof offer?.script !== "string" || typeof offer.configRevision !== "string") {
-          throw new Error("Expected the unbound disk check to offer its script");
+  it("keeps the matching isolated receipt visible after its temporary run session is cleaned up", () =>
+    withCronHistory(async ({ jobId, owner, viewer, query, recordRun }) => {
+      const base = `agent:main:cron:${jobId}`;
+      const sessionId = "finished-session";
+      const sessionKey = `${base}:run:${sessionId}`;
+      const entry = makeRun(jobId, "finished-run", { sessionKey, sessionId });
+      recordRun(entry, "finished");
+      const inspect = async (visible: boolean) => {
+        for (const selector of [{ id: jobId }, { scope: "all" }]) {
+          expectVisibleRuns(
+            await query({ ...selector, view: "summary", runId: entry.runId }),
+            visible ? [entry.runId] : [],
+          );
         }
-        const sessionKey = expectDefined(cron.getJob(jobId)?.owner?.sessionKey, "parent key");
-        await upsertSessionEntryCore(
-          { agentId: "main", sessionKey },
-          {
-            spawnedCwd: path.join(path.dirname(storePath), "parent-project"),
-            sandbox: "required",
+      };
+      await inspect(false);
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: base },
+        {
+          sessionId,
+          createdVia: "cron",
+          updatedAt: Date.now(),
+          createdActor: {
+            type: "human",
+            source: "profile",
+            id: expectDefined(owner.authenticatedUserProfile, "fixture profile").profileId,
           },
-        );
-        await cron.update(
-          jobId,
-          {},
-          { bindSourceConversation: { sessionKey, sessionId: sessionKey } },
-        );
-        await expectNoOffer(query, jobId);
-        const boundJob = expectDefined(cron.getJob(jobId), "bound job");
-        const actualConfigRevision = resolveCronJobConfigRevision(boundJob);
-        expect(actualConfigRevision).not.toBe(offer.configRevision);
-        const staleSwitch = await query(
-          {
-            id: jobId,
-            expectedConfigRevision: offer.configRevision,
-            patch: { payload: { kind: "script", script: offer.script, toolsAllow: ["exec"] } },
-          },
-          owner,
-          "cron.update",
-        );
-        expectError(
-          staleSwitch,
-          expect.objectContaining({
-            details: {
-              code: "CRON_JOB_CHANGED",
-              expectedConfigRevision: offer.configRevision,
-              actualConfigRevision,
-            },
-          }),
-        );
-        expect(cron.getJob(jobId)?.payload.kind).toBe("agentTurn");
-
-        const manual = {
-          kind: "script",
-          script: 'return { notify: "Daily reminder" };',
-          toolsAllow: [],
-        };
-        expectReply(
-          await query({ id: jobId, patch: { payload: manual } }, owner, "cron.update"),
-          expect.objectContaining({
-            payload: expect.objectContaining({ kind: "script", script: manual.script }),
-          }),
-        );
-      },
-      { scheduled: true, humanOwned: true },
-    ));
-
-  it("withholds a script that would run after the automation’s scratch is cleared", () =>
-    withCronHistory(async (fixture) => {
-      const { cron, jobId, query } = fixture;
-      await recordDiskCheckRuns(fixture);
-      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: true } });
-      await expectNoOffer(query, jobId);
-      await cron.update(jobId, { payload: { kind: "agentTurn", skipIfScratchEmpty: false } });
-      expectReply(
-        await query({ id: jobId }),
-        expect.objectContaining({ scriptOffer: expect.any(Object) }),
+        },
       );
+      await inspect(true);
+      const stale = makeRun(jobId, "stale-run", {
+        sessionKey: `${base}:run:older`,
+        sessionId: "older",
+      });
+      recordRun(stale, "stale");
+      expectVisibleRuns(await query({ id: jobId, runId: stale.runId }), []);
+      await createOwnedSession("main", sessionKey, viewer);
+      await inspect(false);
     }));
-
-  it("offers only deadlines that the script can preserve without clamping", () =>
-    withCronHistory(async (fixture) => {
-      const { cron, jobId, query } = fixture;
-      await recordDiskCheckRuns(fixture);
-      for (const timeoutSeconds of [0, 1.5, 901]) {
-        await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds } });
-        await expectNoOffer(query, jobId);
-      }
-      await cron.update(jobId, { payload: { kind: "agentTurn", timeoutSeconds: 900 } });
-      expectReply(
-        await query({ id: jobId }),
-        expect.objectContaining({ scriptOffer: expect.any(Object) }),
-      );
-    }));
-
-  it("makes no script offer while the Gateway refuses host execution", () =>
-    withCronHistory(
-      async (fixture) => {
-        await recordDiskCheckRuns(fixture);
-        await expectNoOffer(fixture.query, fixture.jobId);
-      },
-      { hostExecutionDisabled: true },
-    ));
 
   it("refreshes run and job visibility after session creation and deletion", () =>
     withCronHistory(async ({ jobId, query, owner, rows, recordRun }) => {
