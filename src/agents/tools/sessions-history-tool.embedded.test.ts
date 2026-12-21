@@ -17,14 +17,46 @@ import {
   readHistoryDetails,
 } from "./sessions-history-tool.test-support.js";
 
+async function openHistorySession(workspaceDir: string, sessionId: string) {
+  const config = await captureRuntimeConfigAsyncReader()();
+  const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId };
+  await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+  const manager = await SessionManager.openAsync(
+    await resolveSessionTranscriptRuntimeTarget(scope),
+    workspaceDir,
+  );
+  const options = { config, agentSessionKey: scope.sessionKey };
+  return {
+    scope,
+    manager,
+    createTool: () =>
+      createSessionsHistoryTool({ ...options, callGateway: createEmbeddedCallGateway() }),
+    recordHistory: () => historyFixture(createEmbeddedCallGateway(), options),
+    calls: (
+      timestamp: number,
+      content: ReturnType<typeof makeAssistantMessageFixture>["content"],
+    ) =>
+      manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          timestamp,
+          stopReason: "toolUse",
+          errorMessage: undefined,
+          content,
+        }),
+      ),
+  };
+}
+
+function expectPageBytes(page: Record<string, unknown>) {
+  expect(page.bytes).toBe(Buffer.byteLength(JSON.stringify(page)));
+  expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
+}
+
 it("keeps recorded command outcomes and rejects a differently named shell result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "command-outcomes" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const manager = await SessionManager.openAsync(
-      await resolveSessionTranscriptRuntimeTarget(scope),
+    const { manager, calls, createTool } = await openHistorySession(
       state.workspaceDir,
+      "command-outcomes",
     );
     const cases = [
       { id: "stop", details: { exitCode: 143, exitReason: "manual-cancel" } },
@@ -41,18 +73,14 @@ it("keeps recorded command outcomes and rejects a differently named shell result
       { id: "spelling", resultName: "Exec", details: { exitCode: 7, exitReason: "exit" } },
       { id: "transport", callName: "mcp__openclaw__exec", details: { exitCode: 0 } },
     ];
-    const messageId = await manager.appendMessageAsync(
-      makeAssistantMessageFixture({
-        timestamp: 1,
-        stopReason: "toolUse",
-        errorMessage: undefined,
-        content: cases.map(({ id, callName }) => ({
-          type: "toolCall",
-          id,
-          name: callName ?? "exec",
-          arguments: { command: id },
-        })),
-      }),
+    const messageId = await calls(
+      1,
+      cases.map(({ id, callName }) => ({
+        type: "toolCall",
+        id,
+        name: callName ?? "exec",
+        arguments: { command: id },
+      })),
     );
     assert.isDefined(messageId);
     const resultIds = new Map<string, string>();
@@ -69,11 +97,7 @@ it("keeps recorded command outcomes and rejects a differently named shell result
       assert.isDefined(resultId, `Missing result message ID for ${id}`);
       resultIds.set(id, resultId);
     }
-    const tool = createSessionsHistoryTool({
-      config,
-      agentSessionKey: scope.sessionKey,
-      callGateway: createEmbeddedCallGateway(),
-    });
+    const tool = createTool();
     const read = (args: Record<string, unknown>) =>
       readHistory(tool, { sessionKey: "current", view: "exec", ...args });
     const call = (id: string) => ({ command: id, toolCallId: id, timestamp: 1, messageId });
@@ -106,25 +130,10 @@ it("keeps recorded command outcomes and rejects a differently named shell result
 
 it("seeks older whole activity pages across sparse stored rows, split receipts and appends", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "seek-activity" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const manager = await SessionManager.openAsync(
-      await resolveSessionTranscriptRuntimeTarget(scope),
+    const { scope, manager, calls, recordHistory } = await openHistorySession(
       state.workspaceDir,
+      "seek-activity",
     );
-    const calls = (
-      timestamp: number,
-      content: ReturnType<typeof makeAssistantMessageFixture>["content"],
-    ) =>
-      manager.appendMessageAsync(
-        makeAssistantMessageFixture({
-          timestamp,
-          stopReason: "toolUse",
-          errorMessage: undefined,
-          content,
-        }),
-      );
     const say = (timestamp: number) =>
       manager.appendMessageAsync({ role: "user", timestamp, content: "unrelated" });
     await calls(1, [
@@ -150,10 +159,7 @@ it("seeks older whole activity pages across sparse stored rows, split receipts a
     });
     await say(7);
     await say(8);
-    const { tool, requests } = historyFixture(createEmbeddedCallGateway(), {
-      config,
-      agentSessionKey: scope.sessionKey,
-    });
+    const { tool, requests } = recordHistory();
     const seek = async (args: Record<string, unknown>) => {
       const reply = await readHistory(tool, {
         sessionKey: "current",
@@ -162,8 +168,7 @@ it("seeks older whole activity pages across sparse stored rows, split receipts a
         view: "files",
         ...args,
       });
-      expect(reply.bytes).toBe(Buffer.byteLength(JSON.stringify(reply)));
-      expect(reply.bytes).toBeLessThanOrEqual(80 * 1024);
+      expectPageBytes(reply);
       return reply;
     };
     const first = await seek({});
@@ -239,44 +244,28 @@ it("seeks older whole activity pages across sparse stored rows, split receipts a
 
 it("returns the last fitting stored window before an overflowing patch and charges retries", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "seek-bytes" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const manager = await SessionManager.openAsync(
-      await resolveSessionTranscriptRuntimeTarget(scope),
-      state.workspaceDir,
-    );
+    const { calls, recordHistory } = await openHistorySession(state.workspaceDir, "seek-bytes");
     const patch = (timestamp: number, count: number) =>
-      manager.appendMessageAsync(
-        makeAssistantMessageFixture({
-          timestamp,
-          stopReason: "toolUse",
-          errorMessage: undefined,
-          content: [
-            {
-              type: "toolCall",
-              id: String(timestamp) + "界".repeat(150),
-              name: "apply_patch",
-              arguments: {
-                input: [
-                  "*** Begin Patch",
-                  ...Array.from(
-                    { length: count },
-                    (_, i) => "*** Add File: " + timestamp + "/" + i + "\n+private",
-                  ),
-                  "*** End Patch",
-                ].join("\n"),
-              },
-            },
-          ],
-        }),
-      );
+      calls(timestamp, [
+        {
+          type: "toolCall",
+          id: String(timestamp) + "界".repeat(150),
+          name: "apply_patch",
+          arguments: {
+            input: [
+              "*** Begin Patch",
+              ...Array.from(
+                { length: count },
+                (_, i) => "*** Add File: " + timestamp + "/" + i + "\n+private",
+              ),
+              "*** End Patch",
+            ].join("\n"),
+          },
+        },
+      ]);
     const older = await patch(1, 100);
     const newer = await patch(2, 100);
-    const { tool, requests } = historyFixture(createEmbeddedCallGateway(), {
-      config,
-      agentSessionKey: scope.sessionKey,
-    });
+    const { tool, requests } = recordHistory();
     const seek = async (cursor?: unknown) => {
       const page = await readHistory(tool, {
         sessionKey: "current",
@@ -285,8 +274,7 @@ it("returns the last fitting stored window before an overflowing patch and charg
         matchLimit: 250,
         cursor,
       });
-      expect(page.bytes).toBe(Buffer.byteLength(JSON.stringify(page)));
-      expect(page.bytes).toBeLessThanOrEqual(80 * 1024);
+      expectPageBytes(page);
       expect(JSON.stringify(page)).not.toContain("private");
       return page;
     };
@@ -326,22 +314,17 @@ it("returns the last fitting stored window before an overflowing patch and charg
 
 it("recovers bounded text and pages stored rows through the embedded history adapter", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "embedded-history" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const target = await resolveSessionTranscriptRuntimeTarget(scope);
-    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    const { manager, createTool } = await openHistorySession(
+      state.workspaceDir,
+      "embedded-history",
+    );
     const text = "visible-" + "v".repeat(16_000 - 8);
     await manager.appendMessageAsync({
       role: "user",
       content: [{ type: "text", text }],
       timestamp: 1,
     });
-    const tool = createSessionsHistoryTool({
-      config,
-      agentSessionKey: scope.sessionKey,
-      callGateway: createEmbeddedCallGateway(),
-    });
+    const tool = createTool();
     const normal = readHistoryDetails(await tool.execute("default", { sessionKey: "current" }));
     expect(normal).toMatchObject({ contentTruncated: true });
     expect(JSON.stringify(normal.messages)).not.toContain(text);
@@ -408,23 +391,12 @@ it("recovers bounded text and pages stored rows through the embedded history ada
 
 it("recovers every fragment once across a byte boundary and an intervening append", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "history-paging" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const manager = await SessionManager.openAsync(
-      await resolveSessionTranscriptRuntimeTarget(scope),
-      state.workspaceDir,
-    );
-    const tool = createSessionsHistoryTool({
-      config,
-      agentSessionKey: scope.sessionKey,
-      callGateway: createEmbeddedCallGateway(),
-    });
+    const { manager, createTool } = await openHistorySession(state.workspaceDir, "history-paging");
+    const tool = createTool();
     const read = async (args: Record<string, unknown>) => {
       const result = await tool.execute("page", { sessionKey: "current", limit: 50, ...args });
       const details = readHistoryDetails(result);
-      expect(details.bytes).toBe(Buffer.byteLength(JSON.stringify(details)));
-      expect(details.bytes).toBeLessThanOrEqual(80 * 1024);
+      expectPageBytes(details);
       return details;
     };
     const commentary = "commentary".padEnd(3900, "c");
@@ -480,24 +452,14 @@ it("recovers every fragment once across a byte boundary and an intervening appen
 
 it("recovers split shell output from a bounded anchored reread, never from an orphan exec result", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = await captureRuntimeConfigAsyncReader()();
-    const scope = { agentId: "main", sessionKey: "agent:main:main", sessionId: "split-exec" };
-    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-    const manager = await SessionManager.openAsync(
-      await resolveSessionTranscriptRuntimeTarget(scope),
+    const { manager, calls, recordHistory } = await openHistorySession(
       state.workspaceDir,
+      "split-exec",
     );
-    const callId = await manager.appendMessageAsync(
-      makeAssistantMessageFixture({
-        timestamp: 1,
-        stopReason: "toolUse",
-        errorMessage: undefined,
-        content: [
-          { type: "toolCall", id: "shell", name: "exec", arguments: { command: "pwd" } },
-          { type: "toolCall", id: "wrapper", name: "exec", arguments: { code: "return 17" } },
-        ],
-      }),
-    );
+    const callId = await calls(1, [
+      { type: "toolCall", id: "shell", name: "exec", arguments: { command: "pwd" } },
+      { type: "toolCall", id: "wrapper", name: "exec", arguments: { code: "return 17" } },
+    ]);
     const resultIds = [];
     for (const [toolCallId, text] of [
       ["shell", "/work"],
@@ -515,10 +477,7 @@ it("recovers split shell output from a bounded anchored reread, never from an or
         }),
       );
     }
-    const { tool, requests } = historyFixture(createEmbeddedCallGateway(), {
-      config,
-      agentSessionKey: scope.sessionKey,
-    });
+    const { tool, requests } = recordHistory();
     const read = (args: Record<string, unknown>) =>
       readHistory(tool, { sessionKey: "current", view: "exec", limit: 2, ...args });
     const refs = await read({ includeTools: true });
