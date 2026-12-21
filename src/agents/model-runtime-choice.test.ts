@@ -285,7 +285,10 @@ describe("prepared model support admission", () => {
     await expect(resolveSubagentModelAndThinkingPlan(request)).resolves.toMatchObject({
       status: "ok",
       resolvedModel: "fixture/new-model",
-      initialSessionPatch: { authProfileOverride: "fixture:account" },
+      initialSessionPatch: {
+        authProfileOverride: "fixture:account",
+        authProfileOverrideSource: "auto",
+      },
     });
     await expect(
       resolveSubagentModelAndThinkingPlan({ ...request, requiresTools: true }),

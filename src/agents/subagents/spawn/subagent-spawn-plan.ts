@@ -153,10 +153,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
           }
         : {}),
       ...(authProfileId
-        ? {
+        ? ({
             authProfileOverride: authProfileId,
-            authProfileOverrideSource: "user" as const,
-          }
+            authProfileOverrideSource: choice.fallbackProfileId ? "auto" : "user",
+          } as const)
         : {}),
       ...thinkingPlan.initialSessionPatch,
       ...(params.fastMode !== undefined ? { fastMode: params.fastMode } : {}),
