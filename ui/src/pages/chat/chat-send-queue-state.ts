@@ -72,7 +72,7 @@ export function resolveQueuedChatLeaf(
   item: ChatQueueItem,
   options?: QueuedChatSendOptions,
 ): string | null | undefined {
-  if (options?.expectedLeafEntryId !== undefined) {
+  if (options?.expectedLeafEntryId !== undefined && !options.refreshTarget?.staleForSend) {
     return options.expectedLeafEntryId;
   }
   return (item.routingSessionKey !== undefined || options?.routingSessionKey !== undefined) &&
@@ -230,7 +230,9 @@ export function finishChatDeliveryAdmission(
   const refresh = options?.refreshTarget;
   if (
     refresh &&
-    (refresh.sessionId !== host.currentSessionId || !matchesHistoryConnection(host, refresh))
+    (refresh.sessionId !== host.currentSessionId ||
+      !matchesHistoryConnection(host, refresh) ||
+      (refresh.staleForSend && getChatHistoryLoadState(host).phase !== "committed"))
   ) {
     return "pending";
   }

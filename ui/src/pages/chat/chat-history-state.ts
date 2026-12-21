@@ -56,7 +56,6 @@ type ChatHistoryLoadState =
       connectionEpoch: number;
       key: string;
       sessions: ChatHistorySessions;
-      reconcileBeforeSend?: boolean;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
@@ -77,6 +76,7 @@ type ChatHistoryLoadState =
       sessionInfo: ChatHistoryResult["sessionInfo"];
       deltaCursor?: string;
       sessionId?: string | null;
+      staleForSend?: boolean;
     }
   | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
 
@@ -314,16 +314,17 @@ export function getAcceptedChatHistorySessionId(state: ChatState) {
 }
 
 export function getChatRefreshSendTarget(state: ChatState) {
-  if (!state.chatLoading || !state.connected) {
+  if (!state.connected) {
     return undefined;
   }
   const load = getChatHistoryLoadState(state);
-  if (load.phase !== "in-flight" || load.startup || load.reconcileBeforeSend || load.refresh) {
+  if (load.phase !== "committed" && (load.phase !== "in-flight" || load.startup)) {
     return undefined;
   }
   const accepted = getAcceptedPaneHistory(state);
   const pending = getChatPendingInputs(state);
   return accepted?.sessionId &&
+    !accepted.staleForSend &&
     accepted.sessionId === state.currentSessionId &&
     (accepted.sessionInfo?.activeLeafEntryId ?? null) ===
       (state.chatDisplayedLeafEntryId ?? null) &&
@@ -460,6 +461,9 @@ export function resetChatHistoryProjection(
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
+  if (requests.acceptedHistory) {
+    requests.acceptedHistory.staleForSend = true;
+  }
   requests.acceptedHistory = undefined;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };

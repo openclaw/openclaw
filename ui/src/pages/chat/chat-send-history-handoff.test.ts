@@ -49,37 +49,46 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
 
-it("sends once on the displayed branch before an established chat finishes refreshing", async () => {
-  const initial = idleChatHistory();
-  initial.sessionInfo.sessionId = "conversation";
-  initial.sessionInfo.activeLeafEntryId = "displayed";
-  const refresh = createDeferred<ChatHistoryResult>();
-  const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
-  const host = makeChatHost({
-    requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
-  });
-  await loadChatHistory(host, { deferBranches: true });
-  const loading = loadChatHistory(host, { deferBranches: true });
-  host.chatMessage = "Continue here";
-  const sending = handleSendChat(host);
-  try {
-    await vi.dynamicImportSettled();
-    expect(host.chatLoading).toBe(true);
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-    expect(findChatSendPayload(host)).toMatchObject({
-      sessionId: "conversation",
-      expectedLeafEntryId: "displayed",
-      message: "Continue here",
+it.each(["in progress", "superseding", "starting at admission"] as const)(
+  "sends once on the displayed branch before an established chat finishes refreshing (%s)",
+  async (timing) => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    initial.sessionInfo.activeLeafEntryId = "displayed";
+    const refresh = createDeferred<ChatHistoryResult>();
+    const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+    const host = makeChatHost({
+      requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
     });
-  } finally {
-    refresh.resolve({ ...initial, sessionInfo: { ...initial.sessionInfo, updatedAt: 2 } });
-    await Promise.all([loading, sending]);
-    host.sessions.dispose();
-  }
-  expect(history).toHaveBeenCalledTimes(2);
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-  expect(host.chatQueue).toEqual([]);
-});
+    await loadChatHistory(host, { deferBranches: true });
+    const reload = () => loadChatHistory(host, { deferBranches: true, supersedeInFlight: true });
+    let loading = timing === "starting at admission" ? undefined : reload();
+    const trailing = timing === "superseding" ? reload() : undefined;
+    host.chatMessage = "Continue here";
+    const sending = handleSendChat(host, undefined, {
+      onOutboxAdmitted: () => {
+        loading ??= reload();
+      },
+    });
+    try {
+      await vi.dynamicImportSettled();
+      expect(host.chatLoading).toBe(true);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(findChatSendPayload(host)).toMatchObject({
+        sessionId: "conversation",
+        expectedLeafEntryId: "displayed",
+        message: "Continue here",
+      });
+    } finally {
+      refresh.resolve({ ...initial, sessionInfo: { ...initial.sessionInfo, updatedAt: 2 } });
+      await Promise.all([loading, trailing, sending]);
+      host.sessions.dispose();
+    }
+    expect(history).toHaveBeenCalledTimes(trailing ? 3 : 2);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(host.chatQueue).toEqual([]);
+  },
+);
 
 it("keeps a readiness wake that arrives while a foreground send leaves retired history", async () => {
   const { history, result, host, loading } = pendingHistory(false, { chatMessage: "Send once" });
