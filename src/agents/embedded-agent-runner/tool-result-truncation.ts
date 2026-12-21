@@ -44,6 +44,33 @@ const AGGREGATE_TOOL_RESULT_CONTEXT_SHARE = 0.5;
 const CACHE_TTL_IMAGE_CHARS = 8_000;
 const CACHE_TTL_IMAGE_MARKER = "[image removed during context pruning]";
 const CACHE_TTL_DEFAULT_PLACEHOLDER = "[Old tool result content cleared]";
+const WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS = 3;
+const WARM_EVICTION_MIN_CANDIDATE_CHARS = 2_000;
+const WARM_EVICTION_MIN_DEAD_CHARS_FLOOR = 32_000;
+const WARM_EVICTION_DEAD_CHARS_PER_RATIO = 4_800;
+const WARM_EVICTION_MIN_DS_RATIO_FLOOR = 0.5;
+const WARM_EVICTION_DS_RATIO_DIVISOR = 12.5;
+
+export function resolveCacheWriteToReadRatio(params: {
+  cost?: { input?: number; cacheRead?: number; cacheWrite?: number };
+  retention?: "none" | "short" | "long";
+  isAnthropicFamily?: boolean;
+}): number | undefined {
+  if (params.retention === "none") {
+    return undefined;
+  }
+  const input = params.cost?.input ?? 0;
+  const read = params.cost?.cacheRead ?? 0;
+  if (!(input > 0 && read > 0)) {
+    return undefined;
+  }
+  const write =
+    params.isAnthropicFamily && params.retention === "long"
+      ? 2 * input
+      : Math.max(params.cost?.cacheWrite ?? 0, input);
+  const ratio = write / read;
+  return Number.isFinite(ratio) && ratio > 1 ? ratio : undefined;
+}
 
 type CacheTtlPruningSettings = {
   ttlMs: number;
@@ -189,6 +216,111 @@ function formatHardClearCacheTtlText(
   return `${placeholder}\n[${kind} output preserved — ${formatFullOutputFooter(spill.path)}${count}; read it if the output is needed]`;
 }
 
+function selectWarmCacheBustCandidates(params: {
+  messages: AgentMessage[];
+  rawMessages: AgentMessage[];
+  messageChars: number[];
+  settings: CacheTtlPruningSettings;
+  projectionState: ToolResultPromptProjectionState;
+  projectionKeys: Array<string | undefined>;
+  cacheWriteToReadRatio: number;
+}): number[] | undefined {
+  const { messages, rawMessages, messageChars, settings, projectionState, projectionKeys } = params;
+  const firstUserIndex = messages.findIndex((message) => message.role === "user");
+  const lastAssistantIndex = messages.findLastIndex((message) => message.role === "assistant");
+  if (firstUserIndex < 0 || lastAssistantIndex <= firstUserIndex) {
+    return undefined;
+  }
+  const allToolResultIndices: number[] = [];
+  for (let index = firstUserIndex; index < messages.length; index++) {
+    if (messages[index]?.role === "toolResult") {
+      allToolResultIndices.push(index);
+    }
+  }
+  if (allToolResultIndices.length <= WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS) {
+    return undefined;
+  }
+  const protectedTail = new Set(
+    allToolResultIndices.slice(-WARM_EVICTION_KEEP_RECENT_TOOL_RESULTS),
+  );
+  const candidates: Array<{ index: number; deadChars: number; stubChars: number }> = [];
+  for (const index of allToolResultIndices) {
+    if (index >= lastAssistantIndex || protectedTail.has(index)) {
+      continue;
+    }
+    const message = messages[index];
+    if (
+      message?.role !== "toolResult" ||
+      !settings.isToolPrunable(typeof message.toolName === "string" ? message.toolName : "")
+    ) {
+      continue;
+    }
+    const key = projectionKeys[index];
+    if (key && projectionState.replacements.get(key)?.cacheTtl === "hard") {
+      continue;
+    }
+    const chars = messageChars[index] ?? 0;
+    if (chars <= WARM_EVICTION_MIN_CANDIDATE_CHARS) {
+      continue;
+    }
+    const stubChars = estimateStringChars(
+      formatHardClearCacheTtlText(settings.placeholder, rawMessages[index]),
+    );
+    const deadChars = chars - stubChars;
+    if (deadChars > 0) {
+      candidates.push({ index, deadChars, stubChars });
+    }
+  }
+  if (candidates.length === 0) {
+    return undefined;
+  }
+
+  const ratio = params.cacheWriteToReadRatio;
+  const minDeadChars = Math.max(
+    WARM_EVICTION_MIN_DEAD_CHARS_FLOOR,
+    Math.round(WARM_EVICTION_DEAD_CHARS_PER_RATIO * ratio),
+  );
+  const minDsRatio = Math.max(
+    WARM_EVICTION_MIN_DS_RATIO_FLOOR,
+    ratio / WARM_EVICTION_DS_RATIO_DIVISOR,
+  );
+
+  // Prefix sum over [0 .. lastAssistantIndex] so each candidate suffix evaluates in O(1).
+  const prefixChars = new Array<number>(lastAssistantIndex + 2).fill(0);
+  for (let index = 0; index <= lastAssistantIndex; index++) {
+    prefixChars[index + 1] = prefixChars[index]! + (messageChars[index] ?? 0);
+  }
+  const cachedTotalChars = prefixChars[lastAssistantIndex + 1]!;
+
+  let suffixDeadChars = 0;
+  let bestStart = -1;
+  let bestDs = -1;
+  let bestDead = -1;
+  for (let c = candidates.length - 1; c >= 0; c--) {
+    const candidate = candidates[c]!;
+    suffixDeadChars += candidate.deadChars;
+    if (suffixDeadChars < minDeadChars) {
+      continue;
+    }
+    const earliest = candidate.index;
+    const rawCachedSuffix = cachedTotalChars - prefixChars[earliest]!;
+    const survivingCachedSuffix = Math.max(1, rawCachedSuffix - suffixDeadChars);
+    const ds = suffixDeadChars / survivingCachedSuffix;
+    if (ds < minDsRatio) {
+      continue;
+    }
+    if (ds > bestDs || (ds === bestDs && suffixDeadChars > bestDead)) {
+      bestDs = ds;
+      bestDead = suffixDeadChars;
+      bestStart = c;
+    }
+  }
+  if (bestStart < 0) {
+    return undefined;
+  }
+  return candidates.slice(bestStart).map((candidate) => candidate.index);
+}
+
 export function pruneExpiredCacheTtlToolResults(params: {
   messages: AgentMessage[];
   settings: CacheTtlPruningSettings;
@@ -198,6 +330,7 @@ export function pruneExpiredCacheTtlToolResults(params: {
   now: number;
   projectionState: ToolResultPromptProjectionState;
   pruneNewRounds: boolean;
+  cacheWriteToReadRatio?: number;
   onPruned?: () => void;
 }): AgentMessage[] {
   const { settings, projectionState } = params;
@@ -225,13 +358,53 @@ export function pruneExpiredCacheTtlToolResults(params: {
     }
     (next ??= messages.slice())[index] = replacement;
   };
-  if (
-    !params.pruneNewRounds ||
-    !params.lastCacheTouchAt ||
-    settings.ttlMs <= 0 ||
-    params.now - params.lastCacheTouchAt < settings.ttlMs
-  ) {
+  if (!params.pruneNewRounds || !params.lastCacheTouchAt || settings.ttlMs <= 0) {
     return unchanged;
+  }
+  const cacheIsWarm = params.now - params.lastCacheTouchAt < settings.ttlMs;
+  if (cacheIsWarm) {
+    if (
+      !settings.hardClear ||
+      !params.cacheWriteToReadRatio ||
+      !Number.isFinite(params.cacheWriteToReadRatio) ||
+      params.cacheWriteToReadRatio <= 1
+    ) {
+      return unchanged;
+    }
+    const estimate = params.dropThinkingBlocksForEstimate ? dropThinkingBlocks(messages) : messages;
+    const messageChars = estimate.map(cacheTtlMessageChars);
+    const evictIndices = selectWarmCacheBustCandidates({
+      messages,
+      rawMessages: params.messages,
+      messageChars,
+      settings,
+      projectionState,
+      projectionKeys: projection.keys,
+      cacheWriteToReadRatio: params.cacheWriteToReadRatio,
+    });
+    if (!evictIndices || evictIndices.length === 0) {
+      return unchanged;
+    }
+    for (const index of evictIndices) {
+      const message = (next ?? messages)[index];
+      if (message?.role !== "toolResult") {
+        continue;
+      }
+      const cleared = {
+        ...message,
+        content: freezeTrustedJsonSnapshot([
+          {
+            type: "text" as const,
+            text: formatHardClearCacheTtlText(settings.placeholder, params.messages[index]),
+          },
+        ]),
+      };
+      recordProjection(index, cleared, "hard");
+    }
+    if (next) {
+      params.onPruned?.();
+    }
+    return next ?? unchanged;
   }
   const cutoff =
     messages.flatMap((message, index) => (message.role === "assistant" ? [index] : [])).at(-3) ??

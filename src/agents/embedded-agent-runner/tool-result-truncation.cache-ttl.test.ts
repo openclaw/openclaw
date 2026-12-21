@@ -15,6 +15,7 @@ import {
   pruneExpiredCacheTtlToolResults,
   reconcileToolResultPromptProjectionState as reconcile,
   resolveCacheTtlPruningSettings,
+  resolveCacheWriteToReadRatio,
   restoreCacheTtlToolResultProjections as restore,
   truncateOversizedToolResultsInMessages as truncate,
 } from "./tool-result-truncation.js";
@@ -537,5 +538,210 @@ describe("cache-TTL tool-result projection", () => {
     const text = toolText(pruned, "soft-middle");
     expect(text).toContain("[Tool result trimmed:");
     expect(text).toContain(`Full output: ${spillPath}`);
+  });
+});
+
+describe("warm cache-busting tool-result eviction", () => {
+  it("computes TTL-price-aware cacheWrite-to-cacheRead ratios per provider", () => {
+    // OpenAI 30m/12h: no write surcharge (input/cacheRead = 10x regardless of retention)
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
+        retention: "short",
+        isAnthropicFamily: false,
+      }),
+    ).toBe(10);
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
+        retention: "long",
+        isAnthropicFamily: false,
+      }),
+    ).toBe(10);
+    // Anthropic 5m vs 1h: 1.25x/0.1x = 12.5x vs 2.0x/0.1x = 20x
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
+        retention: "short",
+        isAnthropicFamily: true,
+      }),
+    ).toBe(12.5);
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 3, cacheRead: 0.3, cacheWrite: 3.75 },
+        retention: "long",
+        isAnthropicFamily: true,
+      }),
+    ).toBe(20);
+    // Disabled or unpriced routes return undefined
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 2.5, cacheRead: 0.25, cacheWrite: 0 },
+        retention: "none",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveCacheWriteToReadRatio({
+        cost: { input: 0, cacheRead: 0, cacheWrite: 0 },
+        retention: "short",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("evicts dead tool results while cache is warm, preserves spill pointers, and stays warm on subsequent turns", () => {
+    const spillPath = "/tmp/openclaw-warm-bust.log";
+    const state = newState();
+    const onPruned = vi.fn();
+    const oldBigSpill: AgentMessage = {
+      ...tool({
+        id: "old-big",
+        text: `${"x".repeat(52_000)}\nFull output: ${spillPath}`,
+      }),
+      details: { spill: { path: spillPath } },
+    } as AgentMessage;
+    const recent = [
+      tool({ id: "recent-1", text: "r1".repeat(500) }),
+      tool({ id: "recent-2", text: "r2".repeat(500) }),
+      tool({ id: "recent-3", text: "r3".repeat(500) }),
+    ];
+    const messages: AgentMessage[] = [
+      user("start"),
+      assistant(),
+      oldBigSpill,
+      assistant(),
+      recent[0]!,
+      assistant(),
+      recent[1]!,
+      assistant(),
+      recent[2]!,
+    ];
+
+    // Cache is warm (only 10s elapsed on a 5m TTL).
+    const pruned = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      projectionState: state,
+      cacheWriteToReadRatio: 10,
+      onPruned,
+    });
+    expect(onPruned).toHaveBeenCalledTimes(1);
+    const clearedText = toolText(pruned, "old-big");
+    expect(clearedText).toContain("[Old tool result content cleared]");
+    expect(clearedText).toContain(`full output preserved — Full output: ${spillPath}`);
+    // Last 3 tool results remain untouched.
+    expect(toolText(pruned, "recent-1")).toBe("r1".repeat(500));
+    expect(toolText(pruned, "recent-2")).toBe("r2".repeat(500));
+    expect(toolText(pruned, "recent-3")).toBe("r3".repeat(500));
+
+    // Next turn in the same warm burst replays the frozen stub without busting again.
+    const nextTurn = [...messages, assistant(), tool({ id: "recent-4", text: "r4".repeat(500) })];
+    const replayed = project(nextTurn, {
+      lastCacheTouchAt: NOW - 5_000,
+      now: NOW + 5_000,
+      projectionState: state,
+      cacheWriteToReadRatio: 10,
+      onPruned,
+    });
+    expect(onPruned).toHaveBeenCalledTimes(1);
+    expect(toolText(replayed, "old-big")).toBe(clearedText);
+  });
+
+  it("scales eviction thresholds with cacheWriteToReadRatio (fires at 10x OpenAI, holds at 20x Anthropic 1h)", () => {
+    const messages: AgentMessage[] = [
+      user("start"),
+      assistant(),
+      tool({ id: "old-mid", text: "m".repeat(55_000) }),
+      assistant(),
+      tool({ id: "r1", text: "a".repeat(400) }),
+      assistant(),
+      tool({ id: "r2", text: "b".repeat(400) }),
+      assistant(),
+      tool({ id: "r3", text: "c".repeat(400) }),
+    ];
+
+    // At 20x (Anthropic 1h), minDeadChars is 96K -> 55K stays cached without busting.
+    const onPruned20x = vi.fn();
+    const kept20x = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      cacheWriteToReadRatio: 20,
+      onPruned: onPruned20x,
+    });
+    expect(onPruned20x).not.toHaveBeenCalled();
+    expect(toolText(kept20x, "old-mid")).toBe("m".repeat(55_000));
+
+    // At 10x (OpenAI), minDeadChars is 48K and D/S >> 0.8 -> evicts cleanly.
+    const onPruned10x = vi.fn();
+    const evicted10x = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      cacheWriteToReadRatio: 10,
+      onPruned: onPruned10x,
+    });
+    expect(onPruned10x).toHaveBeenCalledTimes(1);
+    expect(toolText(evicted10x, "old-mid")).toContain("[Old tool result content cleared]");
+  });
+
+  it("picks the highest-D/S suffix to keep earlier large prefixes cached", () => {
+    const messages: AgentMessage[] = [
+      user("start"),
+      assistant(),
+      // Early small tool result followed by a huge assistant message we want to keep cached.
+      tool({ id: "early-small", text: "e".repeat(3_000) }),
+      assistant([{ type: "text", text: "A".repeat(80_000) }]),
+      // Late heavy tool result that dominates the tail.
+      tool({ id: "late-huge", text: "L".repeat(60_000) }),
+      assistant(),
+      tool({ id: "r1", text: "1".repeat(300) }),
+      assistant(),
+      tool({ id: "r2", text: "2".repeat(300) }),
+      assistant(),
+      tool({ id: "r3", text: "3".repeat(300) }),
+    ];
+
+    const onPruned = vi.fn();
+    const pruned = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      cacheWriteToReadRatio: 10,
+      onPruned,
+    });
+    expect(onPruned).toHaveBeenCalledTimes(1);
+    // Early small tool result stays untouched so the 80K assistant turn stays in prefix cache!
+    expect(toolText(pruned, "early-small")).toBe("e".repeat(3_000));
+    expect(toolText(pruned, "late-huge")).toContain("[Old tool result content cleared]");
+  });
+
+  it("stays silent when ratio is omitted, hardClear is off, or tools are denied", () => {
+    const messages: AgentMessage[] = [
+      user("start"),
+      assistant(),
+      tool({ id: "old-big", text: "x".repeat(60_000) }),
+      assistant(),
+      tool({ id: "r1", text: "1".repeat(300) }),
+      assistant(),
+      tool({ id: "r2", text: "2".repeat(300) }),
+      assistant(),
+      tool({ id: "r3", text: "3".repeat(300) }),
+    ];
+
+    const noRatio = project(messages, { lastCacheTouchAt: NOW - 10_000, now: NOW });
+    expect(toolText(noRatio, "old-big")).toBe("x".repeat(60_000));
+
+    const hardClearOff = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      settings: settings({ mode: "cache-ttl", hardClear: { enabled: false } }),
+      cacheWriteToReadRatio: 10,
+    });
+    expect(toolText(hardClearOff, "old-big")).toBe("x".repeat(60_000));
+
+    const denied = project(messages, {
+      lastCacheTouchAt: NOW - 10_000,
+      now: NOW,
+      settings: settings({ mode: "cache-ttl", tools: { deny: ["read"] } }),
+      cacheWriteToReadRatio: 10,
+    });
+    expect(toolText(denied, "old-big")).toBe("x".repeat(60_000));
   });
 });

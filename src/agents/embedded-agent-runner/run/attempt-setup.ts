@@ -26,6 +26,7 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
+import { isAnthropicFamilyCacheTtlEligible } from "../../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
@@ -62,6 +63,7 @@ import {
 import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
+  resolveCacheWriteToReadRatio,
 } from "../tool-result-truncation.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
@@ -301,6 +303,11 @@ export function installEmbeddedAttemptContextGuards(input: {
         )
       : null,
   );
+  const isAnthropicCacheFamily = isAnthropicFamilyCacheTtlEligible({
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    modelApi: attempt.model.api,
+  });
   if (cacheTtlSettings) {
     activeSession.agent.transformContext = async (messages, signal) => {
       const sourceMessages = previousCacheTtlTransform
@@ -315,6 +322,11 @@ export function installEmbeddedAttemptContextGuards(input: {
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
         pruneNewRounds: !input.getServerToolClearingEnabled(),
+        cacheWriteToReadRatio: resolveCacheWriteToReadRatio({
+          cost: attempt.model.cost,
+          retention: input.getPromptCacheRetention(),
+          isAnthropicFamily: isAnthropicCacheFamily,
+        }),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
           cacheTouch.recordCacheTouch(Date.now());
