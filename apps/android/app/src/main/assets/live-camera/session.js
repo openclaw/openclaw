@@ -36,7 +36,7 @@
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: {
-          facingMode: { ideal: facing ? "user" : "environment" },
+          facingMode: switchCamera ? { exact: facing ? "user" : "environment" } : { ideal: facing ? "user" : "environment" },
           width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 24 },
         },
         audio: false,
@@ -52,7 +52,7 @@
         track.stop();
         return;
       }
-      front = facing;
+      front = track.getSettings().facingMode === "user";
       preview.srcObject = stream;
       preview.style.transform = front ? "scaleX(-1)" : "none";
       await preview.play();

@@ -1,7 +1,7 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.ui.decodeGatewaySetupCode
 import ai.openclaw.releasevalidation.ReleaseValidationUi
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
@@ -10,12 +10,12 @@ import androidx.test.uiautomator.Condition
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.json.JSONObject
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.net.URI
 
 @LargeTest
 @RunWith(AndroidJUnit4::class)
@@ -24,12 +24,29 @@ class LiveCameraInstrumentedTest {
   fun isolatedGatewayCameraCall() {
     assumeTrue("Live provider proof requires an explicit host-enabled run", InstrumentationRegistry.getArguments().getString("liveCameraProof") == "true")
     val instrumentation = InstrumentationRegistry.getInstrumentation()
+    check(Build.HARDWARE in setOf("ranchu", "goldfish")) { "Live camera proof requires an emulator" }
+    val expectedGateway = URI(checkNotNull(InstrumentationRegistry.getArguments().getString("liveCameraExpectedGateway")))
+    check(expectedGateway.scheme == "wss" && expectedGateway.host == "10.0.2.2" && expectedGateway.port > 0 && expectedGateway.userInfo == null && expectedGateway.path.isNullOrEmpty()) { "Use the isolated host Gateway on the emulator loopback route" }
+    val expectedCallKey = checkNotNull(InstrumentationRegistry.getArguments().getString("liveCameraExpectedCallKey"))
     val context = instrumentation.targetContext
+    val app = context.applicationContext as NodeApp
     val ui = ReleaseValidationUi(instrumentation)
     val output = File(checkNotNull(context.getExternalFilesDir(null)), "live-camera-proof").apply { mkdirs() }
-    var stage = "onboarding"
+    var stage = "qualification"
+    var qualified = false
+
+    fun qualify() {
+      val runtime = checkNotNull(app.peekRuntime()) { "Manually pair the emulator before running live proof" }
+      val target = runtime.chat.selectedTalkTarget()
+      val endpoint =
+        app.prefs.gatewayRegistry.entries.value
+          .singleOrNull { it.stableId == target.gatewayId }
+      check(runtime.gatewayConnectionDisplay.value.isConnected && app.prefs.gatewayRegistry.activeStableId.value == target.gatewayId && endpoint.host == expectedGateway.host && endpoint.port == expectedGateway.port && endpoint.tls && endpoint.contextPath.isEmpty()) { "The selected Gateway is not the expected isolated test Gateway" }
+      check(target.callKey == expectedCallKey) { "Select the expected test conversation before running live proof" }
+    }
 
     fun capture(name: String) {
+      qualify()
       ui.device.waitForIdle(2_000)
       assertTrue("Could not capture live camera UI", ui.device.takeScreenshot(File(output, "$name.png")))
     }
@@ -46,7 +63,24 @@ class LiveCameraInstrumentedTest {
     }
     try {
       ui.launch(MainActivity::class.java.name)
-      if (!ui.device.hasObject(By.desc("Start live camera"))) onboard(ui)
+      assertTrue(
+        "Manually pair the emulator before live proof",
+        ui.device.wait(
+          Condition<UiDevice, Boolean> {
+            app
+              .peekRuntime()
+              ?.gatewayConnectionDisplay
+              ?.value
+              ?.isConnected == true
+          },
+          30_000,
+        ),
+      )
+      qualify()
+      if (!ui.device.hasObject(By.desc("Start live camera"))) clickText(ui, "Chat")
+      ui.requireObject(By.desc("Start live camera"), "Open the prequalified test conversation")
+      qualify()
+      qualified = true
       stage = "open-call"
       capture("android-chat-before-camera")
       ui.requireObject(By.desc("Start live camera"), "Live camera action is unavailable").click()
@@ -90,7 +124,7 @@ class LiveCameraInstrumentedTest {
           .toString(),
       )
     } catch (failure: Throwable) {
-      capture("android-camera-blocked")
+      if (qualified && runCatching { qualify() }.isSuccess) capture("android-camera-blocked")
       File(output, "result.json").writeText(
         JSONObject()
           .put("status", "blocked")
@@ -100,53 +134,6 @@ class LiveCameraInstrumentedTest {
       )
       throw failure
     }
-  }
-
-  private fun onboard(ui: ReleaseValidationUi) {
-    val context = InstrumentationRegistry.getInstrumentation().targetContext
-    repeat(12) {
-      val action =
-        ui.device.wait(
-          Condition<UiDevice, String?> { device ->
-            when {
-              device.hasObject(By.desc("Start live camera")) -> "done"
-              device.hasObject(By.text("Overview")) && canClick(device, "Chat") -> "Chat"
-              canClick(device, "Use setup code") -> "Use setup code"
-              device.hasObject(By.text("Connect to this Gateway?")) -> "Connect"
-              device.hasObject(By.text("Trust").enabled(true)) -> "Trust"
-              device.hasObject(By.text("Approve access and continue").enabled(true)) -> "Approve access and continue"
-              canClick(device, "Enter setup code") -> "Enter setup code"
-              canClick(device, "Scan QR or setup code") -> "Scan QR or setup code"
-              device.hasObject(By.text("Continue").enabled(true)) -> "Continue"
-              else -> null
-            }
-          },
-          30_000,
-        )
-      checkNotNull(action) { "Gateway onboarding did not expose its next native action" }
-      if (action == "done") return
-      if (action == "Use setup code") {
-        val code = File(context.filesDir, "live-camera-setup-code").readText().trim()
-        assertNotNull("Host must provide a valid private setup code", decodeGatewaySetupCode(code))
-        ui.requireObject(By.clazz("android.widget.EditText"), "Setup code field is unavailable").text = code
-        clickText(ui, action)
-        val accepted =
-          ui.device.wait(
-            Condition<UiDevice, Boolean?> { device ->
-              when {
-                device.hasObject(By.text("Connect to this Gateway?")) -> true
-                device.hasObject(By.text("Setup code was not accepted")) -> false
-                else -> null
-              }
-            },
-            15_000,
-          )
-        assertTrue("Native setup code entry was rejected before connection review", accepted == true)
-      } else {
-        clickText(ui, action)
-      }
-    }
-    error("Gateway onboarding exceeded its expected native steps")
   }
 
   private fun clickControl(
@@ -167,14 +154,4 @@ class LiveCameraInstrumentedTest {
   ) {
     ui.requireObject(By.text(text), "Native action was not available").click()
   }
-
-  private fun canClick(
-    device: UiDevice,
-    text: String,
-  ): Boolean =
-    device.findObjects(By.text(text)).any { item ->
-      generateSequence(item.accessibilityNodeInfo) { it.parent }
-        .take(8)
-        .any { it.isEnabled && it.isVisibleToUser && it.isClickable }
-    }
 }

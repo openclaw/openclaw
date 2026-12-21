@@ -125,6 +125,51 @@ class LiveCameraSessionTest {
     }
 
   @Test
+  fun refusesProxyAuthorizationBeforeAllocatingSession() =
+    runTest {
+      var requests = 0
+      val lease =
+        GatewaySession.RequestLease(
+          endpointStableId = "gateway",
+          mediaTransportHeadersImpl = { mapOf("Authorization" to "Basic synthetic") },
+        ) { _, _, _, _ ->
+          requests += 1
+          "{}"
+        }
+      val session = LiveCameraSession(lease, target, { true }, {})
+      assertTrue(runCatching { session.connect(offer) }.exceptionOrNull()?.message?.contains("Basic proxy authentication") == true)
+      assertEquals(0, requests)
+    }
+
+  @Test
+  fun lateCreateReportsUnconfirmedCleanupThroughTheSessionOwner() =
+    runTest {
+      val started = CompletableDeferred<Unit>()
+      val response = CompletableDeferred<Unit>()
+      var cleanupFailures = 0
+      val lease =
+        GatewaySession.RequestLease(endpointStableId = "gateway") { method, params, _, enqueue ->
+          enqueue {}
+          if (method == "talk.client.create") {
+            started.complete(Unit)
+            response.await()
+            created(Json.parseToJsonElement(checkNotNull(params)).jsonObject)
+          } else {
+            throw GatewayRequestOutcomeUnknown("cleanup response lost")
+          }
+        }
+      val session = LiveCameraSession(lease, target, { true }, {}, { cleanupFailures += 1 })
+      val opening = async { runCatching { session.connect(offer) } }
+      started.await()
+      session.close()
+      assertEquals(0, cleanupFailures)
+      response.complete(Unit)
+      assertTrue(opening.await().isFailure)
+      session.close()
+      assertEquals(1, cleanupFailures)
+    }
+
+  @Test
   fun refusesAudioOnlyOfferBeforeAllocatingSession() =
     runTest {
       var requests = 0

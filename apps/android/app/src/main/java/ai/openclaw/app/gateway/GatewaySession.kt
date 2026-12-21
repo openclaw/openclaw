@@ -4,7 +4,6 @@ import ai.openclaw.app.asArrayOrNull
 import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
-import ai.openclaw.app.i18n.nativeString
 import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -362,6 +361,7 @@ class GatewaySession(
     val controlUiCredential: NativeControlUiCredential? = null,
     private val advertisedCapabilities: Set<String> = emptySet(),
     private val reconnectIfCurrentImpl: () -> Unit = {},
+    private val mediaTransportHeadersImpl: () -> Map<String, String> = { emptyMap() },
     private val exchangeRealtimeOfferImpl: (suspend (String, String, Map<String, String>, String) -> String)? = null,
     private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long, withEnqueue: (() -> Unit) -> Unit) -> String,
   ) {
@@ -370,6 +370,11 @@ class GatewaySession(
     fun supportsMethod(method: String): Boolean = method in advertisedMethods
 
     fun supportsCapability(capability: String): Boolean = capability in advertisedCapabilities
+
+    fun requireRealtimeOfferTransport() {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      requireRealtimeBearerAuthorization(mediaTransportHeadersImpl())
+    }
 
     suspend fun exchangeRealtimeOffer(
       offerUrl: String,
@@ -905,6 +910,7 @@ class GatewaySession(
         advertisedMethods = conn.advertisedMethods,
         controlUiCredential = conn.controlUiCredential,
         advertisedCapabilities = conn.advertisedCapabilities,
+        mediaTransportHeadersImpl = conn::mediaTransportHeaders,
         exchangeRealtimeOfferImpl = { url, secret, headers, sdp ->
           check(currentConnection === conn && conn.isReady()) { "Gateway connection changed." }
           conn.exchangeRealtimeOffer(url, secret, headers, sdp)
@@ -1412,7 +1418,9 @@ class GatewaySession(
         val scheme = if (tlsConfig != null) "https" else "http"
         val url = "$scheme://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}${target.endpoint.contextPath}${route.rawPath}"
         val request = Request.Builder().url(url)
-        for ((name, value) in mediaTransportHeaders() + headers) request.header(name, value)
+        val transportHeaders = mediaTransportHeaders()
+        requireRealtimeBearerAuthorization(transportHeaders)
+        for ((name, value) in transportHeaders + headers) request.header(name, value)
         request.header("Authorization", "Bearer $clientSecret")
         request.post(sdp.toRequestBody("application/sdp".toMediaType()))
         check(currentConnection === this@Connection && isReady()) { "Gateway connection changed." }
@@ -1467,7 +1475,7 @@ class GatewaySession(
       return TicketedMediaRequest(url = url, headers = headers)
     }
 
-    private fun mediaTransportHeaders(): Map<String, String> {
+    fun mediaTransportHeaders(): Map<String, String> {
       if (tlsConfig == null) return emptyMap()
       val authorization = ingressAuthorization ?: return GatewayCustomHeaders.sanitized(customHeadersProvider?.invoke(target.endpoint.stableId).orEmpty())
       if (state.get() == ConnectionState.CLOSED) throw GatewayExternalAuthorizationException()
@@ -2946,4 +2954,10 @@ internal fun resolveInvokeExecutionTimeoutMs(invokeTimeoutMs: Long?): Long? {
   val normalized = invokeTimeoutMs ?: 30_000L
   if (normalized <= 0L) return null
   return normalized.coerceAtMost(Int.MAX_VALUE.toLong())
+}
+
+private fun requireRealtimeBearerAuthorization(headers: Map<String, String>) {
+  check(headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
+    nativeString("Live camera cannot use a Gateway behind Basic proxy authentication. Connect without Basic proxy authentication and try again.")
+  }
 }

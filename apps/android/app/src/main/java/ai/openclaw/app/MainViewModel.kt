@@ -1353,7 +1353,15 @@ class MainViewModel internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
 
-  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target)
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {
+    ensureRuntime().requireLiveCameraTransport(target)
+  }
+
+  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession = ensureRuntime().prepareLiveCameraSession(target, ::reportLiveCameraCleanupFailure)
+
+  private fun reportLiveCameraCleanupFailure() {
+    Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+  }
 
   internal fun closeLiveCameraSession(session: ai.openclaw.app.voice.LiveCameraSession) {
     session.stop()
@@ -1363,7 +1371,7 @@ class MainViewModel internal constructor(
       } catch (failure: CancellationException) {
         throw failure
       } catch (_: Exception) {
-        Toast.makeText(getApplication(), nativeString("Live camera stopped. Gateway cleanup could not be confirmed; reconnect if the call still appears active."), Toast.LENGTH_LONG).show()
+        reportLiveCameraCleanupFailure()
       }
     }
   }

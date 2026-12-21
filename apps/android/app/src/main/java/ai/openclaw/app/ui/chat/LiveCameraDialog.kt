@@ -162,7 +162,10 @@ internal fun LiveCameraDialog(
       if (granted) shareCamera() else error = nativeString("Camera permission was denied. You can keep talking.")
     }
   LaunchedEffect(target) {
-    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start() else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+    runCatching { viewModel.requireLiveCameraTransport(target) }
+      .onSuccess {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) start() else audioPermission.launch(Manifest.permission.RECORD_AUDIO)
+      }.onFailure { error = it.message ?: nativeString("Could not start live camera.") }
   }
   DisposableEffect(lifecycleOwner, target) {
     val observer =

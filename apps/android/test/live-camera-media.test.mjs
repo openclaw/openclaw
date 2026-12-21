@@ -5,7 +5,8 @@ import { runInNewContext } from "node:vm";
 
 const source = readFileSync(new URL("../app/src/main/assets/live-camera/session.js", import.meta.url), "utf8");
 
-async function openMedia(direction = "sendonly") {
+async function openMedia(direction = "sendonly", { rejectSwitch = false, initialFacing } = {}) {
+  const cameraConstraints = [];
   const messages = [];
   const tracks = [];
   const sentTracks = [];
@@ -54,7 +55,9 @@ async function openMedia(direction = "sendonly") {
       mediaDevices: {
         async getUserMedia(constraints) {
           if (constraints.audio) return { getTracks: () => [microphone], getAudioTracks: () => [microphone] };
-          const track = { stopped: false, stop() { this.stopped = true; }, addEventListener() {} };
+          cameraConstraints.push(constraints.video);
+          if (rejectSwitch && constraints.video.facingMode.exact) throw new Error("Requested camera is unavailable");
+          const track = { getSettings: () => ({ facingMode: constraints.video.facingMode.exact ?? initialFacing ?? constraints.video.facingMode.ideal }), stopped: false, stop() { this.stopped = true; }, addEventListener() {} };
           tracks.push(track);
           return { getVideoTracks: () => [track], getTracks: () => [track] };
         },
@@ -70,7 +73,7 @@ async function openMedia(direction = "sendonly") {
     },
   });
   await offer;
-  return { camera: window.OpenClawCamera, messages, peer, tracks, sentTracks, microphone, preview };
+  return { camera: window.OpenClawCamera, messages, peer, tracks, sentTracks, microphone, preview, cameraConstraints };
 }
 
 test("rejected video answer stops capture and reports a visible video error", async () => {
@@ -119,5 +122,21 @@ test("media diagnostics report video counters without including audio or content
   assert.equal(stats.framesSent, 4);
   assert.equal(stats.framesEncoded, 4);
   assert.equal(stats.videoCodec, "video/H264");
+  media.camera.stop();
+});
+
+test("switch requires the other camera and uses actual facing for the preview", async () => {
+  const media = await openMedia("sendonly", { rejectSwitch: true, initialFacing: "user" });
+  await media.camera.answer("accepted-answer");
+  await media.camera.share();
+  assert.equal(media.preview.style.transform, "scaleX(-1)");
+  await media.camera.switchCamera();
+  assert.equal(media.cameraConstraints.at(-1).facingMode.exact, "environment");
+  assert.equal(media.tracks[0].stopped, true);
+  assert.equal(media.preview.srcObject, null);
+  assert.equal(media.preview.hidden, true);
+  assert.equal(media.microphone.stopped, false);
+  assert.equal(media.peer.connectionState, "connected");
+  assert.equal(media.messages.some((message) => message.type === "camera-error"), true);
   media.camera.stop();
 });

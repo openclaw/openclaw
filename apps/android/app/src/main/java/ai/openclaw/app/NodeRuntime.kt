@@ -3861,10 +3861,19 @@ class NodeRuntime internal constructor(
 
   private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
 
-  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession {
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
     check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
     check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
+    lease.requireRealtimeOfferTransport()
+    return lease
+  }
+
+  internal fun prepareLiveCameraSession(
+    target: SelectedTalkTarget,
+    onCleanupFailure: () -> Unit,
+  ): ai.openclaw.app.voice.LiveCameraSession {
+    val lease = requireLiveCameraTransport(target)
     check(setCameraAudioCaptureActive(true)) { "Microphone is busy. Stop other recording and try again." }
     return ai.openclaw.app.voice
       .LiveCameraSession(
@@ -3872,6 +3881,7 @@ class NodeRuntime internal constructor(
         target = target,
         isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
         releaseMicrophone = { setCameraAudioCaptureActive(false) },
+        onCleanupFailure = onCleanupFailure,
       ).also { liveCameraSession = it }
   }
 

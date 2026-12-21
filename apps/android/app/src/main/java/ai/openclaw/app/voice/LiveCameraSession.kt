@@ -3,6 +3,7 @@ package ai.openclaw.app.voice
 import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +23,7 @@ internal class LiveCameraSession(
   private val target: SelectedTalkTarget,
   private val isSelected: () -> Boolean,
   private val releaseMicrophone: () -> Unit,
+  private val onCleanupFailure: () -> Unit = {},
 ) {
   private val voiceSessionId = UUID.randomUUID().toString()
   private val stopped = AtomicBoolean(false)
@@ -37,6 +39,7 @@ internal class LiveCameraSession(
 
   suspend fun connect(sdp: String): String {
     check(isCurrent()) { "Select the original conversation and reconnect before starting live camera." }
+    lease.requireRealtimeOfferTransport()
     check(!allocationAttempted) { "Live camera is already connecting." }
     check(sdp.length <= 256 * 1024 && sdp.contains("m=video") && sdp.contains("H264", ignoreCase = true)) {
       "Android System WebView did not negotiate H.264 video. Update WebView and try again."
@@ -116,14 +119,20 @@ internal class LiveCameraSession(
   private suspend fun closeRemote() {
     if (!allocationEnqueued || remoteClosed || !lease.isCurrent()) return
     remoteClosed = true
-    lease.request(
-      "talk.client.close",
-      buildJsonObject {
-        put("sessionKey", JsonPrimitive(target.callKey))
-        put("voiceSessionId", JsonPrimitive(voiceSessionId))
-      }.toString(),
-      timeoutMs = 8_000,
-    )
+    try {
+      lease.request(
+        "talk.client.close",
+        buildJsonObject {
+          put("sessionKey", JsonPrimitive(target.callKey))
+          put("voiceSessionId", JsonPrimitive(voiceSessionId))
+        }.toString(),
+        timeoutMs = 8_000,
+      )
+    } catch (failure: CancellationException) {
+      throw failure
+    } catch (_: Exception) {
+      onCleanupFailure()
+    }
   }
 }
 
