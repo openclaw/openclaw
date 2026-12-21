@@ -48,6 +48,8 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
+    @State private var showsVideoCall = false
+    @State private var hasOpenedVideoCall = false
     @State private var sideChat: ChatSideChatVisit?
     @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
@@ -145,6 +147,31 @@ struct ChatProTab: View {
             // return header anchored to the available region instead of centering overflow.
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .fullScreenCover(isPresented: self.$showsVideoCall) {
+            TalkCameraControls(
+                manager: self.appModel.talkMode,
+                agentName: self.agentDisplayName,
+                status: Self.talkControl(appModel: self.appModel).statusPhrase,
+                endCall: {
+                    self.appModel.setTalkEnabled(false)
+                    self.showsVideoCall = false
+                },
+                showChat: { self.showsVideoCall = false },
+                setSpeakerphone: self.appModel.setTalkSpeakerphoneEnabled,
+                avatar: { self.headerIdentityBadge(size: 112) })
+        }
+        .onChange(of: self.appModel.talkMode.canShareCamera) { _, ready in
+            if ready, !self.hasOpenedVideoCall {
+                self.hasOpenedVideoCall = true
+                self.showsVideoCall = true
+            }
+        }
+        .onChange(of: self.appModel.talkMode.isEnabled) { _, enabled in
+            if !enabled {
+                self.showsVideoCall = false
+                self.hasOpenedVideoCall = false
+            }
+        }
         .onAppear {
             self.isChatVisible = true
             self.presentPendingDesktopIfNeeded()
@@ -161,7 +188,7 @@ struct ChatProTab: View {
             guard self.isCurrentRoute, let intent else { return }
             self.appModel.pendingDesktopCommand = nil
             guard self.canPresentQuestionDesktop, let model = self.viewModel,
-                  model.matchesCurrentSessionKey(incoming: intent.sessionKey, current: model.sessionKey),
+                  intent.matches(model),
                   intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
             else { return }
             guard intent.open else {
@@ -200,7 +227,7 @@ struct ChatProTab: View {
             return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
                 self.appModel.chatPresentation.isCurrent(appModel: self.appModel) &&
                 desktopCommand.authorityGeneration == self.appModel.operatorAuthorityGeneration &&
-                model.matchesCurrentSessionKey(incoming: desktopCommand.sessionKey, current: model.sessionKey)
+                desktopCommand.matches(model)
         }
         guard let desktopHandoff else { return false }
         // Do not rebind a retained viewer to replacement Gateway credentials before reconciliation renders.
@@ -221,7 +248,8 @@ struct ChatProTab: View {
         self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
-            !self.showsPeople && !self.showsShare && self.sideChat == nil && self.sideChatRequest == nil
+            !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
+            self.sideChat == nil && self.sideChatRequest == nil
     }
 
     private func retireQuestionDesktop() {
@@ -233,7 +261,7 @@ struct ChatProTab: View {
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.showsQuestionDesktop,
+        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
               let handoff = self.pendingDesktopHandoffs.first,
               handoff != self.lastAutomaticallyPresentedDesktop
         else { return }
@@ -256,12 +284,18 @@ struct ChatProTab: View {
     private func hideQuestionDesktop() {
         guard self.showsQuestionDesktop else { return }
         self.showsQuestionDesktop = false
+        // Commands have no pending card to reopen. Release their authenticated viewer now.
+        self.desktopCommand = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private var desktopViewerID: String? {
+        self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id
     }
 
     @ViewBuilder
     private var questionDesktop: some View {
-        if self.hasCurrentQuestionDesktop,
+        if self.hasCurrentQuestionDesktop, let viewerID = self.desktopViewerID,
            let sourceID = self.desktopCommand?.sourceID ?? self.desktopHandoff?.sourceID,
            let sessionKey = self.desktopCommand?.sessionKey ?? self.desktopHandoff?.sessionKey
         {
@@ -298,11 +332,21 @@ struct ChatProTab: View {
                     .frame(width: compact ? 52 : nil)
                     .frame(maxHeight: compact ? .infinity : nil, alignment: .top)
                     .background { OpenClawProBackground() }
-                    ControlUIHubScreen(page: page)
+                    ControlUIHubScreen(page: page, isPresented: self.isQuestionDesktopVisible, onReturnToChat: {
+                        guard self.desktopViewerID == viewerID else { return }
+                        self.hideQuestionDesktop()
+                    })
                 }
             }
             // A new request for the same environment must still start a new, view-only viewer.
-            .id(self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id)
+            .id(viewerID)
+            .task(id: self.showsQuestionDesktop) {
+                // Match the web panel's grace period for reopening a pending question.
+                guard !self.showsQuestionDesktop, let handoff = self.desktopHandoff else { return }
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, !self.showsQuestionDesktop, self.desktopHandoff == handoff else { return }
+                self.desktopHandoff = nil
+            }
             .ignoresSafeArea(.container, edges: .bottom)
             .opacity(self.isQuestionDesktopVisible ? 1 : 0)
             .allowsHitTesting(self.isQuestionDesktopVisible)
@@ -698,6 +742,16 @@ struct ChatProTab: View {
         }
     }
 
+    private var chatTalkControl: OpenClawChatTalkControl {
+        var control = Self.talkControl(appModel: self.appModel)
+        if self.appModel.talkMode.isEnabled,
+           self.hasOpenedVideoCall || self.appModel.talkMode.canShareCamera || self.appModel.talkMode.isCameraSharing
+        {
+            control.showCall = { self.showsVideoCall = true }
+        }
+        return control
+    }
+
     @ViewBuilder
     private var chatSurface: some View {
         if let viewModel {
@@ -728,7 +782,7 @@ struct ChatProTab: View {
                 talkControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
                     isCaptureInFlight: self.appModel.talkMode.isEnabled)
-                    ? Self.talkControl(appModel: self.appModel)
+                    ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
@@ -825,6 +879,8 @@ struct ChatProTab: View {
             }
             .clipShape(Circle())
         }
+        // Let the waveform draw beyond the badge without moving the toolbar or call status.
+        .frame(width: size + 4, height: size + 4)
         .accessibilityElement(children: .ignore)
     }
 
@@ -1364,7 +1420,7 @@ struct ChatVoiceAvatar<Avatar: View>: View {
         TalkAvatarWaveformView(
             phase: self.phase,
             palette: .openClawBrand,
-            diameter: self.avatarSize + 4,
+            diameter: max(self.avatarSize + 8, self.avatarSize * 1.2),
             avatarDiameter: self.avatarSize)
         {
             self.avatar

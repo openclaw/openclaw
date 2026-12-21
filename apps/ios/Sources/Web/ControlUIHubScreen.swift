@@ -94,6 +94,8 @@ struct ControlUIHubScreen: View {
     let page: ControlUIHubPage
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var usesNativeNavigationChrome = false
+    var isPresented = true
+    var onReturnToChat: (() -> Void)?
 
     var body: some View {
         let config = self.appModel.activeGatewayConnectConfig
@@ -135,6 +137,9 @@ struct ControlUIHubScreen: View {
                         AuthenticatedControlUI.basicProxyCredential(config: config)
                     },
                     basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
+                    allowedMainFramePathPrefix: self.onReturnToChat == nil ? nil : url.path,
+                    onMainFrameNavigationOutsideScope: self.onReturnToChat,
+                    isPresented: self.isPresented,
                     documentState: self.documentState,
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,

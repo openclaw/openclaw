@@ -135,6 +135,13 @@ include only that item's ID.
 This field controls display only. Do not put it in the persisted message or
 public Gateway events.
 
+When you publish a row you just appended, also pass `update.anchor`: the
+`anchor` from the append result (or receipt) for that `messageId`. The Gateway
+places the live row from it, in the same order history shows, without reading
+the message back. An update without an anchor still publishes with its history
+position; the Gateway reads the stored message to find it, which adds a little
+latency.
+
 ### Channel delivery mirrors
 
 For a settled `channel-final` delivery, the private-local

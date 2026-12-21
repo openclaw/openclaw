@@ -1011,7 +1011,13 @@ final class NodeAppModel {
         let sourceID: String?
         let open: Bool
         let sessionKey: String
+        let agentID: String
         let authorityGeneration: UInt64
+
+        @MainActor
+        func matches(_ model: OpenClawChatViewModel) -> Bool {
+            model.matchesCurrentSessionKey(incoming: self.sessionKey, agentId: self.agentID, current: model.sessionKey)
+        }
     }
 
     var pendingDesktopCommand: DesktopCommandPresentation?
@@ -1677,8 +1683,8 @@ final class NodeAppModel {
         self.talkMode.attachGateway(self.operatorGateway)
         // Talk is a state of this run, never restored: a fresh launch starts with it off and does
         // not ask for the microphone. Explicit requests still start it (Start Live Voice, the
-        // Watch, the Gateway's talk.mode). Earlier builds kept the last state under this key;
-        // drop it so nothing reads a stale value.
+        // Watch). Earlier builds kept the last state under this key; drop it so nothing reads
+        // a stale value.
         UserDefaults.standard.removeObject(forKey: "talk.enabled")
         self.locationService.setAuthorizationChangeHandler { [weak self] snapshot in
             guard let self else { return }
@@ -2354,7 +2360,7 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
+            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
@@ -2375,7 +2381,8 @@ final class NodeAppModel {
         }
         struct Payload: Decodable {
             let command: Command
-            let sessionKey: String?
+            let sessionKey: String
+            let agentId: String
         }
         guard UIApplication.shared.applicationState == .active,
               self.chatPresentation.isCurrent(appModel: self),
@@ -2384,23 +2391,25 @@ final class NodeAppModel {
               decoded.command.kind == "panel", decoded.command.panel == "desktop",
               !decoded.command.open ||
               decoded.command.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-              let sessionKey = decoded.sessionKey,
-              model.matchesCurrentSessionKey(incoming: sessionKey, current: model.sessionKey)
+              !decoded.agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        let intent = DesktopCommandPresentation(
+            sourceID: decoded.command.environmentId,
+            open: decoded.command.open,
+            sessionKey: decoded.sessionKey,
+            agentID: decoded.agentId,
+            authorityGeneration: self.operatorAuthorityGeneration)
+        guard intent.matches(model) else { return }
         let presentationID = self.chatPresentation.presentationID
         if let expectedOperatorRoute {
             guard await self.operatorGateway.currentRoute() == expectedOperatorRoute,
                   shouldContinue() else { return }
         }
         guard self.chatPresentation.presentationID == presentationID,
-              model.matchesCurrentSessionKey(incoming: sessionKey, current: model.sessionKey),
-              UIApplication.shared.applicationState == .active
+              intent.authorityGeneration == self.operatorAuthorityGeneration,
+              intent.matches(model), UIApplication.shared.applicationState == .active
         else { return }
-        self.pendingDesktopCommand = DesktopCommandPresentation(
-            sourceID: decoded.command.environmentId,
-            open: decoded.command.open,
-            sessionKey: sessionKey,
-            authorityGeneration: self.operatorAuthorityGeneration)
+        self.pendingDesktopCommand = intent
     }
 
     func handleOperatorGatewayServerEvent(
@@ -2440,11 +2449,6 @@ final class NodeAppModel {
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
             let triggers = VoiceWakePreferences.sanitizeTriggerWords(decoded.triggers)
             VoiceWakePreferences.saveTriggerWords(triggers)
-        case "talk.mode":
-            guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: TalkModeParams.self) else { return }
-            if self.talkMode.isEnabled != decoded.enabled {
-                self.setTalkEnabled(decoded.enabled)
-            }
         case "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested":
             await self.handleRequestedApprovalGatewayEvent(
                 payload,

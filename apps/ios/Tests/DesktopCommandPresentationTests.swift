@@ -17,9 +17,10 @@ struct DesktopCommandPresentationTests {
         #expect(model.activeAgentId == nil)
         #expect(UIApplication.shared.applicationState == .active)
 
-        func event(session: String, open: Bool) -> EventFrame {
+        func event(session: String, open: Bool, agentID: String = "main") -> EventFrame {
             EventFrame(type: "event", event: "ui.command", payload: AnyCodable([
                 "sessionKey": session,
+                "agentId": agentID,
                 "command": [
                     "kind": "panel", "panel": "desktop", "open": open,
                     "environmentId": "node:exact-node",
@@ -39,5 +40,15 @@ struct DesktopCommandPresentationTests {
         appModel.pendingDesktopCommand = nil
         await appModel.handleOperatorGatewayServerEvent(event(session: "agent:main:main", open: false))
         #expect(appModel.pendingDesktopCommand?.open == false)
+
+        model.syncActiveAgentId("research")
+        model.syncSession(to: "global")
+        for open in [true, false] {
+            appModel.pendingDesktopCommand = nil
+            await appModel.handleOperatorGatewayServerEvent(event(session: "global", open: open, agentID: "other"))
+            #expect(appModel.pendingDesktopCommand == nil)
+            await appModel.handleOperatorGatewayServerEvent(event(session: "global", open: open, agentID: "research"))
+            #expect(appModel.pendingDesktopCommand?.open == open)
+        }
     }
 }

@@ -79,6 +79,7 @@ export function createGatewayChatUserTurnController(params: {
   isDirectExternalUser?: boolean;
   client: GatewayClient | null;
   request: NormalizedChatSendRequest;
+  recordingRevision?: string;
   session: PreparedChatSendSession;
   transcript?: Pick<UserTurnInput, "display" | "excludeFromContext">;
   startedAt: number;
@@ -87,7 +88,7 @@ export function createGatewayChatUserTurnController(params: {
   assertOriginalInputCommit?: SessionSourceAssertion;
   onMessagePersisted?: () => void;
 }): GatewayChatUserTurnController {
-  const { admission, request, session } = params;
+  const { admission, request, session, recordingRevision } = params;
   const recoveredInput = readQueuedChatInputAdmission(session.clientRunId);
   const entry = session.entry;
   const originProvider = entry?.modelOverrideFallbackOriginProvider;
@@ -99,8 +100,10 @@ export function createGatewayChatUserTurnController(params: {
   const selectedModel = fallbackOrigin ?? session.resolvedSessionModel;
   const previousModel = resolveSessionSubmittedModelRef(entry);
   const modelSelection = {
-    ...selectedModel,
-    ...(previousModel ? { previous: previousModel } : {}),
+    ...(selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : {}),
+    ...(previousModel
+      ? { previous: { provider: previousModel.provider, model: previousModel.model } }
+      : {}),
   };
   const progressRefresh = isProgressCardRefreshInputProvenance(request.systemInputProvenance);
   const sender = request.goalContinuation
@@ -348,12 +351,14 @@ export function createGatewayChatUserTurnController(params: {
                   },
                 }
               : {}),
-            ...(request.p.thinking !== undefined ||
+            ...(recordingRevision !== undefined ||
+            request.p.thinking !== undefined ||
             request.p.fastMode !== undefined ||
             request.p.fastAutoOnSeconds !== undefined ||
             request.p.timeoutMs !== undefined
               ? {
                   chatSendRuntime: {
+                    recordingRevision,
                     thinking: request.p.thinking,
                     fastMode: request.p.fastMode,
                     fastAutoOnSeconds: request.p.fastAutoOnSeconds,
