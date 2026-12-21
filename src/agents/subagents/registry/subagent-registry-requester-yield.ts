@@ -237,6 +237,8 @@ export function listUnsettledRequesterChildrenInRuns(params: {
         continue;
       }
       state = "running";
+    } else if (!wakeArmed && entry.delivery?.status === "discarded") {
+      continue;
     } else if (isSubagentPausedByYield(entry)) {
       state = entry.waitForMessage ? "paused" : "running";
     } else if (

@@ -965,6 +965,13 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
       requesterSettleWake: { status: "pending", attemptCount: 0, requesterYieldBatch: true },
     });
     const earlierTurn = rosterRun("run-earlier", { requesterTurnRunId: "run-turn-0" });
+    const discarded = { status: "discarded", discardReason: "task-missing" } as const;
+    const armed = rosterRun("run-armed", {
+      execution: { status: "terminal", startedAt: NOW - 4_000, endedAt: NOW - 100 },
+      pauseReason: "sessions_yield",
+      delivery: discarded,
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
     const completing = rosterRun("run-completing", {
       execution: { status: "terminal", startedAt: NOW - 3_000, endedAt: NOW - 100 },
       delivery: { status: "in_progress" },
@@ -979,6 +986,11 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     const excluded: Partial<SubagentRunRecord>[] = [
       { requesterTurnRunId: "run-turn-2" },
       { execution: { status: "terminal", endedAt: NOW - 1 }, delivery: { status: "delivered" } },
+      {
+        execution: { status: "terminal", endedAt: NOW - 1 },
+        pauseReason: "sessions_yield",
+        delivery: discarded,
+      },
       { collect: true },
       { expectsCompletionMessage: false },
       { killIntent: { requestedAt: NOW, reason: "stop" } },
@@ -998,6 +1010,7 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
     });
     const runs = runMap(
       yielded,
+      armed,
       earlierTurn,
       completing,
       paused,
@@ -1017,6 +1030,7 @@ describe("listUnsettledRequesterChildrenInRuns", () => {
         now: NOW,
       }),
     ).toEqual([
+      expectedChild("run-armed", NOW - 4_000, "running", true),
       expectedChild("run-completing", NOW - 3_000, "completing"),
       expectedChild("run-paused", NOW - 2_000, "paused", true),
       expectedChild("run-yielded", NOW - 1_000, "running", true, { label: "Work session" }),
