@@ -4,7 +4,10 @@ import { NextcloudTalkChannelConfigSchema } from "./config-schema.js";
 import type { CoreConfig } from "./types.js";
 
 const resolveRoomKind = vi.hoisted(() => vi.fn());
-vi.mock("./room-info.js", () => ({ resolveNextcloudTalkRoomKind: resolveRoomKind }));
+vi.mock("./room-info.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./room-info.js")>()),
+  resolveNextcloudTalkRoomKind: resolveRoomKind,
+}));
 afterEach(() => resolveRoomKind.mockReset());
 
 const exactRouteConfig = {
