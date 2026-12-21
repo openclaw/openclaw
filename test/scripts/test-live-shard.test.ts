@@ -287,6 +287,53 @@ it("does not count disabled opt-in sentinel assertions as live shard proof", () 
   );
 });
 
+it("allows Decision opt-out only alongside an enabled pass without covering other skips", () => {
+  const decision = "test/decision-index-providers.live.test.ts";
+  const passed = reportFile(REASONING_FILE, "passed");
+  const skipped = reportFile(decision, "skipped");
+  const withMarker = (
+    status: string,
+    title = "Decision provider live coverage disabled (opt-in)",
+  ) => ({
+    ...skipped,
+    assertionResults: [
+      { status },
+      ...Array.from({ length: 3 }, () => ({ status: "skipped" })),
+      { status: "passed", title },
+    ],
+  });
+  const optedOut = withMarker("skipped");
+  const selected = [REASONING_FILE, decision];
+  const noPass = "selected live test files had no passing assertions: " + decision;
+
+  expectReport(report(2, 6, passed, optedOut), undefined, selected, {});
+  for (const key of ["CELERIS_API_KEY", "FASTINO_API_KEY", "NACE_API_KEY", "PERPLEXITY_API_KEY"]) {
+    expectReport(report(2, 6, passed, optedOut), noPass, selected, { [key]: "configured" });
+  }
+  expectReport(report(1, 2, passed, skipped), noPass, selected, {});
+  expectReport(report(2, 2, passed, reportFile(decision, "passed")), undefined, selected, {});
+  expectReport(report(2, 6, passed, withMarker("failed")), noPass, selected, {});
+  expectReport(
+    report(2, 6, passed, withMarker("skipped", "Other coverage disabled (opt-in)")),
+    noPass,
+    selected,
+    {},
+  );
+  const required = "test/required.live.test.ts";
+  expectReport(
+    report(2, 7, passed, optedOut, reportFile(required, "skipped")),
+    "selected live test files had no passing assertions: " + required,
+    [...selected, required],
+    {},
+  );
+  expectReport(
+    report(1, 5, optedOut),
+    "has no enabled selected live test files with passing assertions.",
+    [decision],
+    {},
+  );
+});
+
 it("removes stale live shard reports before running a shard", () => {
   const root = createTempDir("openclaw-live-shard-");
   const reportPath = path.join(root, "stale.vitest.json");
