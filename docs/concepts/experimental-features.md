@@ -45,7 +45,7 @@ desktop availability updates in connected Control UI pages. The Cloud device des
 controls access to existing desktop-capable workers; changing a profile’s
 `settings.desktop` affects only newly provisioned workers.
 
-**Audio recordings** is off by default. Turn it on to [send sound from the microphone](/web/control-ui/chat#send-a-recording) when the model accepts audio. Otherwise the mic dictates text. This setting doesn’t affect file uploads or existing recordings.
+**Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models, including clips from drafts or a restored queue. With it off, the mic dictates text. You can still upload files and play recordings in chat history.
 
 <a id="advisor" />Advisor has graduated from Labs. It stays off by default;
 turn it on in **Settings → Plugins → Advisor**. See
