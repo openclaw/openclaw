@@ -251,7 +251,7 @@ describe("searchKeywordWithFallback statement reuse", () => {
           .toEqual([
             "openclaw_memory_exact_path_specificity",
             "openclaw_memory_normalized_contains",
-            "openclaw_memory_substring_score",
+            "openclaw_memory_whole_words",
           ]);
         const searchSql = prepare.mock.calls
           .map(([sql]) => sql)
