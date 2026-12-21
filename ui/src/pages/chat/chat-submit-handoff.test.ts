@@ -215,6 +215,47 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
+  it.each(["branch", "session"] as const)(
+    "keeps the submitted target when a background refresh changes the %s during the input yield",
+    async (change) => {
+      const initial = idleChatHistory();
+      initial.sessionInfo.sessionId = "original";
+      initial.sessionInfo.activeLeafEntryId = "displayed";
+      const refresh = createDeferred<typeof initial>();
+      const host = makeChatHost({
+        requestHandlers: {
+          "chat.history": vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise),
+          "chat.send": { status: "started" },
+        },
+      });
+      await loadChatHistory(host, { deferBranches: true });
+      const loading = loadChatHistory(host, { deferBranches: true });
+      host.chatMessage = "Against the displayed conversation";
+      await submitAcrossBrowserInput(host, async () => {
+        refresh.resolve({
+          messages: [],
+          sessionInfo: {
+            ...initial.sessionInfo,
+            sessionId: change === "session" ? "replacement" : "original",
+            activeLeafEntryId: "other-branch",
+          },
+        });
+        await loading;
+        expect(host.chatDisplayedLeafEntryId).toBe("other-branch");
+      });
+      if (change === "session") {
+        await flushChatQueueForEvent(host);
+        expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+        expect(host.chatQueue).toMatchObject([{ sendAttempts: 0 }]);
+      } else {
+        expect(findChatSendPayload(host)).toMatchObject({
+          sessionId: "original",
+          expectedLeafEntryId: "displayed",
+        });
+      }
+    },
+  );
+
   it("leaves inherited steering to the server when another view may have sent first", async () => {
     const host = makeChatHost({
       chatRunId: "active-run",

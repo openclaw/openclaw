@@ -4,18 +4,65 @@ import { afterEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { makeChatHost, makeRequestMock, expectRequestCounts } from "./chat-host.test-support.ts";
+import {
+  makeChatHost,
+  makeRequestMock,
+  expectRequestCounts,
+  requestCalls,
+  findChatSendPayload,
+} from "./chat-host.test-support.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import { queued as makeQueued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 
 afterEach(() => vi.doUnmock("./chat-outbox-readiness.ts"));
+
+it("waits for a branch switch before sending a message on the new leaf", async () => {
+  preserveDocumentStyle();
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "previous";
+  const refresh = createDeferred<ChatHistoryResult>();
+  const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+  const host = createTestPageState(
+    makeChatHost({
+      requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
+    }),
+  );
+  await loadChatHistory(host, { deferBranches: true });
+  handlePageGatewayEvent(host, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { sessionKey: host.sessionKey, reason: "branch-switch" },
+  });
+  host.chatMessage = "On the selected branch";
+  const sending = handleSendChat(host);
+  try {
+    await vi.dynamicImportSettled();
+    expect(history).toHaveBeenCalledTimes(2);
+    expect(host.chatLoading).toBe(true);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  } finally {
+    refresh.resolve({
+      ...initial,
+      sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
+    });
+    await sending;
+    host.sessions.dispose();
+  }
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "selected" });
+});
 
 function delayOutboxReadiness() {
   const started = createDeferred();

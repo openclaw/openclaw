@@ -29,6 +29,7 @@ type LoadChatHistoryOptions = {
   supersedeInFlight?: boolean | "append";
   fresh?: boolean;
   startup?: boolean;
+  reconcileBeforeSend?: boolean;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
@@ -122,6 +123,9 @@ export async function loadChatHistory(
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
   if (previous.phase === "in-flight") {
     const inFlight = previous;
+    if (opts.reconcileBeforeSend) {
+      inFlight.reconcileBeforeSend = true;
+    }
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
@@ -139,6 +143,7 @@ export async function loadChatHistory(
     }
     const refresh = {
       startup: startup || inFlight.startup,
+      reconcileBeforeSend: true,
       deferBranches: opts.deferBranches === true,
       fresh: opts.fresh === true,
       version: requests.historyVersion,
@@ -207,6 +212,14 @@ export async function loadChatHistory(
     client,
     connectionEpoch,
     key: requestKey,
+    reconcileBeforeSend: Boolean(
+      opts.reconcileBeforeSend ||
+      opts.fresh ||
+      previous.phase !== "committed" ||
+      creationPending ||
+      inputRunIds.length ||
+      requests.windowReset?.isCurrent(),
+    ),
     request: promise,
     promise,
     sessionKey,

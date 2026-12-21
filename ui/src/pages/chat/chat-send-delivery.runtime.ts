@@ -544,7 +544,7 @@ export async function sendPreparedChatQueueItem(
                 sendingItem.sessionId &&
                 sendingItem.sessionId === host.currentSessionId
                   ? refreshChatHistoryAfterRetry(host, sendingItem.sessionId, runId, ownsRetry)
-                  : loadChatHistory(host);
+                  : loadChatHistory(host, { reconcileBeforeSend: true });
               void history.then(() => flushStoredChatOutbox(host, chatOutboxDrainDependencies));
             }
           } else {
@@ -558,7 +558,7 @@ export async function sendPreparedChatQueueItem(
                   ),
               );
             if (prepared.queueMode !== "steer" && ack.messageSeq === undefined && setupHeld) {
-              void loadChatHistory(host, { deferBranches: true });
+              void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
             }
           }
         }

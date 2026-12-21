@@ -13,7 +13,7 @@ import {
 } from "./chat-host.test-support.ts";
 import { flushStoredChatOutbox } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems } from "./chat-outbox-recovery.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { resumeStoredChatOutboxes as drain } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -48,6 +48,39 @@ function pendingHistory(active: boolean, overrides: Parameters<typeof makeChatHo
   });
   return { history, result, host, loading: loadChatHistory(host, { deferBranches: true }) };
 }
+
+it("sends once on the displayed branch before an established chat finishes refreshing", async () => {
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "displayed";
+  const refresh = createDeferred<ChatHistoryResult>();
+  const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
+  const host = makeChatHost({
+    requestHandlers: { "chat.history": history, "chat.send": { status: "started" } },
+  });
+  await loadChatHistory(host, { deferBranches: true });
+  const loading = loadChatHistory(host, { deferBranches: true });
+  host.chatMessage = "Continue here";
+  const sending = handleSendChat(host);
+  try {
+    await vi.dynamicImportSettled();
+    expect(host.chatLoading).toBe(true);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findChatSendPayload(host)).toMatchObject({
+      sessionId: "conversation",
+      expectedLeafEntryId: "displayed",
+      message: "Continue here",
+    });
+  } finally {
+    refresh.resolve({ ...initial, sessionInfo: { ...initial.sessionInfo, updatedAt: 2 } });
+    await Promise.all([loading, sending]);
+    host.sessions.dispose();
+  }
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(host.chatQueue).toEqual([]);
+});
+
 it("keeps a readiness wake that arrives while a foreground send leaves retired history", async () => {
   const { history, result, host, loading } = pendingHistory(false, { chatMessage: "Send once" });
   const delivery = vi.spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage");

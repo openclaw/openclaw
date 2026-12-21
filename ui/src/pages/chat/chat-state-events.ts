@@ -64,7 +64,11 @@ function refreshChatEventHistory(
   presented: boolean,
   supersedeInFlight?: true | "append",
 ): void {
-  void loadChatHistory(state, { deferBranches: !presented, supersedeInFlight });
+  void loadChatHistory(state, {
+    deferBranches: !presented,
+    supersedeInFlight,
+    reconcileBeforeSend: true,
+  });
 }
 
 export function reconcileChatRunAfterSessionPublication(
@@ -117,6 +121,7 @@ function finishSessionMessageRunReconcile(
   void loadChatHistory(state, {
     deferBranches: !presentation(),
     supersedeInFlight: needsRunObservation,
+    reconcileBeforeSend: true,
   })
     .finally(() => {
       if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {

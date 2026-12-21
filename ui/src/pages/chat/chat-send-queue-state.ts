@@ -13,8 +13,10 @@ import {
   getAcceptedChatHistorySession,
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
+  getChatRefreshSendTarget,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
+  matchesHistoryConnection,
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -126,14 +128,17 @@ export function waitForQueuedChatHistory(
   if (!historyReady && history.phase === "failed" && !retryRead) {
     return Promise.resolve(null);
   }
-  const loading = historyReady
-    ? Promise.resolve(true)
-    : history.phase === "in-flight"
-      ? history.promise
-      : loadChatHistory(host, {
-          startup: isInitialChatHistoryUnavailable(host),
-          deferBranches: true,
-        });
+  const refreshTarget = options?.refreshTarget;
+  const useAccepted = refreshTarget && refreshTarget === getChatRefreshSendTarget(host);
+  const loading =
+    historyReady || useAccepted
+      ? Promise.resolve(true)
+      : history.phase === "in-flight"
+        ? history.promise
+        : loadChatHistory(host, {
+            startup: isInitialChatHistoryUnavailable(host),
+            deferBranches: true,
+          });
   return loading.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
@@ -222,6 +227,13 @@ export function finishChatDeliveryAdmission(
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
   const offline = options?.offlineAdmission;
+  const refresh = options?.refreshTarget;
+  if (
+    refresh &&
+    (refresh.sessionId !== host.currentSessionId || !matchesHistoryConnection(host, refresh))
+  ) {
+    return "pending";
+  }
   if (offline && !offline.isCurrent()) {
     return "pending";
   }

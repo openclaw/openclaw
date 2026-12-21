@@ -13,7 +13,7 @@ import type {
   ChatHistoryResult,
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { clearChatPendingInputs } from "./chat-pending-inputs.ts";
+import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -56,6 +56,7 @@ type ChatHistoryLoadState =
       connectionEpoch: number;
       key: string;
       sessions: ChatHistorySessions;
+      reconcileBeforeSend?: boolean;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
@@ -163,7 +164,7 @@ export function setChatHistoryRetrying(
   state.historyRecoveryChanged?.();
 }
 
-function matchesHistoryConnection(
+export function matchesHistoryConnection(
   state: ChatState,
   scope: ChatHistoryConnection,
   requireCurrentEpoch = true,
@@ -310,6 +311,26 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 export function getAcceptedChatHistorySessionId(state: ChatState) {
   const sessionId = state.connected ? getAcceptedPaneHistory(state)?.sessionId : undefined;
   return sessionId && sessionId === state.currentSessionId ? sessionId : undefined;
+}
+
+export function getChatRefreshSendTarget(state: ChatState) {
+  if (!state.chatLoading || !state.connected) {
+    return undefined;
+  }
+  const load = getChatHistoryLoadState(state);
+  if (load.phase !== "in-flight" || load.startup || load.reconcileBeforeSend || load.refresh) {
+    return undefined;
+  }
+  const accepted = getAcceptedPaneHistory(state);
+  const pending = getChatPendingInputs(state);
+  return accepted?.sessionId &&
+    accepted.sessionId === state.currentSessionId &&
+    (accepted.sessionInfo?.activeLeafEntryId ?? null) ===
+      (state.chatDisplayedLeafEntryId ?? null) &&
+    !pending?.page.total &&
+    !pending?.queuedCount
+    ? accepted
+    : undefined;
 }
 
 export function getAcceptedChatHistorySession(state: ChatState) {
