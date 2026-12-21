@@ -8,6 +8,7 @@ import { assertCurrentUsageAuthorization } from "../infra/exec-approvals-authori
 import { prepareExecApprovalsCurrentRead } from "../infra/exec-approvals-store.js";
 import { createExecApprovalPolicySnapshot } from "../infra/exec-approvals.js";
 import { logDebug } from "../logger.js";
+import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
 import {
   parseComputerUseCapabilityDescriptor,
   type ComputerUseCapabilityDescriptor,
@@ -29,6 +30,7 @@ import type {
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { resolveNodeExecConfigPolicy } from "./exec-policy.js";
 
@@ -39,6 +41,93 @@ let nodeHostPluginRegistry: PluginRegistry | undefined;
 
 function resolveNodeHostPluginRegistry() {
   return nodeHostPluginRegistry ?? getActivePluginRegistry() ?? undefined;
+}
+
+function findRegisteredComputerDesktop(registry: PluginRegistry | undefined) {
+  return registry?.nodeHostCommands.find(
+    (entry) =>
+      entry.command.command === "computer.act" &&
+      entry.command.openDesktop &&
+      registry.plugins.some(
+        (plugin) => plugin.id === entry.pluginId && plugin.enabled && plugin.status === "loaded",
+      ),
+  );
+}
+
+export function hasRegisteredNodeHostComputerDesktop(): boolean {
+  return findRegisteredComputerDesktop(resolveNodeHostPluginRegistry()) !== undefined;
+}
+
+export async function openRegisteredNodeHostComputerDesktop(
+  signal: AbortSignal,
+): Promise<ComputerDesktopSession> {
+  const registry = resolveNodeHostPluginRegistry();
+  const match = findRegisteredComputerDesktop(registry);
+  const plugin = registry?.plugins.find((entry) => entry.id === match?.pluginId);
+  const command = match?.command;
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    if (
+      !registry ||
+      resolveNodeHostPluginRegistry() !== registry ||
+      !match ||
+      !command ||
+      !registry.nodeHostCommands.includes(match) ||
+      match.command !== command ||
+      !plugin ||
+      !registry.plugins.includes(plugin) ||
+      !plugin.enabled ||
+      plugin.status !== "loaded" ||
+      command.isAvailable?.({ config: getRuntimeConfig(), env: process.env }) === false
+    ) {
+      throw new Error("COMPUTER_DRIVER_UNAVAILABLE: the paired computer provider is unavailable");
+    }
+  };
+  assertCurrent();
+  const openDesktop = command?.openDesktop;
+  if (!openDesktop) {
+    throw new Error(
+      "COMPUTER_DRIVER_UNAVAILABLE: the paired computer provider has no desktop capture",
+    );
+  }
+  const desktop = await withPluginRuntimeRegistryScope(registry, () =>
+    openDesktop({ signal, assertCurrent }),
+  );
+  try {
+    assertCurrent();
+  } catch (error) {
+    await desktop.close("admission-retired");
+    throw error;
+  }
+  let closed = false;
+  const assertOpen = () => {
+    assertCurrent();
+    if (closed) {
+      throw new Error("node plugin desktop authority is closed");
+    }
+  };
+  return {
+    snapshot: async (captureSignal) => {
+      assertOpen();
+      const result = await withPluginRuntimeRegistryScope(registry, () =>
+        desktop.snapshot(captureSignal),
+      );
+      assertOpen();
+      return result;
+    },
+    act: async (params, inputSignal) => {
+      assertOpen();
+      const result = await withPluginRuntimeRegistryScope(registry, () =>
+        desktop.act(params, inputSignal),
+      );
+      assertOpen();
+      return result;
+    },
+    close: async (reason) => {
+      closed = true;
+      await withPluginRuntimeRegistryScope(registry, () => desktop.close(reason));
+    },
+  };
 }
 
 export async function ensureNodeHostPluginRegistry(params: {
@@ -60,7 +149,12 @@ export async function ensureNodeHostPluginRegistry(params: {
     const prepare = new Set(
       registry.nodeHostCommands
         .filter(
-          (entry) => !params.commandAllowlist || params.commandAllowlist.has(entry.command.command),
+          (entry) =>
+            !params.commandAllowlist ||
+            params.commandAllowlist.has(entry.command.command) ||
+            (params.commandAllowlist.has(NODE_DESKTOP_STREAM_COMMAND) &&
+              entry.command.command === "computer.act" &&
+              entry.command.openDesktop !== undefined),
         )
         .map((entry) => entry.command.prepare),
     );

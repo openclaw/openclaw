@@ -53,7 +53,12 @@ vi.mock("./mcp.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./mcp.js")>()),
   startNodeHostMcpManager: async () => ({ descriptors: [], close: async () => {} }),
 }));
+// mock-isolation: private bridge tests provide no native desktop provider or live plugin loader.
 vi.mock("./plugin-node-host.js", () => ({
+  hasRegisteredNodeHostComputerDesktop: vi.fn(() => false),
+  openRegisteredNodeHostComputerDesktop: vi.fn(async () => {
+    throw new Error("native desktop provider is absent from this fixture");
+  }),
   ensureNodeHostPluginRegistry: async () => {},
   invokeRegisteredNodeHostCommand: async () => null,
   isRegisteredNodeHostCommandDuplex: () => false,

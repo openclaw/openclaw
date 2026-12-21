@@ -13,6 +13,7 @@ import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
+import type { ComputerDesktopSession } from "../plugins/computer-desktop.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { isGatewayDraining } from "../process/command-queue.js";
 import {
@@ -143,6 +144,12 @@ export async function prepareGatewayKernelState(params: {
   ).createHostDesktopService({
     getConfig: () => getRuntimeConfig().desktop?.host,
     registry: desktopSessionRegistry,
+    openComputer: (request): Promise<ComputerDesktopSession> =>
+      gatewayComputerService.openDesktop(request),
+    computerStatus: async (
+      options,
+    ): Promise<{ configured: boolean; available: boolean; error?: string }> =>
+      gatewayComputerService.status(options),
   });
   const gatewayComputerService = (
     await startupTrace.measure(

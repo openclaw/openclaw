@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ComputerDesktopSession } from "./computer-desktop.js";
 
 export type OpenClawPluginNodeHostCommandAvailabilityContext = {
   config: OpenClawConfig;
@@ -63,6 +64,10 @@ type OpenClawPluginNodeHostCommandBase = {
   onDisconnect?: () => Promise<void> | void;
   hasActiveWork?: () => boolean;
   computerUse?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => unknown;
+  openDesktop?: (context: {
+    signal: AbortSignal;
+    assertCurrent(): void;
+  }) => Promise<ComputerDesktopSession>;
   agentTool?: {
     name: string;
     description: string;

@@ -4,6 +4,7 @@ import { VERSION } from "../version.js";
 import type { NodeHostClient } from "./client.js";
 import { loadNodeHostConfig } from "./config.js";
 import { startNodeHostConnection } from "./connection.js";
+import { openRegisteredNodeHostComputerDesktop } from "./plugin-node-host.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 import {
@@ -27,11 +28,16 @@ export async function runNodeHostWorker(
   await initializeSqliteRuntimeCapabilities();
   await ensureNodeHostStateReady();
   const nodeConfig = await loadNodeHostConfig();
+  const client = new NodeHostWorkerBridgeClient(
+    writeMessage,
+    openRegisteredNodeHostComputerDesktop,
+  );
   const prepared = await prepareNodeHostRuntime({
+    nativeDesktopComputer: (parentInvokeId, signal) =>
+      client.openNativeDesktop(parentInvokeId, signal),
     installedAppsSharingEnabled: nodeConfig?.installedAppsSharing === true,
     desktopSharingEnabled: options.desktopSharingEnabled,
   });
-  const client = new NodeHostWorkerBridgeClient(writeMessage);
   let stopping = false;
   const { promise: stopped, resolve: resolveStopped, reject: rejectStopped } = createDeferredCore();
 
@@ -42,7 +48,12 @@ export async function runNodeHostWorker(
     stopping = true;
     try {
       client.close();
-      await runtime.close();
+      const cleanup = await Promise.allSettled([runtime.close(), client.waitForDesktopCleanup()]);
+      for (const result of cleanup) {
+        if (result.status === "rejected") {
+          throw result.reason;
+        }
+      }
       process.exitCode = exitCode;
       resolveStopped();
     } catch (error) {
@@ -112,7 +123,7 @@ export async function runNodeHostWorker(
       }
       return;
     }
-    if (message.type === "gateway-response") {
+    if (message.type === "gateway-response" || message.type === "native-desktop-response") {
       client.handleResponse(message);
       return;
     }
@@ -132,11 +143,20 @@ export async function runNodeHostWorker(
       runtime.handleInput(message.invokeId, message.seq, message.payloadJSON);
       return;
     }
+    if (message.type === "desktop-consumer") {
+      void client.handleDesktopConsumer(message);
+      return;
+    }
     if (message.type === "invoke-cancel") {
+      if (client.cancelDesktopConsumerInvoke(message.invokeId)) {
+        return;
+      }
       runtime.cancel(message.invokeId);
       return;
     }
-    void client.withConnection(generation, () => runtime.invoke(message.request));
+    if (message.type === "invoke") {
+      void client.withConnection(generation, () => runtime.invoke(message.request));
+    }
   });
   input.on("close", () => void stop(0));
   const onInterrupt = () => void stopNodeHostWorkerFromSignal(input, stop, 130);
