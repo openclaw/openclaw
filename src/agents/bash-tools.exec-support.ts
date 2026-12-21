@@ -3,6 +3,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { isExecExitWakeQueueFull } from "./bash-process-control.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
+import { planExecOutputTrim, renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
@@ -85,6 +86,8 @@ export function buildExecForegroundResult(params: {
   const warningText = warning ? `${params.warningText}\n\n` : "";
   const retentionCapNote = params.session ? renderExecDroppedOutputNote(params.session) : "";
   const file = params.session?.outputFile;
+  const spillPath = file?.path ?? params.session?.logPath;
+  const spillTruncated = file?.limitReached === true;
   const outcome = params.outcome;
   const details: ExecToolDetails = {
     status: outcome.status,
@@ -101,8 +104,8 @@ export function buildExecForegroundResult(params: {
     noOutputTimedOut: outcome.noOutputTimedOut,
     cwd: params.cwd,
     ...(warning ? { warningText: warning } : {}),
-    ...(file
-      ? { spill: { path: file.path, ...(file.limitReached ? { truncated: true } : {}) } }
+    ...(spillPath
+      ? { spill: { path: spillPath, ...(spillTruncated ? { truncated: true } : {}) } }
       : {}),
   };
   if (params.outcome.status === "failed") {
@@ -119,7 +122,27 @@ export function buildExecForegroundResult(params: {
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
     return textResult(outputText, { ...details, status: "failed", message });
   }
-  const outputText = `${retentionCapNote}${warningText}${renderExecOutputText(params.outcome.aggregated)}${renderExecDurationNote(outcome)}`;
+  const rawCompletedOutput = params.session?.aggregated ?? params.outcome.aggregated;
+  const retentionCapDropped =
+    params.session !== undefined && params.session.totalOutputChars > params.session.output.length;
+  // Never trim when the spill file hit its size limit (it holds the initial chunk, not the tail).
+  const trimPlan =
+    spillPath && !spillTruncated
+      ? (params.session?.foregroundTrimPlan ??
+        planExecOutputTrim(rawCompletedOutput, {
+          command: params.session?.command,
+          retentionCapDropped,
+        }))
+      : undefined;
+  const exitSuffix =
+    outcome.exitCode !== 0 && params.session?.aggregated !== undefined
+      ? `\n\n(Command exited with code ${outcome.exitCode})`
+      : "";
+  const renderedOutput =
+    trimPlan && spillPath
+      ? `${renderExecOutputTrim(trimPlan, { path: spillPath })}${exitSuffix}`
+      : renderExecOutputText(params.outcome.aggregated);
+  const outputText = `${retentionCapNote}${warningText}${renderedOutput}${renderExecDurationNote(outcome)}`;
   return textResult(outputText, details);
 }
 

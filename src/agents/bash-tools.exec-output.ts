@@ -1,6 +1,7 @@
 import { isTimeoutReason } from "../process/supervisor/cancellation-policy.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 
@@ -123,10 +124,12 @@ export function renderExecOutputFile(file: PrivateTempFileStream): string {
 }
 
 export type ExecDroppedOutputFacts = {
+  command?: string;
   totalOutputChars: number;
   output: { length: number };
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
 };
 
 export function renderExecDroppedOutputNote(session: ExecDroppedOutputFacts): string {

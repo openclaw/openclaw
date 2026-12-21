@@ -4,6 +4,7 @@ import {
   settleExecSessionFinalization,
   type ProcessSession,
 } from "./bash-process-registry.js";
+import { planExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import type { ExecProcessOutcome } from "./bash-tools.exec-output.js";
 
 export async function settleExecProcessExit({
@@ -33,9 +34,22 @@ export async function settleExecProcessExit({
   if (file) {
     const visibleChars =
       session.backgrounded && session.notifyOnExit ? session.tail.length : session.output.length;
-    if (!(await file.close()) || session.totalOutputChars <= visibleChars) {
+    const retentionCapDropped = session.totalOutputChars > session.output.length;
+    const foregroundTrimPlan =
+      !session.backgrounded && !file.limitReached && finalOutcome.status === "completed"
+        ? planExecOutputTrim(session.aggregated, {
+            command: session.command,
+            retentionCapDropped,
+          })
+        : undefined;
+    if (
+      !(await file.close()) ||
+      (session.totalOutputChars <= visibleChars && !foregroundTrimPlan)
+    ) {
       session.outputFile = undefined;
       await file.remove();
+    } else if (foregroundTrimPlan) {
+      session.foregroundTrimPlan = foregroundTrimPlan;
     }
   }
   try {
