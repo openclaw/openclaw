@@ -11,7 +11,19 @@ export {
 export { hasConfiguredMemorySecretInput } from "openclaw/plugin-sdk/memory-core-host-secret";
 export { configureMemoryCoreState } from "./src/memory-core-state.js";
 
-export {
-  listMemorySessionCorpusEntries,
-  readMemorySessionSource,
-} from "./src/memory/manager-session-corpus.js";
+type SessionCorpus = typeof import("./src/memory/manager-session-corpus.js");
+
+export const listMemorySessionCorpusEntries: SessionCorpus["listMemorySessionCorpusEntries"] =
+  async (params) => {
+    const { listMemorySessionCorpusEntries } =
+      await import("./src/memory/manager-session-corpus.js");
+    return listMemorySessionCorpusEntries(params);
+  };
+
+export const readMemorySessionSource: SessionCorpus["readMemorySessionSource"] = async (
+  params,
+  onPage,
+) => {
+  const { readMemorySessionSource } = await import("./src/memory/manager-session-corpus.js");
+  return readMemorySessionSource(params, onPage);
+};
