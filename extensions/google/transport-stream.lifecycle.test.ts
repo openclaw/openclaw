@@ -251,6 +251,121 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     expect(result.errorMessage).toContain("429");
   });
 
+  it("defers headerless 429 responses whose google.rpc.RetryInfo delay exceeds the local cap", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: "Resource exhausted",
+            status: "RESOURCE_EXHAUSTED",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "32s" }],
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
+
+  it("honors google.rpc.RetryInfo delay within the local cap before replaying", async () => {
+    vi.useFakeTimers();
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              message: "Resource exhausted",
+              status: "RESOURCE_EXHAUSTED",
+              details: [
+                { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "1.2s" },
+              ],
+            },
+          }),
+          { status: 429, headers: { "content-type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(response([terminal]));
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const resultPromise = stream.result();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(150);
+    const result = await resultPromise;
+
+    expect(guardedFetch).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject(completedResponse);
+  });
+
+  it("defers headerless 429 responses whose error.message retry guidance exceeds the local cap", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: "Quota exceeded. Please retry in 45s.",
+            status: "RESOURCE_EXHAUSTED",
+          },
+        }),
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
+
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
+
   it("does not retry mid-stream SSE errors after the first chunk arrives", async () => {
     await makeAuthorizedUserAdcEnv();
     const tokenFetch = vi.fn(async () =>
