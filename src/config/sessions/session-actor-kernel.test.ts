@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
@@ -450,12 +451,13 @@ it("initializes over a retained transcript and preserves prepared snapshots, rel
     let freshChecks = 0;
     const context = f.context((_stage, facts) => {
       if (
-        facts &&
-        typeof facts === "object" &&
-        "kind" in facts &&
+        isRecord(facts) &&
         facts.kind === "session-message" &&
-        "check" in facts &&
-        facts.check === "fresh"
+        (facts.check === "fresh" ||
+          (Array.isArray(facts.deferredChecks) &&
+            facts.deferredChecks.some(
+              (deferred) => isRecord(deferred) && deferred.check === "fresh",
+            )))
       ) {
         freshChecks += 1;
         if (rejectFresh) {

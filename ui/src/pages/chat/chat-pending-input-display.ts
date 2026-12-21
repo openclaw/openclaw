@@ -188,12 +188,7 @@ export function createPendingSteerLookup(
       ? readPendingSendStatus(message)?.state === "sending"
       : readChatThreadMessageIdentity(message)?.sequence === null,
   );
-  const steers = pendingInputs.filter(
-    (input) =>
-      input.runId &&
-      input.steerNow &&
-      (input.queued || input.steerNow.status === "available" || input.steerNow.tools.length > 0),
-  );
+  const steers = pendingInputs.filter((input) => input.steerNow && input.runId);
   const sendable = steers.reduce<PendingInput | undefined>(
     (latest, input) =>
       input.steerNow?.status === "available" && (!latest || input.acceptedAt >= latest.acceptedAt)

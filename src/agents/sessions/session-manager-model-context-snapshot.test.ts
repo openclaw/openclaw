@@ -672,6 +672,7 @@ it.each(["durable", "admitted", "incognito"] as const)(
 it.each([
   ["unchanged", 0],
   ["default-selector", 0],
+  ["history-guard", 0],
   ["mutable-message", 0],
   ["native-append", 1],
   ["worker-append", 1],
@@ -769,7 +770,10 @@ it.each([
         }
         const readModel = vi.spyOn(contextWorker, "readSessionTranscriptModelContextInWorker");
         await withRestoredMocks([readModel], async () => {
-          const consume = () => manager[sessionManagerReadInitialContext]();
+          const consume = () =>
+            manager[sessionManagerReadInitialContext](
+              change === "history-guard" ? { historyGuard: true } : undefined,
+            );
           const context =
             change === "retarget" || change === "fork"
               ? await withSelectedTranscriptReader(readTarget, consume)

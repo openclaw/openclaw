@@ -8,6 +8,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import {
   linkedClaw,
   memoryStore,
@@ -30,13 +31,7 @@ async function clawWithMember() {
   const { service, effects, log } = serviceFor(claw.authority, config);
   const added = await service.submitStatement(
     "local_operator",
-    await claw.sign({
-      op: "add",
-      account_id: "member",
-      role: "operator",
-      peer_keys: [peers[0]!],
-      invite_id: null,
-    }),
+    await claw.sign(memberAddition("member", "operator", [peers[0]!], null)),
   );
   expect(added.ok).toBe(true);
   expect(

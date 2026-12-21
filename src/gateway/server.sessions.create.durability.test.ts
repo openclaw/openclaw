@@ -35,7 +35,7 @@ import { rpcReq } from "./test-helpers.js";
 
 const dispatch = vi.hoisted(() => ({ start: vi.fn<(params: StartChatDispatchParams) => void>() }));
 const turnBoundary = vi.hoisted(() => ({
-  committing: false,
+  beforeTransaction: undefined as (() => void) | undefined,
   afterPrepare: undefined as (() => void | Promise<void>) | undefined,
   afterCommit: undefined as (() => void) | undefined,
 }));
@@ -52,9 +52,23 @@ vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
         get fileIdentity() {
           return owner.fileIdentity;
         },
-        runExisting: (source, operation, options) =>
-          owner.runExisting(
-            source,
+        runExisting: (source, operation, options) => {
+          // Other workers may write while the turn is pending; refuse only this source.
+          let committingTurn = false;
+          return owner.runExisting(
+            {
+              ...source,
+              createAdmission: (binding) =>
+                source.createAdmission({
+                  ...binding,
+                  authorize(request) {
+                    binding.authorize(request);
+                    if (committingTurn && request.stage === "transaction") {
+                      turnBoundary.beforeTransaction?.();
+                    }
+                  },
+                }),
+            },
             (worker) =>
               operation({
                 execute: async (command, commandOptions) => {
@@ -68,19 +82,20 @@ vi.mock("../state/openclaw-agent-execution.js", async (importOriginal) => {
                   if (!committing) {
                     return worker.execute(command, commandOptions);
                   }
-                  turnBoundary.committing = true;
+                  committingTurn = true;
                   try {
                     await turnBoundary.afterPrepare?.();
                     const result = await worker.execute(command, commandOptions);
                     turnBoundary.afterCommit?.();
                     return result;
                   } finally {
-                    turnBoundary.committing = false;
+                    committingTurn = false;
                   }
                 },
               }),
             options,
-          ),
+          );
+        },
       };
     },
   };
@@ -96,7 +111,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  turnBoundary.committing = false;
+  turnBoundary.beforeTransaction = undefined;
   turnBoundary.afterPrepare = undefined;
   turnBoundary.afterCommit = undefined;
   vi.restoreAllMocks();
@@ -317,7 +332,7 @@ test.for([
       },
     }),
   };
-  if (fault === "idle-commit-refused") {
+  if (fault === "idle-commit-refused" || fault === "transaction-refused") {
     await replacePersistedPluginModelCatalogs({
       agentDir: catalogAgentDir,
       pluginCatalogWrites: {
@@ -337,7 +352,6 @@ test.for([
   const refuse = probe.admission(workerAdmission, (request, grant, callback) => {
     const facts = isRecord(request.facts) ? request.facts.publication : undefined;
     const committingInput =
-      turnBoundary.committing &&
       isRecord(facts) &&
       facts.kind === "session-actor-admission" &&
       isRecord(facts.snapshot) &&
@@ -345,15 +359,20 @@ test.for([
       facts.snapshot.target.sessionKey === key;
     if (
       committingInput &&
-      ((fault === "transaction-refused" && request.stage === "transaction") ||
-        ((fault === "commit-refused" || fault === "idle-commit-refused") &&
-          request.stage === "commit"))
+      (fault === "commit-refused" || fault === "idle-commit-refused") &&
+      request.stage === "commit"
     ) {
       hit();
       throw failure;
     }
     callback(request, grant);
   });
+  if (fault === "transaction-refused") {
+    turnBoundary.beforeTransaction = () => {
+      hit();
+      throw failure;
+    };
+  }
   if (fault === "revoked-after-preparation") {
     turnBoundary.afterPrepare = () => {
       turnBoundary.afterPrepare = undefined;
@@ -373,7 +392,7 @@ test.for([
       created = await fixture.create({ message }, false);
     }
     expect(hit).toHaveBeenCalledOnce();
-    if (fault === "idle-commit-refused") {
+    if (fault === "idle-commit-refused" || fault === "transaction-refused") {
       const catalogs = await loadPersistedPluginModelCatalogs(catalogAgentDir);
       expect(catalogs).toEqual([catalog]);
     }
@@ -389,6 +408,7 @@ test.for([
     });
     expect(described.ok, JSON.stringify(described)).toBe(true);
 
+    turnBoundary.beforeTransaction = undefined;
     refuse.mockRestore();
     initial.restore();
     const runId = fault === "idle-commit-refused" ? fault : initial.runId;
@@ -403,6 +423,7 @@ test.for([
     }
     expect(dispatch.start).toHaveBeenCalledOnce();
   } finally {
+    turnBoundary.beforeTransaction = undefined;
     turnBoundary.afterPrepare = undefined;
     refuse.mockRestore();
     initial.restore();

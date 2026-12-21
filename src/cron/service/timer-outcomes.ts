@@ -174,9 +174,6 @@ export function applyJobResult(
   job.state.lastDeliveryError = primaryDelivery.error;
   const previousAlertNotDelivered =
     job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
-  job.state.lastFailureNotificationDelivered = undefined;
-  job.state.lastFailureNotificationDeliveryStatus = "not-requested";
-  job.state.lastFailureNotificationDeliveryError = undefined;
   job.updatedAtMs = result.endedAt;
   const completionStatus =
     result.completionStatus ??
@@ -186,6 +183,11 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
+  if (!previousAlertNotDelivered || completionStatus === "succeeded") {
+    job.state.lastFailureNotificationDelivered = undefined;
+    job.state.lastFailureNotificationDeliveryStatus = "not-requested";
+    job.state.lastFailureNotificationDeliveryError = undefined;
+  }
 
   const runFailed =
     result.status === "error" &&

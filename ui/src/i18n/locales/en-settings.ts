@@ -1430,6 +1430,7 @@ const enSettings = {
       failed: "Could not verify access to {provider}.",
       latency: "Request round-trip: {ms} ms",
       status: {
+        skipped: "Not checked",
         ok: "Access verified",
         auth: "Authentication not verified",
         rate_limit: "Rate or capacity limit",
@@ -2531,7 +2532,7 @@ const enSettings = {
         "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
         "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
-      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
+      deferred: "Knowledge couldn’t start.",
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
       restorePending: "{reason} Your original memories are safe.",

@@ -562,6 +562,10 @@ export async function executeSessionsSend(
           senderPermissionLabel: senderLabel,
           inputProvenance: forwarded,
           allowWorkerMessage: mode !== "notify" && mode !== "resume" && params.user === undefined,
+          revisionOf:
+            mode === "followup" && typeof params.revisionOf === "string"
+              ? params.revisionOf
+              : undefined,
           access: {
             sandboxed: opts?.sandboxed,
             requesterOwned: !runKey && visibleSession.requesterOwned,
