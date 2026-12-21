@@ -6,6 +6,7 @@ import {
   type Worker,
 } from "node:worker_threads";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getSqliteRuntimeCapabilities } from "./bun-sqlite-library.js";
 import { formatErrorMessage } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { openPrivateNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
@@ -29,7 +30,7 @@ const IDLE_CONNECTION_MS = 60_000;
 const STARTUP_RETRY_MS = 60_000;
 
 /** Serves checkpoint-only requests on this thread until the returned stop runs. */
-export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number): () => void {
+export function serveSqliteWalCheckpointer(slot: Int32Array): () => void {
   const connections = new Map<
     string,
     {
@@ -96,6 +97,7 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
   const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
   const post: (message: SqliteWalCheckpointerMessage) => void = channel.postMessage.bind(channel);
   channel.addEventListener("message", (event) => {
+    // SAFETY: only checkpointer clients and servers post on this channel.
     const data = (event as MessageEvent<SqliteWalCheckpointerMessage>).data;
     if (data.type === "checkpoint") {
       const result = checkpoint(data);
@@ -105,9 +107,9 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
       post({ type: "reply", id: data.id, to: data.from });
     }
   });
-  Atomics.store(slot, 0, generation);
+  Atomics.store(slot, 0, 1);
   return () => {
-    Atomics.compareExchange(slot, 0, generation, 0);
+    Atomics.store(slot, 0, 0);
     channel.close();
     for (const path of connections.keys()) {
       release(path);
@@ -115,8 +117,17 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
   };
 }
 
-let checkpointer: { worker: Worker; generation: number } | undefined;
-let nextGeneration = 0;
+let checkpointer: Worker | undefined;
+let startupRetry: ReturnType<typeof setTimeout> | undefined;
+
+/** One pending retry at a time, however many slot opens see the failure. */
+function retryStartup(): void {
+  startupRetry ??= setTimeout(() => {
+    startupRetry = undefined;
+    ensureSqliteWalCheckpointer();
+  }, STARTUP_RETRY_MS);
+  startupRetry.unref();
+}
 
 /** Publishes the slot before workers spawn; environment data is copied at spawn. */
 export function publishSqliteWalCheckpointerSlot(): Int32Array | undefined {
@@ -132,38 +143,42 @@ export function publishSqliteWalCheckpointerSlot(): Int32Array | undefined {
 }
 
 export function ensureSqliteWalCheckpointer(): void {
-  const slot = publishSqliteWalCheckpointerSlot();
-  if (!slot || checkpointer) {
+  // On runtimes where an explicit close cannot prove native release, only a worker exit
+  // releases handles; a process-lived checkpointer would hold them, so none runs.
+  if (!getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
     return;
   }
-  const generation = ++nextGeneration;
+  const slot = publishSqliteWalCheckpointerSlot();
+  if (!slot || checkpointer || startupRetry) {
+    return;
+  }
   let worker: ReturnType<typeof createCpuTrackedWorker>;
   try {
     const url = resolveRuntimeProcessEntrypointUrl("sqliteWalCheckpointer");
     worker = createCpuTrackedWorker(url, {
       env: resolveNodeCompileCacheEnv(),
       execArgv: resolveRuntimeWorkerThreadExecArgv(url),
-      workerData: { slot: slot.buffer, generation },
+      workerData: { slot: slot.buffer },
     });
   } catch (error) {
     // Writers keep working without a checkpointer; never fail the caller's open.
     log.warn("SQLite WAL checkpointer could not start; retrying in a minute", {
       error: formatErrorMessage(error),
     });
-    setTimeout(ensureSqliteWalCheckpointer, STARTUP_RETRY_MS).unref();
+    retryStartup();
     return;
   }
   worker.unref();
-  checkpointer = { worker, generation };
+  checkpointer = worker;
   worker.on("error", (error) => {
     log.warn("SQLite WAL checkpointer failed", { error: formatErrorMessage(error) });
   });
   worker.once("exit", (exitCode) => {
-    if (checkpointer?.worker === worker) {
+    if (checkpointer === worker) {
       checkpointer = undefined;
     }
     // A serving checkpointer is replaced at once; a startup failure retries after a delay so it cannot spin.
-    if (Atomics.compareExchange(slot, 0, generation, 0) === generation) {
+    if (Atomics.exchange(slot, 0, 0) === 1) {
       const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
       const post: (message: SqliteWalCheckpointerMessage) => void =
         channel.postMessage.bind(channel);
@@ -175,7 +190,7 @@ export function ensureSqliteWalCheckpointer(): void {
       log.warn("SQLite WAL checkpointer exited before serving; retrying in a minute", {
         exitCode,
       });
-      setTimeout(ensureSqliteWalCheckpointer, STARTUP_RETRY_MS).unref();
+      retryStartup();
     }
   });
 }

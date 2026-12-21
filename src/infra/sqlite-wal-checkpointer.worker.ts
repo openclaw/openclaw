@@ -1,5 +1,6 @@
 import { workerData } from "node:worker_threads";
 import { serveSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
 
-const { slot, generation } = workerData as { slot: SharedArrayBuffer; generation: number };
-serveSqliteWalCheckpointer(new Int32Array(slot), generation);
+// SAFETY: ensureSqliteWalCheckpointer spawns this worker with exactly this workerData.
+const { slot } = workerData as { slot: SharedArrayBuffer };
+serveSqliteWalCheckpointer(new Int32Array(slot));

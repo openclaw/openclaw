@@ -26,7 +26,7 @@ export type SqliteWalCheckpointerMessage =
   | { type: "reply"; id: number; to: number; result?: SqliteWalPeriodicResult }
   | { type: "lost" };
 
-/** Slot word 0 holds the live checkpointer's generation, or 0 when none serves. */
+/** Slot word 0 is 1 while a checkpointer serves, 0 otherwise. Only one runs at a time. */
 export function readSqliteWalCheckpointerSlot(): Int32Array | undefined {
   const slot = getEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT);
   return slot instanceof SharedArrayBuffer ? new Int32Array(slot) : undefined;
@@ -48,14 +48,14 @@ function send(
     | Omit<Extract<SqliteWalCheckpointerMessage, { type: "checkpoint" }>, "id" | "from">
     | Omit<Extract<SqliteWalCheckpointerMessage, { type: "release" }>, "id" | "from">,
 ): Promise<SqliteWalPeriodicResult | undefined> {
-  const generation = Atomics.load(slot, 0);
-  if (generation === 0) {
+  if (Atomics.load(slot, 0) === 0) {
     return Promise.resolve(undefined);
   }
   if (!client) {
     const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
     const pending = new Map<number, Settle>();
     channel.addEventListener("message", (event) => {
+      // SAFETY: only checkpointer clients and servers post on this channel.
       const data = (event as MessageEvent<SqliteWalCheckpointerMessage>).data;
       if (data.type === "reply" && data.to === threadId) {
         pending.get(data.id)?.(data.result);
@@ -80,9 +80,9 @@ function send(
     });
     channel.ref();
     post({ ...message, id, from: threadId });
-    // A checkpointer that exited (or was replaced) before reading the request
-    // never replies; the generation change settles the request as a missed tick.
-    if (Atomics.load(slot, 0) !== generation) {
+    // A checkpointer that exited before reading the request never replies; its
+    // cleared slot (or the "lost" broadcast) settles the request as a missed tick.
+    if (Atomics.load(slot, 0) === 0) {
       pending.get(id)?.(undefined);
     }
   });

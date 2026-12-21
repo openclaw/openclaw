@@ -134,7 +134,7 @@ export function expectSettledEntries(db: DatabaseSync, ids: string[]) {
 export function serveSqliteWalCheckpointerInProcess(): () => void {
   const slot = new SharedArrayBuffer(4);
   setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot);
-  const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot), 1);
+  const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot));
   return () => {
     stopServing();
     setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);

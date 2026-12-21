@@ -84,7 +84,7 @@ describe("SQLite WAL checkpointer thread", () => {
     const databasePath = resources.file();
     resources.open(databasePath, {}, true);
     const slot = new Int32Array(new SharedArrayBuffer(4));
-    Atomics.store(slot, 0, 1); // A live generation that never replies.
+    Atomics.store(slot, 0, 1); // Marked serving, but nothing replies.
     setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot.buffer);
     try {
       const client = expectDefined(connectSqliteWalCheckpointer(databasePath), "client");
