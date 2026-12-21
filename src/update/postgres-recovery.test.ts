@@ -2904,3 +2904,168 @@ it("review-19 propagates physical inspection failure without cloning", async () 
   expect(db.prepare("SELECT run_id FROM recovery_run").all()).toEqual([{ run_id: f.runId }]);
   expect(db.prepare("SELECT * FROM prepared_postgres_recovery").all()).toEqual([]);
 });
+
+async function prepareCandidateOnlyReceipt() {
+  const { root, releaseRoot, runId, sourcePath } = fixture("state/openclaw.sqlite");
+  const configPath = path.join(root, "openclaw.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ database: { engine: "postgres" }, candidateOnlyFeature: true }),
+  );
+  const options = {
+    releaseRoot,
+    runId,
+    env: {
+      HOME: root,
+      OPENCLAW_HOME: root,
+      OPENCLAW_CONFIG_PATH: configPath,
+      OPENCLAW_STATE_DIR: root,
+    },
+    signal: new AbortController().signal,
+  };
+  await expect(
+    prepareUpdatePostgresRecovery({ ...options, sourcePaths: [sourcePath] }),
+  ).resolves.toEqual({ prepared: 0, changed: 0 });
+  const receipt = receiptFile(releaseRoot);
+  return { options, sourcePath, configPath, receipt, recovery: path.dirname(receipt) };
+}
+
+it("cleanup closure C1 preserves then removes the exact candidate-only receipt", async () => {
+  const { options, receipt, recovery } = await prepareCandidateOnlyReceipt();
+  expect(fs.readdirSync(recovery)).toEqual(["receipts.sqlite"]);
+  const before = fingerprint(receipt);
+  await discardUpdatePostgresRecovery({ ...options, preserveReceipt: true });
+  expect(fingerprint(receipt)).toBe(before);
+  await discardUpdatePostgresRecovery(options);
+  expect(fs.existsSync(recovery)).toBe(false);
+  expect(physical.readBackupEngine).not.toHaveBeenCalled();
+  expect(backup.fingerprintPostgresUpdate).not.toHaveBeenCalled();
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  expect(backup.readPostgresBackupFamily).not.toHaveBeenCalled();
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("cleanup closure C1 requires matching receipt and manifest ownership", async () => {
+  const { options, receipt } = await prepareCandidateOnlyReceipt();
+  const before = fingerprint(receipt);
+  await expect(discardUpdatePostgresRecovery({ ...options, runId: "other" })).rejects.toThrow(
+    "does not match this update run",
+  );
+  await expect(
+    discardUpdatePostgresRecovery({ ...options, requireRestoreManifest: true }),
+  ).rejects.toThrow(PreparedPostgresRecoveryRetainedError);
+  const manifest = path.join(path.dirname(options.releaseRoot), ".restore");
+  fs.writeFileSync(manifest, JSON.stringify({ v: 1, runId: "other", files: [] }));
+  await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow(
+    PreparedPostgresRecoveryRetainedError,
+  );
+  expect(fingerprint(receipt)).toBe(before);
+  fs.writeFileSync(manifest, JSON.stringify({ v: 1, runId: options.runId, files: [] }));
+  await discardUpdatePostgresRecovery({ ...options, requireRestoreManifest: true });
+  expect(fs.existsSync(receipt)).toBe(false);
+});
+
+it("cleanup closure C1 keeps unexpected files and never creates a missing receipt", async () => {
+  const { options, receipt, recovery } = await prepareCandidateOnlyReceipt();
+  const witness = path.join(recovery, "unknown.sqlite");
+  fs.writeFileSync(witness, "unclaimed");
+  await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow();
+  expect(fs.readFileSync(witness, "utf8")).toBe("unclaimed");
+  fs.unlinkSync(witness);
+  fs.unlinkSync(receipt);
+  await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow();
+  expect(fs.readdirSync(recovery)).toEqual([]);
+});
+
+it("cleanup closure C1 propagates a damaged image table instead of treating it as empty", async () => {
+  const { options, receipt } = await prepareCandidateOnlyReceipt();
+  {
+    using db = new DatabaseSync(receipt);
+    db.exec("DROP TABLE replaced_postgres_recovery");
+  }
+  const before = fingerprint(receipt);
+  await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow("no such table");
+  expect(fingerprint(receipt)).toBe(before);
+});
+
+it("cleanup closure C1 stops if custody is lost while reading config", async () => {
+  const { options, receipt } = await prepareCandidateOnlyReceipt();
+  let current = true;
+  const discard = discardUpdatePostgresRecovery({
+    ...options,
+    assertCurrent() {
+      if (!current) {
+        throw new Error("Discard lost custody");
+      }
+    },
+  });
+  current = false;
+  await expect(discard).rejects.toThrow("Discard lost custody");
+  expect(fs.existsSync(receipt)).toBe(true);
+});
+
+it.each([
+  ["malformed config", "{", /valid source configuration/u],
+  [
+    "unreadable include",
+    JSON.stringify({ $include: "./missing.json" }),
+    /config could not be read/iu,
+  ],
+] as const)("cleanup closure C1 retains the receipt for %s", async (_name, contents, failure) => {
+  const { options, configPath, receipt } = await prepareCandidateOnlyReceipt();
+  fs.writeFileSync(configPath, contents);
+  await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow(failure);
+  expect(fs.existsSync(receipt)).toBe(true);
+});
+
+it.each(["creating", "prepared", "published", "replaced"] as const)(
+  "cleanup closure C1 requires supported config for %s evidence even without private anchors",
+  async (kind) => {
+    const { options, receipt, sourcePath } = await prepareCandidateOnlyReceipt();
+    const digest = "a".repeat(64);
+    const anchor = createHash("sha256").update(sourcePath).digest("hex") + ".sqlite";
+    {
+      using db = new DatabaseSync(receipt);
+      if (kind === "published") {
+        db.prepare(`INSERT INTO published_postgres_recovery
+          (run_id, source_path, database_identity, anchor_sha256, anchor_path, source_anchor_sha256)
+          VALUES (?, ?, ?, ?, ?, ?)`).run(
+          options.runId,
+          sourcePath,
+          digest,
+          digest,
+          `${sourcePath}.pre-candidate`,
+          digest,
+        );
+      } else if (kind === "creating") {
+        db.prepare(`INSERT INTO creating_postgres_recovery
+          (run_id, source_path, database_identity, anchor_sha256, anchor_name, kind, store_id,
+           namespace, retired) VALUES (?, ?, ?, ?, ?, 'prepared', 'test-store', ?, 1)`).run(
+          options.runId,
+          sourcePath,
+          digest,
+          digest,
+          anchor,
+          `restore_${"a".repeat(32)}`,
+        );
+      } else {
+        db.prepare(`INSERT INTO ${kind}_postgres_recovery
+          (run_id, source_path, database_identity, anchor_sha256, anchor_name, retired)
+          VALUES (?, ?, ?, ?, ?, 1)`).run(
+          options.runId,
+          sourcePath,
+          digest,
+          digest,
+          kind === "prepared" ? anchor : `retained-${digest}.sqlite`,
+        );
+      }
+    }
+    const before = fingerprint(receipt);
+    await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow(
+      "requires valid source configuration",
+    );
+    expect(fingerprint(receipt)).toBe(before);
+    expect(backup.readPostgresBackupFamily).not.toHaveBeenCalled();
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);

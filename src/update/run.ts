@@ -58,6 +58,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { PostgresRecoveryDatabaseMismatchError } from "../snapshot/database-backup-errors.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
+import { readStateUpgradeRestoreManifest } from "../state/state-upgrade-restore-manifest.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import {
@@ -155,6 +156,19 @@ async function directoryVersion(file: string, expected?: string) {
     return expected;
   }
   return `${key}:${readDatabaseIdentityBirthtime(stat)}`;
+}
+
+async function hasPublishedRecoveryManifest(container: string, runId: string) {
+  const file = path.join(container, ".restore");
+  const entry = await fs.lstat(file).catch(ignoreMissingPath);
+  if (!entry?.isFile() || entry.nlink !== 1) {
+    return false;
+  }
+  try {
+    return readStateUpgradeRestoreManifest(file)?.runId === runId;
+  } catch {
+    return false;
+  }
 }
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -603,8 +617,20 @@ export async function prepareUpdate(params: {
           continue;
         }
         const target = path.join(container, "openclaw");
-        keep.push(target);
         const binding = recoveryBindingPattern.exec(detail);
+        if (
+          run.status === "succeeded" &&
+          binding?.[4] === ":pending" &&
+          selected?.runId !== run.runId &&
+          (await directoryVersion(container, binding[2])) === binding[2] &&
+          (await directoryVersion(target, binding[3])) === binding[3] &&
+          !(await fs.lstat(path.join(container, ".postgres-recovery")).catch(ignoreMissingPath)) &&
+          (await hasPublishedRecoveryManifest(container, run.runId)) &&
+          (await releaseIsUnselected(target, run.runId))
+        ) {
+          continue;
+        }
+        keep.push(target);
         if (!detail.includes(":terminal") && run.status !== "failed" && run.status !== "running") {
           continue;
         }

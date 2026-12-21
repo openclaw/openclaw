@@ -188,21 +188,29 @@ async function readOptionalFingerprint<T>(
   }
 }
 
-export async function ensurePreparedPostgresRecoveryReceipt(params: {
-  releaseRoot: string;
-  runId: string;
-}): Promise<void> {
-  using db = await openCloneReceipt({ ...params, kind: "prepared" });
-  const entries = fs.readdirSync(directory(params.releaseRoot));
-  if (
-    entries.some((name) => name !== "receipts.sqlite") ||
+function isEmptyPreparedRecoveryReceipt(
+  releaseRoot: string,
+  db: ReturnType<typeof openExistingCloneReceipt>,
+): boolean {
+  const entries = fs.readdirSync(directory(releaseRoot));
+  return (
+    entries.length === 1 &&
+    entries[0] === "receipts.sqlite" &&
     [
       "creating_postgres_recovery",
       "prepared_postgres_recovery",
       "published_postgres_recovery",
       "replaced_postgres_recovery",
-    ].some((table) => db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !== undefined)
-  ) {
+    ].every((table) => db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() === undefined)
+  );
+}
+
+export async function ensurePreparedPostgresRecoveryReceipt(params: {
+  releaseRoot: string;
+  runId: string;
+}): Promise<void> {
+  using db = await openCloneReceipt({ ...params, kind: "prepared" });
+  if (!isEmptyPreparedRecoveryReceipt(params.releaseRoot, db)) {
     throw new Error("Prepared PostgreSQL recovery directory already exists");
   }
 }
@@ -903,20 +911,39 @@ export async function recordPreparedPostgresRecoveryPublication(params: {
   }
 }
 
-export async function discardPreparedPostgresRecovery(params: {
+type RecoveryCleanup = {
   releaseRoot: string;
   runId: string;
-  config: OpenClawConfig;
-  activeAnchors?: readonly string[];
   requireRestoreManifest?: boolean;
   preserveReceipt?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-}): Promise<void> {
-  const assertCurrent = () => {
-    params.signal?.throwIfAborted();
-    params.assertCurrent?.();
-  };
+};
+
+function assertCleanupCurrent(params: RecoveryCleanup): void {
+  params.signal?.throwIfAborted();
+  params.assertCurrent?.();
+}
+
+function readCleanupManifest(params: RecoveryCleanup, imageRequiresManifest = false) {
+  const manifest = readStateUpgradeRestoreManifest(
+    path.join(path.dirname(params.releaseRoot), ".restore"),
+  );
+  if (
+    (manifest && manifest.runId !== params.runId) ||
+    ((params.requireRestoreManifest || imageRequiresManifest) && !manifest)
+  ) {
+    throw new PreparedPostgresRecoveryRetainedError(
+      "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
+    );
+  }
+  return manifest;
+}
+
+export async function discardPreparedPostgresRecovery(
+  params: RecoveryCleanup & { config: OpenClawConfig; activeAnchors?: readonly string[] },
+): Promise<void> {
+  const assertCurrent = () => assertCleanupCurrent(params);
   const rethrowCleanupError = (error: unknown): never => {
     assertCurrent();
     if (error instanceof PostgresRecoveryDatabaseMismatchError) {
@@ -955,20 +982,11 @@ export async function discardPreparedPostgresRecovery(params: {
       "Duplicate PostgreSQL clone retirement evidence",
     );
   }
-  const manifest = readStateUpgradeRestoreManifest(
-    path.join(path.dirname(params.releaseRoot), ".restore"),
+  const manifest = readCleanupManifest(
+    params,
+    replacements.length > 0 ||
+      creating.some((intent) => intent.kind === "startup" && intent.stage === "ready"),
   );
-  if (
-    (manifest && manifest.runId !== params.runId) ||
-    ((params.requireRestoreManifest ||
-      replacements.length > 0 ||
-      creating.some((intent) => intent.kind === "startup" && intent.stage === "ready")) &&
-      !manifest)
-  ) {
-    throw new PreparedPostgresRecoveryRetainedError(
-      "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
-    );
-  }
   const verifiedManifestAnchors = new Set<string>();
   const dispositions = new Map(
     captures.map((capture) => [capture.source_path, capture.published_anchor_sha256]),
@@ -1189,6 +1207,8 @@ export async function discardPreparedPostgresRecovery(params: {
   }
 }
 
+const invalidSourceConfig = "Prepared PostgreSQL recovery requires valid source configuration";
+
 async function withRecoveryConfig<T>(
   env: NodeJS.ProcessEnv,
   run: (config: OpenClawConfig) => Promise<T>,
@@ -1206,7 +1226,7 @@ async function withRecoveryConfig<T>(
     if (snapshot.authoredConfig && onUnsupportedSourceConfig) {
       return onUnsupportedSourceConfig();
     }
-    throw new Error("Prepared PostgreSQL recovery requires valid source configuration");
+    throw new Error(invalidSourceConfig);
   }
   return run(snapshot.config);
 }
@@ -1252,17 +1272,10 @@ export async function prepareUpdatePostgresRecovery(params: {
   );
 }
 
-export async function discardUpdatePostgresRecovery(params: {
-  releaseRoot: string;
-  runId: string;
-  env: NodeJS.ProcessEnv;
-  requireRestoreManifest?: boolean;
-  preserveReceipt?: boolean;
-  signal?: AbortSignal;
-  assertCurrent?: () => void;
-}): Promise<void> {
-  params.signal?.throwIfAborted();
-  params.assertCurrent?.();
+export async function discardUpdatePostgresRecovery(
+  params: RecoveryCleanup & { env: NodeJS.ProcessEnv },
+): Promise<void> {
+  assertCleanupCurrent(params);
   if (!fs.lstatSync(directory(params.releaseRoot), { throwIfNoEntry: false })) {
     if (params.preserveReceipt) {
       throw new PreparedPostgresRecoveryRetainedError(
@@ -1271,10 +1284,28 @@ export async function discardUpdatePostgresRecovery(params: {
     }
     return;
   }
-  await withRecoveryConfig(params.env, async (config) => {
-    const selection = await resolveDatabaseEngineSelection(config, params.env);
-    return withDatabaseEngineSelection(selection, () =>
-      discardPreparedPostgresRecovery({ ...params, config }),
-    );
-  });
+  await withRecoveryConfig(
+    params.env,
+    async (config) => {
+      const selection = await resolveDatabaseEngineSelection(config, params.env);
+      return withDatabaseEngineSelection(selection, () =>
+        discardPreparedPostgresRecovery({ ...params, config }),
+      );
+    },
+    async () => {
+      assertCleanupCurrent(params);
+      readCleanupManifest(params);
+      {
+        using db = openExistingCloneReceipt(params);
+        if (!isEmptyPreparedRecoveryReceipt(params.releaseRoot, db)) {
+          throw new Error(invalidSourceConfig);
+        }
+      }
+      assertCleanupCurrent(params);
+      if (!params.preserveReceipt) {
+        fs.unlinkSync(receiptFile(params.releaseRoot));
+        fs.rmdirSync(directory(params.releaseRoot));
+      }
+    },
+  );
 }

@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +17,7 @@ import { createFileMutationClock } from "../infra/file-mutation-clock.test-suppo
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
+import { packageReleaseLeaseDir } from "../infra/package-release-lease.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as leaseOwner from "../infra/state-lease-process-owner.js";
 import type { RecordedUpdateRunDriver } from "../infra/update-run-driver.js";
@@ -3033,3 +3035,201 @@ it.each([
   },
   90_000,
 );
+
+it.each(["retry", "supersession"] as const)(
+  "cleanup closure C1: %s of candidate-only preparation",
+  async (mode) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("HOME", root);
+    const target = await repository(false, ">=1", true);
+    await ignoreFixtureBuildOutputs(target.checkout);
+    const configPath = path.join(root, "outgoing.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+    );
+    const env = { ...process.env, OPENCLAW_CONFIG_PATH: configPath };
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const driver = {
+        ...deadDriverFixture().dead,
+        namespace: leaseOwner.captureNamespacedStateLeaseProcessOwner().namespace,
+      };
+      const old = await createUpdateRunAsync({ trigger: "cli", origin: { driver } });
+      const container = path.join(resolvePrefix(), "releases", randomUUID());
+      const releaseRoot = path.join(container, "openclaw");
+      await fs.mkdir(releaseRoot, { recursive: true });
+      const binding = (await recoveryBinding(releaseRoot)) + ":package";
+      await updateRunWrites.recordUpdateRunStepAsync(old.runId, {
+        step: cleanupStep,
+        status: "completed",
+        detail: binding + ":pending",
+      });
+      expect(
+        await postgresRecovery.prepareUpdatePostgresRecovery({
+          runId: old.runId,
+          releaseRoot,
+          env,
+          signal: new AbortController().signal,
+          sourcePaths: [path.join(root, "state", "state", "openclaw.sqlite")],
+        }),
+      ).toEqual({ prepared: 0, changed: 0 });
+      expect(await fs.readdir(path.join(container, ".postgres-recovery"))).toEqual([
+        "receipts.sqlite",
+      ]);
+      if (mode === "supersession") {
+        await switchLink(target.checkout);
+        await releaseStore.createTrialPending({
+          runId: old.runId,
+          target: path.relative(resolvePrefix(), releaseRoot),
+          previous: path.relative(resolvePrefix(), target.checkout),
+          version: "2026.11.6",
+        });
+      } else {
+        await updateRunWrites.finishUpdateRunAsync(old.runId, {
+          status: "failed",
+          reason: "interrupted",
+        });
+        vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(
+          new Error("Stop after collection"),
+        );
+      }
+      const next = await createUpdateRunAsync({ trigger: "cli" });
+      const discard = vi.spyOn(postgresRecovery, "discardUpdatePostgresRecovery");
+      const outcome = await prepareUpdate({
+        runId: next.runId,
+        runningRoot: target.checkout,
+        runningVersion: "2026.11.6",
+        channel: "dev",
+        node,
+        env,
+      });
+      expect(outcome).toMatchObject(
+        mode === "supersession" ? { status: "pending" } : { status: "failed", reason: "no-target" },
+      );
+      expect(
+        discard.mock.calls
+          .filter(([q]) => q.runId === old.runId)
+          .map(([q]) => Boolean(q.preserveReceipt)),
+      ).toEqual([true, false]);
+      if (mode === "supersession") {
+        expect(await readTrial()).toMatchObject({ runId: next.runId, phase: "pending" });
+      }
+      expect(await cleanupDetail(old.runId)).toBe(binding);
+      await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+  90_000,
+);
+
+it("cleanup closure C2: collects only proven historical successes and preserves selected and leased releases", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("HOME", root);
+  const target = await repository(false, ">=1", true);
+  const prefix = resolvePrefix();
+  const releases = path.join(prefix, "releases");
+  const paths = new Map<string, string>();
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    for (const kind of [
+      "eligible",
+      "no manifest",
+      "wrong run",
+      "invalid manifest",
+      "recovery present",
+      "replaced root",
+      "replaced container",
+      "leased",
+      "serving",
+      "trial target",
+    ]) {
+      const id = randomUUID();
+      const container = path.join(releases, id);
+      const releaseRoot = path.join(container, "openclaw");
+      await fs.mkdir(container, { recursive: true });
+      if (kind === "serving") {
+        await fs.rename(target.checkout, releaseRoot);
+      } else {
+        await fs.mkdir(releaseRoot);
+      }
+      const old = await createUpdateRunAsync({ trigger: "cli" });
+      await updateRunWrites.recordUpdateRunStepAsync(old.runId, {
+        step: cleanupStep,
+        status: "completed",
+        detail: (await recoveryBinding(releaseRoot)) + ":pending",
+      });
+      await updateRunWrites.finishUpdateRunAsync(old.runId, {
+        status: "succeeded",
+        after: { version: "2026.11.6" },
+      });
+      if (kind !== "no manifest") {
+        await fs.writeFile(
+          path.join(container, ".restore"),
+          kind === "invalid manifest"
+            ? "{"
+            : JSON.stringify({
+                v: 1,
+                runId: kind === "wrong run" ? randomUUID() : old.runId,
+                files: [],
+              }),
+        );
+      }
+      if (kind === "recovery present") {
+        await fs.mkdir(path.join(container, ".postgres-recovery"));
+      } else if (kind === "replaced root") {
+        await fs.rename(releaseRoot, path.join(root, "original-root"));
+        await fs.mkdir(releaseRoot);
+      } else if (kind === "replaced container") {
+        const moved = path.join(root, "original-container");
+        await fs.rename(container, moved);
+        await fs.mkdir(container);
+        await fs.rename(path.join(moved, "openclaw"), releaseRoot);
+        await fs.rename(path.join(moved, ".restore"), path.join(container, ".restore"));
+      } else if (kind === "leased") {
+        const leases = packageReleaseLeaseDir(releases, id);
+        await fs.mkdir(leases, { recursive: true });
+        await fs.writeFile(path.join(leases, `${process.pid}-unknown-ab`), "");
+      }
+      await fs.utimes(container, new Date(0), new Date(0));
+      paths.set(kind, releaseRoot);
+    }
+    const serving = paths.get("serving")!;
+    await switchLink(serving);
+    const trial = await createUpdateRunAsync({ trigger: "cli" });
+    await releaseStore.createTrialPending({
+      runId: trial.runId,
+      target: path.relative(prefix, paths.get("trial target")!),
+      previous: path.relative(prefix, serving),
+      version: "2026.11.21",
+    });
+    const collector = vi.spyOn(releaseStore, "collectReleases");
+    vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after collection"));
+    const next = await createUpdateRunAsync({ trigger: "cli" });
+    expect(
+      await prepareUpdate({
+        runId: next.runId,
+        runningRoot: serving,
+        runningVersion: "2026.11.21",
+        channel: "dev",
+        node,
+      }),
+    ).toMatchObject({ status: "failed", reason: "no-target" });
+    expect(collector).toHaveBeenCalledOnce();
+    const collection = await collector.mock.results[0]?.value;
+    expect(collection?.warnings).toEqual([]);
+    expect(collection?.removed).toEqual([path.dirname(paths.get("eligible")!)]);
+    for (const [kind, file] of paths) {
+      if (kind === "eligible") {
+        await expect(fs.lstat(path.dirname(file))).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        expect((await fs.lstat(file)).isDirectory(), kind).toBe(true);
+      }
+    }
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+}, 90_000);
