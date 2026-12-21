@@ -397,10 +397,12 @@ describe("Picker", () => {
     };
     await expectActive("model-750", 751);
     expect(viewport.scrollTop).toBeGreaterThan(0);
+    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.key("ArrowDown");
     await expectActive("model-752", 753);
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
+    expect(beyondTarget).not.toHaveBeenCalled();
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
