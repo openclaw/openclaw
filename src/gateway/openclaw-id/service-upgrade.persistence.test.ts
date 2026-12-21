@@ -912,6 +912,37 @@ for (const scenario of [
   });
 }
 
+it("serves first v2 setup after starting disabled and enabling without a restart", async ({
+  state,
+}) => {
+  let enabled = false;
+  const service = createOpenClawIdService({
+    getConfig: () => ({ ...config, enabled }),
+    getStateDir: () => state.stateDir,
+    getGatewayServer: () => undefined,
+    log: { warn: vi.fn(), info: vi.fn() },
+  });
+  try {
+    await service.loadTokenBindings();
+    await service.reconcileRuntimePolicy();
+    await service.resumeResetSuspension();
+    expect(await service.localSetup()).toBeNull();
+    enabled = true;
+    await service.reconcileRuntimePolicy();
+    const setup = await service.localSetup();
+    const signal = new AbortController().signal;
+    setup?.signedIn(signal, account);
+    const hostname = "fresh-abcde.claws.example.test";
+    expect(await setup?.run(signal, { action: "setup_key", hostname }, () => {})).toMatchObject({
+      hostname,
+      audience: config.discoveryUrl,
+      gatewayKeyId: expect.any(String),
+    });
+  } finally {
+    await service.stop();
+  }
+});
+
 it("offers v2 setup as soon as the last pending unlink settles without restarting", async ({
   state: _state,
 }) => {

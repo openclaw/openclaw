@@ -107,24 +107,26 @@ export function createOpenClawIdService(params: {
   v2?: LiveAuthorityInputs;
   onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void | Promise<boolean>;
 }) {
-  const startupConfig = params.getConfig();
   let v2: LiveAuthorityInputs | "production" | undefined = params.v2;
   let selection: Promise<void> | undefined;
   let initialRead: (() => Promise<StoredClaw | undefined>) | undefined;
-  const readyForSetup = (record: StoredClaw | undefined) =>
-    startupConfig?.protocol === "v2" &&
-    startupConfig.enabled &&
-    !record?.pending_unlinks?.length &&
-    !record?.token_bindings?.length &&
-    !record?.authority &&
-    !record?.binding &&
-    !record?.upgrade;
+  const readyForSetup = (record: StoredClaw | undefined) => {
+    const config = params.getConfig();
+    return (
+      config?.protocol === "v2" &&
+      config.enabled &&
+      !record?.pending_unlinks?.length &&
+      !record?.token_bindings?.length &&
+      !record?.authority &&
+      !record?.binding &&
+      !record?.upgrade
+    );
+  };
   const selectProtocol = async () => {
     if (params.v2 || params.createAuthority) {
       return;
     }
-    const current = authority?.current();
-    if (!v2 && current && readyForSetup(current)) {
+    if (!v2 && authority && readyForSetup(authority.current())) {
       stopLocalAuthority();
       selection = activateProduction();
       queue = queue.then(restartForRebind, restartForRebind);
@@ -138,6 +140,7 @@ export function createOpenClawIdService(params: {
       };
       if (initialRecord?.client_trust || readyForSetup(initialRecord)) {
         v2 = "production";
+        browserEffects = await getEffects();
       }
     })());
   };
@@ -1291,8 +1294,11 @@ export function createOpenClawIdService(params: {
       return (await staging)?.setup ?? null;
     },
     async liveAuthority() {
+      if (!enabled()) {
+        return null;
+      }
       await selectProtocol();
-      if (!v2 || !enabled()) {
+      if (!v2) {
         return null;
       }
       await getAuthority();
