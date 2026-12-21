@@ -623,14 +623,7 @@ export function createKnowledgeService(
                   if (sources && !sources.includes(file.path)) {
                     continue;
                   }
-                  const resolved = await resolveMemoryImportFile(file, tool, context.signal).catch(
-                    (error: unknown) => {
-                      if (context.signal?.aborted || check?.files || !sources) {
-                        throw error;
-                      }
-                      return undefined;
-                    },
-                  );
+                  const resolved = await resolveMemoryImportFile(file, tool, context.signal);
                   if (resolved) {
                     files.push(resolved);
                   } else if (sources?.includes(file.path)) {
