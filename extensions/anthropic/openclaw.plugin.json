@@ -72,7 +72,7 @@
             "id": "claude-opus-5-6",
             "name": "Claude Opus 5.6",
             "reasoning": true,
-            "input": ["text", "image"],
+            "input": ["text", "image", "document"],
             "mediaInput": {
               "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
             },
@@ -186,7 +186,7 @@
             "id": "claude-sonnet-5-6",
             "name": "Claude Sonnet 5.6",
             "reasoning": true,
-            "input": ["text", "image"],
+            "input": ["text", "image", "document"],
             "mediaInput": {
               "image": { "maxSidePx": 2576, "preferredSidePx": 2576, "tokenMode": "provider" }
             },

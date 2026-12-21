@@ -37,7 +37,7 @@ it.each([
       id,
       name,
       reasoning: true,
-      input: ["text", "image"],
+      input: id.endsWith("-5-6") ? ["text", "image", "document"] : ["text", "image"],
       mediaInput: { image: { maxSidePx: 2576, preferredSidePx: 2576, tokenMode: "provider" } },
       contextWindow: 1_000_000,
       ...selectableContextWindowMetadata,
