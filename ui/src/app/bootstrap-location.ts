@@ -16,6 +16,10 @@ import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  homeSessionRequiresConfirmation,
+  resolveHomeSession,
+} from "../lib/sessions/home-session.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
@@ -27,7 +31,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
-import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { newSessionLocationFromSearch, newSessionSearch } from "../pages/new-session/location.ts";
 import type { PluginLanding } from "../plugins/control-ui-runtime.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
@@ -76,10 +80,13 @@ export function normalizeInitialApplicationLocation(
   return { ...location, pathname: options.pathname, search: search.size ? `?${search}` : "" };
 }
 
+// Home stays out of the connect-time catalog target until a hello shows this
+// operator can open it; restricted operators would otherwise ask for a hidden session.
 export function resolveBootstrapModelCatalogTarget(
   location: RouteLocation,
   basePath: string,
   gatewayUrl: string,
+  home: { visible: boolean; mainKey: string },
 ): ModelCatalogTarget | undefined {
   const route = routeIdFromPath(location.pathname, basePath);
   if (route === "new-session") {
@@ -99,6 +106,9 @@ export function resolveBootstrapModelCatalogTarget(
   const target = sessionRefFromPath(initial.pathname, basePath);
   if (target) {
     const { agentId } = target;
+    if (target.kind === "main" && !home.visible) {
+      return { agentId };
+    }
     return target.kind === "short"
       ? { agentId, shortId: target.shortId, slugHint: target.slugHint }
       : {
@@ -108,9 +118,15 @@ export function resolveBootstrapModelCatalogTarget(
         };
   }
   if (isDefaultChatLanding(location, basePath)) {
-    const agentId =
-      parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
-    return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
+    const parsed = parseAgentSessionKey(selection.sessionKey);
+    const agentId = parsed?.agentId ?? selection.selectedAgentId;
+    const agentScope = agentId ? { agentId } : {};
+    const isHome =
+      isUiGlobalSessionKey(selection.sessionKey) ||
+      (parsed?.rest ?? selection.sessionKey).toLowerCase() === home.mainKey.toLowerCase();
+    return isHome && !home.visible
+      ? agentScope
+      : { sessionKey: selection.sessionKey, ...agentScope };
   }
   return undefined;
 }
@@ -332,6 +348,20 @@ export async function resolveInitialApplicationLocation(params: {
     }
     if (resolved && !resolved.ok) {
       sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+    }
+  }
+
+  if ((isMain || resolved?.ok === false) && homeSessionRequiresConfirmation({ hello })) {
+    const available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    params.signal.throwIfAborted();
+    if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
+      return resolveInitialApplicationLocation(params);
+    }
+    if (!available) {
+      return {
+        ...locationForRoute("new-session", params.basePath),
+        search: newSessionSearch(agentId),
+      };
     }
   }
 
