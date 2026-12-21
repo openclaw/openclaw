@@ -173,6 +173,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/openclaw-id/production-authority.test.ts",
   "src/gateway/openclaw-id/remote-signout.test.ts",
   "src/gateway/openclaw-id/scheduled-source.persistence.test.ts",
+  "src/gateway/openclaw-id/service-upgrade.persistence.test.ts",
   "src/gateway/openclaw-id/service.disabled-member-import.test.ts",
   "src/gateway/openclaw-id/service.role-presets.test.ts",
   "src/gateway/openresponses-session-store.test.ts",
