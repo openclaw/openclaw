@@ -1,7 +1,7 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import { OpenClawIdSetupError } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
-import { emptyRecord, remotePaused, type StoredClaw } from "./claw-store.js";
+import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
 import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { createLiveAuthority } from "./live-authority.js";
@@ -124,24 +124,19 @@ export async function stageUpgrade(params: {
     }
     return record;
   };
-  const selectMembers = async (ids: string[]) => {
-    const record = check();
-    if (!ids.length) {
-      return [];
+  const validateMembers = async (members: UpgradeMember[]) => {
+    if (!members.length) {
+      return;
     }
     const eligible = new Map(
-      (await eligibleMembers(record, owner)).map((row) => [row.accountId, row.role]),
+      (await eligibleMembers(check(), owner)).map((row) => [row.accountId, row.role]),
     );
-    if (new Set(ids).size !== ids.length) {
-      throw new OpenClawIdSetupError("upgrade_members_changed");
-    }
-    return ids.map((accountId) => {
-      const role = eligible.get(accountId);
-      if (!role) {
+    for (const { accountId, role } of members) {
+      if (eligible.get(accountId) !== role) {
         throw new OpenClawIdSetupError("upgrade_members_changed");
       }
-      return { accountId, role };
-    });
+      eligible.delete(accountId);
+    }
   };
   const production = createProductionAuthority(config, stateDir, undefined, {
     hostname: original.hostname,
@@ -163,7 +158,7 @@ export async function stageUpgrade(params: {
         await discardAttempt(owner, record, guard);
       }
     },
-    selectMembers,
+    validateMembers,
     async commit(successor, code, expiresAtMs, reinvite, guard) {
       try {
         const record = check();
@@ -213,12 +208,7 @@ export async function stageUpgrade(params: {
           params.setHold(work.blocked);
           throw new OpenClawIdSetupError("upgrade_work_unconfirmed");
         }
-        if (reinvite.length) {
-          const latest = await selectMembers(reinvite.map((member) => member.accountId));
-          if (latest.some((member, i) => member.role !== reinvite[i]?.role)) {
-            throw new OpenClawIdSetupError("upgrade_members_changed");
-          }
-        }
+        await validateMembers(reinvite);
         await owner.transitionUpgrade(
           confirmed,
           {

@@ -585,17 +585,34 @@ for (const scenario of [
           expectedMembers.slice(0, 2),
         );
         for (const accountIds of [["unknown"], ["alex", "alex"], ["owner"], ["casey"]]) {
-          const [ok, , failure] = await rpc({ ...commit, reinvite: { accountIds } });
+          const members = accountIds.map((accountId) => ({ accountId, role: "reader" }));
+          const [ok, , failure] = await rpc({ ...commit, reinvite: { members } });
           expect(ok).toBe(false);
           expect(failure.details.code).toBe("upgrade_members_changed");
         }
         expect(network).not.toHaveBeenCalled();
         if (!member) {
           await setRole("blair", "reader");
+          const [accepted, , failure] = await rpc({
+            ...commit,
+            reinvite: { members: [{ accountId: "blair", role: "writer" }] },
+          });
+          expect(accepted).toBe(false);
+          expect(failure.details.code).toBe("upgrade_members_changed");
+          expect(network).not.toHaveBeenCalled();
         }
         const [ok, , error] = await rpc({
           ...commit,
-          ...(member ? { reinvite: { accountIds: ["blair", "alex"] } } : {}),
+          ...(member
+            ? {
+                reinvite: {
+                  members: [
+                    { accountId: "blair", role: "writer" },
+                    { accountId: "alex", role: "reader" },
+                  ],
+                },
+              }
+            : {}),
         });
         expect(error).toBeUndefined();
         expect(ok).toBe(true);

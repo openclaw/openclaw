@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { isMemberRole, MAX_MEMBERS } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAccount, UpgradeMember } from "./claw-store.js";
 import { pendingInitialSetup } from "./client-trust.js";
 import type { BindingApproval } from "./joint-binding.js";
@@ -32,7 +32,16 @@ const request = z.discriminatedUnion("action", [
     ...confirmation,
     ownerProof: z.string().min(1).max(8192),
     reinvite: z
-      .strictObject({ accountIds: z.array(z.string().min(1).max(256)).max(MAX_MEMBERS) })
+      .strictObject({
+        members: z
+          .array(
+            z.strictObject({
+              accountId: z.string().min(1).max(256),
+              role: z.string().refine(isMemberRole),
+            }),
+          )
+          .max(MAX_MEMBERS),
+      })
       .optional(),
   }),
   z.strictObject({ action: z.literal("setup_resume"), ...confirmation }),
@@ -50,7 +59,7 @@ export type UpgradeSetup = {
   accountId: string;
   prepare: (guard: () => void) => Promise<void>;
   cancel: (guard: () => void) => Promise<void>;
-  selectMembers: (ids: string[]) => Promise<UpgradeMember[]>;
+  validateMembers: (members: UpgradeMember[]) => Promise<void>;
   commit: (
     successor: NonNullable<import("./claw-store.js").StoredClaw["client_trust"]>,
     code: string,
@@ -217,12 +226,13 @@ export function createProductionSetup(
         const clawId = approval.request.initial.clawId;
         confirming = true;
         try {
-          const selection = params.action === "setup_commit" ? params.reinvite : undefined;
-          if (selection && !upgrade) {
-            return null;
+          const reinvite = params.action === "setup_commit" ? params.reinvite?.members : undefined;
+          if (reinvite) {
+            if (!upgrade) {
+              return null;
+            }
+            await upgrade.validateMembers(reinvite);
           }
-          const reinvite =
-            selection && upgrade ? await upgrade.selectMembers(selection.accountIds) : [];
           assertCurrent();
           const session = await fetch(new URL("/v1/sessions", audience), {
             method: "POST",
@@ -260,7 +270,13 @@ export function createProductionSetup(
           if (upgrade) {
             const successor = authority.current()?.client_trust;
             return successor &&
-              (await upgrade.commit(successor, code, approval.expiresAtMs, reinvite, assertCurrent))
+              (await upgrade.commit(
+                successor,
+                code,
+                approval.expiresAtMs,
+                reinvite ?? [],
+                assertCurrent,
+              ))
               ? { published: true, clawId }
               : null;
           }
