@@ -8,8 +8,8 @@ const bundledProvider = {
   api: "openai-completions",
   models: [
     { id: "deepseek-ai/DeepSeek-R1", name: "DeepSeek R1", contextWindow: 131072 },
-    { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1" },
-    { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B" },
+    { id: "deepseek-ai/DeepSeek-V3.1", name: "DeepSeek V3.1", reasoning: true },
+    { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B", reasoning: true },
   ],
 };
 

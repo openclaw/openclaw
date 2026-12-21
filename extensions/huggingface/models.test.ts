@@ -310,6 +310,18 @@ it("disables tools whenever an available route explicitly rejects them", async (
   ]);
 });
 
+it("keeps reasoning available for listed bundled router models", async () => {
+  const rows = [
+    { id: "deepseek-ai/DeepSeek-V3.1", reasoning: { mandatory: false } },
+    { id: "openai/gpt-oss-120b", reasoning: { mandatory: true, default_effort: "medium" } },
+  ];
+  stubModels(rows);
+  const { models } = await buildHuggingfaceProvider("synthetic-key");
+  expect(models.map(({ id, reasoning }) => ({ id, reasoning }))).toEqual(
+    rows.map(({ id }) => ({ id, reasoning: true })),
+  );
+});
+
 it("takes reasoning from the listing's reasoning object, not the model id", async () => {
   stubModels([
     { id: "test/plain-9b", reasoning: { mandatory: false, default_enabled: true } },
