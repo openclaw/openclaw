@@ -92,6 +92,7 @@ public struct OpenClawChatView: View {
     private let assistantRecoveryName: String?
     private let assistantAvatarText: String?
     private let assistantAvatarTint: Color?
+    private let assistantAvatarImage: OpenClawPlatformImage?
     private let showsAssistantAvatars: Bool
     private let composerChrome: ComposerChrome
     private let showsComposer: Bool
@@ -134,6 +135,7 @@ public struct OpenClawChatView: View {
         assistantRecoveryName: String? = nil,
         assistantAvatarText: String? = nil,
         assistantAvatarTint: Color? = nil,
+        assistantAvatarImage: OpenClawPlatformImage? = nil,
         showsAssistantAvatars: Bool = true,
         composerChrome: ComposerChrome = .full,
         showsComposer: Bool = true,
@@ -165,6 +167,7 @@ public struct OpenClawChatView: View {
         self.assistantRecoveryName = assistantRecoveryName
         self.assistantAvatarText = assistantAvatarText
         self.assistantAvatarTint = assistantAvatarTint
+        self.assistantAvatarImage = assistantAvatarImage
         self.showsAssistantAvatars = showsAssistantAvatars
         self.composerChrome = composerChrome
         self.showsComposer = showsComposer
@@ -330,7 +333,8 @@ extension OpenClawChatView {
             name: self.assistantName,
             recoveryName: self.assistantRecoveryName,
             avatarText: self.assistantAvatarText,
-            avatarTint: self.assistantAvatarTint))
+            avatarTint: self.assistantAvatarTint,
+            avatarImage: self.assistantAvatarImage))
         .environment(
             \.openClawOpenChatSession,
             ChatOpenSessionAction(owner: ObjectIdentifier(self.viewModel)) { [viewModel = self.viewModel] in

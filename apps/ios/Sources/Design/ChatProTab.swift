@@ -471,6 +471,7 @@ struct ChatProTab: View {
                     ? self.appModel.chatPresentation.presentationAgentID : self.currentAgentID),
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
+                assistantAvatarImage: self.agentAvatarImage,
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,

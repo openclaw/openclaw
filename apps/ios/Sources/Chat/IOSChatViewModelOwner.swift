@@ -118,8 +118,8 @@ final class IOSChatViewModelOwner {
             if !viewModel.isAttachmentOwnerPinned {
                 self.capturePresentationIdentity(appModel: appModel)
             } else {
-                // Same owner and agent (guarded above): only the resolved name can have changed.
-                self.refreshPresentationName(appModel: appModel)
+                // Same owner and agent (guarded above): only the resolved name and portrait can have changed.
+                self.refreshPresentationLook(appModel: appModel)
             }
             if let controlUIInputs { self.controlUIInputs = controlUIInputs }
             if reconnected { viewModel.refresh() }
@@ -240,19 +240,19 @@ final class IOSChatViewModelOwner {
     private func capturePresentationIdentity(appModel: NodeAppModel) {
         let agentID = appModel.chatAgentId.trimmingCharacters(in: .whitespacesAndNewlines)
         self.presentationAgentID = agentID.isEmpty ? "main" : agentID
-        self.refreshPresentationName(appModel: appModel)
-        self.presentationAgentAvatar = appModel.agentAvatarImage(for: self.presentationAgentID)
+        self.refreshPresentationLook(appModel: appModel)
         self.hasVerifiedOfflineRoutingIdentity = appModel.hasVerifiedChatOfflineRoutingIdentity
     }
 
-    /// A pinned presentation keeps its agent and route, but its name follows that agent's identity
-    /// as it resolves, so the header, composer and Live Activity never keep a stale name.
-    private func refreshPresentationName(appModel: NodeAppModel) {
+    /// A pinned presentation keeps its agent and route, but its name and portrait follow that agent's
+    /// identity as it resolves, so the header, transcript, composer and Live Activity never keep a stale look.
+    private func refreshPresentationLook(appModel: NodeAppModel) {
         let agent = appModel.displayAgents.first { $0.id == self.presentationAgentID }
         self.presentationAgentName = appModel.chatAgentDisplayName(for: self.presentationAgentID)
         self.presentationAgentBadge = AgentIdentityPresentation.badge(
             avatarText: agent?.identity?["emoji"]?.value as? String,
             displayName: self.presentationAgentName)
+        self.presentationAgentAvatar = appModel.agentAvatarImage(for: self.presentationAgentID)
     }
 
     nonisolated static func transportAgentID(_ value: String?) -> String {
