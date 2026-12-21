@@ -3,6 +3,7 @@ import {
   isGatewayRestartDraining,
 } from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
@@ -343,7 +344,7 @@ export const finalizeResumedAnnounceGiveUp = async (
     const runtimeKey = getSubagentRunRuntimeKey(entry);
     const retry = (delayMs: number, drainDeferrals = 0) => {
       clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
-      const timer = setTimeout(() => {
+      const retryHistory = () => {
         let admitted = false;
         void runWithSubagentCleanupWorkAdmission(() => {
           admitted = true;
@@ -392,7 +393,9 @@ export const finalizeResumedAnnounceGiveUp = async (
           }
           retry(resolveAnnounceRetryDelayMs(failureCount));
         });
-      }, delayMs);
+      };
+      // Do not retain earlier retry scopes while waiting for a busy requester.
+      const timer = runInDetachedAsyncContext(() => setTimeout(retryHistory, delayMs));
       timer.unref();
       context.scheduledResumeTimers.set(runtimeKey, timer);
     };
