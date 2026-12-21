@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { prepareOomScoreAdjustedSpawn } from "../../linux-oom-score.js";
@@ -7,7 +9,60 @@ import type { ManagedRunStdin, ProcessAdapterConstruction, SpawnProcessAdapter }
 import { toStringEnv } from "./env.js";
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
+const LINUX_CANONICAL_LINE_BYTES = 4095;
+const UNIX98_PTY_SLAVE_MAJOR = 136;
 declare const WORKER_DEPLOY_BUILD: boolean;
+
+function linuxTerminalSettings(pid: number) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const tty = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ", 5)[4]);
+    if (((tty >>> 8) & 0xfff) !== UNIX98_PTY_SLAVE_MAJOR) {
+      return undefined;
+    }
+    const minor = (tty & 0xff) | ((tty >>> 12) & 0xfff00);
+    const result = spawnSync("stty", ["-F", `/dev/pts/${minor}`, "-a"], {
+      env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+      encoding: "utf8",
+      timeout: 500,
+    });
+    return result.status === 0 ? result.stdout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function linuxPtyLineBytes(pid: number, pending: number, data: string | Buffer) {
+  if (!data.length) {
+    return pending;
+  }
+  const settings = linuxTerminalSettings(pid);
+  const flags = new Set(settings?.split(/\s+/));
+  if (!flags.has("icanon")) {
+    return 0;
+  }
+  const erase = settings?.includes("erase = ^?;") ? 0x7f : undefined;
+  const kill = settings?.includes("kill = ^U;") ? 0x15 : undefined;
+  const eof = settings?.includes("eof = ^D;") ? 0x04 : undefined;
+  let lineBytes = pending;
+  for (const byte of typeof data === "string" ? Buffer.from(data) : data) {
+    if (byte === erase) {
+      lineBytes = Math.max(0, lineBytes - 1);
+      continue;
+    }
+    if (byte === 0x0d && flags.has("igncr")) {
+      continue;
+    }
+    const newline = byte === 0x0a ? !flags.has("inlcr") : byte === 0x0d && flags.has("icrnl");
+    lineBytes = newline || byte === kill || byte === eof ? 0 : lineBytes + 1;
+    if (lineBytes > LINUX_CANONICAL_LINE_BYTES) {
+      throw new Error(
+        `OpenClaw rejected this entire write because Linux truncates lines over ${LINUX_CANONICAL_LINE_BYTES} bytes in canonical mode. Use a file for longer lines.`,
+      );
+    }
+  }
+  return lineBytes;
+}
 
 export async function createPtyAdapter(
   params: ProcessAdapterConstruction & {
@@ -121,6 +176,7 @@ export async function createPtyAdapter(
     }) ?? null;
 
   let partialLine = false;
+  let pendingLineBytes = 0;
   const stdin: ManagedRunStdin = {
     terminalName,
     get destroyed() {
@@ -137,7 +193,10 @@ export async function createPtyAdapter(
     },
     write: (data, cb) => {
       try {
+        const nextLineBytes =
+          process.platform === "linux" ? linuxPtyLineBytes(pty.pid, pendingLineBytes, data) : 0;
         pty.write(data);
+        pendingLineBytes = nextLineBytes;
         if (data.length > 0) {
           const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
           partialLine = last !== 0x0a && last !== 0x0d;

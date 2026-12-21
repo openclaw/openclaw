@@ -411,9 +411,13 @@ Send stdin:
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
 ```
 
-To finish input, set `eof: true` on a `write` action. On macOS and Linux,
-canonical PTY commands such as `cat` and `wc` receive the final partial line
-and EOF without an added newline:
+Linux can silently truncate lines longer than 4,095 bytes in canonical mode.
+When OpenClaw confirms that mode, it rejects the entire PTY write that would
+exceed the limit, even across writes. Input stays open. Use a file for longer
+lines. Raw input passes through unchanged.
+
+Set `eof: true` to finish input. On macOS and Linux, canonical PTY commands
+such as `cat` and `wc` receive the final partial line and EOF without an added newline.
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }
