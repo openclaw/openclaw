@@ -615,18 +615,22 @@ describe("DevicesPage gateway lifecycle", () => {
     const page = mountPage(fixture, {
       devicesList: { paired: [], pending: [] },
       devicesError: "Earlier alias change failed",
+      devicesLoadError: "Device list unavailable",
     });
     const empty = t("devices.inventory.empty");
     await waitForSolid(() => expect(page.container.textContent).toContain(empty));
     fixture.emitEvent("device.pair.resolved", {});
     expect(request).toHaveBeenCalledWith("device.pair.list", {});
     expect(page.container.textContent).toContain(empty);
+    expect(page.container.textContent).toContain("Earlier alias change failed");
+    expect(page.container.textContent).toContain("Device list unavailable");
     completion.resolve({
       paired: [{ deviceId: "studio", displayName: "Studio Mac" }],
       pending: [],
     });
     await waitForSolid(() => expect(page.container.textContent).toContain("Studio Mac"));
     expect(page.container.textContent).not.toContain(empty);
+    expect(page.container.textContent).not.toContain("Device list unavailable");
     expect(page.container.textContent).toContain("Earlier alias change failed");
   });
 
