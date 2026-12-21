@@ -667,10 +667,15 @@ export class ChatComposerPersistence {
               state.chatReplyTarget ||
               (state.chatAttachments?.length ?? 0) > 0
             ) {
-              const persisted = await this.#durablePersistence.persist({
-                ...durable,
-                expectedRevision: storedRevision,
-              });
+              const persisted = await this.#durablePersistence
+                .persist({
+                  ...durable,
+                  expectedRevision: storedRevision,
+                })
+                .catch(() => {
+                  reportChatComposerDraftStorageError(state, "save");
+                  return false;
+                });
               if (!persisted || this.#latestDraftRevision !== baseline.draftRevision) {
                 return;
               }
