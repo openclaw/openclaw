@@ -10,7 +10,7 @@ import type { WorktreePreservationReason } from "./errors.js";
 import { readRegistryWorktreeForMutation } from "./registry-read.js";
 import { runWorktreeRegistryCommand } from "./registry-run-end.js";
 import { createWorktreeRemovalClaimsGuard } from "./registry.js";
-import { worktreePreservationReason } from "./removal-errors.js";
+import { WorktreePendingMergeError, worktreePreservationReason } from "./removal-errors.js";
 import {
   captureWorktreeRunEndContext,
   captureWorktreeRegistryMutation,
@@ -28,6 +28,17 @@ export function worktreeCleanupProtection(
   return retry && !retryDeferred && (retry.retryAt === null || now < retry.retryAt)
     ? record.gcProtection
     : undefined;
+}
+
+// A merge can finish between passes. Report the protection without persisting
+// a retry hold that would outlive the merge.
+export function workspaceGcProtection(
+  error: unknown,
+): { reason: string; detail?: string } | undefined {
+  if (error instanceof WorktreePendingMergeError) {
+    return { reason: "pending-merge", detail: error.message };
+  }
+  return workspaceByteLimitDeferral(error);
 }
 
 export function workspaceByteLimitDeferral(error: unknown) {

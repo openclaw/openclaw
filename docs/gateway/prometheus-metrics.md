@@ -50,6 +50,7 @@ the scrape output for each series. Plugin metric families
 - `openclaw_code_mode_worker_heap_bytes` (gauge, 128): Latest live Code Mode isolate heap usage and limit by reusable worker slot.
 - `openclaw_code_mode_worker_memory_bytes` (gauge, 128): Latest live Code Mode isolate external and ArrayBuffer memory (included in external) by reusable worker slot.
 - `openclaw_control_ui_document_duration_seconds` (histogram, 128): Elapsed Control UI HTML document handler stages in seconds; stages can overlap.
+- `openclaw_control_ui_interaction_seconds` (histogram, 64): Control UI interaction latency from user input to visible paint in seconds.
 - `openclaw_cron_list_requests_total` (counter, 128): Cron list requests by source and bounded request shape.
 - `openclaw_diagnostic_async_queue_dropped_total` (counter, 128): Async diagnostic queue drops by dropped event class.
 - `openclaw_diagnostic_async_queue_length` (gauge, 128): Latest async diagnostic queue length after a drop summary.

@@ -164,7 +164,7 @@ describe("qa coverage report", () => {
     const inventory = readCatalogInventory();
 
     expect(inventory.missingCoverage).toStrictEqual([]);
-    expect(inventory.scorecardTaxonomy.profileCount).toBe(5);
+    expect(inventory.scorecardTaxonomy.profileCount).toBe(6);
     expect(
       inventory.scorecardTaxonomy.profiles.find((profile) => profile.id === "smoke-ci"),
     ).toMatchObject({
@@ -347,7 +347,7 @@ describe("qa coverage report", () => {
     expect(report).toContain("- Inventory refs:");
     expect(report).toContain("- Scenario coverage IDs:");
     expect(report).toContain(
-      "- tools.tool-invocation-and-execution (tools / Tool Invocation and Execution; partial): profiles: all, release; coverage IDs:",
+      "- tools.tool-invocation-and-execution (tools / Tool Invocation and Execution; partial): profiles: all, beta, release; coverage IDs:",
     );
     expect(report).toContain(
       "primary:qa-scenario:qa/scenarios/ui/control-ui-qa-channel-image-roundtrip.yaml (control-ui.gateway-hosted-ui-control)",
