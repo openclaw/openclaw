@@ -32,7 +32,7 @@ export type TranscriptModelOptions = {
 };
 
 /** Script `notify` output is a passive chat notice; it never becomes input to a requester's turn. */
-export const SCRIPT_NOTICE_IDEMPOTENCY_PREFIX = "cron-script-notice:";
+const SCRIPT_NOTICE_IDEMPOTENCY_PREFIX = "cron-script-notice:";
 
 function readVisibleSchedulerNotice(message: unknown) {
   const entry = asOptionalRecord(message);
@@ -199,18 +199,6 @@ export function classifyTranscriptForModel(
   }
   classifier.finish(currentTurn);
   return rows;
-}
-
-/** Streaming projection: omitted rows are dropped and a qualifying notice is replaced. */
-export function createTranscriptModelProjector<T>(
-  emit: (message: T | SchedulerNoticeContextMessage) => void,
-  options?: TranscriptModelOptions,
-) {
-  return createTranscriptModelClassifier<T>((message, row) => {
-    if (row !== "omit") {
-      emit(row === "replay" ? message : row);
-    }
-  }, options);
 }
 
 export function projectTranscriptForModel<T>(
