@@ -53,7 +53,7 @@ it("formats the retry time in the interface language, like the explanation above
 
 it("retires a local wait when its scope changes without losing manual retry or the explanation", async () => {
   const now = Date.now();
-  const [resetAt, setResetAt] = createSignal(now + 120_000);
+  const [resetAt, setResetAt] = createSignal<number>();
   const retry = vi.fn();
   const [draft, setDraft] = createSignal("");
   const [snapshot, setSnapshot] = createSignal(0);
@@ -143,6 +143,11 @@ it("retires a local wait when its scope changes without losing manual retry or t
     .toBeTruthy();
   expect(card()?.textContent).not.toContain("Quota exhausted");
 
+  expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+  setResetAt(now + 120_000);
+  flush();
+  expect(view.getByRole("button", { name: "Cancel" })).not.toBeNull();
+  expect(retry).not.toHaveBeenCalled();
   setAborted(false);
   flush();
   view.getByRole("button", { name: "Cancel" }).click();
