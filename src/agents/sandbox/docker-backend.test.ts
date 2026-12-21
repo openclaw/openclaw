@@ -458,7 +458,7 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
   expect(execSpec.stdinMode).toBe("pipe-closed");
   expect(execSpec.argv.slice(-2)).toEqual([
     "-lc",
-    'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+    'script=$OPENCLAW_EXEC_SCRIPT; unset OPENCLAW_EXEC_SCRIPT; eval "$script"',
   ]);
   expect(execSpec.env?.OPENCLAW_EXEC_SCRIPT).toMatch(/mkdir -p -- "\$TMPDIR" \|\| exit; true$/u);
   expect(fs.readFileSync(envFile(execSpec), "utf8")).not.toContain("OPENCLAW_PREPEND_PATH=");
@@ -709,7 +709,7 @@ process.stdout.write(JSON.stringify({
       expect(delivered.args).toEqual(expect.arrayContaining(["-t", "-w", "/workspace/project"]));
       expect(delivered.args.slice(-4, -1)).toEqual([containerId, "/bin/sh", "-lc"]);
       expect(delivered.args.at(-1)).toBe(
-        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+        'script=$OPENCLAW_EXEC_SCRIPT; unset OPENCLAW_EXEC_SCRIPT; eval "$script"',
       );
       expect(delivered.script).toMatch(
         /^export PATH="\$\{OPENCLAW_PREPEND_PATH\}:\$PATH"; unset OPENCLAW_PREPEND_PATH; /u,

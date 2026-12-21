@@ -98,7 +98,7 @@ if (args[0] === "exec") {
     finish(0, "1 0 8:1 / / rw - ext4 /dev/fixture rw\n" + state.mounts.map((m, i) => (i+2) + " 1 8:1 /bind" + i + " " + m.Destination + " rw - ext4 /dev/fixture rw\n").join(""));
   }
   if (
-    args.at(-1) === ${JSON.stringify('eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"')} &&
+    args.at(-1) === ${JSON.stringify('script=$OPENCLAW_EXEC_SCRIPT; unset OPENCLAW_EXEC_SCRIPT; eval "$script"')} &&
     process.env.OPENCLAW_EXEC_SCRIPT?.endsWith("printf cron-sandbox-ready")
   ) finish(0, "cron-sandbox-ready");
 }

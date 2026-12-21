@@ -85,7 +85,7 @@ it.skipIf(Boolean(process.versions.bun))(
       expect(prepared.argv).toEqual([
         "/bin/bash",
         "-c",
-        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+        'script=$OPENCLAW_EXEC_SCRIPT; unset OPENCLAW_EXEC_SCRIPT; eval "$script"',
       ]);
       expect(prepared.env.OPENCLAW_EXEC_SCRIPT).toBe("printf synthetic");
       expect(getMainThreadTaskName()).toBeUndefined();

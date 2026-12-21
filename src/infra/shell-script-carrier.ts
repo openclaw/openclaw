@@ -13,5 +13,5 @@ export function carryShellScript(
     return script;
   }
   env[SHELL_SCRIPT_ENV] = script;
-  return `eval "unset ${SHELL_SCRIPT_ENV}; \${${SHELL_SCRIPT_ENV}}"`;
+  return `script=$${SHELL_SCRIPT_ENV}; unset ${SHELL_SCRIPT_ENV}; eval "$script"`;
 }
