@@ -30,8 +30,22 @@ type StickyEntry = {
 };
 
 /** A configured route: the same model under another named profile is a different route. */
-function routeKey(route: StickyRoute): string {
-  return JSON.stringify([route.provider, route.model, route.configuredFallbackProfileId ?? null]);
+function routeKey(route: StickyRoute | undefined): string | undefined {
+  return (
+    route &&
+    JSON.stringify([route.provider, route.model, route.configuredFallbackProfileId ?? null])
+  );
+}
+
+function publishRouteChange(sessionKey: string | undefined) {
+  if (sessionKey) {
+    emitSessionLifecycleEvent({
+      sessionKey,
+      scope: "runtime",
+      reason: "model-retry",
+      catalogChanged: true,
+    });
+  }
 }
 
 const stickyFallbacks = resolveGlobalMap<string, StickyEntry>(
@@ -108,6 +122,11 @@ export function planStickySessionFallback(
         );
       }
     },
+    [Symbol.dispose]() {
+      if (routeKey(stickyCandidate) !== routeKey(stickyFallbacks.get(sessionId)?.fallback)) {
+        publishRouteChange(params.sessionKey);
+      }
+    },
     record(winner: ModelFallbackCandidate, attempts: readonly FallbackAttempt[]) {
       if (!requested || routeKey(winner) === routeKey(requested)) {
         return;
@@ -149,12 +168,7 @@ export function planStickySessionFallback(
           setTimeout(
             () => {
               if (stickyFallbacks.get(sessionId) === next) {
-                emitSessionLifecycleEvent({
-                  sessionKey,
-                  scope: "runtime",
-                  reason: "model-retry",
-                  catalogChanged: true,
-                });
+                publishRouteChange(sessionKey);
               }
             },
             stickyDeadline(next) - usedAtMs + 1,
@@ -164,14 +178,6 @@ export function planStickySessionFallback(
       stickyFallbacks.delete(sessionId);
       stickyFallbacks.set(sessionId, next);
       pruneMapToMaxSize(stickyFallbacks, MAX_STICKY_SESSIONS);
-      if (sessionKey && !reuseSticky) {
-        emitSessionLifecycleEvent({
-          sessionKey,
-          scope: "runtime",
-          reason: "model-retry",
-          catalogChanged: true,
-        });
-      }
     },
   };
 }

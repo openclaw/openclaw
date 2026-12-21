@@ -4,6 +4,7 @@ import {
   createProviderRateLimitRequest,
   withProviderRateLimitRetryDeadline,
 } from "../llm/provider-rate-limit.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
@@ -27,6 +28,7 @@ function runTurn(
     manifestPlugins: [],
     skipAuthProfileRuntime: true,
     sessionId,
+    sessionKey: `agent:main:${sessionId}`,
     stickySessionFallback,
     run,
   });
@@ -141,7 +143,9 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
   });
 
-  it("caps sliding reuse at 30 minutes and clears a failed sticky attempt", async () => {
+  it("caps sliding reuse at 30 minutes and clears a failed sticky attempt", async ({
+    onTestFinished,
+  }) => {
     await runTurn("sticky-session", failPrimary(), true);
     for (const minutes of [5, 10, 15, 20, 25, 30]) {
       vi.setSystemTime(start + minutes * minute);
@@ -151,6 +155,16 @@ describe("session rate-limit fallback stickiness", () => {
     await expectSelectedModel("sticky-session", "primary");
 
     await runTurn("sticky-session", failPrimary(), true);
+    const changes: string[] = [];
+    onTestFinished(
+      onSessionLifecycleEvent((event) => {
+        if (event.reason === "model-retry" && event.catalogChanged) {
+          changes.push(event.sessionKey);
+        }
+      }),
+    );
+    await expectSelectedModel("sticky-session", "backup");
+    expect(changes).toEqual([]);
     const failingSticky = vi.fn(async (_provider: string, model: string) => {
       if (model === "backup") {
         throw Object.assign(new Error("synthetic server error"), { status: 500 });
@@ -159,6 +173,7 @@ describe("session rate-limit fallback stickiness", () => {
     });
     await runTurn("sticky-session", failingSticky, true);
     expect(failingSticky.mock.calls.map(([, model]) => model)).toEqual(["backup", "primary"]);
+    expect(changes).toEqual(["agent:main:sticky-session"]);
     await expectSelectedModel("sticky-session", "primary");
   });
 
