@@ -96,10 +96,11 @@ it.each(quotedTlonTargets)(
       extractMessagingToolSendResult(pending, { details: { messageDelivery: fact } });
     const sent = extract({ ...messageDelivery });
     expect(sent.threadId).toBe(root);
+    const wire = JSON.stringify(messageDelivery);
     expect(sent.threadImplicit).toBeUndefined();
     for (const fact of [
       structuredClone(messageDelivery),
-      JSON.parse(JSON.stringify(messageDelivery)) as unknown,
+      JSON.parse(wire) as unknown,
       { ...messageDelivery, partialDelivery: true },
     ]) {
       expect(fact).toMatchObject({ createdThreadIds: [root] });

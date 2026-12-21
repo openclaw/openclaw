@@ -58,6 +58,7 @@ import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
 } from "./message-action-execution.js";
+import { applyMessageThreadId } from "./message-action-normalization.js";
 import {
   collectAttachmentSources,
   isLocalMessageMediaSource,
@@ -395,6 +396,7 @@ export async function executeMessageSend(
   const action: ChannelMessageActionName = "send";
   const to = readToolStringParam(params, "to", { required: true });
   const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
+  const hadReplyTo = Boolean(params.replyTo);
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     input,
@@ -403,6 +405,15 @@ export async function executeMessageSend(
     accountId,
     agentId,
   });
+  // Inline quotes become explicit during payload parsing. Select them just
+  // like replyTo, without reopening an account-bound directory lookup.
+  if (!hadReplyTo && params.replyTo && !channelPlugin.threading?.resolveCurrentChannelId) {
+    const selected = channelPlugin.threading?.deliveryThreadIds?.send?.(params);
+    if (typeof selected === "function") {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
+    }
+    applyMessageThreadId(params, selected);
+  }
 
   const responsePrefix = gatewaySelectsAccount
     ? undefined

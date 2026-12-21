@@ -516,7 +516,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
-    const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
+    const prepareReplyPayload = (input: ReplyPayload): ReplyPayload | null => {
       const replyToIsExplicit = hasExplicitReplyTarget(input);
       const transport = resolveTlonReplyTransport({
         to: conversationId,
@@ -527,18 +527,28 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         replyToCurrent: input.replyToCurrent,
       });
       const selected = transport?.replyToId ?? input.replyToId;
-      const replyToId =
-        channelNest && groupTarget
-          ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
-          : channelNest
-            ? selected
-            : resolveTlonThreadRoot(
-                clubId !== undefined ? { kind: "club", clubId } : { kind: "dm", ship: senderShip },
-                transport?.threadId,
-                selected,
-                botShipName,
-                replyToIsExplicit ? "explicit" : "implicit",
-              );
+      let replyToId: string | undefined;
+      try {
+        replyToId =
+          channelNest && groupTarget
+            ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
+            : channelNest
+              ? selected
+              : resolveTlonThreadRoot(
+                  clubId !== undefined
+                    ? { kind: "club", clubId }
+                    : { kind: "dm", ship: senderShip },
+                  transport?.threadId,
+                  selected,
+                  botShipName,
+                  replyToIsExplicit ? "explicit" : "implicit",
+                );
+      } catch (error) {
+        // A throw during preparation is counted as a possible send. Suppress
+        // the invalid destination before custody or either sender takes it.
+        runtime.error?.(`[tlon] reply not sent: ${formatErrorMessage(error)}`);
+        return null;
+      }
       const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;
       if (!replyText || !settingsState.effectiveShowModelSig) {
