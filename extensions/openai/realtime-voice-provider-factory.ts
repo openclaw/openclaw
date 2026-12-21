@@ -490,7 +490,7 @@ export function buildOpenAIRealtimeVoiceProvider(
   ) => ({
     ...OPENAI_REALTIME_CAPABILITIES,
     ...OPENAI_QUICKSILVER_CAPABILITIES,
-    supportsVideoFrames: supportsVideo && supportsOpenAIGptLiveVideo(model),
+    supportsWebRTCVideo: supportsVideo && supportsOpenAIGptLiveVideo(model),
     ...resolveOpenAIQuicksilverVoiceCapabilities(model),
     ...(supportsGatewayControl ? { supportsGatewayControl: true } : {}),
   });
@@ -561,7 +561,6 @@ export function buildOpenAIRealtimeVoiceProvider(
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
-        supportsVideoFrames: clientControl?.owner !== "gateway",
         ...(options?.quicksilverBrowserSessionBroker !== undefined &&
         hasOpenAIRealtimePlatformAuthInput(
           { configuredApiKey: config.apiKey, cfg, agentId },
@@ -595,7 +594,6 @@ export function buildOpenAIRealtimeVoiceProvider(
       }
       return {
         ...OPENAI_REALTIME_CAPABILITIES,
-        supportsVideoFrames: clientControl?.owner !== "gateway",
         ...(options?.quicksilverBrowserSessionBroker !== undefined &&
         (await hasOpenAIRealtimePlatformAuthInputAsync(
           { configuredApiKey: config.apiKey, cfg, agentId },

@@ -77,23 +77,36 @@ function answerOffer(fixture: Broker, token: string, body = SDP) {
 
 const EMPTY_COUNTS = { pending: 0, inFlight: 0, active: 0, reservations: 0 };
 
-it.each(["gpt-live-1", "gpt-live-1.2"])(
-  "negotiates native camera media only for video-capable %s",
-  async (model) => {
+it.each([
+  ["gpt-live-1", "9", "sendonly", true, false],
+  ["gpt-live-1.2", "9", "sendonly", true, true],
+  ["gpt-live-1.2", "9", "sendonly", false, true],
+  ["gpt-live-1.2", "0", "sendonly", true, false],
+  ["gpt-live-1.2", "9", "inactive", true, false],
+  ["gpt-live-1.2", "", "", true, false],
+] as const)(
+  "negotiates %s camera input on port %s (%s, Gateway control %s)",
+  async (model, port, direction, gatewayOwned, expectsCamera) => {
     const fetchImpl = liveFetch();
     const fixture = liveBroker({ fetchImpl });
     const reservation = await reserveBrowserSession(fixture.realtime, {
       providerConfig: {},
       model,
       runAgentConsult: fixture.runAgentConsult,
-      clientControl: { owner: "gateway" },
-      gatewayControl: {
-        bindBridge: vi.fn(),
-        bindControl: vi.fn(),
-        handleDelegationInput: () => "consult",
-      },
+      ...(gatewayOwned
+        ? {
+            clientControl: { owner: "gateway" as const },
+            gatewayControl: {
+              bindBridge: vi.fn(),
+              bindControl: vi.fn(),
+              handleDelegationInput: () => "consult" as const,
+            },
+          }
+        : {}),
     });
-    const sdp = `${SDP}m=video 9 UDP/TLS/RTP/SAVPF 102\r\na=sendonly\r\na=rtpmap:102 H264/90000\r\n`;
+    const sdp = port
+      ? `${SDP}m=video ${port} UDP/TLS/RTP/SAVPF 102\r\na=${direction}\r\na=rtpmap:102 H264/90000\r\n`
+      : SDP;
     const response = await answerOffer(fixture, reservation.clientSecret, sdp);
     if (model === "gpt-live-1") {
       expect(response.res.statusCode).toBe(400);
@@ -107,7 +120,9 @@ it.each(["gpt-live-1", "gpt-live-1.2"])(
       session: {
         model,
         delegation: { type: "client" },
-        instructions: expect.stringContaining("answer directly from fresh video"),
+        instructions: expectsCamera
+          ? expect.stringContaining("answer directly from fresh video")
+          : expect.not.stringContaining("answer directly from fresh video"),
       },
       transport: { type: "webrtc", sdp },
     });

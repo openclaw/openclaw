@@ -37,3 +37,14 @@ export function assertOpenAIRealtimeMediaOffer(sdp: string, supportsVideo = fals
     throw new Error("OpenAI Realtime Gateway control requires active audio media");
   }
 }
+
+export function offersCameraInput(sdp: string): boolean {
+  return sdp
+    .split(/^m=/mu)
+    .slice(1)
+    .some(
+      (section) =>
+        /^video[ \t]+[1-9]\d*(?:[ \t/]|$)/iu.test(section) &&
+        !/^a=(?:inactive|recvonly)\s*$/imu.test(section),
+    );
+}

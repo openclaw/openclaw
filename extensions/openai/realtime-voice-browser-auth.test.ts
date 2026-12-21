@@ -453,29 +453,25 @@ describe("OpenAI realtime public projection", () => {
   beforeEach(resetTestState);
   afterEach(restoreTestEnvironment);
 
-  it.each([
-    ["gpt-live-1", false, false],
-    ["gpt-live-1.2", true, true],
-    ["gpt-realtime-2.1", true, false],
-  ] as const)(
-    "projects %s video support for the negotiated browser control owner",
-    async (model, clientVideo, gatewayVideo) => {
-      const { api } = projectionFixture(true);
+  it.each(["gpt-live-1", "gpt-live-1.2"])(
+    "keeps %s native video separate from browser snapshots and relay audio",
+    async (model) => {
+      const { api, project } = projectionFixture(true);
       const context = { providerConfig: { apiKey: "test-api-key", model }, model };
-      for (const [clientControl, supportsVideoFrames] of [
-        [undefined, clientVideo],
-        [{ owner: "gateway" as const }, gatewayVideo],
-      ] as const) {
+      const video = model === "gpt-live-1.2";
+      for (const clientControl of [undefined, { owner: "gateway" as const }]) {
         const request = { ...context, clientControl };
-        expect(api.resolveBrowserSessionCapabilities(request)).toMatchObject({
-          supportsVideoFrames,
-        });
-        expect(await api.resolveBrowserSessionCapabilitiesAsync(request)).toMatchObject({
-          supportsVideoFrames,
-        });
+        const expected = { supportsVideoFrames: false, supportsWebRTCVideo: video };
+        expect(api.resolveBrowserSessionCapabilities(request)).toMatchObject(expected);
+        expect(await api.resolveBrowserSessionCapabilitiesAsync(request)).toMatchObject(expected);
       }
       expect(api.resolveGatewayRelayCapabilities(context)).toMatchObject({
-        supportsVideoFrames: model === "gpt-realtime-2.1",
+        supportsVideoFrames: false,
+        supportsWebRTCVideo: false,
+      });
+      expect(project({ model })).toEqual({
+        config: { model },
+        clientHints: { gatewayRelaySupported: !video },
       });
     },
   );

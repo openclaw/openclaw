@@ -46,7 +46,7 @@ import {
   resolveOpenAIQuicksilverVoice,
   supportsOpenAIGptLiveVideo,
 } from "./realtime-quicksilver.js";
-import { assertOpenAIRealtimeMediaOffer } from "./realtime-sdp-offer.js";
+import { assertOpenAIRealtimeMediaOffer, offersCameraInput } from "./realtime-sdp-offer.js";
 import {
   createOpenAIRealtimeSessionLease,
   type OpenAIRealtimeSession,
@@ -399,6 +399,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
         ? buildOpenAIQuicksilverSession({
             model: offer.request.model,
             hostControlsInput: Boolean(offer.nativeControl?.handleDelegationInput),
+            cameraInput: supportsOpenAIGptLiveVideo(offer.request.model) && offersCameraInput(sdp),
             instructions: offer.request.instructions,
             voice: offer.request.voice,
             initialItems: offer.request.initialItems,

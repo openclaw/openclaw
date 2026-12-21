@@ -351,7 +351,10 @@ function toolBrowser(dynamicVoice = false) {
 
 it("admits Gateway-owned camera sessions only when the provider supports video", async () => {
   const fixture = toolBrowser();
-  Object.assign(fixture.provider.capabilities, { supportsVideoFrames: true });
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: true,
+    supportsVideoFrames: false,
+  });
   const launch = {
     model: "gpt-live-1.2",
     capabilities: ["gateway-control-v1", "camera-frame"],
@@ -361,7 +364,10 @@ it("admits Gateway-owned camera sessions only when the provider supports video",
     expect.objectContaining({ model: "gpt-live-1.2", clientControl: { owner: "gateway" } }),
   );
   fixture.createBrowserSession.mockClear();
-  Object.assign(fixture.provider.capabilities, { supportsVideoFrames: false });
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: false,
+    supportsVideoFrames: true,
+  });
   await fixture.attempt(undefined, launch);
   expectErrorResponse(fixture.respond, expect.stringContaining("does not support browser video"));
   expect(fixture.createBrowserSession).not.toHaveBeenCalled();
