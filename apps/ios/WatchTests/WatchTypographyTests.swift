@@ -4,6 +4,21 @@ import UIKit
 @testable import OpenClawWatchApp
 
 struct WatchTypographyTests {
+    @Test func `chat headers identify new replies and keep system messages distinct`() {
+        let user = WatchChatItem(id: "1", role: "user", text: "Hello")
+        let reply = WatchChatItem(id: "2", role: "assistant", text: "Hello!")
+        let followUp = WatchChatItem(id: "3", role: "Assistant", text: "How can I help?")
+        let system = WatchChatItem(id: "4", role: "system", text: "Session started")
+
+        #expect(!user.showsSender(after: reply, compact: false))
+        #expect(reply.showsSender(after: nil, compact: false))
+        #expect(reply.showsSender(after: user, compact: false))
+        #expect(!followUp.showsSender(after: reply, compact: false))
+        #expect(followUp.showsSender(after: system, compact: false))
+        #expect(!reply.showsSender(after: user, compact: true))
+        #expect(system.showsSender(after: reply, compact: true))
+    }
+
     @Test func `bundled fonts load from watch app bundle`() {
         for name in [
             "RedHatDisplay-Regular",

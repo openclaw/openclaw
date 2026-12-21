@@ -1045,44 +1045,43 @@ private enum WatchExecApprovalDisplay {
 }
 
 private struct WatchChatBubble: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let item: WatchChatItem
+    let compact: Bool
+    let showSender: Bool
     var avatarImageSource: String?
     var avatarText: String?
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            if !self.isUser {
-                WatchClawAvatar(
-                    size: 18,
-                    imageSource: self.avatarImageSource,
-                    text: self.avatarText)
-            } else {
-                Spacer(minLength: 20)
+        VStack(alignment: .leading, spacing: 3) {
+            if self.showSender {
+                HStack(spacing: 4) {
+                    if self.item.role.lowercased() != "system" {
+                        WatchClawAvatar(
+                            size: 15,
+                            imageSource: self.avatarImageSource,
+                            text: self.avatarText)
+                            .accessibilityHidden(true)
+                    }
+                    Text(self.item.localizedRoleTitle)
+                        .font(WatchClawType.label(size: 11))
+                        .foregroundStyle(Color(red: 1, green: 0.42, blue: 0.42))
+                }
             }
-
-            VStack(alignment: self.isUser ? .trailing : .leading, spacing: 3) {
-                Text(self.item.localizedRoleTitle)
-                    .font(WatchClawType.label(size: 9, weight: .bold))
-                    .foregroundStyle(self.isUser ? .secondary : WatchClawStyle.accent)
-                Text(self.item.text)
-                    .font(WatchClawType.body(size: 13))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .frame(maxWidth: 132, alignment: self.isUser ? .trailing : .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(self.isUser ? WatchClawStyle.accent.opacity(0.88) : WatchClawStyle.surface)
-            }
-
-            if self.isUser {
-                WatchMiniUserDot()
-            } else {
-                Spacer(minLength: 20)
-            }
+            Text(verbatim: self.item.text)
+                .font(WatchClawType.body(size: self.compact ? 13 : 14))
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, self.compact ? 7 : 10)
+        .padding(.vertical, self.textSize >= .xxLarge ? 4 : (self.compact ? 5 : 7))
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(self.isUser ? WatchClawStyle.accent.opacity(0.85) : Color.white.opacity(0.10))
+        }
+        .padding(self.isUser ? .leading : .trailing, self.isUser ? 18 : (self.compact ? 0 : 3))
+        .frame(maxWidth: .infinity, alignment: self.isUser ? .trailing : .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: self.item.localizedRoleTitle + ", " + self.item.text))
     }
 
     private var isUser: Bool {
@@ -1091,6 +1090,17 @@ private struct WatchChatBubble: View {
 }
 
 extension WatchChatItem {
+    func showsSender(after previous: Self?, compact: Bool) -> Bool {
+        switch self.role.lowercased() {
+        case "user":
+            false
+        case "system":
+            true
+        default:
+            !compact && previous?.role.lowercased() != self.role.lowercased()
+        }
+    }
+
     fileprivate var localizedRoleTitle: String {
         switch self.role.lowercased() {
         case "user":
@@ -1117,55 +1127,72 @@ private struct WatchChatTimelineView: View {
     @State private var voiceReplyTimeout: Task<Void, Never>?
     @State private var isVisible = false
 
+    private var compact: Bool {
+        WKInterfaceDevice.current().screenBounds.height < 230
+    }
+
+    @ViewBuilder private var messages: some View {
+        if self.items.isEmpty {
+            WatchChatEmptyState(statusText: self.statusText)
+        } else {
+            ForEach(Array(self.items.enumerated()), id: \.element.id) { index, item in
+                let previous = index == 0 ? nil : self.items[index - 1]
+                WatchChatBubble(
+                    item: item,
+                    compact: self.compact,
+                    showSender: item.showsSender(after: previous, compact: self.compact),
+                    avatarImageSource: self.avatarImageSource,
+                    avatarText: self.avatarText)
+            }
+        }
+
+        if let sendStatusText, !sendStatusText.isEmpty {
+            WatchTinyStatus(text: sendStatusText)
+        }
+
+        ForEach(self.store.savedChatDeliveryReceipts, id: \.commandId) { receipt in
+            WatchChatDeliveryReceiptView(receipt: receipt)
+        }
+
+        if let voiceStatusText = self.voiceStatusText {
+            VStack(alignment: .leading, spacing: 3) {
+                // Watch TTS runs through AVSpeechSynthesizer, which has no
+                // metering API, so speaking uses the wave's synthetic pulse.
+                TalkWaveformView(
+                    phase: self.speechPlayback.isSpeaking ? .speaking(level: nil) : .thinking)
+                    .frame(height: 24)
+                    .accessibilityHidden(true)
+                WatchTinyStatus(text: voiceStatusText)
+            }
+        }
+
+        if let errorText = self.speechPlayback.errorText {
+            WatchTinyStatus(text: errorText)
+        }
+    }
+
     var body: some View {
-        VStack(spacing: 7) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 8) {
-                    if self.items.isEmpty {
-                        WatchChatEmptyState(statusText: self.statusText)
-                    } else {
-                        ForEach(self.items) { item in
-                            WatchChatBubble(
-                                item: item,
-                                avatarImageSource: self.avatarImageSource,
-                                avatarText: self.avatarText)
-                        }
+        VStack(spacing: self.compact ? 1 : 4) {
+            GeometryReader { viewport in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: self.compact ? 4 : 6) {
+                        self.messages
                     }
-
-                    if let sendStatusText, !sendStatusText.isEmpty {
-                        WatchTinyStatus(text: sendStatusText)
-                    }
-
-                    ForEach(self.store.savedChatDeliveryReceipts, id: \.commandId) { receipt in
-                        WatchChatDeliveryReceiptView(receipt: receipt)
-                    }
-
-                    if let voiceStatusText = self.voiceStatusText {
-                        VStack(alignment: .leading, spacing: 3) {
-                            // Watch TTS runs through AVSpeechSynthesizer, which has no
-                            // metering API, so speaking uses the wave's synthetic pulse.
-                            TalkWaveformView(
-                                phase: self.speechPlayback.isSpeaking ? .speaking(level: nil) : .thinking)
-                                .frame(height: 24)
-                                .accessibilityHidden(true)
-                            WatchTinyStatus(text: voiceStatusText)
-                        }
-                    }
-
-                    if let errorText = self.speechPlayback.errorText {
-                        WatchTinyStatus(text: errorText)
-                    }
+                    .padding(.horizontal, self.compact ? 4 : 5)
+                    .padding(.top, self.compact ? 1 : 3)
+                    .frame(
+                        maxWidth: .infinity,
+                        minHeight: self.items.isEmpty ? nil : viewport.size.height,
+                        alignment: .topLeading)
 
                     WatchSecondaryButton(title: "Refresh") {
                         self.onRefresh?()
                     }
+                    .padding(.horizontal, 5)
+                    .padding(.bottom, 4)
                 }
-                .padding(.horizontal, 8)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
 
             WatchChatComposer(
                 onComposeMessage: {
@@ -1182,9 +1209,10 @@ private struct WatchChatTimelineView: View {
                 onStopSpeaking: {
                     self.speechPlayback.stop()
                 })
-                .padding(.horizontal, 7)
-                .padding(.bottom, 5)
+                .padding(.horizontal, self.compact ? 11 : 12)
+                .padding(.bottom, self.compact ? 9 : 12)
         }
+        .ignoresSafeArea(.container, edges: .bottom)
         .background(WatchClawStyle.background.ignoresSafeArea())
         .navigationTitle("Chat")
         .onChange(of: self.store.chatCompletion) { _, _ in
@@ -1297,19 +1325,6 @@ private struct WatchChatEmptyState: View {
     }
 }
 
-private struct WatchMiniUserDot: View {
-    var body: some View {
-        Text("You")
-            .font(WatchClawType.label(size: 8, weight: .bold))
-            .foregroundStyle(.white.opacity(0.86))
-            .frame(width: 22, height: 18)
-            .background {
-                Capsule(style: .continuous)
-                    .fill(Color.white.opacity(0.10))
-            }
-    }
-}
-
 private struct WatchChatComposer: View {
     let onComposeMessage: () -> Void
     let onStartVoiceTurn: () -> Void
@@ -1323,26 +1338,25 @@ private struct WatchChatComposer: View {
             Button {
                 self.onComposeMessage()
             } label: {
-                HStack(spacing: 5) {
-                    Text("Message OpenClaw")
-                        .font(WatchClawType.body(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "text.bubble")
-                        .font(WatchClawType.symbol(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        self.composeIcon
+                        Text("Write…")
+                            .font(WatchClawType.body(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    self.composeIcon
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, minHeight: 40)
                 .background {
-                    watchPanelBackground(
-                        Capsule(style: .continuous),
-                        fill: Color.white.opacity(0.09),
-                        border: Color.white.opacity(0.16))
+                    watchPanelBackground(Capsule(), fill: WatchClawStyle.raised)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Message OpenClaw")
             .disabled(self.isAwaitingVoiceReply)
 
             Button {
@@ -1366,16 +1380,20 @@ private struct WatchChatComposer: View {
                     }
                 }
                 .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
-                .padding(8)
-                .background {
-                    Circle()
-                        .fill(WatchClawStyle.hotGradient)
-                }
+                .frame(width: 40, height: 40)
+                .background(WatchClawStyle.hotGradient, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(self.voiceButtonAccessibilityLabel)
         }
+    }
+
+    private var composeIcon: some View {
+        Image(systemName: "text.bubble")
+            .font(WatchClawType.symbol(size: 15, weight: .medium))
+            .accessibilityHidden(true)
     }
 
     private var voiceButtonAccessibilityLabel: String {

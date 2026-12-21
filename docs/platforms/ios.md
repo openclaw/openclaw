@@ -227,7 +227,7 @@ Pair the Watch with the iPhone in Apple's Watch app, install OpenClaw from **Wat
 ### Talk to Claw with the iPhone
 
 1. Connect the iPhone to your Gateway and select the chat you want to use.
-2. On the Watch, open **Talk to Claw**, then tap the voice button beside **Message OpenClaw**.
+2. On the Watch, open **Talk to Claw**, then tap the voice button beside **Write…**.
 3. Dictate and submit. Keep Chat open on the Watch to hear the reply.
 
 The iPhone must stay available to relay messages, and both apps must be up to date. A **queued** label does not mean the Gateway processed the message. The spoken-reply wait expires after 90 seconds with **Spoken reply timed out. Check Chat on iPhone.**; the Gateway run continues. Messages expire 48 hours after submission.
