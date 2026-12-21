@@ -3,6 +3,7 @@ import {
   conversationRouteContextFromMsgContext,
   parseConversationRouteContext,
   parseStoredConversationRouteContext,
+  refreshStoredConversationRouteContext,
   serializeStoredConversationRouteContext,
 } from "./conversation-route-context.js";
 
@@ -44,6 +45,25 @@ describe("conversation route context", () => {
     expect(
       parseConversationRouteContext({ peerId: "peer-a", memberRoleIds: ["role-a", ""] }),
     ).toBeUndefined();
+  });
+
+  it("keeps default thread ownership distinct from an observed empty route", () => {
+    const stored = refreshStoredConversationRouteContext(null, 0, 100, true);
+    const next = refreshStoredConversationRouteContext(stored, 100, 200);
+    expect(parseStoredConversationRouteContext(next, 200)).toStrictEqual({
+      defaultThreadOwner: true,
+    });
+    expect(parseStoredConversationRouteContext(next, 300)).toBeUndefined();
+    expect(refreshStoredConversationRouteContext(next, 300, 400)).toBeNull();
+    const observed = serializeStoredConversationRouteContext(null, 100);
+    const confirmed = refreshStoredConversationRouteContext(observed, 100, 200, true);
+    expect(parseStoredConversationRouteContext(confirmed, 200)).toStrictEqual({
+      context: null,
+      defaultThreadOwner: true,
+    });
+    expect(
+      conversationRouteContextFromMsgContext({ ConversationRouteThreadOwnerId: null }),
+    ).toEqual({ threadOwnerId: null });
   });
 
   it("invalidates an envelope when an older writer advances association activity", () => {

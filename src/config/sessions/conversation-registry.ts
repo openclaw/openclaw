@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
@@ -660,4 +661,43 @@ export async function resolveCurrentSessionPrimaryConversation(
   return conversation?.sessionId === scope.sessionId && conversation.sessionKey === scope.sessionKey
     ? conversation
     : undefined;
+}
+
+export type SessionThreadAddress = {
+  channel: string;
+  accountId?: string;
+  to: string;
+  threadId: string | number;
+  threadOwnerId: string | null;
+};
+
+export async function resolveSessionThreadRef(
+  scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
+  thread: SessionThreadAddress,
+): Promise<string | undefined> {
+  const current = await resolveCurrentSessionPrimaryConversation(scope);
+  if (
+    !current ||
+    current.channel !== thread.channel ||
+    current.accountId !== normalizeAccountId(thread.accountId) ||
+    current.threadId !== String(thread.threadId) ||
+    current.threadOwnerId !== thread.threadOwnerId
+  ) {
+    return undefined;
+  }
+  const to = thread.to.trim();
+  if (current.target !== to) {
+    const { deliveryRoutesShareConversation } =
+      await import("../../channels/conversation-resolution.js");
+    if (
+      deliveryRoutesShareConversation({
+        channel: thread.channel,
+        left: { to: current.target, threadId: current.threadId },
+        right: { to, threadId: thread.threadId, transport: true },
+      }) !== true
+    ) {
+      return undefined;
+    }
+  }
+  return current.conversationRef;
 }

@@ -203,7 +203,13 @@ export function selectConversationRowsFromDatabase(
             }
           : {}),
         ...(role ? { observedFromSession: true as const } : {}),
-        ...(routeContext ? { routeContextObserved: true as const } : {}),
+        ...(routeContext?.context !== undefined ? { routeContextObserved: true as const } : {}),
+        ...(associationIsCurrent &&
+        (options.deliveryAddress || options.primarySession) &&
+        routeContext?.defaultThreadOwner &&
+        !record.threadOwnerId
+          ? { threadOwnerId: null }
+          : {}),
         ...(routeContext?.context ? { routeContext: routeContext.context } : {}),
         firstSeenAt: row.first_seen_at ?? row.conversation_created_at,
         lastSeenAt: row.last_seen_at ?? row.conversation_updated_at,

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
@@ -378,6 +378,51 @@ describe("conversation registry", () => {
       importedThread: true,
       accountId: "work",
       observedFromSession: true,
+    });
+  });
+
+  it("preserves explicit default ownership without claiming inbound activity after restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread(null);
+    const session = sessionScope(key);
+    const delivery = {
+      channel: route.channel,
+      accountId: route.accountId,
+      target: route.to,
+      threadId: String(route.threadId),
+    };
+    const current = () => resolveCurrentConversationByDelivery(registryScope(), delivery);
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: undefined });
+    const before = await current();
+    expect(before).toMatchObject({ conversation: { sessionKey: key } });
+    expect(before).not.toHaveProperty("conversation.threadOwnerId");
+    const entry = await updateSessionLastRouteInScope(session, route);
+    assert(entry);
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: undefined });
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    const owner = await resolveCurrentSessionPrimaryConversation({
+      ...session,
+      sessionId: entry.sessionId,
+    });
+    expect(owner).toMatchObject({ conversationRef: identity.conversationRef, threadOwnerId: null });
+    expect(owner).not.toHaveProperty("routeContextObserved");
+    expect(await current()).toMatchObject({
+      conversation: { sessionKey: key, threadOwnerId: null },
+    });
+  });
+
+  it("retains the default owner of an inbound forum route after a restart", async () => {
+    const { identity, route, sessionKey } = importedForumThread();
+    const session = sessionScope(sessionKey);
+    const entry = await updateSessionLastRouteInScope(session, route);
+    assert(entry);
+    const routeContext = { peerId: identity.peerId, threadOwnerId: null };
+    await commitInitialization(session, { routeContext });
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await primary(session, entry.sessionId)).toMatchObject({
+      conversationRef: identity.conversationRef,
+      threadOwnerId: null,
+      routeContextObserved: true,
+      routeContext,
     });
   });
 
