@@ -157,6 +157,25 @@ describe("templates cli", () => {
     vi.restoreAllMocks();
   });
 
+  it("does not announce an added agent when the workspace appears after planning", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const { applyTemplateAddPlanStateless } = await vi.importActual<
+      typeof import("../templates/add-stateless.js")
+    >("../templates/add-stateless.js");
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan, options) => {
+      await mkdir(workspace);
+      return applyTemplateAddPlanStateless(plan, options);
+    });
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining("created after planning"),
+    );
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
+  });
+
   it("blocks local Add while Templates is off", async () => {
     mocks.loadConfig.mockReturnValue(disabledTemplatesConfig);
     mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);
