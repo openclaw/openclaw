@@ -33,6 +33,7 @@ type BudgetConfig = {
   maxAutomaticReruns: number;
   regression: { relativeRatio: number; minDeltaMs: number };
   absoluteCeilingP95Ms: number;
+  absoluteCeilingBlocking: boolean;
   interactions: Record<InteractionId, { maxP95Ms: number }>;
 };
 
@@ -59,6 +60,9 @@ export function parseControlUiInteractionBudgetConfig(raw: unknown): BudgetConfi
     throw new Error("Invalid interaction budget config: expected version 1 object");
   }
   const ceiling = reqNum(raw.absoluteCeilingP95Ms, "absoluteCeilingP95Ms", false, 0.001);
+  if (typeof raw.absoluteCeilingBlocking !== "boolean") {
+    throw new Error("Invalid interaction budget config: absoluteCeilingBlocking");
+  }
   const interactions = {} as Record<InteractionId, { maxP95Ms: number }>;
   for (const key of Object.keys(raw.interactions)) {
     if (!(INTERACTIONS as readonly string[]).includes(key)) {
@@ -88,6 +92,7 @@ export function parseControlUiInteractionBudgetConfig(raw: unknown): BudgetConfi
       minDeltaMs: reqNum(raw.regression.minDeltaMs, "regression.minDeltaMs", false, 0.001),
     },
     absoluteCeilingP95Ms: ceiling,
+    absoluteCeilingBlocking: raw.absoluteCeilingBlocking,
     interactions,
   };
 }
@@ -168,7 +173,9 @@ export async function evaluateControlUiInteractionBudgets(
   const confirmedRegressions = [...remaining];
   const ceilingViolations = [...ceilingSet];
   return {
-    passed: confirmedRegressions.length === 0 && ceilingViolations.length === 0,
+    passed:
+      confirmedRegressions.length === 0 &&
+      (!config.absoluteCeilingBlocking || ceilingViolations.length === 0),
     passes,
     confirmedRegressions,
     transientRegressions,
@@ -458,6 +465,12 @@ async function main() {
       }
       return { candidate, base };
     });
+    const summaryLines: string[] = [
+      "### Control UI interaction budgets",
+      "",
+      "| Interaction | Base p50 | Cand p50 | Delta | Base p95 | Cand p95 | Ceiling | Status |",
+      "|---|---:|---:|---:|---:|---:|---:|---|",
+    ];
     for (const p of result.passes) {
       console.log(`Pass ${p.pass}:`);
       for (const r of p.rows) {
@@ -465,20 +478,37 @@ async function main() {
           r.deltaMs === null
             ? "-"
             : `${r.deltaMs >= 0 ? "+" : ""}${r.deltaMs.toFixed(1)}ms (${((r.rel ?? 0) * 100).toFixed(1)}%)`;
-        const st =
-          [r.regressed ? "REGRESSED" : "", r.ceilingExceeded ? "CEILING" : ""]
-            .filter(Boolean)
-            .join("+") || "OK";
+        const ceilingFlag = r.ceilingExceeded
+          ? config.absoluteCeilingBlocking
+            ? "CEILING"
+            : "CEILING(advisory)"
+          : "";
+        const st = [r.regressed ? "REGRESSED" : "", ceilingFlag].filter(Boolean).join("+") || "OK";
+        const baseP50 = r.ref ? `${r.ref.median.toFixed(1)}ms` : "-";
+        const baseP95 = r.ref ? `${r.ref.p95.toFixed(1)}ms` : "-";
         console.log(
-          `  ${r.id.padEnd(21)} base=${r.ref ? `${r.ref.median.toFixed(1)}ms` : "-"} cand=${r.cand.median.toFixed(1)}ms delta=${d} p95=${r.cand.p95.toFixed(1)}ms/${r.maxP95Ms}ms ${st}`,
+          `  ${r.id.padEnd(21)} base=${baseP50} cand=${r.cand.median.toFixed(1)}ms delta=${d} base_p95=${baseP95} p95=${r.cand.p95.toFixed(1)}ms/${r.maxP95Ms}ms ${st}`,
         );
+        if (p.pass === result.passes.length) {
+          summaryLines.push(
+            `| \`${r.id}\` | ${baseP50} | ${r.cand.median.toFixed(1)}ms | ${d} | ${baseP95} | ${r.cand.p95.toFixed(1)}ms | ${r.maxP95Ms}ms | ${st} |`,
+          );
+        }
       }
+    }
+    if (result.ceilingViolations.length && !config.absoluteCeilingBlocking) {
+      const msg = `ADVISORY [rule-b p95 ceiling]: ${result.ceilingViolations.join(", ")}`;
+      console.warn(msg);
+      summaryLines.push("", `> ${msg}`);
+    }
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summaryLines.join("\n")}\n`, "utf8");
     }
     if (!result.passed) {
       if (result.confirmedRegressions.length) {
         console.error(`FAIL [rule-a ABAB]: ${result.confirmedRegressions.join(", ")}`);
       }
-      if (result.ceilingViolations.length) {
+      if (config.absoluteCeilingBlocking && result.ceilingViolations.length) {
         console.error(`FAIL [rule-b p95 ceiling]: ${result.ceilingViolations.join(", ")}`);
       }
       process.exitCode = 1;

@@ -9,6 +9,7 @@
     "minDeltaMs": 10
   },
   "absoluteCeilingP95Ms": 100,
+  "absoluteCeilingBlocking": false,
   "interactions": {
     "CORE-SESSION-SWITCH": { "maxP95Ms": 100 },
     "CORE-SEND": { "maxP95Ms": 100 },

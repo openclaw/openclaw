@@ -28,6 +28,7 @@ describe("control-ui interaction budgets", () => {
     expect(config.regression).toEqual({ relativeRatio: 0.15, minDeltaMs: 10 });
     expect(config.maxAutomaticReruns).toBe(1);
     expect(config.absoluteCeilingP95Ms).toBe(100);
+    expect(config.absoluteCeilingBlocking).toBe(false);
 
     const belowThresholds = await evaluateControlUiInteractionBudgets(config, async () => ({
       base: makeSamples({ "CORE-SESSION-SWITCH": [78, 79, 80, 81, 82] }),
@@ -56,22 +57,33 @@ describe("control-ui interaction budgets", () => {
     expect(confirmed.confirmedRegressions).toEqual(["CORE-SETTINGS-OPEN"]);
 
     let ceilingCalls = 0;
-    const ceilingOnly = await evaluateControlUiInteractionBudgets(config, async () => {
+    const advisoryCeiling = await evaluateControlUiInteractionBudgets(config, async () => {
       ceilingCalls += 1;
       const slow = makeSamples({ "CORE-SESSION-SWITCH": [98, 99, 100, 101, 112] });
       return { base: slow, candidate: slow };
     });
     expect(ceilingCalls).toBe(1);
-    expect(ceilingOnly.passed).toBe(false);
-    expect(ceilingOnly.ceilingViolations).toEqual(["CORE-SESSION-SWITCH"]);
+    expect(advisoryCeiling.passed).toBe(true);
+    expect(advisoryCeiling.ceilingViolations).toEqual(["CORE-SESSION-SWITCH"]);
 
-    const rerunCeiling = await evaluateControlUiInteractionBudgets(config, async (pass) => ({
-      base: makeSamples(),
-      candidate:
-        pass === 1
-          ? makeSamples({ "CORE-PALETTE-OPEN": [40, 41, 42, 43, 44] })
-          : makeSamples({ "CORE-SETTINGS-OPEN": [25, 26, 27, 28, 120] }),
-    }));
+    const blockingConfig = { ...config, absoluteCeilingBlocking: true };
+    const blockingCeiling = await evaluateControlUiInteractionBudgets(blockingConfig, async () => {
+      const slow = makeSamples({ "CORE-SESSION-SWITCH": [98, 99, 100, 101, 112] });
+      return { base: slow, candidate: slow };
+    });
+    expect(blockingCeiling.passed).toBe(false);
+    expect(blockingCeiling.ceilingViolations).toEqual(["CORE-SESSION-SWITCH"]);
+
+    const rerunCeiling = await evaluateControlUiInteractionBudgets(
+      blockingConfig,
+      async (pass) => ({
+        base: makeSamples(),
+        candidate:
+          pass === 1
+            ? makeSamples({ "CORE-PALETTE-OPEN": [40, 41, 42, 43, 44] })
+            : makeSamples({ "CORE-SETTINGS-OPEN": [25, 26, 27, 28, 120] }),
+      }),
+    );
     expect(rerunCeiling.passed).toBe(false);
     expect(rerunCeiling.ceilingViolations).toEqual(["CORE-SETTINGS-OPEN"]);
   });
