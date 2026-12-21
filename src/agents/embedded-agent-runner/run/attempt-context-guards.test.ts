@@ -74,6 +74,7 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
+    getPromptCacheRetention: () => "short" as const,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -504,6 +505,58 @@ describe("installEmbeddedAttemptContextGuards", () => {
 
       guards.remove();
       expect(input.activeSession.agent.transformContext).toBe(originalTransform);
+    },
+  );
+
+  it.each([
+    { retention: "short" as const, expectedCleared: true },
+    { retention: "none" as const, expectedCleared: false },
+  ])(
+    "applies warm cache-busting eviction only when cache retention is active (retention=$retention)",
+    async ({ retention, expectedCleared }) => {
+      hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - 10_000);
+      const input = createInput({
+        getPromptCacheRetention: () => retention,
+      });
+      const pricedOpenAiModel = makeProviderModelFixture({
+        id: "gpt-5.4-mini",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "http://127.0.0.1:1",
+        contextWindow: 200_000,
+        maxTokens: 16_384,
+        cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
+      });
+      input.attempt = {
+        ...input.attempt,
+        config: {
+          agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
+        } as never,
+        model: pricedOpenAiModel as never,
+        modelId: pricedOpenAiModel.id,
+        provider: pricedOpenAiModel.provider,
+      };
+      const messages: AgentMessage[] = [
+        { role: "user", content: "first", timestamp: 1 },
+        assistant("a1"),
+        makeTextToolResult("old-big", "read", "x".repeat(52_000), false, 1),
+        assistant("a2"),
+        assistant("a3"),
+        assistant("a4"),
+      ];
+
+      const guards = installEmbeddedAttemptContextGuards(input as never);
+      const projected = await input.activeSession.agent.transformContext?.(
+        messages,
+        new AbortController().signal,
+      );
+      const firstTool = projected?.find((message) => message.role === "toolResult");
+      expect(firstTool?.content[0]).toMatchObject({
+        type: "text",
+        text: expectedCleared ? "[Old tool result content cleared]" : "x".repeat(52_000),
+      });
+      guards.remove();
     },
   );
 });

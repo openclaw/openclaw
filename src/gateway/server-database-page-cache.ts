@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import { isErrno } from "../infra/errno.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { PageCacheProgress } from "../infra/sqlite-page-cache.worker.js";
 import {
@@ -55,6 +56,7 @@ export async function warmGatewayDatabasePageCache(params: {
       return;
     }
     const signal = AbortSignal.any([params.signal, AbortSignal.timeout(3 * 60 * 1000)]);
+    let workerStarted = false;
     try {
       target.assertCurrent();
       const identity = await readDatabasePathIdentity(target.path);
@@ -65,6 +67,7 @@ export async function warmGatewayDatabasePageCache(params: {
         signal,
         env: target.env,
       };
+      workerStarted = true;
       await withSqliteReadOnlyWorkerScope(
         async () => {
           const started = performance.now();
@@ -142,6 +145,16 @@ export async function warmGatewayDatabasePageCache(params: {
         { signal, deadlineOwnedByCaller: true },
       );
     } catch (error) {
+      if (
+        !workerStarted &&
+        target.kind === "agent" &&
+        isErrno(error) &&
+        error.code === "ENOENT" &&
+        error.syscall === "stat" &&
+        error.path === target.path
+      ) {
+        continue;
+      }
       if (!params.signal.aborted) {
         params.log.warn(`database page-cache warm failed (${target.kind}): ${String(error)}`);
       }

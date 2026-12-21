@@ -164,7 +164,10 @@ excerpt is exactly the approved summary.
 
 Project recall and Knowledge prompt hooks share one second of preparation wait
 per turn. When a hook runs out of time, the turn continues without its context
-and logs a hook timeout. If project recall runs out of time, the turn continues
+and logs a hook timeout. After the wait is spent, other Knowledge hooks are
+skipped, and the standing memory index is added only if it is already cached.
+These skips are logged at debug level.
+If project recall runs out of time, the turn continues
 without project candidates and emits a `diagnostic.phase.completed`
 event named `project-memory.recall`, with `outcome: skipped`,
 `reason: budget_exceeded`, and the elapsed time. Cold vault scans can exceed

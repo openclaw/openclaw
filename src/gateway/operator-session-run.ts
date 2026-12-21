@@ -43,7 +43,7 @@ export function prepareGatewayOperatorSessionRun(params: {
   const source = createDynamicSessionSourceAssertion(
     () => params.currentSource().assertSourceCurrent,
     () => {
-      throw createSessionWorkStartChangedError(params.sessionKey);
+      throw createSessionWorkStartChangedError(params.sessionKey, "session source changed");
     },
   );
   const assertCurrent = composeSessionSourceAssertion([source], (assertSources) => {

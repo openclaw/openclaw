@@ -159,6 +159,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    supportsNativeAudio: sessionRuntime.transport.supportsNativeAudio,
     toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
     getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,

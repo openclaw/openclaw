@@ -36,7 +36,7 @@ Then make the room always-on by disabling mention gating for that room. The room
 
 Two settings silently disable ambient room events even when `unmentionedInbound: "room_event"` is set.
 
-**Mention gating must be off for the room.** `requireMention: true` drops unmentioned messages before routing, so they never become room events. The agent then has no room backlog at all — it only ever sees messages that mentioned it. If the agent reports that it cannot see recent room history, check mention gating before anything else.
+**Mention gating must be off for the room.** With `requireMention: true`, unmentioned messages don't become room events. When someone later mentions the bot on Discord, OpenClaw can still include those messages as [recent channel history](/channels/discord/sessions-and-events#session-and-thread-behavior).
 
 **The agent needs the `message` tool.** Room events use strict visible delivery, so posting requires `message(action=send)`. The `message` tool ships in the `messaging` tool profile; the `minimal` and `coding` profiles do not include it. An agent on `tools.profile: "coding"` will listen to room events and can never speak. Grant it explicitly when the profile omits it:
 

@@ -870,31 +870,40 @@ const scribePlugins = () =>
     (plugin, i, all) => all.findIndex((other) => other.id === plugin.id) === i,
   );
 
-async function detectPlugins(host: ScribeReader) {
-  const plugins = scribePlugins();
-  const states = await Promise.all(plugins.map((plugin) => pluginReadiness(host, plugin)));
-  const readiness: Record<string, PluginReadiness> = {};
-  const tokens: Record<string, AccountTokens> = {};
-  plugins.forEach((plugin, i) => {
-    const state = states[i]!;
-    if (state.readiness !== undefined) {
-      readiness[plugin.id] = state.readiness;
-    }
-    if (state.tokens) {
-      tokens[plugin.id] = state.tokens;
-    }
-  });
-  return { readiness, tokens };
+async function detectPlugins(
+  host: ScribeReader,
+  plugins = scribePlugins(),
+): Promise<ScribeDetection> {
+  const detection: ScribeDetection = {};
+  await Promise.all(
+    plugins.map(async (plugin) => {
+      const { readiness, tokens } = await pluginReadiness(host, plugin);
+      if (readiness !== undefined) {
+        (detection.plugins ??= {})[plugin.id] = readiness;
+      }
+      if (tokens) {
+        (detection.tokens ??= {})[plugin.id] = tokens;
+      }
+    }),
+  );
+  return detection;
 }
 
-export async function detectSources(host: ScribeReader, agentId: string): Promise<ScribeDetection> {
+export async function detectSources(
+  host: ScribeReader,
+  agentId: string,
+  scribe?: ScribeDefinition,
+): Promise<ScribeDetection> {
+  if (scribe) {
+    return scribe.plugin ? detectPlugins(host, [scribe.plugin]) : {};
+  }
   const [active, archived, files, plugins] = await Promise.allSettled([
     conversationCount(host, agentId, false),
     conversationCount(host, agentId, true),
     host.request<{ files?: unknown[] }>("agents.files.list", { agentId }),
     detectPlugins(host),
   ]);
-  const detection: ScribeDetection = {};
+  const detection = plugins.status === "fulfilled" ? plugins.value : {};
   if (active.status === "fulfilled" && active.value !== undefined) {
     detection.activeConversations = active.value;
   }
@@ -912,15 +921,6 @@ export async function detectSources(host: ScribeReader, agentId: string): Promis
           : typeof memory.size === "number"
             ? { size: memory.size }
             : {};
-    }
-  }
-  if (plugins.status === "fulfilled") {
-    const { readiness, tokens } = plugins.value;
-    if (Object.keys(readiness).length) {
-      detection.plugins = readiness;
-    }
-    if (Object.keys(tokens).length) {
-      detection.tokens = tokens;
     }
   }
   return detection;

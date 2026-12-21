@@ -88,7 +88,7 @@ describe("fal video generation provider", () => {
         return;
       }
       await generation;
-      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}/image-to-video`);
       expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
     },
   );

@@ -34,6 +34,8 @@ export type LlamaServerPresetOptions = {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
   };
+  defaultDirectIo?: boolean;
+  routerTracked?: boolean;
 };
 
 function assertIniValue(value: string, label: string): string {
@@ -97,9 +99,23 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_DEVICE: "device",
   sm: "split-mode",
   LLAMA_ARG_SPLIT_MODE: "split-mode",
+  lm: "load-mode",
+  LLAMA_ARG_LOAD_MODE: "load-mode",
 
   LLAMA_ARG_KV_UNIFIED_PER_SLOT: "kv-unified-per-slot",
 };
+
+// --load-mode and the switches it replaced (b10809 common/arg.cpp), with their environment names.
+const LOAD_MODE_KEYS = new Set(
+  `load-mode mlock LLAMA_ARG_MLOCK mmap no-mmap LLAMA_ARG_MMAP LLAMA_ARG_NO_MMAP dio direct-io
+  ndio no-direct-io LLAMA_ARG_DIO LLAMA_ARG_NO_DIO`.split(/\s+/u),
+);
+
+// The comment marks the line as written by the plugin: llama.cpp's preset parser ends a value
+// at the first `#`. A load-mode line without it, `load-mode = dio` included, is the operator's.
+const MANAGED_DIRECT_IO_LINE = "load-mode = dio # OpenClaw default";
+const withoutLineEnding = (line: string) => line.replace(/(?:\r\n|\n|\r)$/u, "");
+const isManagedDirectIoLine = (line: string) => withoutLineEnding(line) === MANAGED_DIRECT_IO_LINE;
 
 export function assertMediaPresetLimits(
   args: readonly string[],
@@ -150,6 +166,53 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
       .map((arg) => (arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1))),
   ];
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
+}
+
+function hasLoadModeChoice(keys: Iterable<string>): boolean {
+  return [...keys].some((key) => LOAD_MODE_KEYS.has(key));
+}
+
+// The load-family setting lines of a section, each with its line ending.
+function readLoadSettings(section: string): string[] {
+  return [...section.matchAll(PRESET_SETTING_PATTERN)]
+    .filter(([, key = ""]) => LOAD_MODE_KEYS.has(PRESET_KEY_ALIASES[key] ?? key))
+    .map(([line]) => line);
+}
+
+export function withoutDirectIoDefault(preset: string): string {
+  return preset.replace(PRESET_SETTING_PATTERN, (line: string) =>
+    isManagedDirectIoLine(line) ? "" : line,
+  );
+}
+
+// llama.cpp applies its own config.ini to every llama-server before the environment and the
+// command line: the keys above the first section, then [default] and [*].
+export function hasNativeLoadModeChoice(configIni: string): boolean {
+  const { header, sections } = readModelSections(configIni);
+  return [header, sections.get("default"), sections.get("*")].some((settings) =>
+    hasLoadModeChoice(readSettingKeys(settings)),
+  );
+}
+
+// Adds, keeps or removes the plugin's marked line in one model section. `undefined` keeps it
+// as it is, unless the operator chose a load mode there.
+function updateDirectIoDefault(
+  section: string,
+  wanted: boolean | undefined,
+  newline: string,
+): string {
+  if (!wanted && !section.includes(MANAGED_DIRECT_IO_LINE)) {
+    return section;
+  }
+  const settings = readLoadSettings(section);
+  if (settings.some((line) => !isManagedDirectIoLine(line)) || wanted === false) {
+    return withoutDirectIoDefault(section);
+  }
+  if (!wanted || settings.length === 1) {
+    return section;
+  }
+  const contents = settings.length ? withoutDirectIoDefault(section) : section;
+  return appendSettings(contents, [MANAGED_DIRECT_IO_LINE], newline);
 }
 
 function appendSettings(contents: string, lines: readonly string[], newline: string): string {
@@ -328,20 +391,44 @@ export function buildLlamaServerPreset(
   const configuredIds = params.configuredChatModelIds
     ? new Set(params.configuredChatModelIds.map(normalizePresetName))
     : undefined;
-  for (const id of sections.keys()) {
+  const models = [
+    ...(params.chatModel.mode === "configure" ? [params.chatModel] : []),
+    ...(params.mediaModels ?? []),
+  ];
+  // A requested model outside the inventory gets its section rebuilt below. The section
+  // llama.cpp reads for it keeps its load settings.
+  const rebuilt = new Set(models.map((model) => resolveModelSectionName(sections, model.id)));
+  const carried = new Map<string, string>();
+  for (const [id, section] of sections) {
     if (
       id !== "*" &&
       id !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID &&
       (params.chatModel.mode === "remove" ||
         (configuredIds && !configuredIds.has(normalizePresetName(id))))
     ) {
+      if (rebuilt.has(id)) {
+        carried.set(
+          normalizePresetName(id),
+          readLoadSettings(section)
+            .map((line) => withoutLineEnding(line) + newline)
+            .join(""),
+        );
+      }
       sections.delete(id);
     }
   }
-  const models = [
-    ...(params.chatModel.mode === "configure" ? [params.chatModel] : []),
-    ...(params.mediaModels ?? []),
-  ];
+  const retained = new Set(sections.keys());
+  const directIo =
+    params.defaultDirectIo !== false &&
+    (hasLoadModeChoice(readSettingKeys(sections.get("*"))) ||
+      hasLoadModeChoice(
+        readServiceSettingKeys({
+          ...params.serviceSettings,
+          args: params.serviceSettings?.args?.map((arg) => arg.split("=", 1)[0]!),
+        }),
+      ))
+      ? false
+      : params.defaultDirectIo;
   for (const model of models) {
     const wanted =
       model.draft && !hasLlamaCppDraftOverride(existing, model.id, params.serviceSettings);
@@ -380,6 +467,16 @@ export function buildLlamaServerPreset(
       newline,
       wanted && model.draft?.path ? draftSettings(model.draft.recipe, model.draft.path) : undefined,
     );
+  }
+  for (const [name, section] of sections) {
+    if (name === "*" || name === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID) {
+      continue;
+    }
+    const id = normalizePresetName(name);
+    // Changing a live section reloads the model. A cold start needs positive support.
+    const live = params.routerTracked && (carried.has(id) || retained.has(name));
+    const wanted = live && directIo !== false ? undefined : directIo === true;
+    sections.set(name, updateDirectIoDefault(section + (carried.get(id) ?? ""), wanted, newline));
   }
   const embeddingPath =
     params.embeddingModelPath ??

@@ -2,7 +2,7 @@
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   createQueueSettings,
   createQueueTestRun,
@@ -151,13 +151,9 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
   const foreignFollowup = followup("foreign", "previous-incarnation");
   const queue = readQueue();
   const lane = "test:sessions-abort-queue-authority";
-  const entered = createDeferred();
-  const release = createDeferred();
-  const blocker = enqueueCommandInLane(lane, async () => {
-    entered.resolve();
-    await release.promise;
-  });
-  await entered.promise;
+  const enteredGate = createEnteredGate();
+  const blocker = enqueueCommandInLane(lane, enteredGate.wait);
+  await enteredGate.entered;
   const activeTask = vi.fn(async () => "active");
   const queuedTask = vi.fn(async () => "queued");
   const foreignTask = vi.fn(async () => "foreign");
@@ -186,7 +182,7 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
     expect(getQueueSize(lane)).toBe(3);
     expect(activeTask).not.toHaveBeenCalled();
     expect(queuedTask).not.toHaveBeenCalled();
-    release.resolve();
+    enteredGate.release();
     await blocker;
     expect((await settled).map((result) => result.status)).toEqual([
       "rejected",
@@ -197,7 +193,7 @@ it("Stop all (clearQueued) clears owned lane entries through their signals and p
     expect(foreignTask).toHaveBeenCalledOnce();
     expect(maintenanceTask).toHaveBeenCalledOnce();
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.allSettled([blocker, ...queuedTasks]);
   }
 });

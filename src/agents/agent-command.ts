@@ -377,12 +377,16 @@ async function agentCommandInternalOwned(
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({
+          cfg,
           agentId: sessionAgentId,
           cwd: cwd ?? workspaceDir,
           entry: sessionEntry,

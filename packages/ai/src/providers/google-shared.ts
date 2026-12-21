@@ -7,7 +7,10 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
-import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
+import {
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
+} from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import {
@@ -263,15 +266,15 @@ function buildGoogleThinking(
     if (!model.reasoning) {
       return { enabled: false };
     }
-    if (isGemma4Model(model)) {
-      return { enabled: true, level: ThinkingLevel.HIGH };
+    if (isGoogleGemini25ThinkingBudgetModel(model.id)) {
+      return { enabled: true, budgetTokens: -1 };
     }
-    return isGoogleThinkingLevelModel(model)
-      ? { enabled: true }
-      : { enabled: true, budgetTokens: -1 };
   }
 
-  const clampedReasoning = clampThinkingLevel(model, options.reasoning);
+  const clampedReasoning = clampThinkingLevel(
+    model,
+    isAdaptiveGoogleReasoningLevel(options.reasoning) ? "medium" : options.reasoning,
+  );
   if (clampedReasoning === "off") {
     return disabled();
   }

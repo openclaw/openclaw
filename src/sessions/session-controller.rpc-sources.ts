@@ -29,12 +29,17 @@ import {
   hasReplyOperationExecutionStarted,
   isCurrentSessionControllerOperation,
   sessionControllers,
+  type SessionControllerEntry,
 } from "./session-controller.state.js";
 import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
 } from "./session-controller.stop.js";
-import { rpcSourceRemovalByRef, rpcSourcesByRunId } from "./session-controller.storage.js";
+import {
+  rpcSourceRemovalByRef,
+  rpcSourcesByOwner,
+  rpcSourcesByRunId,
+} from "./session-controller.storage.js";
 import type { SessionTarget } from "./session-controller.target.js";
 export type { RpcSourceAdapter, RpcSourceRef } from "./session-controller.rpc-sources.types.js";
 
@@ -65,7 +70,12 @@ function removeRpcSource(runId: string, ref: RpcSourceRef): boolean {
   if (sources.size === 0) {
     rpcSourcesByRunId.delete(runId);
   }
-  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
+  const owner = ref.input.mailbox.owner;
+  const ownerSources = rpcSourcesByOwner.get(owner);
+  if (ownerSources?.delete(ref) && ownerSources.size === 0) {
+    rpcSourcesByOwner.delete(owner);
+  }
+  notifyGatewayWorkMetricsChanged(owner.aliases);
   const onRemoved = rpcSourceRemovalByRef.get(ref);
   rpcSourceRemovalByRef.delete(ref);
   try {
@@ -181,11 +191,33 @@ export function forEachRpcSource(visit: (ref: RpcSourceRef, runId: string) => vo
   });
 }
 
+export function listRpcSourceEntriesForOwners(
+  owners: Iterable<SessionControllerEntry>,
+): Array<[runId: string, ref: RpcSourceRef]> {
+  const entries: Array<[string, RpcSourceRef]> = [];
+  const seenOwners = new Set<SessionControllerEntry>();
+  for (const owner of owners) {
+    if (seenOwners.has(owner)) {
+      continue;
+    }
+    seenOwners.add(owner);
+    const ownerSources = rpcSourcesByOwner.get(owner);
+    if (!ownerSources) {
+      continue;
+    }
+    for (const [ref, runId] of ownerSources) {
+      if (rpcSourcesByRunId.get(runId)?.has(ref)) {
+        entries.push([runId, ref]);
+      }
+    }
+  }
+  return entries;
+}
+
 export function listRpcSourceEntriesForTarget(
   target: SessionTarget,
 ): Array<[runId: string, ref: RpcSourceRef]> {
-  const owners = new Set(findSessionControllerEntries(target.sessionKey, target));
-  return listRpcSourceEntries().filter(([, source]) => owners.has(source.input.mailbox.owner));
+  return listRpcSourceEntriesForOwners(findSessionControllerEntries(target.sessionKey, target));
 }
 
 export function registerRpcSource(runId: string, ref: RpcSourceRef, onRemoved?: () => void): void {
@@ -199,8 +231,15 @@ export function registerRpcSource(runId: string, ref: RpcSourceRef, onRemoved?: 
   }
   sources.add(ref);
   rpcSourcesByRunId.set(runId, sources);
+  const owner = ref.input.mailbox.owner;
+  let ownerSources = rpcSourcesByOwner.get(owner);
+  if (!ownerSources) {
+    ownerSources = new Map();
+    rpcSourcesByOwner.set(owner, ownerSources);
+  }
+  ownerSources.set(ref, runId);
   ref.input.custody.rpcAccepted = true;
-  notifyGatewayWorkMetricsChanged(ref.input.mailbox.owner.aliases);
+  notifyGatewayWorkMetricsChanged(owner.aliases);
   if (onRemoved) {
     rpcSourceRemovalByRef.set(ref, onRemoved);
   }

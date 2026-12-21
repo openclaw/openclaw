@@ -1122,7 +1122,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
     const child = spawn(command, args, options);
     if (${checkoutMissing} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       child.on("message", (message) => {
-        if (message !== "ready") setImmediate(() => fs.writeFileSync(${JSON.stringify(nativeExitPath)}, JSON.stringify(message)));
+        if (message !== "ready") setImmediate(() => {
+          const temporary = ${JSON.stringify(nativeExitPath)} + "." + process.pid;
+          fs.writeFileSync(temporary, JSON.stringify(message));
+          fs.renameSync(temporary, ${JSON.stringify(nativeExitPath)});
+        });
       });
     }
     if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {

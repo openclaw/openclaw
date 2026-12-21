@@ -23,6 +23,7 @@ import {
 import { getChatPendingInputs, readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
@@ -62,8 +63,13 @@ function refreshChatEventHistory(
   state: ChatPageHost,
   presented: boolean,
   supersedeInFlight?: true | "append",
+  reconcileBeforeSend = true,
 ): void {
-  void loadChatHistory(state, { deferBranches: !presented, supersedeInFlight });
+  void loadChatHistory(state, {
+    deferBranches: !presented,
+    supersedeInFlight,
+    reconcileBeforeSend,
+  });
 }
 
 export function reconcileChatRunAfterSessionPublication(
@@ -116,6 +122,7 @@ function finishSessionMessageRunReconcile(
   void loadChatHistory(state, {
     deferBranches: !presentation(),
     supersedeInFlight: needsRunObservation,
+    reconcileBeforeSend: true,
   })
     .finally(() => {
       if (!areUiSessionKeysEquivalent(state.sessionKey, sessionKey)) {
@@ -216,10 +223,30 @@ function handleSessionMessageEvent(
     event.agentId ?? undefined,
   );
   const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
+  const load = matchesChat ? getChatHistoryLoadState(state) : undefined;
+  const previous = matchesChat ? readSessionMessageIdentity(state.chatMessages.at(-1)) : null;
+  const previousSequence =
+    (load?.phase === "in-flight" ? load.idleAppendSequence : undefined) ??
+    (previous?.id && previous.id === state.chatDisplayedLeafEntryId
+      ? previous.sequence
+      : undefined);
+  const idleAppend = Boolean(
+    event.hasActiveRun === false &&
+    !state.chatRunId &&
+    previousSequence &&
+    message?.id &&
+    !message.isImported &&
+    message.sequence === previousSequence + 1 &&
+    !message.runId &&
+    !event.runId &&
+    !event.clientRunId &&
+    event.sessionId &&
+    event.sessionId === state.currentSessionId,
+  );
   if (matchesChat) {
     invalidateChatBranches(state);
-    if (getChatHistoryLoadState(state).phase === "in-flight") {
-      refreshChatEventHistory(state, presentation(), "append");
+    if (load?.phase === "in-flight") {
+      refreshChatEventHistory(state, presentation(), "append", !idleAppend);
     }
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
@@ -275,7 +302,13 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
-    refreshChatEventHistory(state, presentation());
+    refreshChatEventHistory(state, presentation(), undefined, !idleAppend);
+    if (idleAppend && message?.sequence) {
+      const current = getChatHistoryLoadState(state);
+      if (current.phase === "in-flight") {
+        current.idleAppendSequence = message.sequence;
+      }
+    }
   }
   return matchesChat;
 }
@@ -314,6 +347,7 @@ function handleSessionsChangedEvent(
   const changesBranchTopology =
     matchesChat && typeof source?.reason === "string" && BRANCH_TOPOLOGY_REASONS.has(source.reason);
   if (resetsSelectedSession || changesBranchTopology) {
+    clearRetainedReconnectReply(state);
     state.resetChatInputHistoryNavigation?.();
     retirePendingChatLiveEvents(state);
     retirePullRequestRefreshes(state);
