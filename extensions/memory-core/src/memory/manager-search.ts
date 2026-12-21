@@ -418,6 +418,9 @@ export async function searchKeyword(
   const ranking = fullText.rank(index);
   const rank = ranking.value.compile(dialect).sql;
   const rankOrder = ranking.order === "asc" ? "ASC" : "DESC";
+  const queryTokens = params.boostFallbackRanking
+    ? uniqueStrings(normalizeSearchTokens(params.query))
+    : [];
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const loadRows = (
     matchQuery: TextQuery | null,
@@ -436,10 +439,10 @@ export async function searchKeyword(
     if (terms.length > 0) {
       registerSubstringSqlFunction(params.db, terms);
       if (rankSubstrings) {
-        resolveSearchSqlFunctions(params.db).wholeWords = uniqueStrings(terms).map(
+        resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map(
           (word) =>
             new RegExp(
-              `(?<![\\p{L}\\p{M}\\p{N}_])${escapeRegExp(word.normalize("NFC"))}(?![\\p{L}\\p{M}\\p{N}_])`,
+              `(?<![\\p{L}\\p{M}\\p{N}_])${escapeRegExp(word)}(?![\\p{L}\\p{M}\\p{N}_])`,
               "iu",
             ),
         );
@@ -485,12 +488,10 @@ export async function searchKeyword(
     "memory search: FTS5 MATCH failed, falling back to substring search",
   );
 
-  const queryMatchers = params.boostFallbackRanking
-    ? uniqueStrings(normalizeSearchTokens(params.query)).map((token) => ({
-        word: literalSearchMatcher(token, true),
-        substring: literalSearchMatcher(token),
-      }))
-    : [];
+  const queryMatchers = queryTokens.map((token) => ({
+    word: literalSearchMatcher(token, true),
+    substring: literalSearchMatcher(token),
+  }));
   const snippetQuery =
     usedMatch && params.ftsTokenizer !== "trigram"
       ? prepareUnicode61SnippetQuery(plan.tokens)
