@@ -209,6 +209,7 @@ async function mountActions(
     hidden: currentSession?.archived === true,
     disabled: currentSession?.hasActiveRun === true,
   }));
+  const save = vi.fn<ControlUiAction["run"]>();
   const action: ControlUiAction = {
     id: "review",
     label: "Review session",
@@ -231,9 +232,9 @@ async function mountActions(
             ...(options.second
               ? [
                   {
-                    key: "fixture/save",
-                    pluginId: "fixture",
-                    value: { ...action, id: "save", label: "Save", resolve: undefined },
+                    key: "bookmarks/review",
+                    pluginId: "bookmarks",
+                    value: { ...action, run: save, label: "Bookmark", resolve: undefined },
                     host,
                     signal: abort.signal,
                   },
@@ -266,7 +267,9 @@ async function mountActions(
   const host = createControlUiPluginHost(() => context, plugins, owner);
   const provider = createApplicationContextProvider(context);
   const element = document.createElement("openclaw-plugin-contributions") as ContributionsElement;
-  if (options.placement === "message") element.messageId = "older";
+  if (options.placement === "message") {
+    element.messageId = "older";
+  }
   element.kind = options.placement ?? "header";
   element.composerToolbar = options.composerToolbar ?? true;
   element.sessionKey = session.key;
@@ -282,11 +285,18 @@ async function mountActions(
   return {
     element,
     sessions,
+    save,
     run,
     resolve,
     request,
     navigate,
     setSessionKey,
+    removeBookmark: () => {
+      options.second = false;
+      for (const listener of pluginListeners) {
+        listener();
+      }
+    },
     unregister: () => {
       registered = false;
       actionAbort.abort();
@@ -316,9 +326,33 @@ describe("message actions", () => {
     await vi.waitFor(() => expect(element.querySelector("button")).toBeNull());
   });
   it("uses a single menu trigger for multiple actions", async () => {
-    const { element } = await mountActions({ placement: "message", second: true });
+    const { element, save, run, removeBookmark } = await mountActions({
+      placement: "message",
+      second: true,
+    });
     expect(element.querySelectorAll("button")).toHaveLength(1);
-    expect(element.querySelector("button")?.getAttribute("aria-haspopup")).toBe("menu");
+    const trigger = element.querySelector("button")!;
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    trigger.click();
+    const bookmark = await vi.waitFor(() => {
+      const button = element.querySelector<HTMLButtonElement>(
+        '[role="menuitem"][aria-label="Bookmark"]',
+      );
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    bookmark.click();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0]).toMatchObject({
+      messageId: "older",
+      sessionKey: element.sessionKey,
+    });
+    expect(run).not.toHaveBeenCalled();
+    removeBookmark();
+    await vi.waitFor(() => {
+      expect(element.querySelector("button")?.getAttribute("aria-label")).toMatch(/^Review/);
+      expect(element.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    });
   });
 });
 

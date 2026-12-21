@@ -954,3 +954,27 @@ it("leaves timestamp attributes untouched when only message usage changes", () =
   expect(calendarFormat).not.toHaveBeenCalled();
   calendarFormat.mockRestore();
 });
+
+it("offers plugin actions only on persisted assistant answers with the owning session", () => {
+  const options = { showReasoning: false, sessionKey: "agent:main:fixture" };
+  const answer = { role: "assistant", content: "An earlier answer", timestamp: 1000 };
+  const saved = { ...answer, __openclaw: { id: "saved-answer" } };
+  const view = mountSolid(() => (
+    <>
+      <MessageGroup group={createMessageGroup(saved, "assistant")} options={options} />
+      <MessageGroup group={createMessageGroup(answer, "assistant")} options={options} />
+      <MessageGroup
+        group={createMessageGroup({ ...saved, role: "user" }, "user")}
+        options={options}
+      />
+    </>
+  ));
+  flush();
+  const slots = view.container.querySelectorAll("openclaw-plugin-contributions");
+  expect(slots).toHaveLength(1);
+  expect(slots[0]).toMatchObject({
+    kind: "message",
+    messageId: "saved-answer",
+    sessionKey: options.sessionKey,
+  });
+});

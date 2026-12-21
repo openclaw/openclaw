@@ -374,7 +374,9 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                         const action = actions().find(
                           (candidate) => candidate.entry.key === item.id,
                         );
-                        if (action) runAction(action);
+                        if (action) {
+                          runAction(action);
+                        }
                       }}
                     />
                   }

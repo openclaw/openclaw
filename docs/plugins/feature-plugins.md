@@ -286,6 +286,10 @@ not the latest message, when fetching content through authorized methods. No
 message text or additional permissions are provided. Keep `resolve` cheap: it
 can run for every visible answer.
 
+For example, a bookmark plugin can save a reference to the selected answer,
+while a translation plugin can open its own view for that same answer. Use
+distinct, descriptive labels and honor the action abort signal.
+
 One visible action appears as an icon with its label as the tooltip. Two or
 more share one menu. Set `icon` to a host icon name such as `eye`; the host
 owns the buttons and menu. Streaming previews and entries without a persisted

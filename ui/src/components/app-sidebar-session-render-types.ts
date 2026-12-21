@@ -241,6 +241,7 @@ declare module "@solidjs/web" {
           "prop:agentId"?: ContributionsElement["agentId"];
           "prop:navigationMenus"?: ContributionsElement["navigationMenus"];
           "prop:composer"?: ContributionsElement["composer"];
+          "prop:messageId"?: ContributionsElement["messageId"];
           "prop:bindActionMenu"?: ContributionsElement["bindActionMenu"];
         };
     }
