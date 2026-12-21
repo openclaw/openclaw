@@ -16,6 +16,7 @@ import { fetchWithRuntimeDispatcher } from "../src/infra/net/runtime-fetch.js";
 import { createHttp1Agent } from "../src/infra/net/undici-runtime.js";
 import { createPluginRuntimeMock } from "../src/plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { runPluginRegisterSyncInRegistry } from "../src/plugins/loader-module-runtime.js";
+import { bindPluginInstanceModuleLoader } from "../src/plugins/plugin-instance-module-loader.js";
 import { getPluginInstance } from "../src/plugins/plugin-instance-scope.js";
 import { createTestPluginRegistry } from "../src/plugins/registry-runtime.test-helpers.js";
 import { setActivePluginRegistry } from "../src/plugins/runtime.js";
@@ -111,6 +112,14 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
           createPluginRuntimeMock({ config: { current: () => cfg } }),
         );
         const api = builder.createApi(record, { config: cfg });
+        const instance = getPluginInstance(record);
+        assert(instance && record.rootDir);
+        bindPluginInstanceModuleLoader({
+          instance,
+          origin: record.origin,
+          source: record.source,
+          rootDir: record.rootDir,
+        });
         runPluginRegisterSyncInRegistry(baseten.register, api, builder.registry, record.id);
         builder.registry.plugins.push(record);
         setActivePluginRegistry(builder.registry);
@@ -287,7 +296,7 @@ it.each(["allowed", "auth-reflection", "header-reflection", "abort-release"] as 
         } finally {
           forwarding.mockRestore();
           prepareDecisionProviderReload(builder.registry, new Set([record.id]));
-          await getPluginInstance(record)?.dispose();
+          await instance.dispose();
           await closeProviderTransportDispatcherPool();
           await loopbackDispatcher.close();
           await resetAdmissionState();

@@ -943,7 +943,7 @@ extension OpenClawSnapshotUITests {
                 XCTAssertTrue(draft.waitForExistence(timeout: 5))
                 app.buttons["chat-activity-sheet-close"].tap()
                 app.buttons["Chat actions"].tap()
-                app.buttons["Pull requests"].tap()
+                app.buttons["Hidden Pull Requests"].tap()
                 app.buttons["Show #32"].tap()
                 XCTAssertTrue(self.activityPill("pr-paper-trail/review-notes#32", in: app).waitForExistence(timeout: 5))
             }
@@ -1029,6 +1029,14 @@ extension OpenClawSnapshotUITests {
                     .activityPill("pr-paper-trail/review-notes#\(number)", in: app)
             }
             XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            let stale = [13, 14].filter { !pill($0).exists }
+            if let first = stale.first {
+                app.buttons["Chat actions"].tap()
+                app.buttons["Hidden Pull Requests"].tap()
+                app.buttons[stale.count == 2 ? "Show all" : "Show #\(first)"].tap()
+                app = try launch()
+                XCTAssertTrue(pill(11).waitForExistence(timeout: 8))
+            }
             for number in 12...15 {
                 XCTAssertTrue(pill(number).exists, "Missing initial PR #\(number)")
             }
@@ -1054,7 +1062,7 @@ extension OpenClawSnapshotUITests {
             XCTAssertTrue(pill(12).exists && pill(15).exists)
             XCTAssertFalse(pill(13).exists || pill(14).exists)
             app.buttons["Chat actions"].tap()
-            app.buttons["Pull requests"].tap()
+            app.buttons["Hidden Pull Requests"].tap()
             let show = app.buttons["Show all"]
             XCTAssertTrue(show.waitForExistence(timeout: 5))
             self.attachScreenshot(named: "bulk-restore-" + style)

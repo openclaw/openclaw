@@ -11,6 +11,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { AgentModelEntryConfig } from "./types.agent-defaults.js";
 import type { AgentModelConfig, AgentToolModelConfig } from "./types.agents-shared.js";
+import type { ModelDefinitionConfig } from "./types.models.js";
 
 type AgentModelListLike = {
   primary?: string;
@@ -62,6 +63,38 @@ export function toAgentModelListLike(model?: AgentModelConfig): AgentModelListLi
     return undefined;
   }
   return model;
+}
+
+// Discovery rows also carry live capabilities and size. Saving those would
+// reject the strict config and pin observations across endpoint refreshes.
+export function modelForConfigWrite(
+  provider: string,
+  model: ModelDefinitionConfig,
+): ModelDefinitionConfig {
+  // Dropping a negative or weak capability would make the saved row eligible for chat.
+  if (model.inference?.chat === false || model.inference?.chatEvidence === "unlikely") {
+    throw new Error(
+      `Cannot seed ${provider}/${model.id} as a chat model. Filter non-chat and uncertain catalog rows before saving provider setup.`,
+    );
+  }
+  if (
+    !(
+      "inference" in model ||
+      "family" in model ||
+      "parameterCount" in model ||
+      "catalogReasoningEfforts" in model
+    )
+  ) {
+    return model;
+  }
+  const {
+    inference: _inference,
+    family: _family,
+    parameterCount: _parameterCount,
+    catalogReasoningEfforts: _catalogReasoningEfforts,
+    ...configured
+  } = model;
+  return configured;
 }
 
 const GOOGLE_PROVIDER_IDS = new Set(["google", "google-gemini-cli", "google-vertex"]);

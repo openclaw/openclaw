@@ -1,5 +1,5 @@
 import type { AgentProfileV2Resource } from "agentprofiles";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 
 const profile: AgentProfileV2Resource = {
   apiVersion: "agentprofiles.io/v2",
@@ -12,20 +12,37 @@ const profile: AgentProfileV2Resource = {
 
 async function loadBuiltIn(second = profile) {
   vi.resetModules();
-  // mock-isolation: Replace two generated resources, retaining the real host registry and resolver.
-  vi.doMock("../../src/agents/model-profiles/google-gemini-3-5-flash.generated.js", () => ({
-    GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE: profile,
-  }));
-  // mock-isolation: Distinct resource objects must still reach canonical duplicate-ID validation.
-  vi.doMock("../../src/agents/model-profiles/deepseek-v4-flash.generated.js", () => ({
-    DEEPSEEK_V4_FLASH_MODEL_PROFILE: second,
-  }));
+  vi.doMock(
+    "../../src/agents/model-profiles/plugin-bindings.generated.js",
+    async (importOriginal) => {
+      const actual =
+        await importOriginal<
+          typeof import("../../src/agents/model-profiles/plugin-bindings.generated.js")
+        >();
+      const google = actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => resource.metadata.name === "google-gemini-3-5-flash",
+      )?.[0];
+      const deepseek = actual.PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => resource.metadata.name === "deepseek-v4-flash",
+      )?.[0];
+      assert(google && deepseek, "Missing profile replacement targets");
+      const replacements = new Map([
+        [google, profile],
+        [deepseek, second],
+      ]);
+      return {
+        ...actual,
+        PLUGIN_MODEL_PROFILE_BINDINGS: actual.PLUGIN_MODEL_PROFILE_BINDINGS.map(
+          ([resource, selector]) => [replacements.get(resource) ?? resource, selector] as const,
+        ),
+      };
+    },
+  );
   return import("../../src/agents/model-profiles/built-in.js");
 }
 
 afterEach(() => {
-  vi.doUnmock("../../src/agents/model-profiles/google-gemini-3-5-flash.generated.js");
-  vi.doUnmock("../../src/agents/model-profiles/deepseek-v4-flash.generated.js");
+  vi.doUnmock("../../src/agents/model-profiles/plugin-bindings.generated.js");
   vi.resetModules();
 });
 

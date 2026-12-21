@@ -270,18 +270,17 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
   }
 
   private async closeEntries(entries: Array<[string, T]>, agentId?: string): Promise<void> {
-    let firstError: unknown;
-    for (const [key, manager] of entries) {
-      try {
-        await this.closeEntry(key, manager);
-      } catch (err) {
-        firstError ??= err;
-        const scope = agentId ? ` for agent ${agentId}` : "";
-        log.warn(`failed to close memory index manager${scope}: ${String(err)}`);
-      }
-    }
-    if (firstError !== undefined) {
-      throw toErrorObject(firstError, "Failed to close memory index manager");
+    const reportFailure = (error: unknown): never => {
+      const scope = agentId ? ` for agent ${agentId}` : "";
+      log.warn(`failed to close memory index manager${scope}: ${String(error)}`);
+      throw error;
+    };
+    const results = await Promise.allSettled(
+      entries.map(([key, manager]) => this.closeEntry(key, manager).catch(reportFailure)),
+    );
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) {
+      throw toErrorObject(failure.reason, "Failed to close memory index manager");
     }
   }
 }

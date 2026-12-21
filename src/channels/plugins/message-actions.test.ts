@@ -10,6 +10,7 @@ import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import * as bundled from "./bundled.js";
 import {
   listCrossChannelSchemaSupportedMessageActionsSteps,
@@ -123,9 +124,7 @@ async function expectDenied(overrides: Partial<DispatchContext>) {
   await expect(dispatch(overrides)).rejects.toThrow(
     "requires the exact current conversation and account",
   );
-  expect(handleAction).not.toHaveBeenCalled();
-  expect(supportsAction).not.toHaveBeenCalled();
-  expect(requiresTrustedRequesterSender).not.toHaveBeenCalled();
+  expectNoCalls(handleAction, supportsAction, requiresTrustedRequesterSender);
 }
 
 beforeEach(() => vi.clearAllMocks());
@@ -139,8 +138,7 @@ it("rejects direct actions on a disabled channel before asking the adapter", asy
   await expect(dispatch({ cfg: { channels: { discord: { enabled: false } } } })).rejects.toThrow(
     "Channel discord is disabled",
   );
-  expect(supportsAction).not.toHaveBeenCalled();
-  expect(handleAction).not.toHaveBeenCalled();
+  expectNoCalls(supportsAction, handleAction);
 });
 
 it.each([undefined, "trusted-user"])("gates moderation sender: %s", async (sender) => {
@@ -197,9 +195,7 @@ it.each(["forged-read", "toString", "constructor", "__proto__"])(
       await dispatch({ action, params, conversationReadOrigin: "direct-operator" }),
     ).toBeNull();
     expect(params).toEqual({ target: "channel:C1" });
-    expect(handleAction).not.toHaveBeenCalled();
-    expect(supportsAction).not.toHaveBeenCalled();
-    expect(requiresTrustedRequesterSender).not.toHaveBeenCalled();
+    expectNoCalls(handleAction, supportsAction, requiresTrustedRequesterSender);
   },
 );
 
@@ -395,8 +391,7 @@ it.each(["caller", "registration"] as const)("rechecks %s after alias proof", as
   }
   fixture.proof.resolve(true);
   await expected;
-  expect(handleAction).not.toHaveBeenCalled();
-  expect(bundledFallback).not.toHaveBeenCalled();
+  expectNoCalls(handleAction, bundledFallback);
 });
 
 it.each([true, false])("rejects malformed target beside valid sibling: %s", async (delivery) => {
@@ -467,8 +462,8 @@ function discoveryPlugin(
   };
 }
 
-function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>, id = "demo") {
-  activate(discoveryPlugin(id, () => description));
+function activateDiscovery(description: ReturnType<Actions["describeMessageTool"]>) {
+  activate(discoveryPlugin("demo", () => description));
 }
 
 function activateCapabilities() {

@@ -3,17 +3,11 @@ import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { expect, it, vi } from "vitest";
 import { makeModel } from "./model-contract-cases.test-support.js";
 
-it.each([
-  ["claude-opus-5", undefined],
-  ["claude-sonnet-5", undefined],
-  ["opus-5", undefined],
-  ["sonnet-5", undefined],
-  ["claude-sonnet-5-20261101", undefined],
-  ["us.anthropic.claude-opus-5-v1:0", undefined],
-  ["claude-opus-5-5", "medium"],
-  ["claude-sonnet-5-5", undefined],
-  ["claude-haiku-5-5", undefined],
-] as const)("preserves raw omitted thinking for %s", async (modelId, effort) => {
+async function captureMessagesBody(
+  modelId: string,
+  route: "raw" | "simple",
+  reasoning?: "off" | "xhigh",
+) {
   const model = makeModel(modelId);
   const context: Context = {
     messages: [{ role: "user", content: "hello", timestamp: 0 }],
@@ -57,10 +51,34 @@ it.each([
   const registry = createApiRegistry();
   registerBuiltInApiProviders(registry);
   const runtime = createNodeLlmRuntime(registry, { buildModelFetch: () => fetchMock });
-  const result = await runtime.stream(model, context, options).result();
+  const stream =
+    route === "raw"
+      ? runtime.stream(model, context, options)
+      : runtime.streamSimple(model, context, { ...options, reasoning });
+  const result = await stream.result();
   expect(result.stopReason, result.errorMessage).toBe("stop");
   expect(fetchMock).toHaveBeenCalledOnce();
   expect(payload).toMatchObject({ model: modelId, max_tokens: model.maxTokens, stream: true });
+  expect(model).toStrictEqual(before.model);
+  expect(context).toStrictEqual(before.context);
+  expect(Object.entries(options)).toStrictEqual(Object.entries(before.options));
+  return payload;
+}
+
+it.each([
+  ["claude-opus-4-7", undefined],
+  ["claude-opus-4-8", undefined],
+  ["claude-opus-5", undefined],
+  ["claude-sonnet-5", undefined],
+  ["opus-5", undefined],
+  ["sonnet-5", undefined],
+  ["claude-sonnet-5-20261101", undefined],
+  ["us.anthropic.claude-opus-5-v1:0", undefined],
+  ["claude-opus-5-5", "medium"],
+  ["claude-sonnet-5-5", undefined],
+  ["claude-haiku-5-5", undefined],
+] as const)("preserves raw omitted thinking for %s", async (modelId, effort) => {
+  const payload = await captureMessagesBody(modelId, "raw");
   if (effort === undefined) {
     expect(payload).not.toHaveProperty("thinking");
     expect(payload).not.toHaveProperty("output_config");
@@ -70,7 +88,20 @@ it.each([
       output_config: { effort },
     });
   }
-  expect(model).toStrictEqual(before.model);
-  expect(context).toStrictEqual(before.context);
-  expect(Object.entries(options)).toStrictEqual(Object.entries(before.options));
 });
+
+it.each([undefined, "off", "xhigh"] as const)(
+  "sends the Opus 4.8 simple request with reasoning=%s",
+  async (reasoning) => {
+    const payload = await captureMessagesBody("claude-opus-4-8", "simple", reasoning);
+    if (reasoning === "xhigh") {
+      expect(payload).toMatchObject({
+        thinking: { type: "adaptive", display: "summarized" },
+        output_config: { effort: reasoning },
+      });
+    } else {
+      expect(payload).toMatchObject({ thinking: { type: "disabled" } });
+      expect(payload).not.toHaveProperty("output_config");
+    }
+  },
+);

@@ -15,10 +15,7 @@ import {
   loadAgentIdentityFromWorkspaceAsync,
 } from "../../agents/identity-file.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
-import {
-  MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
-  workspaceBootstrapFileMaxBytes,
-} from "../../agents/workspace-bootstrap-read.js";
+import { workspaceBootstrapFileMaxBytes } from "../../agents/workspace-bootstrap-read.js";
 import {
   DEFAULT_BOOTSTRAP_FILENAME,
   DEFAULT_IDENTITY_FILENAME,
@@ -302,14 +299,12 @@ export const agentFileHandlers: Pick<
         respondFile();
         return;
       }
+      const maxBytes = workspaceBootstrapFileMaxBytes(name);
       const data = await access.bridge.readFile({
         filePath: name,
-        maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+        maxBytes,
       });
-      if (
-        getAgentWorkspaceAccess(workspaceDir) !== access ||
-        data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES
-      ) {
+      if (getAgentWorkspaceAccess(workspaceDir) !== access || data.length > maxBytes) {
         throw new Error("Workspace document read is no longer valid");
       }
       file = {
@@ -373,7 +368,7 @@ export const agentFileHandlers: Pick<
     const content = params.content;
     let workspaceRoot: WorkspaceRoot | null = null;
     let conflict: { currentHash: string | undefined } | undefined;
-    if (Buffer.byteLength(params.content) > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+    if (Buffer.byteLength(params.content) > workspaceBootstrapFileMaxBytes(name)) {
       throw new Error("Workspace document exceeds its write bound");
     }
     if (access) {
@@ -408,12 +403,13 @@ export const agentFileHandlers: Pick<
           assertCurrent();
           let currentHash: string | undefined;
           if (stat) {
+            const maxBytes = workspaceBootstrapFileMaxBytes(name);
             const data = await access.bridge.readFile({
               filePath: name,
-              maxBytes: MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
+              maxBytes,
             });
             assertCurrent();
-            if (data.length > MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES) {
+            if (data.length > maxBytes) {
               throw new Error("Workspace document exceeds its read bound");
             }
             currentHash = sha256Hex(data);

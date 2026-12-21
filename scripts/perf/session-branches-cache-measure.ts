@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayBenchWorkerProfiler } from "../lib/gateway-bench-worker-profile.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -139,11 +139,7 @@ try {
     await profiler!.start(profileKind, profilePrefix, { samplingIntervalBytes: 4096 });
   }
   if (values.allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   } else if (profilePrefix) {
     await inspector.post("Profiler.enable");
     await inspector.post("Profiler.start");

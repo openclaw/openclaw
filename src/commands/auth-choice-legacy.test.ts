@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 
 const manifestAuthChoices = vi.hoisted(() => [
   {
-    pluginId: "anthropic",
-    providerId: "anthropic",
-    methodId: "cli",
     choiceId: "anthropic-cli",
     choiceLabel: "Anthropic Claude CLI",
     deprecatedChoiceIds: ["claude-cli"],

@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as updateStatusState from "../../infra/update-status-state.js";
+import * as durableExec from "../bash-process-durable.js";
 import { buildCliSessionDriftNote } from "../cli-session-drift.js";
 import * as media from "../media-generation-task-status.js";
 import { buildCliCurrentPrompt, prepareCliTurnPromptContext } from "./prompt-context.js";
@@ -116,4 +118,67 @@ it("lets a whole-system hook replacement remove ordinary Claude Runtime facts", 
   });
   expect(turn).toMatchObject({ systemPrompt: "Replacement instructions.", prompt: "Hello" });
   expect(turn.promptContext?.appendContext).not.toContain(runtimeFacts);
+});
+
+it.each([undefined, "  Replacement.  "])(
+  "keeps resolved hook rules on optional context failure (replacement %s)",
+  async (replacement) => {
+    vi.spyOn(media, "buildMediaTaskRuntimeContext").mockRejectedValueOnce(new Error("unavailable"));
+    const params = {
+      systemPrompt,
+      deliveryGuidance: "Delivery.",
+      prependContext: ["User prefix."],
+      context: ["Hook suffix.", "Authorized suffix."],
+      hookResult: {
+        systemPrompt: replacement,
+        prependSystemContext: "Before.",
+        appendSystemContext: "After.",
+        hasPendingNonPromptBuildContext: false,
+      },
+    };
+    const turn = await prepare(params);
+    expect(turn.prompt).toBe("Hello");
+    expect(turn.systemPrompt).toBe(
+      ["Before.", replacement?.trim() || stable, "After."].join("\n\n"),
+    );
+    expect(turn.promptContext).toEqual({
+      prependContext: "User prefix.",
+      appendContext: [
+        ...(replacement ? [] : [runtimeFacts]),
+        "Hook suffix.",
+        "Authorized suffix.",
+        "Delivery.",
+      ].join("\n\n"),
+    });
+    const warm = await prepare({ ...params, isNewSession: false });
+    expect(warm.systemPrompt).toBe(turn.systemPrompt);
+  },
+);
+
+it("appends the pending-update background hint per turn without changing systemPrompt", async () => {
+  const now = Date.parse("2026-12-17T22:00:00Z");
+  vi.spyOn(updateStatusState, "getUpdateSchedule").mockReturnValue({
+    campaign: {
+      id: "c1",
+      state: "waiting-for-idle",
+      announcedAtMs: now,
+      forceAtMs: now + 900_000,
+      updatedAtMs: now,
+    },
+  } as ReturnType<typeof updateStatusState.getUpdateSchedule>);
+  vi.spyOn(durableExec, "canStartDurableExecProcess").mockResolvedValue(true);
+  const base = {
+    sessionKey: "agent:main:main",
+    capabilityToolNames: new Set(["exec", "process"]),
+  };
+
+  const needle = "A Gateway update restart is pending.";
+  const active = await prepare(base);
+  expect(active.systemPrompt).toBe(stable);
+  expect(active.promptContext?.appendContext).toContain(needle);
+  expect(active.promptContext?.appendContext).toContain("timeoutSeconds");
+
+  const onNode = await prepare({ ...base, sessionEntry: { execHost: "node" } });
+  expect(onNode.systemPrompt).toBe(stable);
+  expect(onNode.promptContext?.appendContext).not.toContain(needle);
 });

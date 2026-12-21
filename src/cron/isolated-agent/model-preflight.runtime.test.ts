@@ -2,6 +2,7 @@ import net from "node:net";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { describePendingFakeTimers } from "../../../test/helpers/fake-timer-diagnostics.js";
 import * as ssrf from "../../infra/net/ssrf.js";
+import { restoreTimersAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   preflightCronModelProvider,
   resetCronModelProviderPreflightCacheForTest,
@@ -68,10 +69,7 @@ describe("preflightCronModelProvider", () => {
     resetCronModelProviderPreflightCacheForTest();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   afterAll(() => connectMock.mockRestore());
 

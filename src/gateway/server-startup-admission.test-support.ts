@@ -100,7 +100,12 @@ export function registerGatewayStartupAdmissionTests(params: {
       maxPendingBytes: 8,
     });
     const originalPool = sessionStoreLane.pool;
-    sessionStoreLane.pool = { ...pool, canCloseNativeResources: () => false };
+    sessionStoreLane.pool = {
+      ...pool,
+      runDatabaseRead: (prepare, options) => pool.run(prepare, options),
+      hasActiveDatabaseReads: () => false,
+      canCloseNativeResources: () => false,
+    };
     const tracked: Promise<unknown>[] = [];
     const lifetime = new AbortController();
     const owner = await import("./session-restart-resume.js");

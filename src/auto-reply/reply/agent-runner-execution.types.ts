@@ -5,6 +5,7 @@ import type {
 } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
+import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { AutomationResult } from "../../infra/agent-run-registry.types.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -25,13 +26,17 @@ export type CompletedAgentAuthSelection = Pick<
   "authProfileId" | "authProfileIdSource"
 >;
 
-export type RuntimeFallbackAttempt = {
-  provider: string;
-  model: string;
-  error: string;
+export type RuntimeFallbackAttempt = Pick<
+  FallbackAttempt,
+  | "provider"
+  | "model"
+  | "error"
+  | "errorIsProviderDiagnostic"
+  | "status"
+  | "code"
+  | "authProfileReason"
+> & {
   reason: FailoverReason;
-  status?: number;
-  code?: string;
 };
 
 export type AgentTurnCompaction = {
@@ -66,7 +71,7 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
-  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
+  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
   hasDirectlySentBlockReply?: true;

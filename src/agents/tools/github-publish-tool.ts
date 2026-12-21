@@ -74,6 +74,7 @@ const commentIssueNumber = Type.Optional(
 );
 const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.assignee);
 const GITHUB_PUBLISH_TOOL_TIMEOUT_MS = 600_000;
+const GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS = 180_000;
 
 export const githubPublishToolDefinition = {
   name: "github_publish",
@@ -216,6 +217,10 @@ export function createGitHubPublishTool(
   const tool: AnyAgentTool = {
     label: options.observationOnly ? "GitHub Publication Readiness" : "GitHub Publish",
     name: githubPublishToolDefinition.name,
+    getExecutionTimeoutMs: (args) =>
+      isRecord(args) && args.action === "upload_evidence"
+        ? GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS
+        : GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
     ...((prepareSupported && options.sandbox?.workspaceSource !== "managed-worktree") ||
     (publicationSupported && workspacePreparationAvailable)
       ? { async: false as const }
@@ -338,6 +343,8 @@ export function createGitHubPublishTool(
         const { handoffSessionTool } = await import("./session-tool-handoff.js");
         return handoffSessionTool({
           name,
+          cronInlineTimeoutMs:
+            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
           operation,
@@ -440,7 +447,7 @@ export function createGitHubPublishTool(
             { ...caller, workspaceBaseRefreshSandbox: options.sandbox ?? undefined },
             () =>
               callGateway<SessionGitHubPullRequestPrepareResult>("sessions.github.action", params, {
-                timeoutMs: 600_000,
+                timeoutMs: GITHUB_PUBLISH_TOOL_TIMEOUT_MS,
               }),
           ),
         );
@@ -596,7 +603,7 @@ export function createGitHubPublishTool(
                   expectedHeadCommit: input.expectedHeadCommit,
                   evidence: input.evidence,
                 },
-                { timeoutMs: 180_000 },
+                { timeoutMs: GITHUB_UPLOAD_EVIDENCE_TIMEOUT_MS },
               ),
           ),
         );

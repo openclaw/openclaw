@@ -17,6 +17,7 @@ import type {
   OperatorApprovalLifecycleEvent,
 } from "./exec-approval-manager.js";
 import {
+  approvalSnapshotForReleasedClient,
   revealParticipationApprovalDetail,
   supportsApprovalReviewEvidence,
 } from "./exec-approval-participation-detail.js";
@@ -486,15 +487,13 @@ export function createOperatorApprovalSessionEventRuntime(params: {
               : undefined;
             const turnActor = participationApprovalTurnActor(record);
             const canDecide = canResolveParticipationExecApproval(record, client) === true;
+            const current = supportsApprovalReviewEvidence(client?.connect.caps);
+            const revealed = canDecide
+              ? revealParticipationApprovalDetail(approval, record, current)
+              : approval;
             return Object.assign(
               {},
-              canDecide
-                ? revealParticipationApprovalDetail(
-                    approval,
-                    record,
-                    supportsApprovalReviewEvidence(client?.connect.caps),
-                  )
-                : approval,
+              current ? revealed : approvalSnapshotForReleasedClient(revealed),
               turnActor ? { turnActor } : {},
               record?.participation ? { canDecide } : {},
             );

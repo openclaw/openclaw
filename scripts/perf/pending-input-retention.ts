@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { deserialize, serialize } from "node:v8";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -79,28 +79,22 @@ async function settledTurn(index: number) {
   assert.throws(() => receipt.run(() => {}), /ownership ended/);
   references.push(reference);
 }
-async function collect() {
-  for (let i = 0; i < 4; i++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
 const survivors = () => references.filter((reference) => reference.deref()).length;
 try {
   await settledTurn(-1);
   timers.splice(0).forEach(clearTimeout);
   references.length = 0;
-  await collect();
+  await collectGarbage(4);
   const before = process.memoryUsage().heapUsed;
   for (let i = 0; i < turns; i++) {
     await settledTurn(i);
   }
-  await collect();
+  await collectGarbage(4);
   const retainedBytes = process.memoryUsage().heapUsed - before;
   const retainedEntries = survivors();
   assert.equal(timers.filter((timer) => timer.hasRef()).length, turns);
   timers.splice(0).forEach(clearTimeout);
-  await collect();
+  await collectGarbage(4);
   const afterClearEntries = survivors();
   console.log(
     JSON.stringify({

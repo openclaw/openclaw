@@ -10,6 +10,12 @@ metadata:
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
     - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/openai/realtime-voice-provider-factory.ts
       revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
+    - uri: https://github.com/openclaw/openclaw/blob/f7eb015efdbda539ecc360133d6bce9f46f7c652/extensions/openai/realtime-voice-bridge.ts#L465
+      revision: f7eb015efdbda539ecc360133d6bce9f46f7c652
+    - uri: https://github.com/openclaw/openclaw/blob/689e78df6a5d4ccc94dae4fc23d21109b0852cba/extensions/openai/realtime-voice-session-policy.ts#L390
+      revision: 689e78df6a5d4ccc94dae4fc23d21109b0852cba
+    - uri: https://github.com/openclaw/openclaw/blob/689e78df6a5d4ccc94dae4fc23d21109b0852cba/extensions/openai/realtime-voice-provider-factory.ts#L390
+      revision: 689e78df6a5d4ccc94dae4fc23d21109b0852cba
 extends: openclaw/base
 appliesTo:
   providers: [openai]
@@ -22,8 +28,11 @@ spec:
       realtime:
         mode: conversation
         voice: alloy
+        inputTranscriptionModel: gpt-4o-mini-transcribe
         turnDetection:
           mode: server-vad
           threshold: 0.5
           prefixPaddingMs: 300
           silenceDurationMs: 500
+          createResponse: true
+          interruptResponse: true

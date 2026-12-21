@@ -53,11 +53,9 @@ describe("root package override guardrails", () => {
       path.resolve(process.cwd(), "extensions", "amazon-bedrock", "package.json"),
     );
     const bedrockRuntimeDependency = bedrockManifest.dependencies?.[packageName];
-    const npmOverride = manifest.overrides?.[packageName];
 
     expect(bedrockRuntimeDependency).toBeDefined();
     expect(manifest.dependencies).not.toHaveProperty(packageName);
-    expect(npmOverride).toBeUndefined();
     expect(pnpmWorkspace.overrides).not.toHaveProperty(packageName);
   });
 

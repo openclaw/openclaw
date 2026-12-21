@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
+import { parseKeywordQuery } from "./keyword-query.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -31,6 +32,8 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
         : Number.NaN;
   return Number.isFinite(at) ? Math.min(at, now) : now;
 }
+
+class IndexNotPinnedError extends Error {}
 
 const MAX_PINNED_INDEXES = 512;
 const pinnedIndexes = new Map<string, string>();
@@ -118,7 +121,7 @@ export async function readMemoryIndex(
     return pinned;
   }
   if (ctx.hookInvocation?.cacheOnly) {
-    throw new Error("project memory budget exhausted; no pinned Knowledge index");
+    throw new IndexNotPinnedError("project memory budget exhausted; no pinned Knowledge index");
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
@@ -139,6 +142,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         ctx.sandboxed ||
         !ctx.workspaceMemoryPath ||
         !Check(SearchInput.properties.query, query) ||
+        !parseKeywordQuery(query) ||
         !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
       ) {
         return undefined;
@@ -235,7 +239,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         );
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
-        if (ctx.hookInvocation?.cacheOnly) {
+        if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {
           throw error;
         }
         api.logger?.debug?.(`knowledge index omitted: ${String(error)}`);

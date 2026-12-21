@@ -8,8 +8,11 @@ import { isMemoryScribeSelection } from "../agents/knowledge-scribe-scope.js";
 import { captureOperatorModelPolicySnapshot } from "../agents/operator-model-policy.js";
 import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { createRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
+import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycle-projection.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
@@ -25,22 +28,35 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
-export function captureMemoryImportStart(
-  runId: string,
-  memoryImport: unknown,
-  authority: AdmittedRunOperatorAuthority | undefined,
-  originatingChannel: string | undefined,
-) {
-  if (originatingChannel !== INTERNAL_MESSAGE_CHANNEL || !isMemoryScribeSelection(memoryImport)) {
+export function captureChatRunRecoveryStart(params: {
+  runId: string;
+  sessionKey: string;
+  entry: SessionEntry | undefined;
+  authority: AdmittedRunOperatorAuthority | undefined;
+  originatingChannel: string | undefined;
+  memoryImport?: unknown;
+}) {
+  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
     return undefined;
   }
-  const admittedSource = captureQueuedOperatorRecoverySource(authority);
+  const memoryImport = isMemoryScribeSelection(params.memoryImport)
+    ? params.memoryImport
+    : undefined;
+  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
+  if (
+    !memoryImport &&
+    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
+      restartResumeSkipReason(params.sessionKey, params.entry, false))
+  ) {
+    return undefined;
+  }
+  const admittedSource = captureQueuedOperatorRecoverySource(params.authority);
   return admittedSource?.kind === "gateway"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
-          sourceRunId: runId,
+          sourceRunId: params.runId,
           admittedSource,
-          memoryImport,
+          ...(memoryImport && { memoryImport }),
         }),
       }
     : undefined;

@@ -351,6 +351,7 @@ export async function dispatchCronDelivery(
         },
         payload: deliveryPayloads,
         admittedReasoning: true,
+        dropReplyMedia: params.dropReplyMedia,
         sessionGeneration,
         transcriptRoute: params.resolvedDelivery.sessionRoute,
         onTranscriptDiagnostic: (message) => {

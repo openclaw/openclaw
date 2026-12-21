@@ -16,6 +16,12 @@ writer: key material stays in the auth store, and configured providers reference
 the saved profile. Environment-provided keys remain managed by the Gateway
 process environment. The page distinguishes saved accounts from API keys managed in config or the
 environment without revealing keys.
+
+To reconnect an account, choose **Sign in again** beside its name and use the
+same account when the provider asks you to sign in. To change an API key,
+choose **Replace** beside the account that uses it. If several keys are saved,
+choose **Set API key** and select the account you want to update.
+
 Use **Test access** to check whether a provider account can use its models.
 Saving or replacing an API key runs the same check right away. If the provider
 rejects the key, the key stays saved, the form stays open with the reason, and

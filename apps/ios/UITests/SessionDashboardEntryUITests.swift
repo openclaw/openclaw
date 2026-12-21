@@ -73,26 +73,12 @@ final class SessionDashboardEntryUITests: XCTestCase {
             "en_US",
         ]
         self.app.launch()
-        self.tap(self.app.buttons["Continue"])
-        let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
-        if alert.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] %@", "local network")).firstMatch
-            .waitForExistence(timeout: 4) { self.tap(alert.buttons["Allow"]) }
-        self.tap(self.app.buttons["Connect Manually"])
-        let field = self.app.textFields["Enter setup code"]
-        self.tap(field)
         let code = try JSONEncoder().encode(["url": endpoint.absoluteString, "token": "synthetic-navigation-token"])
             .base64EncodedString().replacingOccurrences(
                 of: "+",
                 with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        field.typeText(code)
-        self.tap(self.app.buttons["Apply"])
-        let staged = self.app.buttons["Use Manual Setup"].firstMatch
-        XCTAssertTrue(staged.wait(for: \.isHittable, toEqual: true, timeout: 15))
-        let connect = try XCTUnwrap(self.app.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
-            .allElementsBoundByIndex.first { $0.isHittable && $0.isEnabled })
-        connect.tap()
-        let done = self.app.buttons["Go to Chat"].firstMatch
-        if done.wait(for: \.isHittable, toEqual: true, timeout: 5) { done.tap() }
+        submitGatewaySetupLink(in: self.app) { $0.typeText(code) }
+        XCTAssertTrue(self.app.staticTexts["Navigation home is ready."].waitForExistence(timeout: 60))
         XCTAssertTrue(self.show.wait(for: \.isHittable, toEqual: true, timeout: 30))
         self.tap(self.show)
         self.tap(self.app.buttons[self.a].firstMatch)
@@ -124,7 +110,7 @@ final class SessionDashboardEntryUITests: XCTestCase {
             let end = self.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
             start.press(forDuration: 0.1, thenDragTo: end)
         } else {
-            self.tap(bar.buttons["Done"].firstMatch)
+            self.tap(self.app.buttons["SessionDashboard.Close"].firstMatch)
         }
         XCTAssertTrue(bar.waitForNonExistence(timeout: 10))
     }

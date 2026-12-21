@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ChatSubagentWaitRow: View {
     let viewModel: OpenClawChatViewModel
-    @Binding var sheet: ChatActivitySheet?
+    let onOpenSubagents: () -> Void
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .callout) private var labelSize: CGFloat = 16
@@ -21,7 +21,7 @@ struct ChatSubagentWaitRow: View {
                         self.viewModel.switchSession(to: child.key)
                     }
                 } else {
-                    self.sheet = .subagents
+                    self.onOpenSubagents()
                 }
             } label: {
                 let halfCap = OpenClawChatTypography.bodyUIFont.withSize(self.labelSize).capHeight / 2

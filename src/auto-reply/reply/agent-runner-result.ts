@@ -6,6 +6,8 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -119,12 +121,19 @@ export async function finalizeReplyAgentRun(
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
           activeSessionEntry = refreshedSessionEntry;
-          refreshQueuedFollowupSession({
-            key: queueKey,
-            previousSessionId,
-            nextSessionId: refreshedSessionEntry.sessionId,
-            nextSessionFile: queueKey,
-          });
+          if (queueKey.trim()) {
+            refreshQueuedFollowupSession({
+              target: resolveFollowupSessionTarget(
+                queueKey,
+                followupRun.run,
+                storePath,
+                current.replyOperation,
+              ),
+              previousSessionId,
+              nextSessionId: refreshedSessionEntry.sessionId,
+              nextSessionFile: queueKey,
+            });
+          }
         }
 
         if (accounting.compactionNotice) {
@@ -189,7 +198,8 @@ export async function finalizeReplyAgentRun(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
         const recovery =
-          prepared.replyCompletion.outcome === "pending"
+          prepared.replyCompletion.outcome === "pending" ||
+          hasPendingAutomationContinuation(runResult.meta)
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,

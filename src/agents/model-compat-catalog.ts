@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty as normalizeApi } from "@openclaw/normalization-core/string-coerce";
 import { snapshotReaderSlot } from "../plugins/plugin-metadata-snapshot-readers.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { matchesPluginProviderEndpoint } from "../plugins/provider-endpoint-match.js";
 
 export type ModelTransportRoute = {
@@ -55,6 +56,7 @@ export function modelTransportRoutesPhysicallyMatch(
 export function modelTransportRoutesMatch(
   catalogRoute: ModelTransportRoute,
   configuredRoute: ModelTransportRoute,
+  capturedOwners?: PluginMetadataSnapshotOwnerMaps,
 ): boolean {
   if (modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute)) {
     return true;
@@ -68,12 +70,16 @@ export function modelTransportRoutesMatch(
   if (!catalogBaseUrl || !configuredBaseUrl) {
     return false;
   }
-  const endpoints =
+  // A captured catalog can disagree with the active generation, including having
+  // no endpoint declarations at all. Never borrow another generation’s routes.
+  const owners =
+    capturedOwners ??
     (
       snapshotReaderSlot.getCurrentPluginMetadataSnapshot?.({
         allowWorkspaceScopedSnapshot: true,
       }) ?? snapshotReaderSlot.loadPluginMetadataSnapshot?.({ config: {} })
-    )?.owners.providerEndpoints ?? [];
+    )?.owners;
+  const endpoints = owners?.providerEndpoints ?? [];
   const endpointClass = (baseUrl: string) => {
     const host = URL.parse(baseUrl)?.hostname.toLowerCase() ?? "";
     const normalizedBaseUrl = baseUrl.toLowerCase();

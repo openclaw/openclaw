@@ -37,7 +37,7 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
       const published = getPublishedRuntimeToolInputSchema(schema);
       if (published) {
         schemaChars += published.json.length;
-        return { fingerprint: published.fingerprint, json: published.json };
+        return { fingerprint: published.fingerprint };
       }
       if (descriptor.source !== "openclaw") {
         shareable = false;
@@ -45,7 +45,7 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
       }
       const json = JSON.stringify(schema);
       schemaChars += json?.length ?? 0;
-      return { fingerprint: sha256Hex(json), json };
+      return { fingerprint: sha256Hex(json), snapshotJson: json };
     };
     return {
       descriptor: [
@@ -56,6 +56,7 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
         descriptor.label,
         descriptor.description,
         descriptor.directVisible === true,
+        descriptor.deferredByPin === true,
         descriptor.requiresExactId === true,
         descriptor.mcp ? stableStringify(descriptor.mcp) : undefined,
       ] as const,
@@ -95,18 +96,24 @@ export function prepareToolSearchCatalogDescriptors(entries: readonly ToolSearch
   };
   if (key !== undefined && key.length + schemaChars <= MAX_CATALOG_CHARS) {
     const snapshotSchema = <T>(schema: T, json: string | undefined): T => {
-      if (schema === undefined || getPublishedRuntimeToolInputSchema(schema)) {
+      if (json === undefined) {
         return schema;
       }
       // SAFETY: json encodes this native schema's JSON descriptor above.
-      return freezeTrustedJsonSnapshot(JSON.parse(json!) as T);
+      return freezeTrustedJsonSnapshot(JSON.parse(json) as T);
     };
     prepared.descriptors = Object.freeze(
       prepared.descriptors.map((descriptor, index) =>
         Object.freeze({
           ...descriptor,
-          parameters: snapshotSchema(descriptor.parameters, encoded[index]!.parameters?.json),
-          outputSchema: snapshotSchema(descriptor.outputSchema, encoded[index]!.outputSchema?.json),
+          parameters: snapshotSchema(
+            descriptor.parameters,
+            encoded[index]!.parameters?.snapshotJson,
+          ),
+          outputSchema: snapshotSchema(
+            descriptor.outputSchema,
+            encoded[index]!.outputSchema?.snapshotJson,
+          ),
           ...(descriptor.mcp
             ? // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON encoding must omit undefined; structuredClone preserves those members.
               { mcp: freezeTrustedJsonSnapshot(JSON.parse(JSON.stringify(descriptor.mcp))) }

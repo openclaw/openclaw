@@ -1,3 +1,4 @@
+import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import { hasCompletedSourceReplyDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import { isContextOverflowError } from "../../agents/failover/context-overflow.js";
@@ -10,11 +11,13 @@ import {
   isHostMissingReplyNoticeText,
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { defaultRuntime } from "../../runtime.js";
 import { resolveDeferredLifecycleTerminal } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
 import { resolveSourceReplyPolicy } from "./agent-runner-core.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCandidatesResult } from "./agent-runner-fallback-candidate.js";
 import type {
@@ -59,7 +62,9 @@ export async function settleAgentFallbackCycle(params: {
     provider: attempt.provider,
     model: attempt.model,
     error: attempt.error,
+    errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
+    authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,
   }));
@@ -77,11 +82,11 @@ export async function settleAgentFallbackCycle(params: {
   const deferredTerminal = resolveDeferredLifecycleTerminal(
     runResult,
     deferredLifecycleError,
+    terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload,
     terminalMetadata,
   );
   const terminalErrorMessage =
     deferredTerminal.error ??
-    (terminalOutcome.status === "timeout" ? terminalOutcome.error : userFacingErrorPayload) ??
     hostMissingReplyError ??
     (embeddedError ? "Agent run failed" : undefined);
   const emitSettledLifecycleError = (error: Error, extraData?: Record<string, unknown>) => {
@@ -156,12 +161,8 @@ export async function settleAgentFallbackCycle(params: {
       })
     : undefined;
   const successfulSourceReplyDelivery = hasCompletedSourceReplyDeliveryEvidence(runResult);
-  const hasPendingContinuation =
-    runResult.meta?.yielded === true ||
-    runResult.meta?.continuationPending === true ||
-    (runResult.meta?.pendingToolCalls?.length ?? 0) > 0;
   const privateFinalTerminalReply =
-    !hasPendingContinuation &&
+    !hasPendingAutomationContinuation(runResult.meta) &&
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
@@ -194,6 +195,27 @@ export async function settleAgentFallbackCycle(params: {
       cycle.modelPatch.captureFallbackFailure(fallbackAttempts) === undefined
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
+    }
+    const failureObservation = settledLifecycleTerminal
+      ? settledLifecycleTerminal.getDeferredErrorObservation(deferredTerminal.metadata)
+      : projectChatErrorDetail(deferredTerminal.metadata.errorObservation);
+    const failureReason = failureObservation?.failoverReason;
+    const hostMissingFinal =
+      embeddedError?.kind === "incomplete_turn" &&
+      hostMissingReplyError !== undefined &&
+      embeddedError.notice === undefined &&
+      runResult.meta?.terminalReply?.disposition === "empty" &&
+      (deferredTerminal.error === undefined || deferredTerminal.error === hostMissingReplyError);
+    if (
+      (((terminalOutcome.status === "timeout" || hostMissingFinal) &&
+        !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
+        failureObservation === undefined) ||
+        failureReason === "timeout" ||
+        failureReason === "unknown") &&
+      suppressPendingExecFailureNotice(turn, cycle.runId)
+    ) {
+      runResult.meta.suppressErrorNotice = true;
+      deferredTerminal.metadata.suppressErrorNotice = true;
     }
     emitSettledLifecycleError(
       terminalError,

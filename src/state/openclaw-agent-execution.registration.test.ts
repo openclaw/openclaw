@@ -53,7 +53,6 @@ const edge = vi.hoisted(() => {
     attachment: vi.fn(() => ({
       kind: "agent-execution",
       startupJournal: false,
-      startupIntegrityRequired: false,
     })),
     nativeClose: vi.fn(() => {
       database.db.isOpen = false;

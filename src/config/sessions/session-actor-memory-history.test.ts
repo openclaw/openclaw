@@ -114,6 +114,59 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  const appendAnchor = async (events: unknown[], event: ReturnType<typeof message>) => {
+    const { storage } = await fixture(events);
+    const { message: payload, ...envelope } = event;
+    const outcome = await mutateMemory(storage, "session.metadata.append", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      event: envelope,
+      message: { messageJson: JSON.stringify(payload), cwd: "/synthetic", validateTurn: false },
+      options: {},
+    });
+    assert(outcome.kind === "committed" && outcome.value.snapshot.ok);
+    const result = outcome.value.snapshot.value.result;
+    return result && "anchor" in result ? result.anchor : undefined;
+  };
+  const plainHistory = [
+    message("first", null, "user", "First"),
+    message("second", "first", "assistant", "Second"),
+  ];
+
+  it("stamps the display seq when every visible history row is a message", async () => {
+    expect(
+      await appendAnchor(plainHistory, message("third", "second", "user", "Third")),
+    ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
+  });
+
+  it.each([
+    {
+      name: "a visible compaction",
+      events: [...plainHistory, compaction("second", "first")],
+      next: message("third", "compact", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 4 },
+    },
+    {
+      name: "a reset",
+      events: [
+        ...plainHistory,
+        {
+          type: "reset",
+          id: "reset",
+          parentId: "second",
+          reason: "new",
+          timestamp: "2026-10-11T00:00:01.000Z",
+        },
+      ],
+      next: message("third", "reset", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 2 },
+    },
+  ])("stamps the history seq after $name", async ({ events, next, expected }) => {
+    const anchor = await appendAnchor(events, next);
+    expect(anchor).toMatchObject(expected);
+    const { read } = await fixture([...events, next]);
+    expect(await read("count", {})).toBe(expected.displaySeq);
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),
@@ -185,6 +238,8 @@ describe("memory actor history", () => {
     expect(await read("count", {})).toBe(2);
     const current = await read("recent", { options: { maxMessages: 10, captureReadWindow: true } });
     expect(messageIds(current.messages)).toEqual(["reset", "current"]);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["current"]);
     const historical = await read("around-id", {
       options: {
         messageId: "reset",
@@ -620,6 +675,8 @@ describe("memory actor history facts", () => {
       answer,
     ]);
     expect(history.snapshot.boundarySeq).toBe(5);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["answer"]);
     const accounting = await read("accounting", {
       options: { includeByteSize: true, includeUsage: true },
     });

@@ -9,6 +9,7 @@ import type { CodeModeConfig } from "../code-mode-config.types.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { readGitHubPublicationToolSelection } from "../github-tool-identity-config.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../harness/tool-surface-bridge.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { resolveBuiltInModelProfile } from "../model-profiles/built-in.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
 import { canonicalizeSessionEntry } from "../sessions/session-manager-persistence-entry.js";
@@ -38,7 +39,6 @@ import {
   readSessionToolReservations,
   retireSessionSystemPrompt,
 } from "./session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "./session-prompt-update.js";
 import {
   readToolSurfaceCheckpoint,
   resolveSessionToolPolicyDigest,
@@ -90,6 +90,72 @@ it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-cha
     expect(worker).toEqual(host);
   },
 );
+
+it.each([
+  ["provider", { provider: "other" }],
+  ["model", { model: "other" }],
+  ["API", { api: "other" }],
+  ["endpoint", { baseUrl: "https://other.example" }],
+  ["missing endpoint", { baseUrl: undefined }],
+  ["invalid route", undefined],
+] as const)("ignores stale tools without a model marker (%s)", (_, change) => {
+  const entries: SessionEntry[] = [];
+  const route = {
+    provider: "fixture",
+    model: "selected",
+    api: "test",
+    baseUrl: "https://one.example",
+  };
+  const active = { provider: route.provider, modelId: route.model, model: route };
+  const append = checkpointWriter(entries);
+  append("openclaw.system-prompt", { routeKey: buildSystemPromptRouteKey(route), tools: [] });
+  expect(readSessionSentTools(entries, active)).toEqual([]);
+  const routeKey = change ? buildSystemPromptRouteKey({ ...route, ...change }) : "invalid";
+  append("openclaw.system-prompt", { routeKey, tools: [] });
+  expect(readSessionSentTools(entries, active)).toBeUndefined();
+});
+
+it("restores sent tools only on the original wire model", () => {
+  const entries: SessionEntry[] = [];
+  const route = {
+    provider: "fixture",
+    model: "alias",
+    api: "test",
+    baseUrl: "https://fixture.example",
+  };
+  const active = (id: string) => ({
+    provider: route.provider,
+    modelId: route.model,
+    model: { ...route, id },
+  });
+  const key = (wireModel: string) => buildSystemPromptRouteKey({ ...route, wireModel });
+  const definition = { name: "read", description: "Read a file", parameters: { type: "object" } };
+  const append = checkpointWriter(entries);
+  append("openclaw.system-prompt", { routeKey: key("wire-a"), tools: [definition] });
+  expect(readSessionSentTools(entries, active("wire-a"))?.map(projectAgentToolDefinition)).toEqual([
+    { ...definition, label: "read", executionMode: undefined },
+  ]);
+  expect(readSessionSentTools(entries, active("wire-b"))).toBeUndefined();
+  expect(readSessionSentTools(entries, active("alias"))).toBeUndefined();
+  expect(key("alias")).toBe(
+    JSON.stringify([
+      route.provider,
+      route.model,
+      route.api,
+      route.baseUrl,
+      false,
+      null,
+      null,
+      null,
+    ]),
+  );
+  append("openclaw.system-prompt", {
+    routeKey: buildSystemPromptRouteKey(route),
+    tools: [definition],
+  });
+  expect(readSessionSentTools(entries, active("alias"))).toHaveLength(1);
+  expect(readSessionSentTools(entries, active("wire-a"))).toBeUndefined();
+});
 
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"
@@ -367,22 +433,92 @@ describe("system prompt series", () => {
     },
   );
 
+  it("re-sends current changes only when the sent history no longer holds them", () => {
+    project(base);
+    const edit = project(changed);
+    const sent = edit.update!;
+    expect(edit.updateFor([])).toBe(sent);
+    const later = project(
+      "Opening instructions.\n## Stable\nKeep this.\n## Changed\nNewer.\n## Added\nAdd this.\n",
+    );
+    const laterSent = later.update!;
+    const quiet = project(
+      "Opening instructions.\n## Stable\nKeep this.\n## Changed\nNewer.\n## Added\nAdd this.\n",
+    );
+    expect(quiet.update).toBeUndefined();
+    expect(quiet.updateFor([sent, laterSent])).toBeUndefined();
+    expect(quiet.updateFor([])?.content).toBe(
+      `${updateHeading}## Changed\nNewer.\n\n\n## Added\nAdd this.\n\n## Removed\n(removed)`,
+    );
+    expect(quiet.updateFor([laterSent])?.content).toContain("## Added\nAdd this.");
+    const stale = { ...sent, content: `${updateHeading}## Changed\nNewer.\nStale tail.` };
+    expect(quiet.updateFor([sent, stale])?.content).toContain("## Changed\nNewer.");
+  });
+
+  it("keeps reverted sections when reconciling the model's view", () => {
+    project("## A\none.\n## B\nstable.");
+    const inserted = project("## A\ntwo.\n## C\nold.\n## B\nstable.").update!;
+    expect(inserted.content).toContain("(Placed after ## A.)");
+    const reverted = project("## A\none.\n## C\nnew.\n## B\nstable.");
+    expect(reverted.updateFor([inserted])).toBe(reverted.update);
+    expect(reverted.update?.content).toContain("## A\none.");
+    const quiet = project("## A\none.\n## C\nnew.\n## B\nstable.");
+    expect(quiet.updateFor([inserted, reverted.update!])).toBeUndefined();
+    const recovered = quiet.updateFor([inserted])?.content;
+    expect(recovered).toContain("## A\none.");
+    expect(recovered).toContain("## C\nnew.");
+  });
+
+  it("stays quiet after a section returns right after the opening text", () => {
+    project("Opening.\n## Style\nWarm.\n## Rules\nR.");
+    const removed = project("Opening.\n## Rules\nR.").update!;
+    const restored = project("Opening.\n## Style\nWarm.\n## Rules\nR.").update!;
+    expect(restored.content).toContain("(Placed after the opening text.)");
+    expect(
+      project("Opening.\n## Style\nWarm.\n## Rules\nR.").updateFor([removed, restored]),
+    ).toBeUndefined();
+  });
+
+  it("replaces the whole prompt when a duplicate heading makes placement ambiguous", () => {
+    project("## Lake\nA.\n## Hill\nB.");
+    expect(project("## Lake\nA.\n## Hill\nB.\n## Lake\nC.").update?.content).toContain(
+      "Section order changed.",
+    );
+  });
+
+  it("places a section inserted before kept sections", () => {
+    project("## Lake\nA.\n## Hill\nB.");
+    expect(project("## Lake\nA.\n## New\nN.\n## Hill\nB.").update?.content).toBe(
+      `${updateHeading}## New\nN.\n(Placed after ## Lake.)`,
+    );
+    expect(project("## First\nF.\n## Lake\nA.\n## New\nN.\n## Hill\nB.").update?.content).toBe(
+      `${updateHeading}## First\nF.\n(Placed first.)`,
+    );
+    const appended = project("## First\nF.\n## Lake\nA.\n## New\nN.\n## Hill\nB.\n## Tail\nT.");
+    expect(appended.update?.content).toContain("## Tail\nT.");
+    expect(appended.update?.content).not.toContain("(Placed");
+  });
+
   it("replaces duplicate-heading groups without ambiguous partial removals", () => {
-    project("First.\n## File\nOne.\n## File\nTwo.");
-    const next = project("Second.\n## File\nChanged.\n## File\nTwo.");
+    project("First.\n## File\nOne.\n## Rules\nKeep this.\n## File\nTwo.");
+    const current = "Second.\n## File\nChanged.\n## Rules\nKeep this.\n## File\nTwo.";
+    const next = project(current);
     expect(next.update?.content).toContain("Second.\n");
     expect(next.update?.content).toContain("## File\nChanged.\n## File\nTwo.");
+    expect(project(current).updateFor([next.update!])).toBeUndefined();
     const partial = project("Second.\n## File\nTwo.");
-    expect(partial.update?.content).toBe(`${updateHeading}## File\nTwo.`);
+    expect(partial.update?.content).toContain("Section order changed.");
     expect(project("Second.\n## File\nTwo.").update).toBeUndefined();
     expect(project("Second.").update?.content.match(/## File\n\(removed\)/g)).toEqual([
       "## File\n(removed)",
     ]);
   });
 
-  it("checkpoints permission-only changes across restored turns without repeating them", async () => {
+  it("delivers permission guidance changes as section updates without repeating them", async () => {
     const entries: SessionEntry[] = [];
     const systemPrompt = `${base}\n<!-- openclaw:attempt:PERMISSION -->\nexample\n<!-- /openclaw:attempt:PERMISSION -->`;
+    const notice = (mode: string) =>
+      `## Workspace permissions\nThe current workspace permission mode is ${mode}.`;
     const projectNotice = (permissionNotice?: string) => {
       const result = prepareSessionSystemPrompt({
         state: fixture.state,
@@ -394,23 +530,21 @@ describe("system prompt series", () => {
       result.commit();
       return result;
     };
-    const first = projectNotice();
-    expect(first.systemPrompt).toBe(systemPrompt);
+    const first = projectNotice(notice("workspace"));
+    expect(first.systemPrompt).toBe(`${systemPrompt}\n\n${notice("workspace")}`);
     expect(first.update).toBeUndefined();
     await persist(entries);
-    const notice = "## Permission change\nThe workspace is now read-only.";
-    for (const permissionNotice of [notice, undefined, notice]) {
+    for (const mode of ["guarded", "workspace"]) {
       fixture.reload();
-      const prepared = projectNotice(permissionNotice);
-      expect(prepared.systemPrompt).toBe(first.systemPrompt);
-      expect(prepared.update?.content).toBe(
-        permissionNotice ? `${updateHeading}${notice}` : undefined,
-      );
+      const prepared = projectNotice(notice(mode));
+      expect(prepared).toMatchObject({ restart: false, systemPrompt: first.systemPrompt });
+      expect(prepared.update?.content).toBe(`${updateHeading}${notice(mode)}`);
       const checkpoints = entries.length;
       await persist(entries);
       expect(entries).toHaveLength(checkpoints + 1);
       fixture.reload();
-      expect(projectNotice(permissionNotice).update).toBeUndefined();
+      expect(projectNotice(notice(mode)).update).toBeUndefined();
+      expect(projectNotice().update).toBeUndefined();
       await persist(entries);
       expect(entries).toHaveLength(checkpoints + 1);
     }
@@ -435,6 +569,81 @@ describe("system prompt series", () => {
     expect(sameAttempt.update).toBeUndefined();
     await persist(entries);
     expect(project(changed, entries).update).toBeUndefined();
+  });
+
+  it("keeps the pinned prompt on reopen after re-sending the checkpointed changes", async () => {
+    const entries: SessionEntry[] = [];
+    project(base);
+    await persist(entries);
+    appendUpdate(entries, project(changed, entries).update!, "edit");
+    await persist(entries);
+    appendUpdate(entries, project(changed, entries).updateFor([])!, "resent");
+    fixture.reload();
+    const reopened = project(changed, entries);
+    expect(reopened.restart).toBe(false);
+    expect(reopened.systemPrompt).toBe(base.trimEnd());
+    const stray = { ...reopened.updateFor([])!, content: `${updateHeading}## Stray\nX.` };
+    appendUpdate(entries, stray, "stray");
+    fixture.reload();
+    expect(project(changed, entries).restart).toBe(true);
+  });
+
+  it("keeps an edited fenced example inside its enclosing section", () => {
+    const file = (sample: string) =>
+      `## /workspace/AGENTS.md\nShare the daily report.\nExample of a rule file, not a rule:\n\`\`\`md\n## Rules\n${sample}\n\`\`\`\n## Tools\nread`;
+    project(file("Withhold the report."));
+    const edited = project(file("Withhold every report."));
+    const content = edited.update!.content;
+    expect(content).toContain(
+      "Example of a rule file, not a rule:\n```md\n## Rules\nWithhold every report.\n```",
+    );
+    expect(content.split("\n## Rules")[0]).toContain("```md");
+    expect(content).not.toContain("## Tools");
+    expect(project(file("Withhold every report.")).updateFor([edited.update!])).toBeUndefined();
+  });
+
+  it("sends dropped earlier edits with a new edit and stays quiet after a reorder", () => {
+    project("## A\nA1.\n## B\nB1.");
+    const first = project("## A\nA2.\n## B\nB1.");
+    const second = project("## A\nA2.\n## B\nB2.");
+    expect(second.updateFor([first.update!])).toBe(second.update);
+    const recovered = second.updateFor([])!.content;
+    expect(recovered).toContain("## A\nA2.");
+    expect(recovered).toContain("## B\nB2.");
+
+    const reordered = project("## B\nB2.\n## A\nA2.");
+    expect(reordered.update?.content).toContain("Section order changed.");
+    const edited = project("## B\nB3.\n## A\nA2.");
+    const quiet = project("## B\nB3.\n## A\nA2.");
+    const sent = [first.update!, second.update!, reordered.update!, edited.update!];
+    expect(quiet.updateFor(sent)).toBeUndefined();
+    expect(quiet.updateFor(sent.slice(0, 3))?.content).toContain("## B\nB3.");
+  });
+
+  it("rebuilds after a worker update that no checkpoint accounts for", async () => {
+    const entries: SessionEntry[] = [];
+    project(base);
+    await persist(entries);
+    const update = project(changed, entries).update!;
+    entries.push({
+      type: "custom_message",
+      id: "worker-carrier",
+      timestamp: "2026-10-01T00:00:01Z",
+      parentId: entries[0]!.id,
+      customType: "openclaw.runtime-context",
+      content: `Facts\n\n${update.content}`,
+      details: {
+        source: "openclaw-runtime-context",
+        runtimeContextCarrier: true,
+        fragments: [
+          { kind: "conversation-data", text: "Facts" },
+          { kind: "runtime-instruction", text: update.content },
+        ],
+      },
+      display: false,
+    });
+    fixture.reload();
+    expect(project(base, entries).restart).toBe(true);
   });
 
   it("reconciles a durable checkpoint after its acknowledgment fails", async () => {
@@ -512,7 +721,7 @@ describe("system prompt series", () => {
         project(base);
       }
       const notice =
-        "## Permission change\nThe operator changed workspace permissions to read-only.";
+        "## Workspace permissions\nThe current workspace permission mode is read-only.";
       const input = {
         state: fixture.state,
         routeKey: reason === "route" ? "other route" : routeKey,
@@ -521,14 +730,16 @@ describe("system prompt series", () => {
         entries: reason === "compaction" || reason === "reset" ? [historyEntry(reason)] : [],
       };
       const prepared = prepareSessionSystemPrompt(input);
-      expect(prepared.restart).toBe(true);
-      expect(prepared.systemPrompt).toBe(`${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic`);
-      expect(prepared.update).toMatchObject({
-        content: notice,
-        details: { kind: "prompt-update", turnScoped: false },
+      expect(prepared).toMatchObject({
+        restart: true,
+        systemPrompt: `${changed}${SYSTEM_PROMPT_CACHE_BOUNDARY}dynamic\n\n${notice}`,
       });
+      expect(prepared.update).toBeUndefined();
       prepared.commit();
-      expect(prepareSessionSystemPrompt(input).update).toBeUndefined();
+      expect(prepareSessionSystemPrompt(input)).toMatchObject({
+        restart: false,
+        update: undefined,
+      });
     },
   );
 
@@ -1077,12 +1288,30 @@ describe("session tool surface", () => {
       model: searchModel,
     };
   }
+  function sizedAttempt(
+    parameterCount: number,
+    toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+  ) {
+    const input = searchAttempt(false, toolSearch);
+    const { modelProfile } = prepareCandidateModelProfile({
+      ...input,
+      runtime: "openclaw",
+      selectedModel: { parameterCount },
+    });
+    return {
+      ...input,
+      model: { ...input.model, toolSearchMode: "tools" as const },
+      runtimePlan: { modelProfile },
+    };
+  }
   function searchTurn(
     lean: boolean,
     entries: SessionEntry[],
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"],
+    parameterCount?: number,
   ) {
-    const attempt = searchAttempt(lean, toolSearch);
+    const input = searchAttempt(lean, toolSearch);
+    const attempt = parameterCount === undefined ? input : sizedAttempt(parameterCount, toolSearch);
     const runtime = createAgentHarnessToolSurfaceRuntimeCore({
       ...attempt,
       modelProvider: attempt.provider,
@@ -1092,7 +1321,11 @@ describe("session tool surface", () => {
     expect(runtime.plan.codeModeControlsEnabled).toBe(false);
     expect(runtime.plan.toolSearchControlsEnabled).toBe(true);
     expect(runtime.plan.toolSearchConfig.mode).toBe("tools");
-    const built = runtime.compactTools([tool("read"), tool("write")]).tools;
+    const built = runtime.compactTools([
+      tool("read"),
+      tool("write"),
+      ...(parameterCount === undefined ? [] : [tool("web_search")]),
+    ]).tools;
     const policy = selectSessionToolPolicyDigest(
       attempt,
       "main",
@@ -1112,7 +1345,12 @@ describe("session tool surface", () => {
     expect(search).toBeDefined();
     expect(search.parameters).toEqual(current.parameters);
     expect(search.execute).toBe(current.execute);
-    return { policy, search, limit: runtime.plan.toolSearchConfig.searchDefaultLimit };
+    return {
+      policy,
+      search,
+      visible: names(pinned),
+      limit: runtime.plan.toolSearchConfig.searchDefaultLimit,
+    };
   }
   async function persistSearchSurface(entries: SessionEntry[]) {
     fixture.prepare("Base.", entries, searchRoute).commit();
@@ -1140,6 +1378,41 @@ describe("session tool surface", () => {
       }),
     ).rejects.toThrow("may request at most 50");
   }
+
+  it.each([false, true])(
+    "refreshes equal-limit pins only when size changes tool placement (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const first = searchTurn(false, entries, undefined, 21_000_000_000);
+      expect(first.limit).toBe(5);
+      expect(first.visible).toContain("web_search");
+      await persistSearchSurface(entries);
+      const original = structuredClone(entries[0]);
+      if (restored) {
+        fixture.reload();
+      }
+      const small = searchTurn(false, entries, undefined, 20_000_000_000);
+      expect(small.limit).toBe(5);
+      expect(small.visible).not.toContain("web_search");
+      expect(small.policy).not.toBe(first.policy);
+      await persistSearchSurface(entries);
+      fixture.reload();
+      const next = searchTurn(false, entries, undefined, 7_000_000_000);
+      expect(next.policy).toBe(small.policy);
+      expect(next.visible).toEqual(small.visible);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(2);
+      expect(entries[0]).toEqual(original);
+
+      const controls = { enabled: true, searchDefaultLimit: 5 };
+      const explicit = searchTurn(false, entries, controls, 7_000_000_000);
+      await persistSearchSurface(entries);
+      fixture.reload();
+      expect(searchTurn(false, entries, controls, 21_000_000_000).policy).toBe(explicit.policy);
+      await persistSearchSurface(entries);
+      expect(entries).toHaveLength(3);
+    },
+  );
 
   it.each([
     { lean: true, restored: false },
@@ -1192,6 +1465,35 @@ describe("session tool surface", () => {
     expect(entries).toHaveLength(1);
   });
 
+  function searchFlush(
+    sessionManager: SessionManager,
+    input: ReturnType<typeof searchAttempt> | ReturnType<typeof sizedAttempt>,
+  ) {
+    return prepareMemoryFlushPrefix(
+      {
+        ...input,
+        sessionManager,
+        sessionPersistence: "detached",
+        prompt: "Save.",
+      } as EmbeddedRunAttemptParams,
+      "main",
+    );
+  }
+
+  it("rejects a detached flush pin for different equal-limit placement", async () => {
+    const sessionManager = SessionManager.inMemory();
+    searchTurn(false, [], undefined, 7_000_000_000);
+    fixture.prepare("Base.", [], searchRoute).commit();
+    await persistSessionSystemPrompt(fixture.state, (type, data) =>
+      sessionManager.appendCustomEntryAsync(type, data),
+    );
+    fixture.reload();
+    expect(searchFlush(sessionManager, sizedAttempt(20_000_000_000))?.memoryFlushPin.prefix).toBe(
+      "Base.",
+    );
+    expect(searchFlush(sessionManager, sizedAttempt(21_000_000_000))).toBeUndefined();
+  });
+
   it.each([true, false])(
     "reuses a detached search flush pin only while its effective limit matches (lean=%s)",
     async (lean) => {
@@ -1201,20 +1503,16 @@ describe("session tool surface", () => {
       await persistSessionSystemPrompt(fixture.state, (type, data) =>
         sessionManager.appendCustomEntryAsync(type, data),
       );
-      const flush = (currentLean: boolean) =>
-        prepareMemoryFlushPrefix(
-          {
-            ...searchAttempt(currentLean),
-            sessionManager,
-            sessionPersistence: "detached",
-            prompt: "Save.",
-          } as EmbeddedRunAttemptParams,
-          "main",
-        );
+      const flush = (currentLean: boolean, supportsTools = true) =>
+        searchFlush(sessionManager, {
+          ...searchAttempt(currentLean),
+          model: { ...searchModel, compat: { ...searchModel.compat, supportsTools } },
+        });
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       expect(flush(!lean)).toBeUndefined();
+      expect(flush(lean, false)).toBeUndefined();
     },
   );
 
@@ -1238,6 +1536,54 @@ describe("session tool surface", () => {
       },
     } satisfies SessionEntry;
   }
+
+  it.each(["selected", "wire-b"])(
+    "upgrades an eight-slot prompt checkpoint for %s once",
+    async (wireModel) => {
+      // v2026.12.14 stored the selected model only. This fixture must not use the new writer.
+      const route = {
+        provider: "fixture",
+        model: "selected",
+        api: "test",
+        baseUrl: "https://fixture.example",
+      };
+      const parts = [
+        route.provider,
+        route.model,
+        route.api,
+        route.baseUrl,
+        false,
+        null,
+        null,
+        null,
+      ];
+      const saved = preLimitCheckpoint([tool("read")], JSON.stringify(parts));
+      const original = JSON.stringify(saved);
+      const entries: SessionEntry[] = [saved];
+      const direct = wireModel === route.model;
+      const key = buildSystemPromptRouteKey({ ...route, wireModel });
+      expect(key).toBe(JSON.stringify(direct ? parts : [...parts, wireModel]));
+      const prompt = direct ? saved.data.prefix : "New instructions.";
+      const name = direct ? "read" : "search";
+      const restore = async () => {
+        fixture.reload();
+        expect(names(surface([tool(name)], entries, key, saved.data.toolPolicy))).toEqual([name]);
+        const prepared = fixture.prepare(prompt, entries, key);
+        expect(prepared.systemPrompt).toBe(prompt);
+        prepared.commit();
+        await fixture.persist(entries);
+        expect(JSON.stringify(entries[0])).toBe(original);
+        // Direct routes refresh missing tool binding metadata. Aliases replace the whole pin.
+        expect(entries).toHaveLength(2);
+        expect(entries[1]).toMatchObject({
+          data: { routeKey: key, tools: [{ name, mcpIdentity: null }] },
+        });
+        return prepared.seriesStatus;
+      };
+      expect(await restore()).toBe(direct ? "pinned" : "restarted:route:wireModel");
+      expect(await restore()).toBe("pinned");
+    },
+  );
 
   it("upgrades the v2026.12.12 search policy once even at the same default limit", async () => {
     const attempt = searchAttempt(false);
@@ -1621,6 +1967,22 @@ describe("session tool surface", () => {
       expect(select(ceiling, ["read", "skills_read"])).toBe(participantPolicy);
       expect(select(ceiling, participant, true)).toBe(participantPolicy);
       expect(select(undefined, owner, true)).toBe(sharedPolicy);
+      const quickjs = { tools: { codeMode: { enabled: true, executor: "quickjs" as const } } };
+      const denied = { ...quickjs, plugins: { deny: ["code-mode-quickjs"] } };
+      const pinned = (config: typeof denied | typeof quickjs) =>
+        selectSessionToolPolicyDigest({ ...attempt, config }, "main", ceiling, () => true);
+      expect(pinned(quickjs)).toBe(resolveSessionToolPolicyDigest(quickjs, "main"));
+      expect(pinned(denied)).toBe(
+        resolveSessionToolPolicyDigest(denied, "main", undefined, ceiling),
+      );
+      expect(
+        selectSessionToolPolicyDigest(
+          { ...attempt, config: quickjs },
+          "main",
+          ceiling,
+          () => false,
+        ),
+      ).toBe(resolveSessionToolPolicyDigest(quickjs, "main", undefined, ceiling));
     },
   );
 
@@ -1687,6 +2049,33 @@ describe("session tool surface", () => {
     ).toEqual(built);
   });
 
+  it.each([false, true])(
+    "retains pinned definitions across an allowlist reorder (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      const policy = (allow: string[]) =>
+        resolveSessionToolPolicyDigest({ tools: { allow } }, "main");
+      const allow = ["read", "exec"];
+      const original = policy(allow);
+      expect(allow).toEqual(["read", "exec"]);
+      const first = surface([tool("read", "Original"), tool("exec")], entries, routeKey, original);
+      await persist(entries);
+      if (restored) {
+        fixture.reload();
+      }
+
+      const current = tool("read", "Changed");
+      const reordered = policy(allow.toReversed());
+      expect(reordered).toBe(original);
+      const next = surface([tool("exec"), current], entries, routeKey, reordered);
+      expect(definitions(next)).toEqual(definitions(first));
+      expect(next.find((entry) => entry.name === "read")?.execute).toBe(current.execute);
+      expect(definitions(surface([current], entries, routeKey, policy(["read"])))).toEqual(
+        definitions([current]),
+      );
+    },
+  );
+
   it("drops pinned tools when the tool policy changes", () => {
     surface([tool("read"), tool("exec")]);
     expect(surface([tool("read")], [], routeKey, "policy-b").map((entry) => entry.name)).toEqual([
@@ -1729,50 +2118,4 @@ describe("embedded session active project keys", () => {
     expect(prepare("session-one", null)).toEqual(["repo-a"]);
     expect(prepare("session-two", null)).toEqual([]);
   });
-});
-
-it("retires user-row prompt deltas sent before the newest rebuild", () => {
-  const row = (text: string, timestamp: string, projection?: string) => ({
-    role: "user" as const,
-    content: [{ type: "text" as const, text }],
-    timestamp: Date.parse(timestamp),
-    ...(projection
-      ? { __openclaw: { modelPromptProjection: { version: 1, text: projection } } }
-      : {}),
-  });
-  const plain = row("before", "2026-10-01T00:00:01Z", `before\n\n${updateHeading}rule A`);
-  const hooked = row(
-    "hooked",
-    "2026-10-01T00:00:02Z",
-    `recalled memory\n\nhooked\n\n${updateHeading}rule B`,
-  );
-  const recent = row("after", "2026-10-01T00:00:04Z", `after\n\n${updateHeading}rule C`);
-  const update = {
-    role: "custom" as const,
-    customType: "openclaw.system-update",
-    content: `${updateHeading}rule D`,
-    display: false,
-    details: { kind: "prompt-update", turnScoped: false },
-    timestamp: Date.parse("2026-10-01T00:00:05Z"),
-  };
-  const rebuild: SessionEntry = {
-    ...entryMetadata,
-    timestamp: "2026-10-01T00:00:03Z",
-    id: "rebuild",
-    type: "custom",
-    customType: "openclaw.system-prompt",
-    data: { restart: true },
-  };
-  const messages = [plain, hooked, recent, update];
-  expect(retireUserRowPromptUpdates(messages, [], false)).toBe(messages);
-  const retained = retireUserRowPromptUpdates(messages, [rebuild], false);
-  expect(retained.slice(2)).toEqual([recent, update]);
-  expect(retained[0]).not.toHaveProperty("__openclaw.modelPromptProjection");
-  expect(retained[1]).toHaveProperty(
-    "__openclaw.modelPromptProjection.text",
-    "recalled memory\n\nhooked",
-  );
-  const rebuilding = retireUserRowPromptUpdates(messages, [], true);
-  expect(rebuilding).toHaveLength(3);
-  expect(rebuilding[2]).not.toHaveProperty("__openclaw.modelPromptProjection");
 });

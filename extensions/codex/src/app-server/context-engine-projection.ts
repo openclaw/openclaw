@@ -1,12 +1,12 @@
 import { IMAGE_BLOCK_TOKENS } from "openclaw/plugin-sdk/agent-core";
 import {
   isOpenClawRuntimeContextCustomMessage,
-  isTranscriptOnlyOpenClawAssistantMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
@@ -100,6 +100,8 @@ export function isCodexDurableCustomMessage(message: AgentMessage): boolean {
 
 export async function projectContextEngineAssemblyForCodex(params: {
   assembledMessages: AgentMessage[];
+  /** Recorded rows whose delivery receipts confirm source replies; defaults to the assembly. */
+  sourceReplyHistory?: readonly AgentMessage[];
   prompt: string;
   systemPromptAddition?: string;
   maxRenderedContextChars?: number;
@@ -111,7 +113,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
 }): Promise<CodexContextProjection> {
   const prompt = params.prompt.trim();
   const maxRenderedContextChars = normalizeRenderedContextMaxChars(params.maxRenderedContextChars);
-  const messages = params.assembledMessages.filter(
+  const messages = projectCodexModelHistory(params.assembledMessages).filter(
     (message) => message.role !== "custom" || isCodexDurableCustomMessage(message),
   );
   const options: MessageRenderOptions = {
@@ -120,7 +122,9 @@ export async function projectContextEngineAssemblyForCodex(params: {
       Math.max(DEFAULT_TEXT_PART_CHARS, Math.floor(maxRenderedContextChars / 4)),
     ),
     toolPayloadMode: params.toolPayloadMode ?? "elide",
-    confirmedSends: confirmedSourceReplyTexts(messages),
+    confirmedSends: confirmedSourceReplyTexts(
+      params.sourceReplyHistory ?? params.assembledMessages,
+    ),
   };
   const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
   let retainedImageChars = 0;
@@ -447,9 +451,6 @@ type MessageRenderOptions = {
 };
 
 export function renderMessageBody(message: AgentMessage, options: MessageRenderOptions): string {
-  if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
-    return "";
-  }
   if (message.role === "compactionSummary" || message.role === "branchSummary") {
     return message.summary.trim();
   }

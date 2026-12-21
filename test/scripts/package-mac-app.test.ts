@@ -1543,6 +1543,44 @@ describe("package-mac-app plist stamping", () => {
     }
   });
 
+  it.each([
+    ["recovered", 1, 0],
+    ["persistent", 2, 42],
+    ["unrelated", 1, 42],
+    ["drift", 1, 1],
+  ] as const)("bounds MLX submodule resolution (%s)", (mode, attempts, status) => {
+    const result = runHelper(`
+      set -euo pipefail
+      source ${JSON.stringify(swiftScriptPath)}
+      SWIFT_WORK_ROOT="$HOME"
+      MLX_TTS_HELPER_ROOT="$HOME/helper"
+      MLX_TTS_HELPER_BUILD_ROOT="$HOME/build"
+      mkdir "$MLX_TTS_HELPER_ROOT"
+      echo locked > "$HOME/mlx-lock"
+      cp "$HOME/mlx-lock" "$MLX_TTS_HELPER_ROOT/Package.resolved"
+      arch=x86_64 SKIP_MLX_TTS=0 BUILD_CONFIG=release SWIFT_BUILD_JOBS=2 MLX_TTS_HELPER_PRODUCT=openclaw-mlx-tts
+      sleep() { :; }
+      swift() {
+        if [[ "$1" == build && -f "$HOME/calls" ]]; then echo built; return 0; fi
+        [[ "$1" == build || "$*" == "package --package-path $HOME/helper --scratch-path $HOME/build/x86_64 resolve --force-resolved-versions" ]] || return 99
+        echo resolve >> "$HOME/calls"
+        if [[ ${mode} == recovered && $(wc -l < "$HOME/calls") -eq 2 ]]; then return 0; fi
+        if [[ ${mode} == drift ]]; then echo changed > "$MLX_TTS_HELPER_ROOT/Package.resolved"; fi
+        if [[ ${mode} == unrelated ]]; then echo 'invalid package manifest' >&2; else
+          echo "Failed to clone 'Source/Cmlx/mlx' a second time, aborting" >&2
+        fi
+        return 42
+      }
+      package_helper() {
+        ${scriptBlock('if [[ "$SKIP_MLX_TTS" == "1" ]]', "\n}", swiftScriptPath)}
+      }
+      package_helper
+    `);
+    expect(result.status, result.stderr).toBe(status);
+    expect(result.stdout.includes("built")).toBe(mode === "recovered");
+    expect(result.stderr.match(/Failed to clone|invalid package manifest/g)).toHaveLength(attempts);
+  });
+
   it("builds and locates the MLX helper with SwiftBuild without a legacy output alias", () => {
     const arch = "arm64";
     const tempRoot = tempDirs.make("openclaw-package-mlx-metal-");
@@ -2067,6 +2105,7 @@ try {
         swift() {
           local operation
           case "$*" in
+            'package --package-path '*' resolve --force-resolved-versions') operation=helper-resolve ;;
             'package --scratch-path '*' resolve --force-resolved-versions') operation=locked-resolve ;;
             'package --scratch-path '*' edit Peekaboo --path '*) operation=edit ;;
             'package --scratch-path '*' resolve')
@@ -2105,7 +2144,7 @@ try {
         "compiled",
         "restore",
         "unedit",
-        ...(!skipMlx ? ["helper-build", "helper-products"] : []),
+        ...(!skipMlx ? ["helper-resolve", "helper-build", "helper-products"] : []),
       ];
       const failed = mutation !== "none";
       expect(result.status, result.stderr).toBe(failed ? 1 : 0);

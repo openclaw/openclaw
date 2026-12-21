@@ -495,6 +495,56 @@ describe("matrix monitor handler pairing account scope", () => {
     },
   );
 
+  it("distinguishes an unmentioned original from a later edit that mentions the bot", async () => {
+    const info = vi.fn();
+    const { handler, dispatchInboundMessage, recordInboundSession } = createHarness({
+      isDirectMessage: false,
+      mentionRegexes: [/@bot/i],
+      getMemberDisplayName: async () => "sender",
+      logger: { info, warn: vi.fn(), error: vi.fn() },
+      dispatchInboundMessage: vi.fn(),
+    });
+    await receiveText(handler, {
+      eventId: "$original",
+      body: "reply with only this exact marker: ORIGINAL",
+    });
+    expect(dispatchInboundMessage).not.toHaveBeenCalled();
+
+    const body = "@bot:example.org reply with only this exact marker: EDITED";
+    await handler(
+      ROOM,
+      createMatrixRoomMessageEvent({
+        eventId: "$edit",
+        content: {
+          msgtype: "m.text",
+          body: `* ${body}`,
+          "m.relates_to": { rel_type: "m.replace", event_id: "$original" },
+          "m.new_content": {
+            msgtype: "m.text",
+            body,
+            format: "org.matrix.custom.html",
+            formatted_body:
+              '<a href="https://matrix.to/#/%40bot%3Aexample.org">@bot:example.org</a> reply with only this exact marker: EDITED',
+            "m.mentions": { user_ids: ["@bot:example.org"] },
+          },
+        },
+      }),
+    );
+    expect(recordInboundSession).not.toHaveBeenCalled();
+    expect(dispatchInboundMessage).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith("skipping room message", {
+      roomId: ROOM,
+      eventId: "$original",
+      reason: "no-mention",
+    });
+    expect(info).toHaveBeenCalledWith("skipping room message", {
+      roomId: ROOM,
+      eventId: "$edit",
+      reason: "replacement",
+      targetEventId: "$original",
+    });
+  });
+
   it("drops root events that carry a bundled replacement relation", async () => {
     const { handler, recordInboundSession } = createHarness({
       isDirectMessage: false,
@@ -1005,7 +1055,9 @@ describe("matrix monitor handler draft streaming", () => {
   );
 
   registerMatrixPreviewDeliveryTests({
-    createStreamingHarness,
+    startStreaming,
+    startVisiblePreview: () => startPreview("Visible preview", { streaming: "partial" }),
+    sendPreview,
     createMockMatrixDeliveryResult: deliveryResult,
     acceptMatrixReply,
     sendSingleTextMessageMatrixMock: sendDraftMock,

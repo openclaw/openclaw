@@ -286,12 +286,16 @@ export async function resolveGatewayRequestContext(params: {
   return { agentId, sessionKey, messageChannel };
 }
 
+type OpenAiSessionAccess =
+  | { allowed: true; sessionKey: string }
+  | { allowed: false; message: string };
+
 export async function authorizeOpenAiCompatibleHttpSession(params: {
   agentId: string;
   sessionKey: string;
   requestAuth: AuthorizedGatewayHttpRequest;
   senderIsOwner: boolean;
-}): Promise<{ allowed: true } | { allowed: false; message: string }> {
+}): Promise<OpenAiSessionAccess> {
   const authenticatedUserProfile = params.requestAuth.authenticatedUserProfile;
   const client = createSyntheticPluginRuntimeClient({
     ...(authenticatedUserProfile ? { authenticatedUserProfile } : {}),
@@ -301,7 +305,7 @@ export async function authorizeOpenAiCompatibleHttpSession(params: {
     scopes: params.senderIsOwner ? [ADMIN_SCOPE] : [],
   });
   const profiles = await prepareSessionSharingProfiles(client);
-  return withSessionSharingTarget<{ allowed: true } | { allowed: false; message: string }>(
+  return withSessionSharingTarget<OpenAiSessionAccess>(
     {
       cfg: getRuntimeConfig(),
       sessionKey: params.sessionKey,
@@ -340,7 +344,12 @@ export async function authorizeOpenAiCompatibleHttpSession(params: {
       ) {
         return { allowed: false, message: `missing scope: ${ADMIN_SCOPE}` };
       }
-      return { allowed: true };
+      // A retired main store can still contain the requested key. Never
+      // redirect that history to another agent when resolving a main alias.
+      if (read.storageTarget.agentId !== params.agentId) {
+        return { allowed: false, message: "Select a session for the requested agent." };
+      }
+      return { allowed: true, sessionKey: read.storageTarget.canonicalKey };
     },
   );
 }

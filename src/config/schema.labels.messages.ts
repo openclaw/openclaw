@@ -1,6 +1,12 @@
 export const MESSAGE_FIELD_LABELS: Record<string, string> = {
   messages: "Messages",
+  "messages.modelFallbackNotices": "Model Fallback Notices",
   "messages.visibleReplies": "Visible Replies",
+  "messages.providerErrorDetails": "Provider Error Details",
+  "messages.providerErrorDetails.direct": "Direct Provider Error Details",
+  "messages.providerErrorDetails.group": "Group Provider Error Details",
+  "messages.providerErrorDetails.history": "Saved Provider Error Details",
+  "messages.providerErrorDetails.cronWebhooks": "Cron Webhook Provider Error Details",
   "messages.responsePrefix": "Outbound Response Prefix",
   "messages.usageTemplate": "Usage Footer Template",
   "messages.responseUsage": "Default Usage Footer Mode",

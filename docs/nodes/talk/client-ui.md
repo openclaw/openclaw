@@ -1,7 +1,8 @@
 ---
-summary: "Talk controls and behavior in the macOS, Apple Watch, and Android clients"
+summary: "Talk controls and behavior in the macOS, iOS, Apple Watch, and Android clients"
 read_when:
   - Using Talk from the macOS menu bar or overlay
+  - Sharing live camera video from iOS
   - Setting up standalone voice on Apple Watch
   - Using dictation, voice notes, or Talk on Android
 title: "Talk client UI"
@@ -14,14 +15,15 @@ sidebarTitle: "Client UI"
 - Native settings: **Use realtime Gateway relay** is a local, default-off opt-in for this Mac.
 - **Open in Dashboard** hands provider, model, voice, and transport setup to Control UI **Settings → Talk** under **Connections**.
 - Menu bar: **Talk Mode** starts or stops the current Talk session.
-- Chat composer: ending Talk stops listening and playback without canceling accepted agent work when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close). While Talk is active, the Talk control stays reachable alongside Stop or Send when a draft or stoppable response is present.
+- Chat composer: ending Talk stops listening and playback without canceling accepted agent work (this needs a Gateway that advertises `talk-session-close-disposition`; older Gateways cancel the work). While Talk is active, the Talk control stays reachable alongside Stop or Send when a draft or stoppable response is present.
 - Overlay: the orb renders the universal talk waveform (shared with iOS, watchOS, and Android). Listening follows the live mic level, Speaking follows the actual TTS playback envelope, Thinking breathes softly. Click the orb to pause/resume, double-click to stop speaking, click X to exit Talk mode.
 
 ## iOS UI
 
 - An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
-- Realtime relay closes send `disposition: "detach"` when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close); direct WebRTC stops preserve accepted consult runs by default.
-- Ending Talk does not retarget chat focus if the active Talk call belongs to a different session than the displayed chat.
+- Configure `talk.realtime.mode: "realtime"`, `talk.realtime.provider: "openai"`, `talk.realtime.transport: "webrtc"`, and `talk.realtime.model: "gpt-live-1.2"` on the Gateway for camera sharing. Use an OpenAI Platform API key with GPT-Live-1.2 access. The camera control appears only on that model and leaves other voice routes unchanged.
+- Tap **Start voice conversation** in Chat. The call opens with the camera off. To share video, tap **Share camera** in the call controls and allow camera access. The bottom-right preview shows what you are sharing. Tap **Switch camera** on the preview to change lenses.
+- **Show chat** keeps the call and any active camera sharing running. Tap the voice status in Chat to return to the call. **Stop sharing camera** keeps voice connected. Camera sharing stops when the app leaves the foreground or the call ends.
 
 ## Apple status chimes
 
@@ -33,8 +35,8 @@ iOS and macOS play three device-local cues during Talk:
 
 Live calls are always listening, so they don't play **Ready for reply**.
 Use **Status chimes** in the device controls on **Settings → Talk** to change each cue.
-The cues default to on. An existing macOS **Phase sounds** opt-out keeps unset chime preferences off.
-On macOS, the new cues replace Submarine and Bottle. Pop no longer plays, and **Phase sounds** retains Tink.
+The cues default to on. A macOS **Phase sounds** opt-out keeps unset chime preferences off.
+On macOS, **Phase sounds** keeps the Tink cue.
 
 ## Apple Watch UI
 
@@ -46,10 +48,7 @@ the latest speech transcripts with **Mute** and **End** controls. It does not ru
 the agent or stock Codex runtime locally.
 
 Keep the app in the foreground until connected. Established calls use
-background audio; an unfinished startup stops if backgrounded. Physical
-wrist-down, speaker routing, cellular handoff, and long-call endurance remain
-unverified. Simulator results and macOS provider-audio checks are not proof of
-Watch background behavior. See [Watch setup and limits](/platforms/ios#standalone-voice).
+background audio; an unfinished startup stops if backgrounded. See [Watch setup and limits](/platforms/ios#standalone-voice).
 
 ## Android UI
 
@@ -57,16 +56,13 @@ Watch background behavior. See [Watch setup and limits](/platforms/ios#standalon
   lives in the Chat composer rather than a separate Voice tab.
 - Tap the composer microphone for on-device dictation. Long-press it to record
   a voice-note attachment. Start continuous Talk from the Talk waveform.
-- While Talk is active, Chat shows its current status. Native Talk identifies
-  device speech recognition and the configured Talk voice, and explains when
-  the Gateway does not advertise GPT-Live relay support or explicitly rejects
-  relay support for the configuration.
-  Explicit `stt-tts` mode is shown as native Talk, not as a realtime failure.
+- While Talk is active, Chat shows its status, including why native Talk is
+  used instead of realtime relay. Explicit `stt-tts` mode shows as native Talk.
 - **End Talk** stops listening and playback without canceling accepted agent
   work. Its answer can still finish in chat history. To cancel work instead, say
-  "cancel" before ending the call or use the chat run's Stop control. Realtime
-  detachment requires a Gateway that advertises `talk-session-close-disposition`;
-  older Gateways retain their legacy aborting close.
+  "cancel" before ending the call or use the chat run's Stop control. This
+  needs a Gateway that advertises `talk-session-close-disposition`; older
+  Gateways cancel the work.
 - Native Talk uses the Gateway's `agents.defaults.timeoutSeconds` for agent runs.
   It keeps waiting while the Gateway reports its run in flight, including answers
   that take longer than 30 seconds.
@@ -76,28 +72,16 @@ Watch background behavior. See [Watch setup and limits](/platforms/ios#standalon
   microphone; if it disconnects, the app requests another headset input or
   falls back to the default microphone, restoring the default preference once
   capture stops.
-- Realtime Talk requests Android communication mode and audio focus, using a
-  connected external output or the built-in speaker. Microphone audio is sent
-  during playback only while acoustic echo cancellation is enabled and the
-  communication mode and focus remain active. Without echo cancellation,
-  microphone audio is not sent during playback. Android presentation timestamps
-  estimate playback completion when available. Routes without usable timestamps use
-  approximate playback position plus the nominal PCM duration; this cannot
-  guarantee that all acoustic output has drained on every device.
-- Permanently losing audio focus or encountering a playback-device failure ends
-  realtime Talk with an error. While another app holds transient focus, such as
-  a navigation prompt or notification sound, Talk stops sending microphone audio
-  until focus returns. Talk lowers its own speech if Android allows it to keep
-  playing quietly; otherwise Talk is silent. A transient loss still ends Talk
-  when a call appears to take over: a phone call, a ringtone, or another app
-  capturing voice-communication audio, which most VoIP apps do during a call.
-  This is best effort; a VoIP app that uses neither signal only interrupts Talk. Interrupting a reply clears queued output before capture resumes;
-  stopped sessions cannot acknowledge playback through a replacement Gateway.
-- Realtime **Thinking** follows provider response generation or an accepted
-  OpenClaw consult, not input transcription, which may finish after the answer.
-  Direct replies without a provider or Gateway response-start signal stay
-  **Listening** until output arrives. Empty completed responses return to **Listening**;
-  buffered audio stays **Speaking** until playback drains.
+- Realtime Talk uses a connected external output or the built-in speaker.
+  Microphone audio is sent during playback only while acoustic echo
+  cancellation is enabled.
+- Permanently losing audio focus or a playback-device failure ends realtime
+  Talk with an error. While another app holds transient focus, such as a
+  navigation prompt, Talk pauses the microphone and lowers or mutes its speech.
+  A phone call, ringtone, or VoIP call taking over ends Talk.
+- Realtime **Thinking** shows while the provider generates a response or an
+  OpenClaw consult runs; buffered audio stays **Speaking** until playback
+  drains.
 - Dictation and voice-note recording stop when the app leaves the foreground or
   the user leaves Chat.
 - Talk Mode keeps running until toggled off or the node disconnects, using Android's microphone foreground-service type while active.

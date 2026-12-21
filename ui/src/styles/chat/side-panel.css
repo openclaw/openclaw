@@ -5,10 +5,10 @@
   min-width: 0;
   flex: 1 1 auto;
   align-items: center;
-}
 
-.side-panel__header-tabs .side-panel-type-menu {
-  flex: 0 0 auto;
+  & .side-panel-type-menu {
+    flex: 0 0 auto;
+  }
 }
 
 .side-panel__header {
@@ -17,30 +17,29 @@
     min-width: 0;
     flex: 0 1 auto;
     align-items: center;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: auto hidden;
     padding-inline-start: 6px;
     scrollbar-width: none;
     scroll-snap-type: inline proximity;
     scroll-padding-inline: 6px;
-  }
 
-  .tabstrip.has-scroll-right {
-    mask-image: linear-gradient(to right, black calc(100% - 30px), transparent 100%);
-  }
+    &.has-scroll-right {
+      mask-image: linear-gradient(to right, black calc(100% - 30px), transparent 100%);
+    }
 
-  .tabstrip.has-scroll-left {
-    mask-image: linear-gradient(to right, transparent 0, black 30px);
-  }
+    &.has-scroll-left {
+      mask-image: linear-gradient(to right, transparent 0, black 30px);
+    }
 
-  .tabstrip.has-scroll-left.has-scroll-right {
-    mask-image: linear-gradient(
-      to right,
-      transparent 0,
-      black 30px,
-      black calc(100% - 30px),
-      transparent 100%
-    );
+    &.has-scroll-left.has-scroll-right {
+      mask-image: linear-gradient(
+        to right,
+        transparent 0,
+        black 30px,
+        black calc(100% - 30px),
+        transparent 100%
+      );
+    }
   }
 
   .tabstrip-tab {
@@ -187,11 +186,11 @@
   align-items: center;
   gap: 7px;
   overflow: hidden;
-}
 
-.side-panel__header .tabstrip-tab__tooltip-trigger.has-label-overflow {
-  mask-image: linear-gradient(to right, black calc(100% - 11px), transparent 100%);
-  mask-repeat: no-repeat;
+  &.has-label-overflow {
+    mask-image: linear-gradient(to right, black calc(100% - 11px), transparent 100%);
+    mask-repeat: no-repeat;
+  }
 }
 
 .side-panel__header .tabstrip-tab__close {
@@ -265,11 +264,11 @@
 
 .sidebar-region--desktop .side-panel__actions {
   gap: var(--desktop-side-action-gap, var(--rail-header-action-gap));
-}
 
-.sidebar-region--desktop .side-panel__actions > div {
-  display: inline-flex;
-  align-items: center;
+  & > div {
+    display: inline-flex;
+    align-items: center;
+  }
 }
 
 openclaw-chat-detail-panel,
@@ -277,7 +276,6 @@ openclaw-chat-detail-panel,
   > :is(
     .chat,
     .chat-workspace-rail,
-    openclaw-chat-session-rail,
     openclaw-session-discussion,
     openclaw-terminal-panel,
     openclaw-browser-panel,
@@ -299,10 +297,10 @@ openclaw-chat-detail-panel,
 .side-panel-type-menu__item {
   font-size: calc(13px * var(--control-ui-text-scale));
   white-space: nowrap;
-}
 
-.side-panel-type-menu__item + .side-panel-type-menu__item {
-  margin-top: 1px;
+  & + .side-panel-type-menu__item {
+    margin-top: 1px;
+  }
 }
 
 .side-panel-type-option__icon {
@@ -357,11 +355,11 @@ openclaw-chat-detail-panel,
   color: var(--text);
   font-size: var(--control-ui-text-sm);
   text-align: left;
-}
 
-.side-panel-empty__type:hover,
-.side-panel-empty__type:focus-visible {
-  background: var(--bg-hover);
+  &:hover,
+  &:focus-visible {
+    background: var(--bg-hover);
+  }
 }
 
 .side-panel__header .tabstrip-tab.is-fixed {
@@ -483,15 +481,15 @@ openclaw-chat-detail-panel,
 
   .side-panel-launcher__card {
     grid-template-columns: 16px minmax(0, 1fr) auto;
-  }
 
-  .side-panel-launcher__card .side-panel-type-option__label {
-    grid-row: 1;
-    grid-column: 2;
-  }
+    & .side-panel-type-option__label {
+      grid-row: 1;
+      grid-column: 2;
+    }
 
-  .side-panel-launcher__card .side-panel-type-option__shortcut {
-    grid-column: 3;
+    & .side-panel-type-option__shortcut {
+      grid-column: 3;
+    }
   }
 }
 
@@ -523,14 +521,14 @@ openclaw-chat-detail-panel,
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
       gap: 12px;
-    }
 
-    .side-panel-launcher__quick .side-panel-launcher__card {
-      display: grid;
-      grid-template-columns: 16px minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 8px;
-      text-align: start;
+      & .side-panel-launcher__card {
+        display: grid;
+        grid-template-columns: 16px minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        text-align: start;
+      }
     }
 
     .side-panel-launcher__explore {

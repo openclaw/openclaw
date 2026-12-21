@@ -71,8 +71,7 @@ function buildActionRows(
   params: Awaited<ReturnType<typeof runSessionsCleanup>>["previewResults"][number],
 ) {
   return toSessionDisplayRows(params.beforeStore).map((row) =>
-    Object.assign({}, row, {
-      label: params.beforeStore[row.key]?.label,
+    Object.assign(row, {
       action: resolveSessionCleanupAction({ ...params, key: row.key }),
     }),
   );
@@ -272,9 +271,6 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
         }).trimEnd(),
       );
       const summaries = buildLabelSummaries(actionRows);
-      if (summaries.length === 0) {
-        continue;
-      }
       const labelPad = summaries.reduce(
         (max, summary) => Math.max(max, visibleWidth(summary.label)),
         0,

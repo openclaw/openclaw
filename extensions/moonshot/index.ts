@@ -71,8 +71,6 @@ export default defineSingleProviderPluginEntry({
     ],
     catalog: {
       discoveryMode: "strict",
-      buildProvider: buildMoonshotProvider,
-      buildStaticProvider: buildMoonshotProvider,
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
     },

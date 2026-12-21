@@ -138,6 +138,19 @@ describe("passive native turn items", () => {
 });
 
 describe("Codex thread response validators", () => {
+  it("validates the optional dynamic tool isolation flag on thread start", () => {
+    const response = makeMinimalResponse();
+    expect(assertCodexThreadStartResponse(response)).toMatchObject(response);
+    for (const isolatedDynamicTools of [false, true]) {
+      expect(assertCodexThreadStartResponse({ ...response, isolatedDynamicTools })).toMatchObject({
+        isolatedDynamicTools,
+      });
+    }
+    expect(() =>
+      assertCodexThreadStartResponse({ ...response, isolatedDynamicTools: "false" }),
+    ).toThrow("Invalid Codex app-server");
+  });
+
   it.each([
     { label: "start", assertResponse: assertCodexThreadStartResponse },
     { label: "resume", assertResponse: assertCodexThreadResumeResponse },
@@ -147,6 +160,18 @@ describe("Codex thread response validators", () => {
     });
     expect(assertResponse(response)).toMatchObject(response);
     expect(() => assertResponse(makeMinimalResponse({ turns: [turn(12)] }))).toThrow(
+      "Invalid Codex app-server",
+    );
+  });
+
+  it("accepts nullable resume item revisions but rejects non-string revisions", () => {
+    const response = makeMinimalResponse();
+    for (const itemsRevision of [null, "opaque-revision"]) {
+      expect(assertCodexThreadResumeResponse({ ...response, itemsRevision })).toMatchObject({
+        itemsRevision,
+      });
+    }
+    expect(() => assertCodexThreadResumeResponse({ ...response, itemsRevision: 42 })).toThrow(
       "Invalid Codex app-server",
     );
   });
@@ -185,20 +210,22 @@ describe("assertCodexModelListResponse", () => {
 });
 
 describe("prepareCodexServerNotification", () => {
-  it.each(["modelNotFound", "policyCapacityUnavailable", "inferenceHookDenied"])(
-    "retains failed turns and error notifications for %s",
-    (codexErrorInfo) => {
-      const error = { message: "The requested model could not run.", codexErrorInfo };
-      const failedTurn = { id: "turn-1", status: "failed", items: [], error };
-      const notification = prepareCodexServerNotification({
-        method: "turn/completed",
-        params: { threadId: "thread-1", turn: failedTurn },
-      });
-      expect(notification.completedTurn).toEqual(failedTurn);
-      const params = { threadId: "thread-1", turnId: "turn-1", willRetry: false, error };
-      expect(readCodexErrorNotification(params)).toEqual(params);
-    },
-  );
+  it.each([
+    "gatewaySpendLimitExceeded",
+    "modelNotFound",
+    "policyCapacityUnavailable",
+    "inferenceHookDenied",
+  ])("retains failed turns and error notifications for %s", (codexErrorInfo) => {
+    const error = { message: "The requested model could not run.", codexErrorInfo };
+    const failedTurn = { id: "turn-1", status: "failed", items: [], error };
+    const notification = prepareCodexServerNotification({
+      method: "turn/completed",
+      params: { threadId: "thread-1", turn: failedTurn },
+    });
+    expect(notification.completedTurn).toEqual(failedTurn);
+    const params = { threadId: "thread-1", turnId: "turn-1", willRetry: false, error };
+    expect(readCodexErrorNotification(params)).toEqual(params);
+  });
 
   it.each<{ url: string } | { fileId: string }>([
     { url: "https://example.com/audio.wav" },
@@ -251,6 +278,13 @@ describe("generated response resources", () => {
       arguments: {},
     };
     expect(readCodexDynamicToolCallParams(params)).toMatchObject(params);
+    for (const supportedResultFormat of ["structuredContent", null]) {
+      const withFormat = { ...params, supportedResultFormat };
+      expect(readCodexDynamicToolCallParams(withFormat)).toMatchObject(withFormat);
+    }
+    expect(
+      readCodexDynamicToolCallParams({ ...params, supportedResultFormat: "unknown" }),
+    ).toBeUndefined();
     expect(readCodexDynamicToolCallParams({ ...params, threadId: 12 })).toBeUndefined();
   });
 

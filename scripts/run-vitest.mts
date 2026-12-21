@@ -13,8 +13,14 @@ import {
 } from "../test/vitest/vitest.ui-paths.mjs";
 import { boundaryTestFiles } from "../test/vitest/vitest.unit-paths.mjs";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
+import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
 import { resolveExtensionTestConfig } from "./lib/extension-test-plan.mts";
 import { createGatewayServerTestTargetChunks } from "./lib/gateway-server-test-plan.mts";
+import { signalExitCode } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   prepareE2eVitestRuntime,
@@ -170,8 +176,13 @@ export function resolveBoundedVitestInvocations(
   const cwd = options.cwd ?? process.cwd();
   const mode = resolveExplicitVitestMode(argv);
   const isE2E = matchesVitestConfigPath(normalizedConfig, E2E_VITEST_CONFIG);
+  const autoReplyConfig = [AUTO_REPLY_VITEST_CONFIG, AUTO_REPLY_REPLY_VITEST_CONFIG].find(
+    (candidate) => matchesVitestConfigPath(normalizedConfig, candidate),
+  );
   if (
-    (!isE2E && !matchesVitestConfigPath(normalizedConfig, GATEWAY_SERVER_VITEST_CONFIG)) ||
+    (!isE2E &&
+      !autoReplyConfig &&
+      !matchesVitestConfigPath(normalizedConfig, GATEWAY_SERVER_VITEST_CONFIG)) ||
     mode === "watch" ||
     hasExplicitDisabledRunFlag(argv) ||
     (mode !== "run" && parsePermissiveBooleanToken(env.CI) !== true) ||
@@ -210,8 +221,9 @@ export function resolveBoundedVitestInvocations(
       `--shard=${index + 1}/${E2E_TEST_PROCESS_COUNT}`,
     ]);
   }
-  const chunks =
-    options.gatewayServerTargetChunks ?? createGatewayServerTestTargetChunks(cwd, argv, env);
+  const chunks = autoReplyConfig
+    ? createAutoReplyTestTargetChunks(autoReplyConfig, cwd, argv, env)
+    : (options.gatewayServerTargetChunks ?? createGatewayServerTestTargetChunks(cwd, argv, env));
   return chunks.length > 1
     ? chunks.map((targets) => replaceVitestFileFilters(argv, targets))
     : [argv];
@@ -465,48 +477,6 @@ function hasExplicitDisabledRunFlag(argv: string[]): boolean {
   return false;
 }
 
-function resolveDelegatedVitestArgs(argv: string[]): string[] {
-  const positionalArgs: string[] = [];
-  const optionArgs: string[] = [];
-  let canRemoveRunSubcommand = true;
-  let passthrough = false;
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === undefined) {
-      break;
-    }
-    if (arg === "--") {
-      passthrough = true;
-      canRemoveRunSubcommand = false;
-      continue;
-    }
-    if (passthrough) {
-      optionArgs.push(arg);
-      continue;
-    }
-    if (vitestOptionConsumesNextArg(arg, argv[index + 1])) {
-      optionArgs.push(arg);
-      const optionValue = argv[index + 1];
-      if (optionValue !== undefined) {
-        optionArgs.push(optionValue);
-        index += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      optionArgs.push(arg);
-      continue;
-    }
-    if (canRemoveRunSubcommand && arg === "run") {
-      canRemoveRunSubcommand = false;
-      continue;
-    }
-    canRemoveRunSubcommand = false;
-    positionalArgs.push(arg);
-  }
-  return optionArgs.length > 0 ? [...positionalArgs, "--", ...optionArgs] : positionalArgs;
-}
-
 export function resolveTestProjectsDelegationArgs(
   argv: string[],
   cwd = process.cwd(),
@@ -525,7 +495,7 @@ export function resolveTestProjectsDelegationArgs(
   ) {
     return null;
   }
-  return resolveDelegatedVitestArgs(argv);
+  return argv;
 }
 
 export function resolveMissingExplicitTestFiles(
@@ -1241,10 +1211,13 @@ export async function runVitest(
           config: config ?? "",
           env: spawnEnv,
           watchMode: sourceMode,
+          fsModuleCache: execution?.options.fsModuleCache,
+          recordDependencies: execution?.options.experimental?.recordDependencies,
+          nonRunCommand: hasNonRunVitestSubcommand(guardedVitestArgs),
           ...(!sourceMode &&
           config &&
           !spawnEnv.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH?.trim() &&
-          !hasVitestOption(guardedVitestArgs, "--fsModuleCachePath")
+          execution?.options.fsModuleCachePath === undefined
             ? {
                 cacheAssignment: {
                   kind: "scheduler" as const,
@@ -1254,6 +1227,9 @@ export async function runVitest(
             : {}),
         },
         async ({ env: cacheEnv }) => {
+          if (interrupted) {
+            return { code: signalExitCode(interrupted), signal: interrupted, groupJoined: true };
+          }
           const handle = spawnWatchedVitestProcess({
             workerRun: workers,
             pnpmArgs: [

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isPathInside } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { resolveLocalPathToCwd } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function collectTranscriptWrites(params: {
@@ -59,14 +60,16 @@ export function collectTranscriptWrites(params: {
       if (typeof candidate !== "string" || !candidate.trim()) {
         continue;
       }
-      const absolutePath = path.resolve(params.workspaceDir, cwd, candidate);
+      const absolutePath = resolveLocalPathToCwd(candidate, path.resolve(params.workspaceDir, cwd));
       if (!isPathInside(params.workspaceDir, absolutePath)) {
         continue;
       }
       const relativePath = path.relative(params.workspaceDir, absolutePath).replaceAll("\\", "/");
       if (
         (relativePath === "MEMORY.md" ||
+          relativePath === "memory.md" ||
           relativePath === "USER.md" ||
+          /^users\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\/USER\.md$/.test(relativePath) ||
           relativePath.startsWith("memory/")) &&
         !params.writes.has(relativePath)
       ) {

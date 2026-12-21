@@ -40,6 +40,9 @@ const CODEX_SUPERVISION_SESSION_KEY_PREFIX = "harness:codex:supervision:";
 const loadSessionHistoryImport = createLazyRuntimeModule(
   () => import("./app-server/session-history-import.js"),
 );
+const loadSupervisionHistory = createLazyRuntimeModule(
+  () => import("./app-server/thread-supervision-history.js"),
+);
 type ContinuedCodexSession = {
   sessionKey: string;
   disposition: CodexSessionDisposition;
@@ -226,12 +229,21 @@ async function continueLocalCodexSessionInner(
   }
   await params.control.requireEligibleThread(params.threadId);
   const existing = await findAdoptedSessionEntry(params.api.runtime);
+  const { readCodexSupervisionHistory } = await loadSupervisionHistory();
+  const baseline = ({
+    thread,
+    latestUserMessageCount,
+  }: Awaited<ReturnType<typeof readCodexSupervisionHistory>>) => {
+    const marker = codexUpstreamBaseline(thread, boundCatalogSessionId);
+    return { ...marker, userMessageCount: latestUserMessageCount ?? marker.userMessageCount };
+  };
   if (existing) {
     const boundThreadId = requireBoundThread(existing);
-    const boundThread = await params.control.readThread(boundThreadId, true);
-    if (boundThread.id !== boundThreadId) {
-      throw new Error("Codex app-server returned a different thread than requested");
-    }
+    const boundThread = await readCodexSupervisionHistory(
+      params.control,
+      boundThreadId,
+      "baseline",
+    );
     const changedError = () =>
       new CatalogParamsError("Codex OpenClaw session changed before it could be opened. Retry.");
     const restored = await params.api.runtime.agent.session.prepareSessionEntryPatch({
@@ -261,17 +273,15 @@ async function continueLocalCodexSessionInner(
         ? {
             upstream: {
               connectionFingerprint,
-              ...codexUpstreamBaseline(boundThread, boundCatalogSessionId),
+              ...baseline(boundThread),
             },
           }
         : {}),
     };
   }
 
-  const sourceThread = await params.control.readThread(params.threadId, true);
-  if (sourceThread.id !== params.threadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+  const history = await readCodexSupervisionHistory(params.control, params.threadId, "continue");
+  const { thread: sourceThread } = history;
   if (sourceThread.status?.type !== "notLoaded") {
     requireIdleThread(sourceThread, "continue");
   }
@@ -288,6 +298,13 @@ async function continueLocalCodexSessionInner(
     try {
       const spawnedCwd = sourceThread.cwd?.trim() || undefined;
       const pendingLastTurnId = codexLastTerminalTurnId(sourceThread, boundCatalogSessionId);
+      // An empty boundary tells the first send to reject every nonempty source.
+      // Do not commit that binding while its only turn is still running.
+      if (!pendingLastTurnId && sourceThread.turns?.length) {
+        throw new Error(
+          "Codex history has no terminal turn. Wait for the current turn to finish and retry Continue.",
+        );
+      }
       const marker: CodexSupervisionMarker = {
         sourceThreadId: sourceThread.id,
         ...(params.sourceHomeId ? { sourceHomeId: params.sourceHomeId } : {}),
@@ -411,17 +428,14 @@ async function continueLocalCodexSessionInner(
   const boundThreadId = requireBoundThread(adopted);
   const baselineThread =
     boundThreadId === sourceThread.id
-      ? sourceThread
-      : await params.control.readThread(boundThreadId, true);
-  if (baselineThread.id !== boundThreadId) {
-    throw new Error("Codex app-server returned a different thread than requested");
-  }
+      ? history
+      : await readCodexSupervisionHistory(params.control, boundThreadId, "baseline");
   return {
     sessionKey: adopted.key,
     disposition: "forked",
     upstream: {
       connectionFingerprint,
-      ...codexUpstreamBaseline(baselineThread, boundCatalogSessionId),
+      ...baseline(baselineThread),
     },
   };
 }
@@ -440,7 +454,7 @@ export async function continueLocalCodexSession(params: ContinueLocalCodexSessio
     const run = async (control: CodexSessionCatalogControl) =>
       await continueLocalCodexSessionInner({ ...params, control });
     operation = catalogSessionActions.enqueue(sourceKey, async () =>
-      params.control.withPinnedConnection(run),
+      params.control.withPinnedConnection(run, { shareRequestTimeout: true }),
     );
     continueOperations.set(operationKey, operation);
   }

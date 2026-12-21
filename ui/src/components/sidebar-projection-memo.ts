@@ -146,6 +146,7 @@ export function memoizedSidebarSections(
   rosterLimits: ReadonlyMap<string, number>,
 ): SidebarVisibleSections {
   const context = host.sessionDataContext;
+  const scopeAgentId = host.sidebarAgentsMode === "roster" ? "*" : host.expandedAgentId();
   const roster = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
   const catalogRows = host.catalogSessionRows();
   const dragged = host.sessionOrganizer.draggingSession;
@@ -161,6 +162,7 @@ export function memoizedSidebarSections(
       isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
       catalogs,
       catalogRows,
+      scopeAgentId,
       roster,
       host.collapsedSessionSections,
       host.effectiveSessionsGrouping(),
@@ -248,7 +250,7 @@ export function memoizedSidebarSections(
         visibleSessionLimits: roster ? rosterLimits : host.sessionData.visibleSessionLimits,
         sortMode: host.effectiveSessionSortMode(),
         statusFilter: host.sessionsStatusFilter,
-        agentId: roster ? "*" : host.expandedAgentId(),
+        agentId: scopeAgentId,
         connectionIdentity:
           context?.gateway.snapshot.phase === "connected"
             ? (context.gateway.snapshot.client ?? null)
@@ -374,14 +376,56 @@ export function sidebarRowsInputs(
   ];
 }
 
+/**
+ * Every global input of the sidebar structural pass (SidebarAgentRowsStructure): scope,
+ * filters, grouping, sort, main keys and saved pins. Rows, their archive and deletion state
+ * and the Gateway pin clock stay out; the structure rechecks those per row. Child-window state (loaded, failed) is
+ * read live by isChildSessionVisible on every tree pass, so it stays out too.
+ */
+export function sidebarStructureInputs(
+  host: SidebarProjectionHost,
+  navigationState: SidebarSessionNavigationState,
+  selected: string,
+  agentIds: readonly string[] | undefined,
+) {
+  const data = host.sessionData;
+  const context = host.sessionDataContext;
+  const sortMode = host.effectiveSessionSortMode();
+  const owners =
+    sortMode === "people"
+      ? (host.rosterSessionSource?.result ?? data.resultForAgent(selected))?.owners
+      : undefined;
+  return [
+    context,
+    context?.agents.state.agentsList,
+    context?.gateway.snapshot.hello,
+    host.sidebarAgentsMode === "roster" && host.rosterSessionSource !== null,
+    data.sessionsAgentId,
+    selected,
+    agentIds?.join("\n"),
+    navigationState.selectedAgentId,
+    navigationState.routeSessionKey,
+    navigationState.activeRowKey,
+    host.sessionsStatusFilter,
+    host.sessionsShowCron,
+    host.sessionsShowSystem,
+    host.sessionInvolvingMeFilterActive,
+    host.effectiveSessionsGrouping(),
+    sortMode,
+    host.sessionProjection.createdOrderRevision,
+    owners?.map((owner) => `${owner.id}\0${owner.label ?? ""}`).join("\n"),
+    host.sidebarEntries,
+  ];
+}
+
 export function memoizedSidebarHome(
   memo: SidebarProjectionMemo<SidebarHomeSession>,
   host: SidebarProjectionHost,
   row: GatewaySessionRow,
   agentId: string,
+  navigationState: SidebarSessionNavigationState,
 ) {
   const result = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource?.result : undefined;
-  const navigationState = host.getSessionNavigationState();
   return memo.read(
     () => [
       row,

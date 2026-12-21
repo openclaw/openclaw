@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../../src/plugin-sdk/control-ui.js";
+import { ErrorDetails } from "../../../components/config-error.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { PluginSurface } from "../../../plugins/control-ui-view.solid.tsx";
@@ -16,17 +17,23 @@ const RECOVERY_LABELS = {
 };
 
 export type ChatRunFailureAction = (
-  | { id: keyof typeof RECOVERY_LABELS }
+  | { id: keyof typeof RECOVERY_LABELS; title?: never }
   | { id: "schedule_retry"; label: string; title: string }
 ) & {
   run: () => void;
 };
 
+function recoveryLabel(action: ChatRunFailureAction) {
+  return action.id === "schedule_retry" ? action.label : t(RECOVERY_LABELS[action.id]);
+}
+
 export function ChatRunFailureNotice(props: {
+  copySubmittedText?: (event: MouseEvent) => void;
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
   details?: string;
+  files?: string;
   repeatCount?: number;
   actions: readonly ChatRunFailureAction[];
   waiting?: { resetAt: number; time: string; title: string; cancel: () => void };
@@ -61,62 +68,76 @@ export function ChatRunFailureNotice(props: {
               {props.description}
             </p>
           </Show>
+          <ErrorDetails error={props.files} label={props.title} />
           <Show when={props.details}>
             <p class="chat-run-failure__details" dir="auto">
               {props.details}
             </p>
           </Show>
+          <Show when={Boolean(props.description) && props.copySubmittedText}>
+            {(copy) => (
+              <button
+                type="button"
+                class="btn btn--sm chat-run-failure__action"
+                onClick={(event) => copy()(event)}
+              >
+                {t("chat.messages.copyMessageText")}
+              </button>
+            )}
+          </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
-              <Show
-                when={!waiting()}
-                fallback={
+              <For
+                each={
+                  waiting()
+                    ? props.actions.filter((action) => action.id === "choose_model")
+                    : props.actions
+                }
+                keyed={(action) => action.id}
+              >
+                {(current, index) => (
                   <button
                     type="button"
-                    class="btn btn--sm chat-run-failure__action"
-                    title={waiting()?.title}
+                    title={current().title}
+                    class={[
+                      "btn btn--sm chat-run-failure__action",
+                      {
+                        "chat-run-failure__retry":
+                          current().id === "retry" || current().id === "continue",
+                        primary: !waiting() && index() === props.actions.length - 1,
+                      },
+                    ]}
                     onClick={(event) => {
-                      if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+                      const action = current();
+                      if (
+                        (action.id === "retry" ||
+                          action.id === "continue" ||
+                          action.id === "schedule_retry") &&
+                        event.currentTarget.ownerDocument.activeElement === event.currentTarget
+                      ) {
                         props.onFocusComposer?.();
                       }
-                      waiting()?.cancel();
+                      action.run();
                     }}
                   >
-                    {t("common.cancel")}
+                    {recoveryLabel(current())}
                   </button>
-                }
-              >
-                <For each={props.actions}>
-                  {(action, index) => (
-                    <button
-                      type="button"
-                      title={action.id === "schedule_retry" ? action.title : undefined}
-                      class={[
-                        "btn btn--sm chat-run-failure__action",
-                        {
-                          "chat-run-failure__retry":
-                            action.id === "retry" || action.id === "continue",
-                          primary: index() === props.actions.length - 1,
-                        },
-                      ]}
-                      onClick={(event) => {
-                        if (
-                          (action.id === "retry" ||
-                            action.id === "continue" ||
-                            action.id === "schedule_retry") &&
-                          event.currentTarget.ownerDocument.activeElement === event.currentTarget
-                        ) {
-                          props.onFocusComposer?.();
-                        }
-                        action.run();
-                      }}
-                    >
-                      {action.id === "schedule_retry"
-                        ? action.label
-                        : t(RECOVERY_LABELS[action.id])}
-                    </button>
-                  )}
-                </For>
+                )}
+              </For>
+              <Show when={waiting()}>
+                <button
+                  type="button"
+                  class="btn btn--sm chat-run-failure__action"
+                  title={waiting()?.title}
+                  onClick={(event) => {
+                    if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+                      props.onFocusComposer?.();
+                    }
+                    waiting()?.cancel();
+                  }}
+                >
+                  {t("common.cancel")}
+                </button>
               </Show>
             </div>
           </Show>

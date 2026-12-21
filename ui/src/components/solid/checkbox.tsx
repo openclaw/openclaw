@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { omit } from "solid-js";
 
-export type CheckboxProps = Omit<
+type CheckboxProps = Omit<
   JSX.InputHTMLAttributes<HTMLInputElement>,
   "type" | "children" | "indeterminate"
 > & {
