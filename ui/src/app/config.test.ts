@@ -221,18 +221,21 @@ it.each(["cookie", "retired", "replacement", "newer", "aborted"] as const)(
   },
 );
 
-it("reserves link favicon slots before bootstrap confirms without enabling fetches early, and persists confirmed policy", async () => {
+it("keeps disabled unseeded favicon layouts stable and reserves slots synchronously when seeded or cached enabled", async () => {
   fetchMock
     .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: false }))
     .mockResolvedValueOnce(Response.json({ basePath: "", automaticallyFetchFavicons: true }));
 
-  const first = setup();
-  expect(first.current.automaticallyFetchFavicons).toBe(false);
-  expect(first.current.linkFaviconSlots).toBe(true);
+  const unseededDisabled = setup();
+  const observedSlots: boolean[] = [unseededDisabled.current.linkFaviconSlots];
+  unseededDisabled.subscribe((next) => observedSlots.push(next.linkFaviconSlots));
+  expect(unseededDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(unseededDisabled.current.linkFaviconSlots).toBe(false);
 
-  await first.refresh();
-  expect(first.current.automaticallyFetchFavicons).toBe(false);
-  expect(first.current.linkFaviconSlots).toBe(false);
+  await unseededDisabled.refresh();
+  expect(unseededDisabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(unseededDisabled.current.linkFaviconSlots).toBe(false);
+  expect(observedSlots).toEqual([false, false]);
 
   const afterDisabled = setup();
   expect(afterDisabled.current.automaticallyFetchFavicons).toBe(false);
@@ -242,7 +245,13 @@ it("reserves link favicon slots before bootstrap confirms without enabling fetch
   expect(afterDisabled.current.automaticallyFetchFavicons).toBe(true);
   expect(afterDisabled.current.linkFaviconSlots).toBe(true);
 
-  const afterEnabled = setup();
-  expect(afterEnabled.current.automaticallyFetchFavicons).toBe(false);
-  expect(afterEnabled.current.linkFaviconSlots).toBe(true);
+  const cachedEnabled = setup();
+  expect(cachedEnabled.current.automaticallyFetchFavicons).toBe(false);
+  expect(cachedEnabled.current.linkFaviconSlots).toBe(true);
+
+  window.localStorage.clear();
+  documentConfig({ ...documentPayload, automaticallyFetchFavicons: true });
+  const seededEnabled = setup();
+  expect(seededEnabled.current.automaticallyFetchFavicons).toBe(true);
+  expect(seededEnabled.current.linkFaviconSlots).toBe(true);
 });

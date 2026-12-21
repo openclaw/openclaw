@@ -232,16 +232,45 @@ describe("toSanitizedMarkdownHtml links", () => {
       expect(fragment.textContent).toBe(`(${sessionKey}), x${sessionKey}\n`);
     });
 
-    it("renders bare local session URLs with their slug label and no web link favicon", () => {
-      const url = `${location.origin}/chat/main/openclaw-frontend-but-neon-98dc77e86955417999e297a240140cbf`;
-      const fragment = render(`btw loading ${url} jumps`, {
+    it("strips web link favicons from same-origin session URLs without pre-marking them titled", () => {
+      const url = `${location.origin}/chat/main/old-name-98dc77e86955417999e297a240140cbf`;
+      const fragment = render(`btw loading ${url} and [Custom label](${url})`, {
         sessionLinks: true,
         linkFavicons: true,
       });
-      const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-session-link");
-      expect(link?.classList.contains("markdown-session-link--titled")).toBe(true);
-      expect(link?.textContent).toBe("openclaw frontend but neon");
-      expect(link?.querySelector("img.markdown-link-favicon")).toBeNull();
+      const links = [...fragment.querySelectorAll<HTMLAnchorElement>("a.markdown-session-link")];
+      expect(links).toHaveLength(2);
+      expect(links[0]?.classList.contains("markdown-session-link--titled")).toBe(false);
+      expect(links[0]?.classList.contains("markdown-session-link--stored")).toBe(false);
+      expect(links[0]?.textContent).toBe(url);
+      expect(links[0]?.querySelector("img.markdown-link-favicon")).toBeNull();
+      expect(links[1]?.classList.contains("markdown-session-link--stored")).toBe(true);
+      expect(links[1]?.textContent).toBe("Custom label");
+      expect(links[1]?.querySelector("img.markdown-link-favicon")).toBeNull();
+    });
+
+    it("preserves external presentation, hostname, and favicon for unrecognized-origin chat-shaped URLs", () => {
+      const url = "https://example.com/chat/main/release-notes";
+      const fragment = render(`Read ${url} and [Release notes](${url})`, {
+        sessionLinks: true,
+        linkFavicons: true,
+      });
+      const links = [...fragment.querySelectorAll<HTMLAnchorElement>("a")];
+      expect(links).toHaveLength(2);
+      for (const [link, expectedText] of [
+        [links[0]!, url],
+        [links[1]!, "Release notes"],
+      ] as const) {
+        expect(link.classList.contains("markdown-session-link")).toBe(false);
+        expect(link.classList.contains("markdown-session-link--titled")).toBe(false);
+        expect(link.getAttribute("href")).toBe(url);
+        expect(link.getAttribute("target")).toBe("_blank");
+        expect(link.getAttribute("rel")).toBe("noreferrer noopener");
+        expect(link.textContent).toBe(expectedText);
+        const favicon = link.querySelector<HTMLImageElement>("img.markdown-link-favicon");
+        expect(favicon?.dataset.linkFaviconHost).toBe("example.com");
+      }
+      expect(links[0]?.classList.contains("markdown-bare-url")).toBe(true);
     });
   });
 

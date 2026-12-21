@@ -611,6 +611,66 @@ describe("SessionLinkTitler", () => {
       observer.disconnect();
     }
   });
+
+  it("replaces bare local session URLs with the live title, preserves authored labels, and leaves unrecognized external links intact", async () => {
+    const releaseKey = "agent:main:dashboard:98dc77e8-6955-4179-99e2-97a240140cbf";
+    const path = "/chat/main/old-name-98dc77e86955417999e297a240140cbf";
+    const localUrl = `${location.origin}${path}`;
+    const publicUrl = `https://chat.example.test${path}`;
+    const externalUrl = "https://example.com/chat/main/release-notes";
+    const request = vi.fn(async (method: string) => {
+      if (method === "sessions.resolve") {
+        return {
+          ok: true,
+          key: releaseKey,
+          agentId: "main",
+          displayName: "Release review",
+        };
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    const { host, titler } = createTitler([], request);
+    titler.context = sessionContext([], "https://chat.example.test");
+    host.innerHTML = toSanitizedMarkdownHtml(
+      `${localUrl} [Custom label](${path}) ${publicUrl} [Public label](${publicUrl}) ${externalUrl}`,
+      { sessionLinks: true, linkFavicons: true },
+    );
+    registerTargets(titler, host);
+    await refresh(titler);
+
+    const links = [...host.querySelectorAll<HTMLAnchorElement>("a")];
+    expect(links).toHaveLength(5);
+
+    expectTitle(links[0]!, "Release review");
+    expect(links[0]?.classList.contains("markdown-session-link--titled")).toBe(true);
+    expect(links[0]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[0]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[1]!, "Custom label");
+    expect(links[1]?.classList.contains("markdown-session-link--stored")).toBe(true);
+    expect(links[1]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[1]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[2]!, "Release review");
+    expect(links[2]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[2]?.getAttribute("href")).toBe(path);
+    expect(links[2]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expectTitle(links[3]!, "Public label");
+    expect(links[3]?.classList.contains("markdown-session-link--stored")).toBe(true);
+    expect(links[3]?.dataset.sessionKey).toBe(releaseKey);
+    expect(links[3]?.getAttribute("href")).toBe(path);
+    expect(links[3]?.querySelector("img.markdown-link-favicon")).toBeNull();
+
+    expect(links[4]?.matches(".markdown-session-link, .markdown-session-link--titled")).toBe(false);
+    expect(links[4]?.textContent).toBe(externalUrl);
+    expect(links[4]?.getAttribute("href")).toBe(externalUrl);
+    expect(links[4]?.target).toBe("_blank");
+    expect(
+      links[4]?.querySelector<HTMLImageElement>("img.markdown-link-favicon")?.dataset
+        .linkFaviconHost,
+    ).toBe("example.com");
+  });
 });
 
 describe("producer-owned session titles", () => {

@@ -100,7 +100,7 @@ const DEFAULT_APPLICATION_CONFIG: ApplicationConfig = {
   embedSandboxMode: "strict",
   allowExternalEmbedUrls: false,
   automaticallyFetchFavicons: false,
-  linkFaviconSlots: true,
+  linkFaviconSlots: false,
   communityInvite: false,
   chatBubblesEnabled: false,
   audioRecordingsEnabled: false,
