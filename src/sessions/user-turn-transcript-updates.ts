@@ -5,7 +5,6 @@ import {
 } from "../config/sessions/session-message-rewrite.js";
 import { readPersistedMediaFacts } from "../media/media-facts.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
-import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
 import {
   isUserMessage,
   prepareModelPromptProjection,
@@ -71,36 +70,47 @@ export async function excludeUnsentRecording(
   revision: string,
   assertCurrent: () => void,
 ) {
-  assertCurrent();
-  const owner = getUserTurnTranscriptAdmissionOwner(recorder);
-  const admission = owner?.receipt();
-  if (!admission || !owner) {
-    const pending = recorder.getPendingInputMessage?.();
-    if (pending && !recorder.hasPersisted()) {
-      await recorder.persistBlocked({ ...pending, excludeFromContext: true });
-    }
-    return;
+  const pending = recorder.getPendingInputMessage?.();
+  if (
+    pending?.["__openclaw"]?.chatSendRuntime?.recordingRevision === revision &&
+    !recorder.hasPersisted()
+  ) {
+    assertCurrent();
+    await recorder.persistBlocked({ ...pending, excludeFromContext: true });
   }
+}
+
+export async function confirmPersistedRecording(
+  admission: UserTurnTranscriptAdmissionReceipt,
+  revision: string,
+  assertCurrent?: () => void,
+) {
   const rewritten = await rewritePreparedTranscriptMessageAtAnchor(
     admission,
-    (message) =>
-      isUserMessage(message) &&
-      message["__openclaw"]?.chatSendRuntime?.recordingRevision === revision &&
-      !owner.sentToProvider() &&
-      !message.excludeFromContext
-        ? { ...message, excludeFromContext: true as const }
-        : undefined,
+    (message) => {
+      if (
+        !isUserMessage(message) ||
+        !message.excludeFromContext ||
+        message["__openclaw"]?.chatSendRuntime?.recordingRevision !== revision
+      ) {
+        return undefined;
+      }
+      const next = { ...message };
+      delete next.excludeFromContext;
+      return next;
+    },
     { active: "sequence", assertCurrent },
   );
-  if (rewritten) {
-    const next = { ...admission, generation: rewritten.generation };
-    owner.refresh(next, rewritten.message);
-    await publishTranscriptUpdate(next, {
-      message: rewritten.message,
-      messageId: next.entryId,
-      messageSeq: next.activeMessagePosition + 1,
-    });
+  if (!rewritten) {
+    return undefined;
   }
+  const next = { ...admission, generation: rewritten.generation };
+  await publishTranscriptUpdate(next, {
+    message: rewritten.message,
+    messageId: next.entryId,
+    messageSeq: next.activeMessagePosition + 1,
+  });
+  return { admission: next, message: rewritten.message };
 }
 
 type AudioApiKeyFailure = { reference: string; provider: string };

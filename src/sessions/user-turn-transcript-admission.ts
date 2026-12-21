@@ -115,7 +115,7 @@ export function readUnsentRecording(recorder: UserTurnTranscriptRecorder | undef
   const message =
     recorder.getPersistedMessage?.() ?? recorder.getPendingInputMessage?.() ?? recorder.message;
   const revision = message?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
-  if (!revision || message?.excludeFromContext) {
+  if (!revision || recorder.isBlocked()) {
     return undefined;
   }
   const owner = admissionOwners.get(recorder);

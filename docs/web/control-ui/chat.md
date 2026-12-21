@@ -142,16 +142,16 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or the files total over 16 MiB, [ordinary file handling](/nodes/audio) applies to the whole batch.
+Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or uploads exceed 16 MiB combined, [ordinary file handling](/nodes/audio) applies to the whole batch.
 
 **Settings → Labs → Audio recordings** controls only the microphone. It’s off by default. When enabled:
 
-- **Record audio** captures a clip. Press **Send** while recording, stop to review, or **Escape** to discard. Switching destinations before Send keeps your draft. Plugins can’t redirect recordings. After a restart, send the clip again if Chat can’t verify the original model and account.
-- **Dictation** (or **Dictate**) produces editable text instead when audio input or uploads are unavailable, including in remote workspaces and device folders.
+- **Record audio** captures a clip. Press **Send** while recording, stop to review, or **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including in remote workspaces and device folders.
 
-The model gets the sound and any typed text, not the display caption. Choose a caption transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.
+The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
 
-Messages with recordings have a 16 MiB combined audio limit. Smaller attachment limits still apply. History keeps the newest clips that fit and marks older ones omitted, never substituting captions.
+Messages with recordings share a 16 MiB audio limit. Smaller attachment limits still apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 

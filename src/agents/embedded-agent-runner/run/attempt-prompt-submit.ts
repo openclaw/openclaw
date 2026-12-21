@@ -304,24 +304,21 @@ export async function submitEmbeddedAttemptPrompt(input: {
               );
             });
             if (submitted.length) {
-              const confirm = () => {
+              const confirm = async () => {
                 for (const { recorder } of submitted) {
-                  recorder.markSentToProvider?.();
+                  recorder.markSentToProvider?.(assertRequestCurrent);
+                  await recorder.waitForRuntimePersistence();
                 }
               };
               requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
                 {
                   ...options,
-                  onResponse: (response, responseModel) => {
-                    confirm();
+                  onResponse: async (response, responseModel) => {
+                    await confirm();
                     return options?.onResponse?.(response, responseModel);
                   },
                 },
-                ({ kind }) => {
-                  if (kind === "provider_stream_opened") {
-                    confirm();
-                  }
-                },
+                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
               );
             }
           }

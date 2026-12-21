@@ -41,7 +41,7 @@ import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
-import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
+import { turnInputRecorders } from "../../sessions/reply-operation-steered-input.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
 import {
   ERROR_DETAILS_SEPARATOR,
@@ -495,23 +495,23 @@ async function executeAgentTurnInternalLoop(
       }
     }
     if (cycle.kind !== "completed" || cycle.terminalRunFailed) {
-      const recordings = readUnsentTurnRecordings(
+      for (const recorder of turnInputRecorders(
         params.replyOperation,
         params.followupRun.userTurnTranscriptRecorder ?? params.opts?.userTurnTranscriptRecorder,
-      );
-      for (const recording of recordings) {
-        if (
-          cycle.kind === "aborted" &&
-          cycle.reason !== "user" &&
-          !recording.recorder.getAdmissionReceipt()
-        ) {
-          continue;
+      )) {
+        if (recorder.getPersistedMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision) {
+          await recorder.waitForRuntimePersistence();
+        } else if (cycle.kind !== "aborted" || cycle.reason === "user") {
+          const revision =
+            recorder.getPendingInputMessage?.()?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+          if (revision && !recorder.isBlocked()) {
+            const { excludeUnsentRecording } =
+              await import("../../sessions/user-turn-transcript-updates.js");
+            await excludeUnsentRecording(recorder, revision, () =>
+              preparedRunAdmission.assertSourceCurrent(),
+            );
+          }
         }
-        const { excludeUnsentRecording } =
-          await import("../../sessions/user-turn-transcript-updates.js");
-        await excludeUnsentRecording(recording.recorder, recording.revision, () =>
-          preparedRunAdmission.assertSourceCurrent(),
-        );
       }
     }
     if (cycle.kind === "aborted") {

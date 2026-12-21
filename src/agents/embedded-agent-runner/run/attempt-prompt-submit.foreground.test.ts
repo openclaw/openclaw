@@ -415,6 +415,9 @@ it.each(["none", "http", "stream", "omitted"])(
       };
       const recorder = createUserTurnTranscriptRecorder({ target, message });
       await recorder.persistApproved();
+      expect(await readTranscriptMessages(target)).toMatchObject([
+        { excludeFromContext: true, __openclaw: { media: message["__openclaw"]?.media } },
+      ]);
       const { activeSession } = createSession();
       const onResponse = vi.fn();
       const onAcceptance = vi.fn();
@@ -502,6 +505,9 @@ it("only confirms steered recordings carried by the responding request", async (
       ).rejects.toBe(failure);
       expect(readUnsentRecording(sent.recorder)).toBeUndefined();
       expect(readUnsentRecording(waiting.recorder)?.revision).toBe("selected");
+      const [first, second] = await readTranscriptMessages(target);
+      expect(first?.excludeFromContext).toBeUndefined();
+      expect(second?.excludeFromContext).toBe(true);
     } finally {
       replyOperation.complete();
     }

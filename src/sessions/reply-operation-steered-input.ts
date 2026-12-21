@@ -33,21 +33,34 @@ export function trackSteeredRecording(
   }
 }
 
+export function* turnInputRecorders(
+  operation: object | undefined,
+  initial?: UserTurnTranscriptRecorder,
+) {
+  if (initial) {
+    yield initial;
+  }
+  const steered = operation && steeredInputByOperation.get(operation)?.recordings;
+  if (steered) {
+    for (const recorder of steered) {
+      if (recorder !== initial) {
+        yield recorder;
+      }
+    }
+  }
+}
+
 export function readUnsentTurnRecordings(
   operation: object | undefined,
   initial?: UserTurnTranscriptRecorder,
 ) {
-  const first = readUnsentRecording(initial);
-  const recordings = first ? [first] : [];
-  const steered = operation && steeredInputByOperation.get(operation)?.recordings;
-  if (steered) {
-    for (const recorder of steered) {
-      const recording = readUnsentRecording(recorder);
-      if (!recording) {
-        steered.delete(recorder);
-      } else if (recorder !== initial) {
-        recordings.push(recording);
-      }
+  const recordings = [];
+  for (const recorder of turnInputRecorders(operation, initial)) {
+    const recording = readUnsentRecording(recorder);
+    if (recording) {
+      recordings.push(recording);
+    } else if (operation && recorder !== initial) {
+      steeredInputByOperation.get(operation)?.recordings?.delete(recorder);
     }
   }
   return recordings;
