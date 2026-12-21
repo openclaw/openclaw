@@ -757,6 +757,50 @@ describe("delivery-queue recovery", () => {
     },
   );
   it.each([
+    ["ineligible", undefined, 2, "suppressed"],
+    ["uncapped", true, 5, "suppressed"],
+    ["capped", true, 2, "unknown"],
+  ] as const)(
+    "uses the stored retry policy for a legacy thread final (%s)",
+    async (_policy, retryAmbiguousFinalText, maxRetries, state) => {
+      const id = "legacy-thread-final";
+      const { completion } = await pendingFinal(id, {
+        threadId: "007",
+        maxRetries,
+        retryAmbiguousFinalText,
+      });
+      setQueuedEntryState(tmpDir(), id, { retryCount: 1, withoutReplayMarker: true });
+      expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("priorSendUnconfirmed");
+      resolveDeliveryPluginMock.mockReturnValue({
+        id: "demo-channel-a",
+        capabilities: { threads: true },
+        threading: { acceptsThreadId: false },
+      });
+      await closeStateDatabaseForTest();
+      const { auditEvents, unsubscribe } = captureAuditEvents();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.failed);
+      await closeConversationAgentDatabases();
+      await closeStateDatabaseForTest();
+      expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);
+      unsubscribe();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(
+        loadSessionEntry(finalSessionScope(completion))?.pendingFinalDelivery?.deliveries,
+      ).toEqual([{ id, state }]);
+      expect(drainSystemEvents(completion.sessionKey)).toEqual(
+        state === "unknown"
+          ? []
+          : [expect.stringContaining("Channel demo-channel-a does not support thread delivery")],
+      );
+      const outcome = state === "unknown" ? "unknown" : "failed";
+      expectPayloadAudits(
+        auditEvents.filter((event) => event.action === "message.outbound.finished"),
+        id,
+        [{ outcome, status: outcome, failureStage: "queue" }],
+      );
+    },
+  );
+  it.each([
     "queued",
     "first claim",
     "first reservation",
@@ -1064,7 +1108,9 @@ describe("delivery-queue recovery", () => {
       expect(result).toEqual(
         status === "staged" ? RECOVERY_SUMMARY.empty : RECOVERY_SUMMARY.failed,
       );
-      await expectRemoved(id);
+      expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+      expect(readOutboundQueueStatus(tmpDir(), id)).toBe("failed");
+      expect(readQueuedEntry(tmpDir(), id)).not.toHaveProperty("settlement");
       await closeConversationAgentDatabases();
       await closeStateDatabaseForTest();
       expect((await recover({ deliver })).result).toEqual(RECOVERY_SUMMARY.empty);

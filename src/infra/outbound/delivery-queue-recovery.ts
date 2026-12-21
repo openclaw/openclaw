@@ -92,7 +92,10 @@ import {
   type QueuedDelivery,
 } from "./delivery-queue-storage.js";
 import { commitRecoveredVisibleMessages } from "./delivery-queue-transcript.js";
-import type { DeliveryFailureSettlement } from "./delivery-queue-types.js";
+import {
+  FINAL_TEXT_RECOVERY_MAX_ATTEMPTS,
+  type DeliveryFailureSettlement,
+} from "./delivery-queue-types.js";
 import { createOutboundMessageSentEmitter, type MessageSentEvent } from "./message-sent-hook.js";
 import {
   completedOutboundAuditTerminals,
@@ -276,11 +279,13 @@ async function settleQueuedFailure(
   let terminalized = false;
   try {
     const activeSend = needsUnknownSendReconciliation(params.entry);
-    // Older rows only count reservations. Reconciliation can rule out the
-    // active send, but cannot establish what happened on earlier attempts.
+    // Before the replay marker, only opted-in text at the blind retry cap
+    // could have lost an earlier send. A pre-connect failure also counts.
     const priorUnknown =
       params.entry.priorSendUnconfirmed ??
-      resolveDeliveryQueueAttemptCount(params.entry) > (activeSend ? 1 : 0);
+      (params.entry.retryAmbiguousFinalText === true &&
+        params.entry.maxRetries === FINAL_TEXT_RECOVERY_MAX_ATTEMPTS &&
+        resolveDeliveryQueueAttemptCount(params.entry) > (activeSend ? 1 : 0));
     const settlement: DeliveryFailureSettlement = params.entry.settlement ?? {
       error: params.error,
       ...(activeSend || priorUnknown ? { unknownSendCleanup: true as const } : {}),

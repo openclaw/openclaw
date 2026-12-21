@@ -179,9 +179,13 @@ export function setQueuedEntryState(
     recoveryState?: "send_attempt_started" | "unknown_after_send";
     producerClaimId?: string;
     availableAt?: number;
+    withoutReplayMarker?: true;
   },
 ): void {
   const entry = readQueuedEntry(tmpDir, id);
+  if (state.withoutReplayMarker) {
+    delete entry.priorSendUnconfirmed;
+  }
   for (const key of [
     "retryCount",
     "lastAttemptAt",
