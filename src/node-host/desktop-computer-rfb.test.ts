@@ -334,6 +334,91 @@ it.each(["linux", "darwin"] as const)(
   },
 );
 
+it("drains real mobile text bursts in order while native input is pending", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  const pending = createDeferred<{ ok: true }>();
+  const started = createDeferred();
+  computer.act.mockImplementationOnce(async () => {
+    started.resolve();
+    return await pending.promise;
+  });
+  onTestFinished(() => pending.resolve({ ok: true }));
+  const text = "abcdefghijklmnopqrstuvwxyz0123456789ΩЖ😀";
+  client.text(text[0]!);
+  await started.promise;
+  client.text(text.slice(1));
+  client.event("keydown", "Enter", "Enter");
+  client.event("keyup", "Enter", "Enter");
+  stream.write(Buffer.concat([pointer(1, 1, 1), pointer(0, 1, 1)]));
+  client.text("after");
+  expect(stream.destroyed).toBe(false);
+  expect(computer.act).toHaveBeenCalledTimes(1);
+  pending.resolve({ ok: true });
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    ...Array.from(text).map((character) => ({
+      action: "type",
+      text: character,
+      refWidth: 1600,
+      screenIndex: 0,
+    })),
+    { action: "key", keys: "Return", refWidth: 1600, screenIndex: 0 },
+    {
+      action: "left_click",
+      x: 1,
+      y: 1,
+      refWidth: 1600,
+      screenIndex: 0,
+      displayFrameId: image().displayFrameId,
+    },
+    ...Array.from("after").map((character) => ({
+      action: "type",
+      text: character,
+      refWidth: 1600,
+      screenIndex: 0,
+    })),
+  ]);
+  expect(stream.destroyed).toBe(false);
+});
+
+it("settles a backpressured write on abort without dispatching queued input", async () => {
+  const { stream, computer, controller } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const pending = createDeferred<{ ok: true }>();
+  const started = createDeferred();
+  computer.act.mockImplementationOnce(async () => {
+    started.resolve();
+    return await pending.promise;
+  });
+  onTestFinished(() => pending.resolve({ ok: true }));
+  let written = false;
+  stream.write(
+    Buffer.concat(Array.from({ length: 50 }, () => [key(true, 97), key(false, 97)]).flat()),
+    () => {
+      written = true;
+    },
+  );
+  await started.promise;
+  expect(written).toBe(false);
+  expect(computer.act).toHaveBeenCalledTimes(1);
+  const closed = once(stream, "close");
+  controller.abort();
+  await closed;
+  expect(written).toBe(true);
+  expect(computer.close).toHaveBeenCalledOnce();
+  expect(computer.act.mock.calls[0]![1].aborted).toBe(true);
+  pending.resolve({ ok: true });
+  await pending.promise;
+  expect(computer.act).toHaveBeenCalledTimes(1);
+});
+
 it("decodes the real viewer's legacy Greek, Cyrillic and other Unicode keyboard messages", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
