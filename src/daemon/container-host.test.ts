@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CommandProcessCleanupError } from "../process/exec-result.js";
 import {
   boxSessionBusAddress,
   distroboxTestEnv,
@@ -8,6 +9,8 @@ import {
 } from "../test-utils/container-host-fs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { resolveContainerHostServiceBlock } from "./container-host.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
+import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 
 const runFiles = vi.hoisted(() => new Map<string, string>());
 const resolveSystemdUserTransport = vi.hoisted(() => vi.fn());
@@ -21,7 +24,8 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   const { withHostUserRuntime } = await import("../test-utils/container-host-fs.js");
   const isRunFile = (file: unknown): file is string =>
-    typeof file === "string" && file.startsWith("/run/.");
+    typeof file === "string" &&
+    (file.startsWith("/run/.") || file === "/etc/profile.d/distrobox_profile.sh");
   return {
     ...withHostUserRuntime(actual),
     existsSync: (file: Parameters<typeof actual.existsSync>[0]) =>
@@ -83,6 +87,16 @@ describe("resolveContainerHostServiceBlock", () => {
       "To run it as a service, install OpenClaw on the host and install the service there.",
       "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
     ]);
+  });
+
+  it("distinguishes direct distrobox attachments from ordinary containers with a shared bus", async () => {
+    const env = { ...distroboxTestEnv, DISTROBOX_ENTER_PATH: undefined };
+    runFiles.set("/run/.containerenv", podmanContainerEnv);
+    expect(await block(env)).toBeUndefined();
+    runFiles.set("/etc/profile.d/distrobox_profile.sh", "");
+    expect((await block(env))?.message).toContain('distrobox container "dev-box"');
+    setHostUserRuntime("private");
+    expect(await block(env)).toBeUndefined();
   });
 
   it("refuses a node install inside Toolbx by the container name Podman recorded", async () => {
@@ -195,6 +209,24 @@ describe("resolveContainerHostServiceBlock", () => {
 
     expect((await block(env))?.message).toMatch(/^Gateway install blocked: /u);
     expect(resolveSystemdUserTransport).toHaveBeenCalledWith(env);
+  });
+
+  it.each([
+    new ServiceOwnershipRefusalError("systemd-manager-changed"),
+    new GatewayServiceAuthorityError(new Error("service update stopped")),
+    new CommandProcessCleanupError(),
+  ])("propagates $name during route selection and endpoint discovery", async (error) => {
+    resolveSystemdUserTransport.mockRejectedValueOnce(error);
+    await expect(block(distroboxTestEnv)).rejects.toBe(error);
+
+    const env = {
+      ...distroboxTestEnv,
+      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
+    };
+    resolveSystemdUserTransport
+      .mockResolvedValueOnce(await selectTestTransport(env))
+      .mockRejectedValueOnce(error);
+    await expect(block(env)).rejects.toBe(error);
   });
 
   it("allows installs when no user manager route is selected or only the machine route answers", async () => {

@@ -1,5 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { formatCliCommand } from "../cli/command-format.js";
+import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
+import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 
 type ContainerHost = {
@@ -8,6 +10,7 @@ type ContainerHost = {
 };
 
 const PODMAN_CONTAINER_ENV = "/run/.containerenv";
+const DISTROBOX_PROFILE = "/etc/profile.d/distrobox_profile.sh";
 const TOOLBOX_ENV = "/run/.toolboxenv";
 const HOST_ROOT = "/run/host";
 
@@ -43,6 +46,18 @@ function endpointSocket(entry: string): string | undefined {
   }
 }
 
+async function probeTransport(env: NodeJS.ProcessEnv) {
+  try {
+    return await resolveSystemdUserTransport(env);
+  } catch (error) {
+    if (error instanceof GatewayServiceAuthorityError) {
+      throw error;
+    }
+    assertServiceInspectionFallbackAllowed(error);
+    return undefined;
+  }
+}
+
 async function answeringEndpoint(env: NodeJS.ProcessEnv, address: string) {
   const entries = address
     .split(";")
@@ -52,10 +67,7 @@ async function answeringEndpoint(env: NodeJS.ProcessEnv, address: string) {
     return entries[0];
   }
   for (const entry of entries) {
-    const single = await resolveSystemdUserTransport({
-      ...env,
-      DBUS_SESSION_BUS_ADDRESS: entry,
-    }).catch(() => undefined);
+    const single = await probeTransport({ ...env, DBUS_SESSION_BUS_ADDRESS: entry });
     if (single?.kind === "session-bus") {
       return entry;
     }
@@ -64,7 +76,7 @@ async function answeringEndpoint(env: NodeJS.ProcessEnv, address: string) {
 }
 
 async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> {
-  const transport = await resolveSystemdUserTransport(env).catch(() => undefined);
+  const transport = await probeTransport(env);
   if (!transport || transport.kind === "machine") {
     return false;
   }
@@ -86,7 +98,7 @@ async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHo
   const containerId = env.CONTAINER_ID?.trim();
   const toolboxPath = env.TOOLBOX_PATH?.trim();
   let host: ContainerHost | null = null;
-  if (enterPath?.startsWith("/") && containerId) {
+  if (containerId && (enterPath?.startsWith("/") || existsSync(DISTROBOX_PROFILE))) {
     host = { tool: "distrobox", name: containerId };
   } else if (toolboxPath?.startsWith("/")) {
     const name = readToolboxName();

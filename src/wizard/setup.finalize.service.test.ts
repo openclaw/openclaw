@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { resolveSystemdUserTransport } from "../daemon/systemd-user-transport.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { createFinalizeArgs } from "./setup.finalize.fixtures.test-support.js";
@@ -20,8 +22,9 @@ vi.mock("node:fs", async (importOriginal) =>
 );
 vi.mock("../daemon/systemd-user-transport.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd-user-transport.js")>()),
-  resolveSystemdUserTransport: (await import("../test-utils/container-host-fs.js"))
-    .selectTestTransport,
+  resolveSystemdUserTransport: vi.fn(
+    (await import("../test-utils/container-host-fs.js")).selectTestTransport,
+  ),
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
@@ -101,6 +104,20 @@ describe("ensureGatewayServiceForOnboarding", () => {
         expect(service.install).not.toHaveBeenCalled();
       },
     );
+
+    it("stops before enabling linger or installing if the manager probe is cancelled", async () => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      vi.mocked(resolveSystemdUserTransport).mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        return undefined;
+      });
+      const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
+      const setup = scope.run(() => ensureGatewayServiceForOnboarding(args));
+      await expect(setup).rejects.toBe(cancelled);
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
 
     it("keeps the existing-service menu for a service that already exists", async () => {
       const prompter = createWizardPrompter(undefined, { defaultSelect: "skip" });

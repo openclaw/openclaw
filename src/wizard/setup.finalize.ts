@@ -31,8 +31,6 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
-import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -61,6 +59,7 @@ import {
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
+import { resolveOnboardingContainerBlock } from "./setup.gateway-service-offer.js";
 import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
 
@@ -235,14 +234,8 @@ export async function ensureGatewayServiceForOnboarding(params: {
   const containerBlock =
     linuxWithoutUserSystemd || opts.installDaemon === false
       ? undefined
-      : await resolveContainerHostServiceBlock({
-          service: "gateway",
-          wrapperPath: process.env[OPENCLAW_WRAPPER_ENV_KEY],
-        });
-  if (
-    containerBlock &&
-    !(await isGatewayServiceInstalled(resolveGatewayService(), { env: process.env }))
-  ) {
+      : await resolveOnboardingContainerBlock();
+  if (containerBlock) {
     await prompter.note(
       [containerBlock.message, ...containerBlock.hints].join("\n"),
       t("wizard.finalize.gatewayService"),

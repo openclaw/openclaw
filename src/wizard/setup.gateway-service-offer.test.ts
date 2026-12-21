@@ -3,10 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { canOfferGatewayServiceForOnboarding } from "./setup.gateway-service-offer.js";
 
-const { blockMessage, unsupportedReason, systemdAvailable } = vi.hoisted(() => ({
+const { blockMessage, unsupportedReason, systemdAvailable, installed } = vi.hoisted(() => ({
   blockMessage: vi.fn<() => string | undefined>(),
   unsupportedReason: vi.fn<() => string | undefined>(),
   systemdAvailable: vi.fn<() => Promise<boolean>>(),
+  installed: vi.fn(async () => false),
 }));
 
 vi.mock("node:fs", async (importOriginal) =>
@@ -26,7 +27,11 @@ vi.mock("../cli/daemon-cli/shared.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
-  resolveGatewayService: () => ({ unsupportedReason: unsupportedReason() }),
+  resolveGatewayService: () => ({
+    unsupportedReason: unsupportedReason(),
+    isLoaded: async () => false,
+    hasInstalledDefinition: installed,
+  }),
 }));
 vi.mock("../daemon/systemd.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/systemd.js")>()),
@@ -76,7 +81,7 @@ describe("canOfferGatewayServiceForOnboarding", () => {
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(false);
   });
 
-  it("offers the service inside distrobox only when a wrapper enters the container", async () => {
+  it("offers an existing or wrapped service but not a fresh unwrapped one inside distrobox", async () => {
     Object.defineProperty(process, "platform", { ...platform, value: "linux" });
     setHostUserRuntime("shared");
     for (const [key, value] of Object.entries(distroboxTestEnv)) {
@@ -84,6 +89,9 @@ describe("canOfferGatewayServiceForOnboarding", () => {
     }
     vi.stubEnv("OPENCLAW_WRAPPER", undefined);
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(false);
+
+    installed.mockResolvedValueOnce(true);
+    await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
 
     vi.stubEnv("OPENCLAW_WRAPPER", "/home/test/.local/bin/openclaw-dev-box");
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
