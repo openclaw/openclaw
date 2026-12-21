@@ -368,7 +368,9 @@ describe("Picker", () => {
         index === 750
           ? "A long description that wraps at the fixed picker width and must remain inside the viewport"
           : undefined,
-      disabled: index === 751,
+      get disabled() {
+        return index === 751;
+      },
     }));
     const p = await mount({
       options: choices,
@@ -406,15 +408,28 @@ describe("Picker", () => {
       );
       flush();
     };
+    using offscreen = vi.spyOn(choices[500]!, "disabled", "get");
     await listKey("End");
     await expectActive("model-999", 1000);
     await listKey("Home");
     await expectActive("model-0", 1);
+    expect(offscreen).not.toHaveBeenCalled();
     viewport.focus();
     await listKey("z");
     expect(document.activeElement).toBe(input);
     await expectActive("model-0", 1);
     expect(p.params.onChange).not.toHaveBeenCalled();
+    await p.update({
+      options: [
+        { value: "first", label: "First", disabled: true },
+        ...choices,
+        { value: "last", label: "Last", disabled: true },
+      ],
+    });
+    await listKey("End");
+    await expectActive("model-999", 1001, 1002);
+    await listKey("Home");
+    await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
     expect(p.rows()).toHaveLength(1);
