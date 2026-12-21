@@ -357,7 +357,6 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
-  const wasWatch = isWatchSchedule(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -378,6 +377,24 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
+  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
+  if (hasDeleteAfterRunPatch) {
+    job.deleteAfterRun = patch.deleteAfterRun;
+  } else if (
+    patch.schedule?.kind === "at" &&
+    (previousScheduleKind === "every" || previousScheduleKind === "cron")
+  ) {
+    job.deleteAfterRun = true;
+  } else if (
+    ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
+      (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron")) ||
+    isWatchSchedule(job) !== isWatchSchedule({
+      schedule: patch.schedule ?? job.schedule,
+      trigger: "trigger" in patch ? patch.trigger ?? undefined : job.trigger,
+    })
+  ) {
+    delete job.deleteAfterRun;
+  }
   if (patch.schedule) {
     job.schedule = normalizeJobSchedule(patch.schedule, { kind: "patch", previous: job.schedule });
   }
@@ -387,20 +404,6 @@ export function applyJobPatch(
     } else {
       job.trigger = structuredClone(patch.trigger);
     }
-  }
-  if (typeof patch.deleteAfterRun === "boolean") {
-    job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
-    job.deleteAfterRun = true;
-  } else if (
-    wasWatch !== isWatchSchedule(job) ||
-    ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-      (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron"))
-  ) {
-    delete job.deleteAfterRun;
   }
   if ("pacing" in patch) {
     if (patch.pacing === null || patch.pacing === undefined) {

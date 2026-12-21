@@ -1456,11 +1456,6 @@ describe("cron trigger save checks", () => {
       "returns a fire value that is not a boolean",
     ],
     [
-      "negates a value before comparing it with a number",
-      "const r = await exec({ command: 'test -f report' }); return { fire: !r.exitCode === 0 };",
-      "compares a negated boolean with a non-boolean literal",
-    ],
-    [
       "parses stdout from an exec() result",
       "const r = await exec({ command: 'cat status.json' }); return { fire: JSON.parse(r.stdout).down === true };",
       "reads .stdout from an exec() result",

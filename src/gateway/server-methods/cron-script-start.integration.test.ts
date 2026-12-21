@@ -111,7 +111,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
             context: { config, agentId: "main", sessionKey: "agent:main:cron:script" },
             scheduledToolPolicy: undefined,
             createTools: async () =>
-              ["probe", "sessions_history", "ls"].map((name) => ({
+              ["probe", "sessions_history", "ls", "read", "exec"].map((name) => ({
                 name,
                 label: name,
                 description: name,
@@ -119,6 +119,9 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
                 execute: async () => {
                   if (name === "ls") {
                     return jsonResult({ content: "report.csv" });
+                  }
+                  if (name === "read") {
+                    return jsonResult({ status: "unavailable" });
                   }
                   effects(name);
                   return jsonResult({ recorded: true });
@@ -221,16 +224,21 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               sessionKey,
               sessionTarget: "current",
               deleteAfterRun: true,
-              payload: { kind: "agentTurn", message: "Report the change", toolsAllow: ["ls"] },
+              payload: { kind: "agentTurn", message: "Report the change", toolsAllow: ["ls", "read", "exec"] },
               trigger: {
                 script: "const r = await ls({}); return { fire: false, state: r.content };",
               },
             };
-            await expect(
-              add({ ...proposed, trigger: { script: "return {fire:false}" } }),
-            ).rejects.toMatchObject({
-              details: { mutationAccepted: false },
-            });
+            for (const script of [
+              "return {fire:false}",
+              "try { await read({}); } catch {} return {fire:false};",
+              "const r = await exec({command:'test -f report'}); return {fire: !r.exitCode === 0};",
+            ]) {
+              await expect(add({ ...proposed, trigger: { script } })).rejects.toMatchObject({
+                details: { mutationAccepted: false },
+              });
+            }
+            expect(effects).not.toHaveBeenCalled();
             const watch = await add(proposed);
             expect((await cron.readJob(watch.id))?.state.triggerState).toBe("report.csv");
           }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../config/types.cron.js";
+import { resolveCronCreationDelivery } from "./delivery-context.js";
 import { resolveCronDeliveryDefaultsScope } from "./delivery-defaults.js";
 import { resolveCronDeliveryPlan } from "./delivery-plan.js";
 import { makeCronJob } from "./delivery.test-helpers.js";
@@ -40,12 +41,16 @@ describe("cron default delivery destination", () => {
     });
   });
 
-  it("keeps one-time event alerts in the requesting chat", () => {
+  it("keeps one-time event alerts in the requesting chat", async () => {
     const job = makeCronJob({
       schedule: { kind: "event", source: "mcp-events", options: { server: "ci", name: "done" } },
       deleteAfterRun: true,
       delivery: { mode: "announce" },
     });
+    const current = { channel: "telegram", to: "123", threadId: "9" };
+    await expect(
+      resolveCronCreationDelivery({cfg: {cron: globalOnly},currentDeliveryContext: current,job}),
+    ).resolves.toEqual({mode:"announce", ...current});
     const source = { sessionKey: "agent:main:build", sessionId: "build" };
     const legacy = { ...job, sourceConversation: source };
     const watch = { ...job, sourceConversation: { ...source, watchSchedulerId: "host" } };

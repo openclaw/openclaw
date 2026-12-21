@@ -303,19 +303,15 @@ export async function executeJobCore(
     let effectiveJob = job;
     let triggerEval: CronTriggerEvalOutcome | undefined;
     if (job.trigger) {
-      const unmatched = {
-        triggerEval: { fired: false, stateChanged: false },
-        deliveryState: {
-          status: "not-requested",
-          failureNotification: { status: "not-requested" },
-        },
-      } as const;
+      const unmatched = job.sourceConversation?.watchSchedulerId
+        ? { status: "not-requested", failureNotification: { status: "not-requested" } } as const
+        : undefined;
       const evaluator = state.deps.evaluateCronTrigger;
       if (!evaluator) {
         return {
-          ...unmatched,
           status: "error",
           error: "cron trigger evaluator is unavailable",
+          deliveryState: unmatched,
           ...cronScriptFailureMetadata("trigger", "runtime_unavailable"),
         };
       }
@@ -334,14 +330,15 @@ export async function executeJobCore(
         return resolveAbortError();
       }
       if ("status" in evaluation) {
-        return { ...unmatched, ...evaluation };
+        return unmatched ? { deliveryState: unmatched, ...evaluation } : evaluation;
       }
       if (evaluation.kind === "error") {
         return {
           status: "error",
           error: formatCronScriptFailure("trigger", evaluation.code, evaluation.error),
           ...cronScriptFailureMetadata("trigger", evaluation.code),
-          ...unmatched,
+          triggerEval: { fired: false, stateChanged: false },
+          deliveryState: unmatched,
         };
       }
       const stateChanged = Object.hasOwn(evaluation, "state");
@@ -352,7 +349,7 @@ export async function executeJobCore(
         ...(stateChanged ? { state: evaluation.state } : {}),
       };
       if (!evaluation.fire) {
-        return { status: "ok", triggerEval, deliveryState: unmatched.deliveryState };
+        return { status: "ok", triggerEval, deliveryState: unmatched };
       }
       const runSlot = await options?.onConditionFired?.({
         signal: abortSignal,

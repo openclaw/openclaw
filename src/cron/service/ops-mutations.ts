@@ -175,22 +175,22 @@ async function commitWatchChange<T>(
   state: CronServiceState,
   job: CronStoredJob,
   previous: CronStoredJob | undefined,
-  mutation: Extract<CronJobMutation, { kind: "add" | "update" }>,
+  change: CronJobCreate | CronJobPatch,
   source: ReturnType<typeof captureCronJobMutationSource>,
   options: Pick<CronAddOptions, "commitGuard" | "onPlanRejected"> | undefined,
   commit: () => Promise<T>,
 ) {
   const trigger = job.trigger;
   if (
-    (!trigger && (job.schedule.kind !== "event" || !state.deps.validateEventWatch)) ||
-    !job.enabled ||
     !job.sourceConversation?.watchSchedulerId ||
+    !job.enabled ||
     job.schedule.kind === "stream" ||
+    (!trigger && !state.deps.validateEventWatch) ||
     (previous &&
       previous.trigger?.script === trigger?.script &&
       (trigger || isDeepStrictEqual(previous.schedule, job.schedule)) &&
       previous.sourceConversation?.watchSchedulerId &&
-      previous.enabled === job.enabled &&
+      previous.enabled &&
       previous.agentId === job.agentId &&
       isDeepStrictEqual(previous.payload.toolsAllow, job.payload.toolsAllow))
   ) {
@@ -241,7 +241,6 @@ async function commitWatchChange<T>(
             );
           }
           if (!check.fire && Object.hasOwn(check, "state") && !job.requiresOperatorSource) {
-            const change = mutation.kind === "add" ? mutation.input : mutation.patch;
             change.state = { ...change.state, triggerState: check.state };
             job.state.triggerState = check.state;
           }
@@ -381,7 +380,7 @@ export async function add(
       state,
       job,
       existing,
-      mutation,
+      mutation.input,
       source,
       opts,
       async () => {
@@ -582,7 +581,7 @@ async function updateLoadedJob(params: {
         patch.payload !== undefined && Object.hasOwn(patch.payload, "toolsAllow"),
     });
   }
-  return await commitWatchChange(state, nextJob, previousJob, mutation, source, opts, async () => {
+  return await commitWatchChange(state, nextJob, previousJob, mutation.patch, source, opts, async () => {
     source.assertCurrent();
     const committedJob = await persistUpdatedJob({
       state,

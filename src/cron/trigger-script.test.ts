@@ -63,27 +63,6 @@ function createEvaluator(
 const INPUT = { jobId: "probe", script: "return result", state: null };
 const INTERNAL_ERROR = expect.objectContaining({ kind: "error", code: "internal_error" });
 
-it("rejects a temporary check that hides a failed read or tries to run a command", async () => {
-  const exec = vi.fn();
-  const read = makeTool("read", async () => jsonResult({ status: "unavailable" }));
-  const { evaluate } = createEvaluator(runCodeModeScriptHeadless, {
-    prepareRuntime: async ({ runtimeConfig }) =>
-      createPreparedRuntime(runtimeConfig, [read, makeTool("exec", exec)]),
-  });
-  const sourceConversation = {
-    sessionKey: "agent:main:check",
-    sessionId: "check",
-    watchSchedulerId: "boot",
-  };
-  for (const tool of ["read", "exec"]) {
-    const script = `try { await ${tool}({}); } catch {} return { fire: false };`;
-    await expect(evaluate({ sourceConversation, script })).resolves.toMatchObject({
-      kind: "error",
-    });
-  }
-  expect(exec).not.toHaveBeenCalled();
-});
-
 it("returns a nested cron tool result as trigger state", async () => {
   const details = {
     rows: Array.from({ length: 40 }, (_, snapshotRow) => ({ snapshotRow, state: "ready" })),

@@ -76,14 +76,3 @@ it.each<{
     expect(extractDeliveryInfoMock).toHaveBeenCalledTimes(reads);
   },
 );
-
-it("captures the requesting topic for a temporary watch despite a default destination", async () => {
-  const current = route("telegram", "123", { threadId: "9" });
-  await expect(
-    resolveCronCreationDelivery({
-      cfg: { cron: { delivery: { channel: "slack", to: "channel:other" } } },
-      currentDeliveryContext: current,
-      job: { deleteAfterRun: true, trigger: { script: "return {fire:false};" } },
-    }),
-  ).resolves.toEqual({ mode: "announce", ...current });
-});
