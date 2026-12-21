@@ -117,7 +117,7 @@ export async function isDmAllowedWithIngress(
 export async function resolveTlonMessageIngress(params: {
   senderShip: string;
   allowFrom: string[];
-  conversation: { kind: "direct" | "group"; id: string };
+  conversation: { kind: "direct" | "group"; id: string; threadId?: string; parentId?: string };
   accountId?: string;
   groupPolicy?: "open" | "allowlist";
   contextBinding?: ChannelIngressContextBinding;

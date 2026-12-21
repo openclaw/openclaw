@@ -254,11 +254,11 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       channelNest,
       clubId,
       conversation,
-      resolveIngress: (contextBinding?: Ingress["contextBinding"]) =>
+      resolveIngress: (contextBinding?: Ingress["contextBinding"], scope = conversation) =>
         resolveTlonMessageIngress({
           senderShip: senderId,
           accountId: account.accountId,
-          conversation,
+          conversation: scope,
           ...getAccess(senderId, conversation.kind === "group"),
           contextBinding,
         }),
@@ -364,12 +364,19 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       accountId: opts.accountId,
       peer: conversation,
     });
-    const channelIngress = await peer.resolveIngress({
-      agentId: route.agentId,
-      sessionKey: route.sessionKey,
-      messageId,
-      inboundEventKind: "user_request",
-    });
+    // The host rebuilds both thread fields from the admitted conversation.
+    const scope = parentId
+      ? { ...conversation, threadId: parentId, parentId: conversationId }
+      : conversation;
+    const channelIngress = await peer.resolveIngress(
+      {
+        agentId: route.agentId,
+        sessionKey: route.sessionKey,
+        messageId,
+        inboundEventKind: "user_request",
+      },
+      scope,
+    );
     if (!channelIngress.senderAccess.allowed) {
       runtime.log?.(`[tlon] Authorization changed before dispatch for ${senderShip}`);
       return;
@@ -418,8 +425,12 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         ? `${senderShip} (unverified) [${senderRole}] in group DM ${clubId}`
         : `${senderShip} [${senderRole}]`;
 
+    // A fetched reply or a citation is prompt context, never the sender's command.
+    const commandBody = channelNest
+      ? stripBotMention(message.messageText, botShipName)
+      : message.messageText;
     const shouldComputeAuth = core.channel.commands.shouldComputeCommandAuthorized(
-      messageText,
+      commandBody,
       cfg,
     );
     let commandAuthorized = false;
@@ -447,14 +458,14 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       body: promptMedia.body,
     });
 
-    const commandBody = channelNest ? stripBotMention(messageText, botShipName) : messageText;
+    const promptText = channelNest ? stripBotMention(messageText, botShipName) : messageText;
     const bodyForAgent =
       unavailableMediaCount > 0
         ? formatInboundMediaUnavailableText({
-            body: commandBody,
+            body: promptText,
             notice: `[tlon ${unavailableMediaCount > 1 ? `${unavailableMediaCount} attachments` : "attachment"} unavailable]`,
           })
-        : commandBody;
+        : promptText;
     const ctxPayload = core.channel.inbound.buildContext({
       channel: "tlon",
       accountId: route.accountId,
@@ -462,7 +473,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       timestamp,
       from: channelNest ? `tlon:group:${channelNest}` : `tlon:${conversationId}`,
       sender: { id: senderId, name: senderId, roles: [senderRole] },
-      conversation: { ...conversation, label: fromLabel, threadId: parentId },
+      conversation: { ...scope, label: fromLabel },
       route: {
         agentId: route.agentId,
         dmScope: route.dmScope,
@@ -473,8 +484,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         to: `tlon:${botShipName}`,
         originatingTo: `tlon:${groupConversation ? conversationId : botShipName}`,
         replyToId: parentId,
-        messageThreadId: parentId,
-        threadParentId: parentId ? conversationId : undefined,
+        messageThreadId: scope.threadId,
+        threadParentId: scope.parentId,
       },
       message: {
         body,
@@ -507,8 +518,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             replyToCurrent: input.replyToCurrent,
           })
         : undefined;
-      // Explicit replies from a top-level turn have no inherited thread.
-      // Store the same post ID in the queue and the participation check as on the receipt.
       const selected = transport?.replyToId ?? input.replyToId;
       const replyToId =
         channelNest && groupTarget
@@ -682,8 +691,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
       const sentAt = asFiniteNumber(content.sent) ?? Date.now();
 
-      // An explicit channel summary includes live replies from this nest.
-      // Cache the raw message before adding root-specific context.
       channelHistory.cacheMessage(nest, {
         author: senderShip,
         content: rawText,
