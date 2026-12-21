@@ -93,6 +93,8 @@ export class CodexToolTranscriptProjection {
   private readonly nativeMcpAppResultDetails = new Map<string, unknown>();
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
+  private readonly pendingScriptIds = new Set<string>();
+  private readonly scriptByYieldId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
   private readonly codeModeNativeCallsByCallId = new Map<
@@ -273,6 +275,7 @@ export class CodexToolTranscriptProjection {
       ) {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
+        this.pendingScriptIds.add(callId);
         const call = readCodeModeNativeCall(item.input);
         if (call) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
@@ -310,6 +313,7 @@ export class CodexToolTranscriptProjection {
     if (type !== "custom_tool_call_output" && type !== "function_call_output") {
       return;
     }
+    this.pendingScriptIds.delete(callId);
     this.pendingRawOutputIds.delete(callId);
     const text = readCodexResponseOutput(item);
     if (text === undefined) {
@@ -544,11 +548,34 @@ export class CodexToolTranscriptProjection {
 
   synthesizeMissingToolResults(params: {
     synthesize: boolean;
+    locallyReleasedYieldCallId?: string;
     terminalDisposition: "prompt_error" | "tool_error" | "diagnostic_only";
     retainedCommands?: ReadonlyMap<string, string>;
   }): string | undefined {
     if (!params.synthesize) {
       return undefined;
+    }
+    const released = params.locallyReleasedYieldCallId;
+    const cellId = released && this.scriptByYieldId.get(released);
+    const cell = cellId && this.rawCallsById.get(cellId);
+    if (
+      released &&
+      cellId &&
+      cell &&
+      cell.name === "exec" &&
+      this.resultIds.has(released) &&
+      this.pendingScriptIds.has(cellId) &&
+      !this.resultIds.has(cellId)
+    ) {
+      this.recordToolCall(cell);
+      this.recordToolResult({
+        id: cellId,
+        name: "exec",
+        text: "Code Mode interrupted after sessions_yield paused the turn. The script's final outcome is unknown.",
+        isError: false,
+        outcomeUnknown: true,
+        details: { status: "interrupted", reason: "sessions_yield" },
+      });
     }
     const missingTranscript = [...this.namesById].filter(([id]) => !this.resultIds.has(id));
     const missingTrajectory = [...this.trajectoryNamesById].filter(
@@ -629,6 +656,17 @@ export class CodexToolTranscriptProjection {
   recordToolCall(params: ToolTranscriptCallInput): void {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
+    }
+    // Nested calls carry no parent ID. Never guess between overlapping scripts.
+    if (
+      params.name === "sessions_yield" &&
+      this.pendingScriptIds.size === 1 &&
+      /^exec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(params.id)
+    ) {
+      const [scriptId] = this.pendingScriptIds;
+      if (scriptId && scriptId !== params.id) {
+        this.scriptByYieldId.set(params.id, scriptId);
+      }
     }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
