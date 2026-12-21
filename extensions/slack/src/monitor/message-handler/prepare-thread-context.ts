@@ -345,11 +345,18 @@ export async function resolveSlackThreadContextData(params: {
       const historyBody = (entry: SlackThreadStarter) =>
         entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
       let remainingMessageIds: Set<string | undefined> | undefined;
+      let presentBotRootTs: string | undefined;
       if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
-        const { filterAnsweredChannelHistory } =
+        const { filterAnsweredChannelHistory, hasSessionModelContextText } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
+        const botRoot = visibleThreadHistory.find(
+          (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
+        );
         const history = [];
         for (const entry of visibleThreadHistory) {
+          if (entry === botRoot) {
+            continue;
+          }
           const body = historyBody(entry);
           const { render } = await resolveSlackUserMentions([body], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
@@ -368,6 +375,21 @@ export async function resolveSlackThreadContextData(params: {
           history,
         });
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
+        if (botRoot) {
+          if (
+            await hasSessionModelContextText({
+              agentId: params.agentId,
+              sessionKey: params.sessionKey,
+              storePath: params.storePath,
+              text: historyBody(botRoot),
+              signal: params.abortSignal,
+            })
+          ) {
+            presentBotRootTs = botRoot.ts;
+          } else {
+            remainingMessageIds.add(botRoot.ts);
+          }
+        }
       }
       const userMap = userMapForFilter ?? (await resolveThreadUserMap(visibleThreadHistory));
       params.assertHistoryCurrent?.();
@@ -412,9 +434,10 @@ export async function resolveSlackThreadContextData(params: {
         });
         historyParts.push(formatted);
         if (
-          historyMsg.files?.length ||
-          historyMsg.attachments?.length ||
-          remainingMessageIds?.has(historyMsg.ts)
+          (presentBotRootTs === undefined || historyMsg.ts !== presentBotRootTs) &&
+          (historyMsg.files?.length ||
+            historyMsg.attachments?.length ||
+            remainingMessageIds?.has(historyMsg.ts))
         ) {
           reusedHistoryParts.push(formatted);
         }

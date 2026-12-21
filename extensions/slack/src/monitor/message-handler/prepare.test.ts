@@ -1552,6 +1552,90 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
+  it.each(["assistant", "captured context"] as const)(
+    "omits an available bot root across answered DM replies (%s)",
+    async (source) => {
+      const { storePath } = storeFixture.makeTmpStorePath();
+      const now = Date.now();
+      const root = {
+        text: 'Confirmed "Saturday"\n12:30pm with Alice',
+        bot_id: "B1",
+        ts: ((now - 1_000) / 1_000).toFixed(6),
+      };
+      const target = {
+        agentId: "main",
+        sessionId: "available-root-session",
+        sessionKey: "agent:main:main",
+        storePath,
+      };
+      await seedSessionEntries(storePath, {
+        [target.sessionKey]: {
+          sessionId: target.sessionId,
+          sessionStartedAt: now - 2_000,
+          updatedAt: now,
+          lastInteractionAt: now,
+        },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message:
+          source === "assistant"
+            ? { role: "assistant", content: root.text, stopReason: "stop" }
+            : {
+                role: "user",
+                content: "Earlier correction",
+                __openclaw: {
+                  modelPromptProjection: { version: 1, text: JSON.stringify(root.text) },
+                },
+              },
+      });
+      await appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: { role: "assistant", content: "Unrelated answer", stopReason: "stop" },
+      });
+      const replies = vi.fn();
+      const ctx = createInboundSlackCtx({
+        cfg: slackConfig({}, { session: { store: storePath } }),
+        appClient: { conversations: { replies } } as unknown as App["client"],
+      });
+      setRuntimeConfigSnapshot(ctx.cfg);
+      const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
+        const ts = ((now + index * 1_000) / 1_000).toFixed(6);
+        history.push({ text, ts, user: "U1" });
+        replies
+          .mockResolvedValueOnce(slackReply([root]))
+          .mockResolvedValueOnce(slackReply([...history]));
+        const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
+        assert(prepared);
+        expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
+        expect.soft(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+          sessionKey: target.sessionKey,
+          body: "",
+        });
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: text,
+            timestamp: now + index * 1_000,
+            __openclaw: { transport: { channel: "slack", messageId: ts } },
+          },
+        });
+        const answer = index === 0 ? "Changed to Sunday" : "Time retained";
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: { role: "assistant", content: answer, stopReason: "stop" },
+        });
+        history.push({
+          text: answer,
+          ts: ((now + index * 1_000 + 1) / 1_000).toFixed(6),
+          bot_id: "B1",
+        });
+      }
+    },
+  );
+
   it("keeps unavailable thread-root files visible beside hydrated media", async () => {
     mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
       (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(

@@ -16,7 +16,10 @@ import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.p
 import { CRON_DIRECT_DELIVERY_CONTEXT_KIND } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { runPreparedChannelTurn } from "../turn/execution.js";
-import { mergeSessionTranscriptContext } from "./session-transcript-context.runtime.js";
+import {
+  hasSessionModelContextText,
+  mergeSessionTranscriptContext,
+} from "./session-transcript-context.runtime.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "source-reply-context-");
 const chatWindow = (source: string, messages: object[]) => [
@@ -311,6 +314,9 @@ it.each([
       });
     };
     await exchange("question before reset", "answer before reset", "m-before");
+    const beforeRead = await loadTranscriptEvents(scope);
+    expect(await hasSessionModelContextText({ ...scope, text: "answer before reset" })).toBe(true);
+    expect(await loadTranscriptEvents(scope)).toEqual(beforeRead);
     await applySessionEntryLifecycleMutation({
       skipMaintenance: true,
       storePath: scope.storePath,
@@ -323,6 +329,8 @@ it.each([
       ],
     });
     await exchange("question after reset", "answer after reset", "m-after");
+    expect(await hasSessionModelContextText({ ...scope, text: "answer before reset" })).toBe(false);
+    expect(await hasSessionModelContextText({ ...scope, text: "answer after reset" })).toBe(true);
     const ctx: FinalizedMsgContext = {
       Body: "next message",
       RawBody: "next message",
