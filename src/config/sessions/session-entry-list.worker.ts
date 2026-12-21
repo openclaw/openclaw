@@ -19,6 +19,10 @@ import {
   SQLITE_BYTE_PAGE_ROWS,
   takeSqliteBytePage,
 } from "../../infra/sqlite-byte-page.js";
+import {
+  readSqliteDatabaseWriteRevision,
+  readSqliteDatabaseWriteTokenForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
@@ -152,6 +156,7 @@ function readSessionEntryPage(
   scope: ListScope,
   snapshots: DeferredSnapshots,
   allowOversizedRow = false,
+  unseededKeys?: Set<string>,
 ): ListPage {
   const db = getNodeSqliteKysely<DB>(database.db);
   const {
@@ -213,6 +218,7 @@ function readSessionEntryPage(
   const selected = identities.filter(
     ({ session_key: key, current_session_id: id, created_via }) => {
       if (isInternalSessionEffectsKey(key)) {
+        unseededKeys?.add(key);
         return false;
       }
       if (activeSubagentCandidates !== undefined) {
@@ -388,6 +394,7 @@ function readSessionEntryPage(
       const withSnapshots = rowProjection === "full" || fullSet.has(row.session_key);
       const entry = parseSessionEntryJson(row, "list", withSnapshots);
       if (!entry) {
+        unseededKeys?.add(row.session_key);
         continue;
       }
       validateDeliveryCanonicalSessionEntry(row.session_key, entry);
@@ -530,6 +537,12 @@ export function readSessionStoreProjection(
       if (typeof identity !== "string") {
         throw new Error("Resident session projection requires a durable store");
       }
+      const settledRevision = isPostgresSqlConnection(database.db)
+        ? undefined
+        : readSqliteDatabaseWriteRevision(database.db, { requireSettled: true });
+      const writeToken =
+        settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
+      const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
       const snapshot = beginEngineStoreReadSnapshot(database.db);
       try {
         control.throwIfCancelled();
@@ -543,7 +556,7 @@ export function readSessionStoreProjection(
         };
         do {
           control.throwIfCancelled();
-          const page = readSessionEntryPage(database, scope, [], true);
+          const page = readSessionEntryPage(database, scope, [], true, unseededKeys);
           if (page.entries.length) {
             await sendPage(page.entries);
           }
@@ -553,7 +566,17 @@ export function readSessionStoreProjection(
       } finally {
         snapshot.close();
       }
-      return { kind: "session-store-projection", source: { identity, birthtime, filename } };
+      return {
+        kind: "session-store-projection",
+        source: { identity, birthtime, filename },
+        ...(unseededKeys &&
+        writeToken !== undefined &&
+        settledRevision ===
+          readSqliteDatabaseWriteRevision(database.db, { requireSettled: true }) &&
+        writeToken === readSqliteDatabaseWriteTokenForPath(filename)
+          ? { membership: { writeToken, unseededKeys: [...unseededKeys] } }
+          : {}),
+      };
     } finally {
       claim.release();
     }
