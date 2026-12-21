@@ -535,6 +535,25 @@ describe("subscription CRUD", () => {
     });
   });
 
+  it("keeps device preferences when the same browser re-registers under an OpenClaw ID v2 grant", async () => {
+    await registerBound(endpoint);
+    const preferences = { enabled: false, label: "Laptop" };
+    expect(await setPreferences(endpoint, preferences)).toBe(true);
+    const openclawIdPrincipal = {
+      kind: "owner" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      authority: { v: 2 as const, clawId: "studio", generation: "g1", grantId: "owner-1" },
+    };
+    await registerSubscription(endpoint, { binding: { ...browserBinding, openclawIdPrincipal } });
+    expect(await findBound(endpoint)).toMatchObject({
+      ...browserBinding,
+      openclawIdPrincipal,
+      devicePreferences: preferences,
+    });
+    await registerSubscription(endpoint, { binding: browserBinding });
+    expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
+  });
+
   it("preserves unrelated concurrent registrations", async () => {
     const endpoints = ["a", "b", "c"].map(pushUrl);
     await Promise.all(endpoints.map((url) => registerSubscription(url)));

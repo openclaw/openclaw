@@ -43,6 +43,8 @@ import {
 } from "../../state/user-preferences.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { prepareDeviceTokenBindingLookup } from "../openclaw-id/device-token-binding.js";
+import { openClawIdGrantPrincipalSchema } from "../openclaw-id/tunnel-principal-schema.js";
+import { isOpenClawIdTunnelPrincipalCurrent } from "../openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { resolveNodePushTransport } from "./node-push-transport.js";
 import { respondError, respondUnavailableOnThrow } from "./response.js";
@@ -287,11 +289,18 @@ export const pushHandlers = {
         try {
           const requester = createWebPushRequestGuard(options);
           const principal = client?.internal?.openclawIdPrincipal;
-          const devicePeer = principal ? await prepareDeviceTokenBindingLookup() : undefined;
+          const grant = principal && openClawIdGrantPrincipalSchema.safeParse(principal).data;
+          const devicePeer =
+            principal && !grant ? await prepareDeviceTokenBindingLookup() : undefined;
           const guard = requester.prepareMutation();
           const assertCurrent = () => {
             guard.assertCurrent();
-            if (principal && devicePeer?.(deviceId, "operator") !== principal.peerKey) {
+            if (
+              principal &&
+              (grant
+                ? !isOpenClawIdTunnelPrincipalCurrent(principal)
+                : devicePeer?.(deviceId, "operator") !== principal.peerKey)
+            ) {
               throw new Error(
                 "OpenClaw ID browser binding is unavailable; reconnect before subscribing",
               );
@@ -301,7 +310,11 @@ export const pushHandlers = {
           const subscription = await registerWebPushSubscription({
             endpoint: params.endpoint,
             keys: params.keys,
-            binding: { deviceId, userProfileId: userProfileId ?? null },
+            binding: {
+              deviceId,
+              userProfileId: userProfileId ?? null,
+              ...(grant ? { openclawIdPrincipal: grant } : {}),
+            },
             guard: { ...guard, assertCurrent },
           });
           respond(true, { subscriptionId: subscription.subscriptionId }, undefined);

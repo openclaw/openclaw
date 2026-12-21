@@ -56,6 +56,7 @@ import { hasPendingRequesterSettlement } from "./subagent-registry-requester-wak
 import {
   adoptSubagentRunForRequesterTurnInRuns,
   commitRequesterTransfer,
+  hasSingleRunWakeBatch,
   markRequesterTurnYieldedInRuns,
   settleRequesterTurnAfterSessionSpawns,
   type RequesterInitialTransfer,
@@ -98,13 +99,8 @@ type TrackedRuntimeRun = {
   identity: object;
   entry: SubagentRunRecord;
   order: number;
+  keys: readonly string[];
 };
-
-function runtimeRunIds(entry: SubagentRunRecord): string[] {
-  return entry.collect && entry.swarmRunId && entry.swarmRunId !== entry.runId
-    ? [entry.runId, entry.swarmRunId]
-    : [entry.runId];
-}
 
 export class SubagentLifecycleController {
   readonly childSessionCleanupSources = new Map<object, SubagentChildSessionCleanupSource>();
@@ -150,17 +146,35 @@ export class SubagentLifecycleController {
     const identity = getSubagentRunRuntimeKey(entry);
     let tracked = this.runtimeRuns.get(identity);
     if (!tracked) {
-      tracked = { identity, entry, order: this.nextRuntimeRunOrder++ };
+      tracked = { identity, entry, order: this.nextRuntimeRunOrder++, keys: [] };
       this.runtimeRuns.set(identity, tracked);
-      this.indexRuntimeRun(tracked);
-    } else {
-      this.updateRuntimeRun(tracked, entry);
     }
+    this.updateRuntimeRun(tracked, entry);
     return identity;
   }
 
-  private indexRuntimeRun(tracked: TrackedRuntimeRun): void {
-    for (const id of runtimeRunIds(tracked.entry)) {
+  private updateRuntimeRun(tracked: TrackedRuntimeRun, entry: SubagentRunRecord | undefined): void {
+    if (tracked.keys.length && tracked.entry === entry && Object.isFrozen(entry)) {
+      return;
+    }
+    const keys = entry ? [entry.runId] : [];
+    if (entry?.collect && entry.swarmRunId && !keys.includes(entry.swarmRunId)) {
+      keys.push(entry.swarmRunId);
+    }
+    for (const id of tracked.keys) {
+      if (keys.includes(id)) {
+        continue;
+      }
+      const bucket = this.runtimeRunsById.get(id);
+      bucket?.delete(tracked);
+      if (bucket?.size === 0) {
+        this.runtimeRunsById.delete(id);
+      }
+    }
+    for (const id of keys) {
+      if (tracked.keys.includes(id)) {
+        continue;
+      }
       let bucket = this.runtimeRunsById.get(id);
       if (!bucket) {
         bucket = new Set();
@@ -168,31 +182,10 @@ export class SubagentLifecycleController {
       }
       bucket.add(tracked);
     }
-  }
-
-  private unindexRuntimeRun(tracked: TrackedRuntimeRun): void {
-    for (const id of runtimeRunIds(tracked.entry)) {
-      const bucket = this.runtimeRunsById.get(id);
-      bucket?.delete(tracked);
-      if (bucket?.size === 0) {
-        this.runtimeRunsById.delete(id);
-      }
-    }
-  }
-
-  private updateRuntimeRun(tracked: TrackedRuntimeRun, entry: SubagentRunRecord): void {
-    const previous = tracked.entry;
-    if (
-      previous.runId === entry.runId &&
-      (previous.collect ? previous.swarmRunId : undefined) ===
-        (entry.collect ? entry.swarmRunId : undefined)
-    ) {
+    tracked.keys = keys;
+    if (entry) {
       tracked.entry = entry;
-      return;
     }
-    this.unindexRuntimeRun(tracked);
-    tracked.entry = entry;
-    this.indexRuntimeRun(tracked);
   }
 
   private changedRuntimeRuns(runIds: readonly string[]): Iterable<TrackedRuntimeRun> {
@@ -232,7 +225,7 @@ export class SubagentLifecycleController {
         continue;
       }
       this.runtimeRuns.delete(identity);
-      this.unindexRuntimeRun(tracked);
+      this.updateRuntimeRun(tracked, undefined);
       this.childSessionCleanupSources.delete(identity);
       this.options.resumedRuns.delete(identity);
       this.restoredRequesterSettleWakeRuns.delete(identity);
@@ -523,8 +516,7 @@ export class SubagentLifecycleController {
     const replay =
       wake?.status === "dispatching" &&
       wake.pauseNotice === undefined &&
-      wake.batchRunIds?.length === 1 &&
-      wake.batchRunIds[0] === entry.runId &&
+      hasSingleRunWakeBatch(entry) &&
       !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {

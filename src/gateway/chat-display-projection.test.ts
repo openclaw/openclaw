@@ -781,6 +781,26 @@ it.each([undefined, "", "   ", "Desktop-specific failure details"])(
   },
 );
 
+it("restores the Ollama startup guidance over a saved model-unavailable card", () => {
+  const [row] = projectStable([
+    {
+      ...terminal(),
+      content: "Ollama isn’t responding. Check that it’s running.",
+      details: {
+        runId: "run-a",
+        summaryAsTitle: true,
+        cause: { provider: "ollama", failoverReason: "route_unavailable" },
+        presentation: { title: "Model unavailable", recoveries: ["choose_model"] },
+      },
+    },
+  ]);
+  expect(readRunFailureNotice(row)?.presentation).toEqual({
+    title: "Ollama isn’t responding.",
+    description: "Check that it’s running.",
+    recoveries: ["retry"],
+  });
+});
+
 describe("recoverable oversized workspace receipts", () => {
   const fallback = "Your request couldn't be completed.";
   const archivePath = `private-fixture/${"archive-".repeat(40)}.tgz`;

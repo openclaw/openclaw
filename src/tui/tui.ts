@@ -44,6 +44,7 @@ import { CustomEditor } from "./components/custom-editor.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
   createTuiProgramStatusReporter,
+  formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
@@ -609,6 +610,7 @@ async function runTuiUnlocked(
     autoMessageSent: false,
     toolsExpanded: false,
     showThinking: false,
+    emojiShortcodesEnabled: true,
     connectionStatus: initialConnectionStatus,
     activityStatus: "idle",
     statusTimeout: null,
@@ -725,10 +727,17 @@ async function runTuiUnlocked(
     const slashCommands = loadedCommandsModule
       ? loadedCommandsModule.getSlashCommands(commandOptions)
       : getBootstrapSlashCommands(commandOptions);
+    const emojiShortcodesEnabled = state.emojiShortcodesEnabled !== false;
+    editor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    for (const cachedEditor of sessionEditors.values()) {
+      cachedEditor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    }
     editor.shouldSubmitAutocomplete = (text) =>
       shouldSubmitExactArgumentCompletion(text, slashCommands);
     editor.setAutocompleteProvider(
-      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath),
+      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath, {
+        emojiShortcodesEnabled,
+      }),
     );
   };
 
@@ -967,7 +976,7 @@ async function runTuiUnlocked(
             connectionStatus: state.connectionStatus,
             phrases: waitingPhrases,
           })
-        : `${state.activityStatus} • ${elapsed} | ${state.connectionStatus}`,
+        : `${formatTuiActivityStatusLabel(state.activityStatus)} • ${elapsed} | ${state.connectionStatus}`,
     );
   };
 
@@ -1035,8 +1044,9 @@ async function runTuiUnlocked(
         statusContainer.clear();
         statusContainer.addChild(statusText);
       }
-      const text = state.activityStatus
-        ? `${state.connectionStatus} | ${state.activityStatus}`
+      const activityLabel = formatTuiActivityStatusLabel(state.activityStatus);
+      const text = activityLabel
+        ? `${state.connectionStatus} | ${activityLabel}`
         : state.connectionStatus;
       statusText.setText(theme.dim(text));
     }
@@ -1570,6 +1580,7 @@ async function runTuiUnlocked(
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
     setActivityStatus,
+    onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: localBtwRunIds.note,
     forgetLocalRunId: localRunIds.forget,
