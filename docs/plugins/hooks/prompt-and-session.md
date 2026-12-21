@@ -282,7 +282,7 @@ buildChannelInboundEventContext({
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `event.skillsUsed`      | Skills invoked by command or read from disk, each with `name`, `source` (`bundled`, `workspace`, or `unknown`), and `activation` (`command` or `read`).                   |
 | `event.modelIterations` | Number of model calls, when reported. Otherwise count assistant messages in `event.messages`.                                                                             |
-| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it, such as CLI backends. |
+| `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it.                       |
 | `ctx.completedTurn`     | `{ sessionId, entryId }` of the final transcript entry, when recorded. Pass it as `through` to `api.runtime.subagent.runForkedTurn` to review the turn in the background. |
 | `ctx.turnTainted`       | `true`: a network-marked tool result or inherited taint was observed. `false`: tracked, none so far. `"unknown"` or missing: not measured.                                |
 

@@ -324,15 +324,42 @@ export async function loadAgentRuntimePluginRegistryHandleAsync(
     onPrimaryRegistry?.(reusable);
     return bindAdmittingGateway(reusable);
   }
+  const borrowedGatewayRegistry =
+    !loadOptions.borrowRegistry &&
+    params.allowGatewaySubagentBinding === true &&
+    (params.env === undefined || params.env === process.env) &&
+    loadOptions.manifestRegistry !== undefined &&
+    !loadOptions.manifestRegistry.plugins.some((plugin) => plugin.origin === "workspace")
+      ? (() => {
+          const candidate =
+            getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
+          return candidate && getPluginRegistryGatewayOwner(candidate)?.current();
+        })()
+      : undefined;
+  const effectiveLoadOptions = borrowedGatewayRegistry
+    ? { ...loadOptions, borrowRegistry: borrowedGatewayRegistry }
+    : loadOptions;
   const load = () =>
-    loadOpenClawPluginsAsync({ ...loadOptions, activate: false }, retainCachedRegistry);
+    loadOpenClawPluginsAsync({ ...effectiveLoadOptions, activate: false }, retainCachedRegistry);
   const channelSource = captureRuntimeChannelSource(getActivePluginRegistry());
-  const pluginRegistry = await (params.metadataSnapshot
-    ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
-    : load());
+  const releaseLender = borrowedGatewayRegistry
+    ? retainRuntimePluginWork([borrowedGatewayRegistry], "registry-construction")
+    : undefined;
+  let pluginRegistry: PluginRegistry;
+  try {
+    pluginRegistry = await (params.metadataSnapshot
+      ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
+      : load());
+  } finally {
+    releaseLender?.();
+  }
   onPrimaryRegistry?.(pluginRegistry);
-  return adoptAgentRuntimeRegistrations(pluginRegistry, params, loadOptions.config, channelSource)
-    .registry;
+  return adoptAgentRuntimeRegistrations(
+    pluginRegistry,
+    params,
+    effectiveLoadOptions.config,
+    channelSource,
+  ).registry;
 }
 
 export async function withAgentPluginRegistry<T>(params: {

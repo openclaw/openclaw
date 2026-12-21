@@ -9,6 +9,7 @@ import type {
 import type { AgentRuntimeIdentity } from "./agent-runtime-identity-token.js";
 import type { AgentRuntimeSessionSpawnContext } from "./agent-runtime-session-spawn-context.js";
 import type { OpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
+import type { WorkerAssignment } from "./session-send-delivery.js";
 
 export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & {
   skillLibrarySelections?: import("../../packages/gateway-protocol/src/schema/skill-library.js").SkillLibrarySelection[];
@@ -18,6 +19,7 @@ export type TrustedSessionCreation = Partial<AgentRuntimeSessionSpawnContext> & 
   sandbox?: "required";
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   requesterSessionKey?: string;
+  workerSource?: WorkerAssignment["source"];
   applyAgentPermissionDefault?: true;
   unclaimedLabel?: true;
   childSessionPublication?: import("../channels/message-access/child-session-publication.js").ChildSessionPublication;

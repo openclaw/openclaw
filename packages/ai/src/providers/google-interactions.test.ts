@@ -1463,6 +1463,16 @@ describe("google-interactions provider", () => {
     {
       modelId: "gemini-3-flash-preview",
       reasoning: "adaptive" as never,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
+      modelId: "gemini-4-carbon",
+      reasoning: "adaptive" as never,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
+      modelId: "gemini-2.5-flash",
+      reasoning: "adaptive" as never,
       expected: { thinking_summaries: "auto" },
     },
   ])(
