@@ -18,6 +18,7 @@ import { classifyFailoverReason } from "../agents/failover/classify.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
+  MODEL_REQUEST_POLICY_DENIED_TEXT,
 } from "../agents/harness/errors.js";
 import type { AgentHarnessAttemptParamsV2 } from "../agents/harness/types.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
@@ -243,28 +244,49 @@ export function createAgentHarnessAttemptLifecycle(params: {
       const { provider, modelId: model } = params.attempt;
       const policyDenial =
         data.error instanceof AgentHarnessModelRequestPolicyError ? data.error : undefined;
-      const hostCode =
-        policyDenial?.code ??
-        (data.error instanceof AgentHarnessRuntimeUpdateRequiredError
-          ? data.error.code
-          : undefined);
-      const rawError = formatErrorMessage(data.error);
-      const observed = buildApiErrorObservationFields(rawError, { provider });
-      terminalData = {
-        ...terminalData,
-        error: buildTextObservationFields(renderUserFacingText(rawError, { errorContext: true }), {
-          provider,
-        }).textPreview,
-        errorObservation: projectChatErrorDetail({
-          ...observed,
-          provider,
-          model,
-          failoverReason: classifyFailoverReason(rawError, { provider }),
-          httpStatus:
-            policyDenial?.status ?? (observed.httpCode ? Number(observed.httpCode) : undefined),
-          ...(hostCode ? { providerErrorCode: hostCode } : {}),
-        }),
-      };
+      if (
+        policyDenial &&
+        data.phase === "error" &&
+        data.aborted !== true &&
+        data.stopReason !== "timeout"
+      ) {
+        terminalData = {
+          ...terminalData,
+          error: MODEL_REQUEST_POLICY_DENIED_TEXT,
+          errorNotice: MODEL_REQUEST_POLICY_DENIED_TEXT,
+          summaryAsTitle: true,
+          errorObservation: {
+            provider,
+            model,
+            providerErrorCode: policyDenial.code,
+            httpStatus: policyDenial.status,
+          },
+        };
+      } else {
+        const hostCode =
+          policyDenial?.code ??
+          (data.error instanceof AgentHarnessRuntimeUpdateRequiredError
+            ? data.error.code
+            : undefined);
+        const rawError = formatErrorMessage(data.error);
+        const observed = buildApiErrorObservationFields(rawError, { provider });
+        terminalData = {
+          ...terminalData,
+          error: buildTextObservationFields(
+            renderUserFacingText(rawError, { errorContext: true }),
+            { provider },
+          ).textPreview,
+          errorObservation: projectChatErrorDetail({
+            ...observed,
+            provider,
+            model,
+            failoverReason: classifyFailoverReason(rawError, { provider }),
+            httpStatus:
+              policyDenial?.status ?? (observed.httpCode ? Number(observed.httpCode) : undefined),
+            ...(hostCode ? { providerErrorCode: hostCode } : {}),
+          }),
+        };
+      }
     }
     void params.emitEvent({
       stream: "lifecycle",
@@ -385,8 +407,10 @@ export function createAgentHarnessAssistantMessage(
         ? "error"
         : "stop",
     errorMessage:
-      options.errorMessage ??
-      (options.promptError ? formatErrorMessage(options.promptError) : undefined),
+      options.promptError instanceof AgentHarnessModelRequestPolicyError
+        ? MODEL_REQUEST_POLICY_DENIED_TEXT
+        : (options.errorMessage ??
+          (options.promptError ? formatErrorMessage(options.promptError) : undefined)),
     ...(options.promptError instanceof AgentHarnessModelRequestPolicyError
       ? { errorCode: options.promptError.code }
       : {}),

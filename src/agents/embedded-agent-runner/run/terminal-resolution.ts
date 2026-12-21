@@ -41,6 +41,10 @@ import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
 } from "../../failover/assistant-request-failure-copy.js";
+import {
+  AgentHarnessModelRequestPolicyError,
+  MODEL_REQUEST_POLICY_DENIED_TEXT,
+} from "../../harness/errors.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -453,7 +457,16 @@ async function completeEmbeddedRun(
     classifyGatewayStorageFailure(terminalFailure),
   );
   const terminalAssistant = resolveCurrentAttemptAssistant(input.attempt);
-  const notice = renderAgentHarnessPreflightUserMessage(promptError);
+  const policyNotice =
+    !terminalAborted &&
+    !terminalTimedOut &&
+    (promptError instanceof AgentHarnessModelRequestPolicyError ||
+      terminalAssistant?.diagnostics?.some(
+        (diagnostic) => diagnostic.type === "model_request_policy_denied",
+      ))
+      ? MODEL_REQUEST_POLICY_DENIED_TEXT
+      : undefined;
+  const notice = policyNotice ?? renderAgentHarnessPreflightUserMessage(promptError);
   const providerRefusalText =
     !terminalAborted &&
     !terminalTimedOut &&
@@ -474,6 +487,7 @@ async function completeEmbeddedRun(
     .find(Boolean);
   const errorReason =
     storageFailureText ||
+    policyNotice ||
     providerRefusalText ||
     terminalAborted ||
     terminalTimedOut ||
@@ -493,6 +507,7 @@ async function completeEmbeddedRun(
           kind: "incomplete_turn" as const,
           message:
             storageFailureText ??
+            policyNotice ??
             providerRefusalMessage ??
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),

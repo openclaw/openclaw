@@ -2,6 +2,9 @@ import { assert, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import { makeTerminalInput } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
@@ -147,22 +150,79 @@ it.each([
   },
 );
 
-it("records a started harness failure's own explanation in chat history", async () => {
+it.each([
+  { source: "harness", raw: undefined, localDenial: false },
+  { source: "generic policy", raw: "Synthetic scanner rejected this request", localDenial: true },
+  {
+    source: "auth-shaped policy",
+    raw: "403: OAuth token refresh failed for openai: invalid_grant",
+    localDenial: true,
+  },
+  {
+    source: "rate-shaped policy",
+    raw: "403: 429 rate limit exceeded; Retry-After: 120 seconds",
+    localDenial: true,
+  },
+  {
+    source: "upstream code collision",
+    raw: "403: OAuth token refresh failed for openai: invalid_grant",
+    localDenial: false,
+  },
+])("records a started $source failure's presentation in chat history", async (failure) => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     setRuntimeConfigSnapshot({});
     await seed();
-    const notice = "Fixture ACP could not complete this turn because permission was not granted.";
-    state.runWithModelFallbackMock.mockResolvedValueOnce({
-      result: {
+    const policyText =
+      "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
+    const notice = failure.raw
+      ? failure.localDenial
+        ? policyText
+        : undefined
+      : "Fixture ACP could not complete this turn because permission was not granted.";
+    let embeddedResult: EmbeddedAgentRunResult;
+    if (failure.raw) {
+      const assistant = makeAssistantMessageFixture({
+        content: [],
+        stopReason: "error",
+        errorMessage: failure.raw,
+        errorCode: "model_request_policy_denied",
+        ...(failure.localDenial
+          ? { diagnostics: [{ type: "model_request_policy_denied", timestamp: 0 }] }
+          : {}),
+      });
+      const resolved = await resolveEmbeddedRunTerminal(
+        makeTerminalInput({
+          assistant,
+          payloadsWithToolMedia: buildPayloads({ lastAssistant: assistant, provider: "openai" }),
+        }),
+      );
+      assert(resolved.action === "complete");
+      embeddedResult = resolved.result;
+      expect(embeddedResult.meta.error?.notice).toBe(notice);
+      if (failure.localDenial) {
+        expect(embeddedResult.meta.error?.message).toBe(policyText);
+      } else {
+        expect(embeddedResult.payloads?.[0]?.presentation).toMatchObject({
+          blocks: [{ type: "buttons", buttons: [{ label: "Sign in" }] }],
+        });
+      }
+    } else {
+      embeddedResult = {
         payloads: [
           {
             text: `${notice} Note: some tool actions may have already been executed.`,
             isError: true,
           },
         ],
-        meta: { error: { kind: "incomplete_turn", message: "internal harness detail", notice } },
-      },
-      provider: "acp-fixture",
+        meta: {
+          durationMs: 0,
+          error: { kind: "incomplete_turn", message: "internal harness detail", notice },
+        },
+      };
+    }
+    state.runWithModelFallbackMock.mockResolvedValueOnce({
+      result: embeddedResult,
+      provider: "openai",
       model: "fixture-model",
       attempts: [],
     });
@@ -172,6 +232,11 @@ it("records a started harness failure's own explanation in chat history", async 
     });
     const [terminal] = terminalEvents(result.runId);
     assert(terminal);
+    if (notice) {
+      expect(terminal.data).toMatchObject({ errorNotice: notice, summaryAsTitle: true });
+    } else {
+      expect(terminal.data).not.toHaveProperty("summaryAsTitle");
+    }
     await patchSessionEntryCore(target, () => ({
       lifecycleRunId: result.runId,
       activeWriterRunId: result.runId,
@@ -180,9 +245,22 @@ it("records a started harness failure's own explanation in chat history", async 
     const history = projectChatDisplayMessages(
       await readSessionMessagesAsync(target, { mode: "full", reason: "started harness failure" }),
     );
-    expect(history.at(-1)).toMatchObject({
-      openclawRunError: { runId: result.runId, summary: notice },
-    });
+    if (notice) {
+      expect(history.at(-1)).toMatchObject({
+        openclawRunError: {
+          runId: result.runId,
+          summary: notice,
+          summaryAsTitle: true,
+          presentation: { title: notice },
+        },
+      });
+      expect(history.at(-1)?.openclawRunError).not.toHaveProperty("presentation.recoveries");
+      if (failure.raw) {
+        expect(JSON.stringify([terminal.data, history])).not.toContain(failure.raw);
+      }
+    } else {
+      expect(JSON.stringify([terminal.data, history])).not.toContain(policyText);
+    }
   });
 });
 

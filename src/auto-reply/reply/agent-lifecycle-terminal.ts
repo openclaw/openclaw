@@ -19,6 +19,7 @@ import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
   AgentHarnessRuntimeUpdateRequiredError,
+  MODEL_REQUEST_POLICY_DENIED_TEXT,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
@@ -161,6 +162,8 @@ export function createAgentLifecycleTerminalBackstop(params: {
     const workspaceFailure = workspaceReadiness?.getFailure?.();
     const terminalPhase = workspaceFailure ? "error" : phase;
     const terminalValue = workspaceFailure ?? resultOrError;
+    const policyDenial =
+      terminalValue instanceof AgentHarnessModelRequestPolicyError ? terminalValue : undefined;
     const terminationFields: ReturnType<typeof params.resolveTerminationFields> = workspaceFailure
       ? {}
       : params.resolveTerminationFields(terminalPhase === "error" ? terminalValue : undefined);
@@ -175,7 +178,9 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.aborted = true;
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
     } else if (terminalPhase === "error") {
-      const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
+      const oauthFailure = policyDenial
+        ? undefined
+        : classifyOAuthRefreshFailureError(terminalValue);
       data.error =
         renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
         renderAgentHarnessPreflightUserMessage(terminalValue) ??
@@ -213,12 +218,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
           failoverReason: terminalValue.reason,
           rateLimitResetAt: terminalValue.rateLimitResetAt,
         });
-      } else if (terminalValue instanceof AgentHarnessModelRequestPolicyError) {
-        data.errorObservation = {
-          ...(isRecord(data.errorObservation) ? data.errorObservation : {}),
-          providerErrorCode: terminalValue.code,
-          httpStatus: terminalValue.status,
-        };
       } else if (terminalValue instanceof AgentHarnessRuntimeUpdateRequiredError) {
         data.errorObservation = {
           ...(isRecord(data.errorObservation) ? data.errorObservation : {}),
@@ -299,6 +298,23 @@ export function createAgentLifecycleTerminalBackstop(params: {
       if (observedBackendStart && data.stopReason === AGENT_RUN_RESTART_ABORT_STOP_REASON) {
         data.executionStarted ??= true;
       }
+    }
+    if (
+      policyDenial &&
+      data.phase === "error" &&
+      data.aborted !== true &&
+      data.stopReason !== "timeout"
+    ) {
+      const { provider, model } = projectChatErrorDetail(data.errorObservation) ?? {};
+      data.error = MODEL_REQUEST_POLICY_DENIED_TEXT;
+      data.errorNotice = MODEL_REQUEST_POLICY_DENIED_TEXT;
+      data.summaryAsTitle = true;
+      data.errorObservation = {
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        providerErrorCode: policyDenial.code,
+        httpStatus: policyDenial.status,
+      };
     }
     const replayAdmissionConflict =
       data.phase === "error" &&
