@@ -174,6 +174,7 @@ export type JsonSchemaValidationError = {
   text: string;
   additionalProperty?: string;
   additionalProperties?: string[];
+  negated?: boolean;
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
 };
@@ -316,6 +317,9 @@ function formatValidationErrors(
       }
       if (additionalProperty) {
         formattedError.additionalProperty = additionalProperty;
+      }
+      if (error.keyword === "not") {
+        formattedError.negated = true;
       }
       if (allowedValuesSummary) {
         formattedError.allowedValues = allowedValuesSummary.values;

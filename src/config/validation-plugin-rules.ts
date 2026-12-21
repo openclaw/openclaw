@@ -33,7 +33,7 @@ import { collectMcpTransportIssues } from "./mcp-config-normalize.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import {
-  appendChannelSchemaEnumHint,
+  appendChannelSchemaHint,
   bundledChannelIds,
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
@@ -581,11 +581,7 @@ export function validatePreparedConfigWithPlugins(
               error,
               ["channels", trimmed],
               config.channels[trimmed],
-              appendChannelSchemaEnumHint(
-                `${prefix}: ${error.message}`,
-                error,
-                channelSchema.uiHints,
-              ),
+              appendChannelSchemaHint(`${prefix}: ${error.message}`, error, channelSchema.uiHints),
               pluginId,
             ),
           );

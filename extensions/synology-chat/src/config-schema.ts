@@ -8,7 +8,9 @@ const dmPolicy = z
   .enum(["allowlist", "open", "disabled"], { error: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE })
   .optional();
 
-const joinIntro = z.never({ error: "Synology Chat does not support joinIntro." }).optional();
+const joinIntroHelp =
+  "Synology Chat does not support joinIntro. Run openclaw doctor --fix to remove saved values.";
+const joinIntro = z.never({ error: joinIntroHelp }).optional();
 
 export const SynologyChatChannelConfigSchema = buildChannelConfigSchema(
   z
@@ -25,6 +27,8 @@ export const SynologyChatChannelConfigSchema = buildChannelConfigSchema(
     uiHints: {
       dmPolicy: { help: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE },
       "accounts.*.dmPolicy": { help: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE },
+      joinIntro: { help: joinIntroHelp },
+      "accounts.*.joinIntro": { help: joinIntroHelp },
       incomingUrl: { sensitive: true },
       "accounts.*.incomingUrl": { sensitive: true },
       webhookUrl: { sensitive: true },
