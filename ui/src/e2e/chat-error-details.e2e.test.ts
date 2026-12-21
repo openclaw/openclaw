@@ -55,6 +55,50 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("explains a lost Persistent response chain and offers continuation", async () => {
+    const runId = "interrupted-tool-turn";
+    const receipt = projectChatDisplayMessage({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content: "Your request couldn't be completed.",
+      display: true,
+      details: { runId, cause: { provider: "openai", code: "persistent_chain_lost" } },
+      __openclaw: { id: "failure", seq: 2, runId },
+      timestamp: 2,
+    });
+    assert(receipt);
+    await suite.withPage(diagnosticContext, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey,
+        sessions: [{ key: sessionKey, status: "failed", lastRunId: runId }],
+        historyMessages: [
+          {
+            role: "user",
+            content: "Publish the reviewed changes and verify the result.",
+            timestamp: 1,
+            __openclaw: { id: "input", seq: 1, runId },
+          },
+          receipt,
+        ],
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const notice = page.locator(".chat-run-failure");
+      const retry = notice.getByRole("button", { name: "Try again", exact: true });
+      await retry.waitFor();
+      expect(await notice.textContent()).toContain("Persistent lost the response chain");
+      expect(await notice.textContent()).toContain("completed actions");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await retry.click();
+      const send = await gateway.waitForRequest("chat.send");
+      expect(send.params).toMatchObject({
+        idempotencyKey: "retry:" + runId,
+        message:
+          "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      });
+      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+    });
+  });
+
   it.each([true, false])(
     "offers card navigation only with Models read access: %s",
     async (canRead) => {

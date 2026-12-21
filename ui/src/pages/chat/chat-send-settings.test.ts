@@ -54,6 +54,27 @@ function modelHost(
   return host;
 }
 
+it.each(["stop", "switch"] as const)(
+  "cancels a pending reset retry before the failure card loads on %s",
+  async (action) => {
+    const host = modelHost({
+      requestHandlers: {
+        "sessions.patch": createResolvedModelPatch(model, "openai"),
+        "sessions.list": createSessionsListResult({ model: "gpt-5", modelOverrideSource: "user" }),
+        "sessions.abort": { status: "aborted" },
+      },
+    });
+    await host.sessions.refresh({ agentId: "main", force: true });
+    host.autoRetryRunId = "awaiting-reset-details";
+    if (action === "stop") {
+      await handleAbortChat(host, { preserveDraft: true });
+    } else {
+      await expect(switchChatModel(host, `openai/${model}`)).resolves.toBe(true);
+    }
+    expect(host.autoRetryRunId).toBeUndefined();
+  },
+);
+
 it.each(["unchanged", "stopped", "replaced"] as const)(
   "keeps a confirmed first-turn retry bound to the original composer while settings settle (%s)",
   async (outcome) => {

@@ -4,6 +4,7 @@ import {
   getControlUiSendTiming,
   rekeyControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
@@ -279,6 +280,17 @@ export async function sendPreparedChatQueueItem(
         return "pending";
       }
 
+      if (
+        !options?.userInitiated &&
+        attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision)
+      ) {
+        return setState(
+          queuedChatRejectionState(queued),
+          t("chat.queue.recordingDestinationUnknown"),
+        )
+          ? "failed"
+          : storageFailed();
+      }
       const attachmentError = attachmentBatchRejection(attachments, host.hello?.policy);
       if (attachmentError !== undefined) {
         if (!restoreComposer()) {

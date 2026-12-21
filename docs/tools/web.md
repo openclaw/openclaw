@@ -76,6 +76,7 @@ Each guide covers authentication and options.
 | [Perplexity](/tools/perplexity-search)           | Structured results with extraction controls and domain filtering.                      |
 | [SearXNG](/tools/searxng-search)                 | Self-hosted meta-search. No API key.                                                   |
 | [Tavily](/tools/tavily)                          | Structured results with depth and topic filters, plus `tavily_extract`.                |
+| [TinyFish](/tools/tinyfish)                      | Search without a key; use an API key for higher limits and page fetching.              |
 
 ### Provider comparison
 
