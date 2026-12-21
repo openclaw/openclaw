@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
@@ -51,6 +52,8 @@ export function createSessionAutomationInventory(
   let readAccess = false;
   const readOnlyJobs = new Map<string, number>();
   let pauseState: "idle" | "pending" | "failed" = "idle";
+  let pauseInterrupted = false;
+  let refreshRequired = false;
   let dirty = true;
   let retryPending = false;
   const retry = createGatewayRetryOwner();
@@ -117,6 +120,7 @@ export function createSessionAutomationInventory(
     const retain =
       sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
     pauseState = retain && pauseState !== "idle" ? "failed" : "idle";
+    refreshRequired = pauseState === "failed";
     if (retain && readAccess) {
       next.cronJobs = cron.cronJobs;
       next.cronJobsSnapshotRevision = cron.cronJobsSnapshotRevision;
@@ -156,7 +160,11 @@ export function createSessionAutomationInventory(
     retryPending = false;
     dirty = false;
     const alreadyLoading = current.cronLoading || current.cronJobsLoadingMore;
-    const pending = loadCompactCronJobsPage(current, { append, event, refresh });
+    const pending = loadCompactCronJobsPage(
+      current,
+      refreshRequired ? { refresh: true } : { append, event, refresh },
+    );
+    refreshRequired = false;
     if (!alreadyLoading && (current.cronLoading || current.cronJobsLoadingMore)) {
       setReceipt({ state: current, result: pending });
     }
@@ -220,15 +228,18 @@ export function createSessionAutomationInventory(
     ) {
       return;
     }
-    const { hello } = source.snapshot;
+    const { hello, selfUser } = source.snapshot;
     const isCurrent = () =>
       active &&
+      !pauseInterrupted &&
+      source.snapshot.selfUser?.id === selfUser?.id &&
       cron === current &&
       binding() === loadedBinding &&
       source.snapshot.client === client &&
       source.snapshot.hello === hello &&
       canWrite();
     readOnlyJobs.clear();
+    pauseInterrupted = false;
     pauseState = "pending";
     publish();
     let failed = false;
@@ -252,8 +263,11 @@ export function createSessionAutomationInventory(
         }
         try {
           await patchCronJobDefinition(client, job, { enabled: false });
-        } catch {
+        } catch (error) {
           failed = true;
+          if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
+            break;
+          }
         }
       }
     } catch {
@@ -263,6 +277,7 @@ export function createSessionAutomationInventory(
       return;
     }
     dirty = true;
+    refreshRequired = true;
     await load({ refresh: true });
     if (active && current === cron) {
       pauseState = failed || current.cronJobsError ? "failed" : "idle";
@@ -306,6 +321,9 @@ export function createSessionAutomationInventory(
           });
           const unsubscribeEvents = source.subscribeEvents((event) => {
             if (current() && (event.event === "cron" || isCronInventoryInvalidation(event))) {
+              if (event.event === "sessions.changed" && pauseState === "pending") {
+                pauseInterrupted = true;
+              }
               if (event.event === "config.changed" || event.event === "sessions.changed") {
                 readOnlyJobs.clear();
               }

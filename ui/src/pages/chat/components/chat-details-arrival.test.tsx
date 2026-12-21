@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
@@ -494,7 +495,12 @@ it("pauses enabled session automations beyond the preview without opening them o
   await advance();
   expect(pause).toHaveProperty("disabled", true);
   expect(group.querySelector("summary")?.getAttribute("aria-expanded")).toBe("true");
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  onTestFinished(() => visibility.mockRestore());
   pending.resolve();
+  await advance();
+  visibility.mockReturnValue("visible");
+  document.dispatchEvent(new Event("visibilitychange"));
   await advance();
   const pages = (compact: boolean) =>
     [0, 50].map((offset) => [
@@ -523,7 +529,7 @@ it("pauses enabled session automations beyond the preview without opening them o
   expect(group.textContent).toContain("Paused");
 });
 
-it.each(["inventory refresh", "access loss", "reconnect"])(
+it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
   "pauses only manageable jobs and reports interrupted writes on %s",
   async (change) => {
     const schedule = { kind: "every", everyMs: 600_000 } as const;
@@ -543,6 +549,9 @@ it.each(["inventory refresh", "access loss", "reconnect"])(
           : page;
       }
       await pending.promise;
+      if (change === "denial") {
+        throw new GatewayProtocolRequestError({ code: "FORBIDDEN" });
+      }
       jobs[0].enabled = false;
       return jobs[0];
     });
@@ -557,6 +566,8 @@ it.each(["inventory refresh", "access loss", "reconnect"])(
     const connected = gateway.snapshot;
     if (change === "reconnect") {
       publish({ ...connected, phase: "reconnecting", hello: null });
+    } else if (change === "sharing") {
+      publishEvent({ type: "event", event: "sessions.changed", payload: { reason: "sharing" } });
     } else if (change === "access loss") {
       publish({
         ...gateway.snapshot,
@@ -580,7 +591,9 @@ it.each(["inventory refresh", "access loss", "reconnect"])(
     ).toEqual([expect.objectContaining({ id: "mine", patch: { enabled: false } })]);
     expect(view.getByRole("link", { name: /Other watch/ })).toBeDefined();
     expect(view.queryByRole("alert") !== null).toBe(change !== "inventory refresh");
-    expect(view.queryByRole("button", { name: /Pause all/ }) !== null).toBe(change === "reconnect");
+    expect(view.queryByRole("button", { name: /Pause all/ }) !== null).toBe(
+      change !== "access loss" && change !== "inventory refresh",
+    );
   },
 );
 
