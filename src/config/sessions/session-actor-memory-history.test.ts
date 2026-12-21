@@ -138,13 +138,33 @@ describe("memory actor history", () => {
     ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
   });
 
-  it("leaves the display seq to history after a visible compaction", async () => {
-    const anchor = await appendAnchor(
-      [...plainHistory, compaction("second", "first")],
-      message("third", "compact", "user", "Third"),
-    );
-    expect(anchor).toMatchObject({ activeMessagePosition: 2 });
-    expect(anchor).not.toHaveProperty("displaySeq");
+  it.each([
+    {
+      name: "a visible compaction",
+      events: [...plainHistory, compaction("second", "first")],
+      next: message("third", "compact", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 4 },
+    },
+    {
+      name: "a reset",
+      events: [
+        ...plainHistory,
+        {
+          type: "reset",
+          id: "reset",
+          parentId: "second",
+          reason: "new",
+          timestamp: "2026-10-11T00:00:01.000Z",
+        },
+      ],
+      next: message("third", "reset", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 2 },
+    },
+  ])("stamps the history seq after $name", async ({ events, next, expected }) => {
+    const anchor = await appendAnchor(events, next);
+    expect(anchor).toMatchObject(expected);
+    const { read } = await fixture([...events, next]);
+    expect(await read("count", {})).toBe(expected.displaySeq);
   });
 
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {

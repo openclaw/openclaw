@@ -5,11 +5,11 @@ import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { TranscriptEventAppendOptions } from "./session-accessor.sqlite-contract.js";
+import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
 import { pruneSessionActorMemoryReactions } from "./session-actor-memory-reactions.js";
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { normalizeSessionContextEntryBoundaries } from "./session-entry-navigation.js";
-import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";
 import type { SessionMetadataOperations } from "./session-manager-write-contract.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { rewriteSessionPriorWorkspaceBoundary } from "./session-prior-workspace-boundary.js";
@@ -52,23 +52,26 @@ export function createSessionActorMemoryEvents(options: {
     const navigation = tree();
     const active = selectSessionTranscriptTreePathNodes(navigation, navigation.leafId);
     let messagePosition = 0;
-    let onlyMessagesVisible = true;
+    const displaySeqs = navigation.hasInvalidLeafControl
+      ? undefined
+      : new Map(
+          createSessionActorMemoryHistoryNavigation(state).visibleHistory.map((row, index) => [
+            row.rawSeq,
+            index + 1,
+          ]),
+        );
     const generation = state.hot.transcript.version.generation;
     state.hot.transcript.anchorsState = "resident";
     state.hot.transcript.anchors = active.flatMap((node) => {
-      if (!shouldProjectActiveEvent(node.entry)) {
-        return [];
-      }
-      if (!hasTranscriptMessage(node.entry)) {
-        if (isRecord(node.entry) && isVisibleHistoryNonMessageEvent(node.entry)) {
-          onlyMessagesVisible = false;
-        }
-        return [];
-      }
-      if (!generation) {
+      if (
+        !hasTranscriptMessage(node.entry) ||
+        !shouldProjectActiveEvent(node.entry) ||
+        !generation
+      ) {
         return [];
       }
       const record = state.events[node.index]!;
+      const displaySeq = displaySeqs?.get(record.rawSeq);
       const idempotencyKey = isRecord(node.entry)
         ? readMessageIdempotencyKey(node.entry.message)
         : null;
@@ -101,7 +104,7 @@ export function createSessionActorMemoryEvents(options: {
               ? node.entry.parentId
               : null,
           activeMessagePosition: messagePosition++,
-          ...(onlyMessagesVisible ? { displaySeq: messagePosition } : {}),
+          ...(displaySeq !== undefined ? { displaySeq } : {}),
           ...(idempotencyKey ? { idempotencyKey } : {}),
           ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
           ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
