@@ -13,7 +13,10 @@ import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
-import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
+import {
+  readRunOperatorAuthority,
+  resolveAdmittedRunActiveAssertion,
+} from "../admitted-run-context.js";
 import {
   fingerprintCliRuntimeArtifact,
   resolveCliRuntimeOwnerFingerprint,
@@ -109,6 +112,23 @@ export async function executePreparedCliRun(
   options?: ExecutePreparedCliRunOptions,
 ): Promise<CliOutput> {
   const { params, executionTarget, backendResolved } = context;
+  if (context.memoryScribe?.sources) {
+    return {
+      text: await context.memoryScribe.runSelected({
+        tools: context.memoryImportTools ?? [],
+        instructions: params.userTurnTranscriptRecorder?.message?.content,
+        provider: params.provider,
+        model: context.modelId,
+        agentId: params.agentId,
+        config: params.config,
+        authProfileId: context.effectiveAuthProfileId,
+        operatorAuthority: readRunOperatorAuthority(params),
+        abortSignal: params.abortSignal,
+        assertCurrent: params.assertCurrent,
+        timeoutMs: params.timeoutMs,
+      }),
+    };
+  }
   const { backend } = context.preparedBackend;
   const cwd = context.cwd ?? context.workspaceDir;
   const isClaudeCli = isClaudeCliBackendId(backendResolved.id);

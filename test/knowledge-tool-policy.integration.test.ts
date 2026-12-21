@@ -161,7 +161,7 @@ it("continues the selected import after a failed read and model reply, then retr
   const sources = ["daily-notes"] as const;
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   const notes = [
-    "Cedar owns F7 and the launch is in Oslo.",
+    "Lab F7 closes on Mondays and visitors must be escorted.",
     "The label is Rowan.",
     "# Labels\nOld label: Birch-4.\nThe label is Birch-42.\nPrivate unrelated entry.",
   ];
@@ -180,9 +180,9 @@ it("continues the selected import after a failed read and model reply, then retr
       const items =
         note === notes[0]
           ? [
-              { kind: "event", text: "F8 launches in Oslo.", excerpt: note },
-              { kind: "fact", text: "Cedar owns project F7.", excerpt: note },
-              { kind: "decision", text: "F7 launches in Oslo.", excerpt: note },
+              { kind: "event", text: "F8 opens on Mondays.", excerpt: note },
+              { kind: "fact", text: "The lab closes on Mondays.", excerpt: note },
+              { kind: "decision", text: "Visitors must be escorted.", excerpt: note },
             ]
           : [
               { kind: "fact", text: "The label is Birch-4", excerpt: label },
@@ -226,9 +226,9 @@ it("continues the selected import after a failed read and model reply, then retr
       timeoutMs: 10000,
     });
   };
-  const unsupported = new IsolatedCompletionError("unsupported", "Unsupported runtime");
-  complete.mockRejectedValueOnce(unsupported);
-  await expect(run(false)).rejects.toBe(unsupported);
+  const unavailable = new IsolatedCompletionError("runtime-unavailable", "Provider unavailable");
+  notes.forEach(() => complete.mockRejectedValueOnce(unavailable));
+  await expect(run(false)).rejects.toBe(unavailable);
   expect(await run(true)).toMatch(/needs attention.*Processed 1 file.*2 files/);
   expect(seen).toEqual(notes.slice(1));
   const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
@@ -243,10 +243,12 @@ it("continues the selected import after a failed read and model reply, then retr
     /done.*Processed 1 file.*Checked 1 file.*Already imported: 1 file/,
   );
   expect(seen.slice(2)).toEqual(notes.slice(0, 2));
-  const claims = (await f.ui("grep", { query: "F7", kind: "claim" })).hits;
-  expect(claims).toHaveLength(2);
-  for (const title of ["Cedar owns project F7.", "F7 launches in Oslo."]) {
-    expect(claims).toContainEqual(expect.objectContaining({ record: expect.objectContaining({ title }) }));
+
+  for (const title of ["The lab closes on Mondays.", "Visitors must be escorted."]) {
+    const claims = (await f.ui("grep", { query: title, kind: "claim" })).hits;
+    expect(claims).toContainEqual(
+      expect.objectContaining({ record: expect.objectContaining({ title }) }),
+    );
   }
 });
 

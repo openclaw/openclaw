@@ -1,3 +1,4 @@
+import type { AssistantBeforeMessageWrite } from "../../config/sessions/transcript-assistant-message.js";
 import { appendExactAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
@@ -55,7 +56,6 @@ export async function runHarnessMemoryImport(
         conversationRecall: params.conversationRecall,
         authProfileStore: params.toolAuthProfileStore ?? params.authProfileStore,
         preparedModelRuntime: params.preparedModelRuntime,
-        skillsSnapshot: params.skillsSnapshot,
         sandbox: params.sandbox,
         requireWorkspaceOnly: params.requireWorkspaceOnly,
         sessionPermissionPolicy: params.permissionMode
@@ -111,29 +111,31 @@ export async function runHarnessMemoryImport(
     }),
     idempotencyKey,
   };
+  const beforeMessageWrite: AssistantBeforeMessageWrite = (write) =>
+    runAgentHarnessBeforeMessageWriteHook({
+      ...write,
+      prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
+    });
+  const reportFailure =
+    "Memory import finished, but its report could not be saved in this conversation.";
   let terminalAnchor: EmbeddedRunAttemptResult["contextEngineTerminalAnchor"];
   if (params.sessionManager) {
     const manager = params.sessionManager;
     await withSessionManagerWrite(manager, async () => {
       params.abortSignal?.throwIfAborted();
       host.assertActive();
-      const message = runAgentHarnessBeforeMessageWriteHook({
+      const message = beforeMessageWrite({
         message: assistant,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
-        prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       });
       if (!message || message.role !== "assistant") {
-        throw new Error(
-          "Memory import finished, but its report could not be saved in this conversation.",
-        );
+        throw new Error(reportFailure);
       }
       const persisted = { ...message, idempotencyKey };
       const saved = await manager.appendMessageWithTranscriptAnchorAsync(persisted);
       if (!saved.entryId) {
-        throw new Error(
-          "Memory import finished, but its report could not be saved in this conversation.",
-        );
+        throw new Error(reportFailure);
       }
       terminalAnchor = saved.anchor;
       manager.flushPendingPersistence();
@@ -148,17 +150,11 @@ export async function runHarnessMemoryImport(
       runId: params.runId,
       idempotencyKey,
       assertCurrent: host.assertActive,
-      beforeMessageWrite: (write) =>
-        runAgentHarnessBeforeMessageWriteHook({
-          ...write,
-          prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
-        }),
+      beforeMessageWrite,
       message: assistant,
     });
     if (!saved.ok) {
-      throw new Error(
-        "Memory import finished, but its report could not be saved in this conversation.",
-      );
+      throw new Error(reportFailure);
     }
     terminalAnchor = saved.anchor;
   }
@@ -171,7 +167,6 @@ export async function runHarnessMemoryImport(
     assistantTexts: [text],
     toolMetas: [{ toolName: "knowledge_memory_import_progress" }],
     lastAssistant: assistant,
-    currentAttemptAssistant: assistant,
     currentAttemptCompletedAssistant: assistant,
     assistantTranscriptOwned: true,
     assistantTranscriptIdempotencyKey: idempotencyKey,

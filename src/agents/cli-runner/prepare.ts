@@ -808,6 +808,7 @@ async function prepareCliRunContextWithinReadFence(
       : undefined;
   params.assertCurrent?.();
   const scopedMcpTools = {
+    observeMemoryImport: memoryScribe?.observe,
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
     ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
   };
@@ -823,7 +824,6 @@ async function prepareCliRunContextWithinReadFence(
         scope: {
           cfg: runConfig,
           ...scopedMcpTools,
-          observeMemoryImport: memoryScribe?.observe,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
           getCurrentUserMessages: () => {
@@ -1037,7 +1037,6 @@ async function prepareCliRunContextWithinReadFence(
           bindQuestionAnswerAuthorityForSession(projection.context.sessionKey, assertActive),
         ...scopedMcpTools,
         toolAuth: mcpToolAuth,
-        observeMemoryImport: memoryScribe?.observe,
         turnAudience: mcpProjection.grantAudience,
       },
     );

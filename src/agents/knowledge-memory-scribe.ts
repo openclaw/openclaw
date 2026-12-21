@@ -1,18 +1,40 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
-import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoryImportSourceForPath } from "../plugin-sdk/memory-host-markdown.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
+import type { JsonSchemaObject } from "../shared/json-schema.types.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import type { MemoryImportRun, NoteExtraction } from "./knowledge-memory-import-run.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
+import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { isToolResultError } from "./tool-result-error.js";
+
+type NoteExtraction = {
+  systemPrompt: string;
+  outputSchema: JsonSchemaObject;
+  readResult: (
+    value: unknown,
+    source: string,
+  ) => { noDurableFacts: string } | { excerpt: string; items: unknown[] }[];
+  maxBytes: number;
+  defaultPrompt: string;
+};
+
+type MemoryImportRun = Omit<RunIsolatedCompletionParams, "systemPrompt" | "prompt"> & {
+  tools: readonly AnyAgentTool[];
+  instructions?: unknown;
+};
 
 const MEMORY_READ_RECEIPT_BYTES = 12;
 
@@ -133,21 +155,142 @@ export class MemoryScribeWork {
   }
 
   async runSelected(input: MemoryImportRun) {
-    const { runMemoryImport } = await import("./knowledge-memory-import-run.js");
-    return runMemoryImport(input, {
-      nextCursor: () => this.nextCursor,
-      inventory: () => ({
-        files: Array.from(this.files).flatMap(([path, file]) =>
-          file.state === "unverified" && file.sha256 && !file.savedMemory
-            ? [{ path, sha256: file.sha256, readPath: this.sourcePath(path) }]
-            : [],
-        ),
-        extraction: this.extraction,
-        savedMemories: this.savedMemories === "pending",
-      }),
-      receipt: (path) => this.reads.get(path)?.readReceipt,
-      report: () => this.report(),
+    const { tools, instructions, ...model } = input;
+    const { abortSignal: signal, assertCurrent } = model;
+    const progress = tools.find((tool) => tool.name === "knowledge_memory_import_progress");
+    const read = tools.find((tool) => tool.name === "read");
+    if (!progress || !read) {
+      throw new Error("This agent needs permission to read and import memory notes.");
+    }
+    const current = () => {
+      signal?.throwIfAborted();
+      assertCurrent?.();
+    };
+    const invoke = async (tool: AnyAgentTool, args: Record<string, unknown>) => {
+      current();
+      const reply = await tool.execute(randomUUID(), args, signal);
+      current();
+      if (readToolExecutionRefusal(reply) || isToolResultError(reply)) {
+        throw new Error("The memory tool could not complete this operation.");
+      }
+      return reply.details;
+    };
+    let cursor: string | undefined;
+    do {
+      await invoke(progress, { operation: "check", ...(cursor ? { cursor } : {}) });
+      const next = this.nextCursor;
+      if (next && cursor && next <= cursor) {
+        throw new Error("Couldn’t finish listing the selected notes.");
+      }
+      cursor = next;
+    } while (cursor);
+    const { extraction } = this;
+    if (!extraction) {
+      throw new Error("Couldn’t check the selected memory files.");
+    }
+    const prompt = extractTextFromChatContent(instructions, {
+      joinWith: "\n",
+      normalizeText: (text) => text.trim(),
     });
+    const guidance = prompt === extraction.defaultPrompt ? undefined : prompt;
+    const { runIsolatedCompletion } = await import("./isolated-completion.js");
+    let answered = false;
+    let providerFailure: unknown;
+    for (const [path, note] of this.files) {
+      if (note.state !== "unverified" || !note.sha256 || note.savedMemory) {
+        continue;
+      }
+      const file = { path, sha256: note.sha256 };
+      const readPath = this.sourcePath(path);
+      try {
+        let position: Record<string, unknown> = {};
+        let pending: Record<string, unknown> | undefined;
+        let review: Record<string, unknown> = { noDurableFacts: "Empty note." };
+        for (;;) {
+          const page = await invoke(read, { path: readPath, ...position });
+          if (
+            !isRecord(page) ||
+            typeof page.content !== "string" ||
+            (page.kind !== "text" && page.kind !== "truncated")
+          ) {
+            throw new Error("Couldn’t read the selected note.");
+          }
+          let remaining = page.content;
+          while (remaining) {
+            const prefix = truncateUtf8Prefix(remaining, extraction.maxBytes);
+            const boundary = prefix.length < remaining.length ? prefix.lastIndexOf("\n") : -1;
+            const excerpt = boundary < 0 ? prefix : prefix.slice(0, boundary + 1);
+            remaining = remaining.slice(excerpt.length);
+            if (!excerpt.trim()) {
+              continue;
+            }
+            current();
+            const reply = await runIsolatedCompletion({
+              ...model,
+              systemPrompt: extraction.systemPrompt,
+              outputSchema: extraction.outputSchema,
+              outputTextPolicy: "strict-visible",
+              prompt: JSON.stringify({
+                guidance,
+                referenceDate: file.path.match(/(?:^|\/)(\d{4}-\d\d-\d\d)/u)?.[1],
+                note: excerpt,
+              }),
+            }).catch((error: unknown) => {
+              if (
+                !(error instanceof IsolatedCompletionError) ||
+                error.code === "runtime-unavailable" ||
+                error.cause
+              ) {
+                providerFailure = error;
+              }
+              throw error;
+            });
+            answered = true;
+            const result = extraction.readResult(JSON.parse(reply.text), excerpt);
+            if (!Array.isArray(result)) {
+              review = result;
+              continue;
+            }
+            for (const batch of result) {
+              if (pending) {
+                await invoke(progress, { operation: "save", file, result: pending });
+              }
+              pending = batch;
+            }
+          }
+          if (page.kind === "text") {
+            break;
+          }
+          if (!isRecord(page.continuation)) {
+            throw new Error("Couldn’t continue reading the selected note.");
+          }
+          const { offset, cursor: next } = page.continuation;
+          position = { offset, ...(next !== undefined ? { cursor: next } : {}) };
+        }
+        const readReceipt = this.reads.get(readPath)?.readReceipt;
+        if (readReceipt) {
+          await invoke(progress, {
+            operation: "complete",
+            file,
+            readReceipt,
+            result: pending ?? review,
+          });
+        }
+      } catch (error) {
+        current();
+        if (error instanceof IsolatedCompletionError && error.code === "unsupported") {
+          throw error;
+        }
+      }
+    }
+    if (!answered && providerFailure) {
+      throw providerFailure;
+    }
+    if (this.savedMemories === "pending") {
+      await invoke(progress, { operation: "import_lancedb" });
+    }
+    current();
+    return this.report();
   }
 
   observe = async (

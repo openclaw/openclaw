@@ -121,6 +121,7 @@ export const memoryNoteExtraction = {
       const valid = items.filter((item) => identifiers(item.text).every((id) => supported.has(id)));
       if (
         supported.size === 1 &&
+        valid.length <= 1 &&
         !valid.some((item) => identifiers(item.text).length) &&
         Check(RememberItem.properties.text, excerpt)
       ) {
