@@ -84,7 +84,7 @@ beforeEach(async () => {
   resolvePreferredOpenClawTmpDirMock.mockReturnValue(
     tempRoots.make("openclaw-handoff-coordinator-"),
   );
-  let pid = 24680;
+  let pid = process.pid + 1;
   const liveChildren = new Set<number>();
   const processIdentity = await import("../shared/pid-alive.js");
   const parentStartIdentity = processIdentity.getFileLockProcessStartTime(process.pid);
