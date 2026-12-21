@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, posix, relative, resolve, sep } from "node:path";
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -221,7 +222,7 @@ export class MemoryScribeWork {
     const { runIsolatedCompletion } = await import("./isolated-completion.js");
     const totals = createUsageAccumulator();
     let modelIterations = 0;
-    let providerFailure: unknown;
+    let providerFailure: Error | undefined;
     for (const [path, note] of this.files) {
       if (note.state !== "unverified" || !note.sha256 || note.savedMemory) {
         continue;
@@ -267,7 +268,7 @@ export class MemoryScribeWork {
                 error.code === "runtime-unavailable" ||
                 error.cause
               ) {
-                providerFailure = error;
+                providerFailure = toErrorObject(error, "The model couldn’t read the notes.");
               }
               throw error;
             });
