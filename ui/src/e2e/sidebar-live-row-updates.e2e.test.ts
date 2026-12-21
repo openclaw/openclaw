@@ -89,13 +89,11 @@ suite.define(() => {
         const archived = { ...others[0]!, archived: true, archivedAt: 2100, updatedAt: 2100 };
         await publishRow(gateway, archived, "patch");
         await sessionRow(archived.key).waitFor({ state: "detached" });
-        const live = await rootKeys(page);
-
-        // The incrementally updated sidebar matches a fresh load of the same rows.
-        await page.reload();
-        await page.getByText("Ready for the next step.").waitFor();
-        await waitForSessionRosterHydration(page);
-        await expect.poll(() => rootKeys(page)).toEqual(live);
+        // The incrementally updated sidebar holds the full updated-order projection of the final rows.
+        // (A reload would reset the in-page mock to its initial fixtures, so the order is stated.)
+        expect(await rootKeys(page)).toEqual(
+          [active, current, parent, ...others.slice(1, 9), ...others.slice(10)].map((r) => r.key),
+        );
       },
     );
   });
