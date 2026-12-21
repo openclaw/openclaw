@@ -508,10 +508,14 @@ export async function analyzeNodeApprovalRequirement(params: {
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const transport = buildNodeShellCommand(params.request.command, params.target.platform);
+  const transportShellPayload = extractPreparedNodeShellPayload(transport);
   const isNodeTransport =
-    preparedShellPayload === params.request.command &&
     transport.length === params.prepared.argv.length &&
-    transport.every((arg, index) => arg === params.prepared.argv[index]);
+    transport.every(
+      (arg, index) =>
+        arg === params.prepared.argv[index] ||
+        (arg === transportShellPayload && index === transport.indexOf(transportShellPayload)),
+    );
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
