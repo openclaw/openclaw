@@ -16,6 +16,7 @@ import {
 import { makeBootRoster, makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
+import { GUEST_WELCOME_ENSURE_METHOD } from "./guest-welcome-handle.ts";
 
 const savedSelection = vi.hoisted(() =>
   vi.fn((_gatewayUrl: string) => ({ sessionKey: "main", lastActiveSessionKey: "main" })),
@@ -175,6 +176,23 @@ describe("resolveInitialApplicationLocation", () => {
 
     await expect(pending).resolves.toEqual(makeLocation("/new", "?agent=main"));
     expect(replacement).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a hidden Home landing to guest welcome when the Gateway offers it", async () => {
+    const request = vi.fn(async () => ({ ok: false }));
+    const location = await resolveLocation({
+      gateway: gateway({
+        client: createTestGatewayClient(request),
+        hello: {
+          auth: { sessionCap: "view", scopes: ["operator.sessions.write"] },
+          features: { methods: [GUEST_WELCOME_ENSURE_METHOD] },
+        },
+      }),
+      agentsList: () => makeBootRoster(),
+    });
+
+    expect(location).toEqual(makeLocation("/chat/main"));
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("keeps an unrestricted operator's Home landing without a visibility lookup", async () => {
