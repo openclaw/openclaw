@@ -5,7 +5,10 @@ import { i18n } from "../../../i18n/index.ts";
 import * as messageNormalizer from "../../../lib/chat/message-normalizer.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { clearWorkingProgress } from "../chat-progress.ts";
 import { chatStartupStatusLabel } from "../chat-run-startup.ts";
+import { buildChatItems } from "../chat-thread-build.ts";
+import { createProps } from "../chat-thread.test-support.ts";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import { StreamGroup, type StreamGroupPart } from "./chat-message-stream-view.tsx";
 import { projectChatPositions } from "./chat-position-projection.ts";
@@ -272,6 +275,54 @@ it("keeps the claw gone when a two-chunk reply waits for completion", () => {
   flush();
   expect(view.container.querySelector(".chat-reading-indicator")).toBeNull();
   setParts([]);
+  flush();
+  expect(view.container.querySelector(".chat-reading-indicator")).toBeNull();
+});
+
+it("carries workingStartedAt from buildChatItems so a two-chunk reply stays steady while settling", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    clearWorkingProgress("agent:main:pause-producer");
+    vi.useRealTimers();
+  });
+  const baseProps = createProps({
+    sessionKey: "agent:main:pause-producer",
+    runId: "run-pause-producer",
+    runWorking: true,
+    streamStartedAt: 2000,
+    messages: [{ role: "user", content: "Check latency", timestamp: 1000 }],
+  });
+  const toStreamParts = (stream: string | null, runWorking: boolean): StreamGroupPart[] =>
+    buildChatItems({ ...baseProps, stream, runWorking, runActive: true }).filter(
+      (item): item is StreamGroupPart =>
+        "kind" in item && (item.kind === "reading-indicator" || item.kind === "stream"),
+    );
+
+  const initialParts = toStreamParts("", true);
+  expect(initialParts).toHaveLength(1);
+  expect(initialParts[0]?.kind).toBe("reading-indicator");
+  const workingOnset = initialParts[0]!.startedAt;
+
+  const [parts, setParts] = createSignal<StreamGroupPart[]>(initialParts);
+  const view = mountSolid(() => <StreamGroup parts={parts()} options={{ previewPause: true }} />);
+  flush();
+  const initialClaw = view.container.querySelector(".chat-reading-indicator svg");
+  expect(initialClaw).not.toBeNull();
+
+  const firstChunk = toStreamParts("Checkout ", false);
+  expect(firstChunk).toHaveLength(1);
+  expect(firstChunk[0]).toMatchObject({
+    kind: "stream",
+    workingStartedAt: workingOnset,
+  });
+  setParts(firstChunk);
+  flush();
+  expect(view.container.querySelector(".chat-reading-indicator svg")).toBe(initialClaw);
+
+  vi.advanceTimersByTime(120);
+  setParts(toStreamParts("Checkout latency.", false));
+  flush();
+  vi.advanceTimersByTime(1100);
   flush();
   expect(view.container.querySelector(".chat-reading-indicator")).toBeNull();
 });

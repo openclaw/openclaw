@@ -873,6 +873,7 @@ export function buildChatItems(
         items,
         props.streamStartedAt ?? activeReasoning?.startedAt ?? Date.now(),
       ),
+      workingStartedAt: liveProgress.startedAt,
       isStreaming: true,
       ...optionalRunIdentity(liveRunId),
     });
