@@ -34,7 +34,7 @@ export function createSystemdBusctlQuery(options: {
     if (options.boundCalls && remainingCalls <= 0) {
       throw unavailable();
     }
-    const callTimeout = Math.max(1, Math.floor((deadline - now()) / remainingCalls--));
+    const callTimeout = Math.max(1, Math.floor((deadline - now()) / Math.max(1, remainingCalls--)));
     const callDeadline = Math.min(deadline, now() + callTimeout);
     const exec = async (queryArgs: string[], callBudget: number) => {
       if (scope === "system") {

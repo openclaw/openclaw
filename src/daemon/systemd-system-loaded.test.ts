@@ -100,6 +100,14 @@ it("proves absence when systemd 245 busctl colors the missing-unit line", async 
   );
   await expect(absent()).resolves.toBeUndefined();
 });
+it("lets every probe use the whole remaining deadline", async () => {
+  await expect(absent()).resolves.toBeUndefined();
+  const timeouts = exec.mock.calls.map((call) => call[2]?.timeout ?? 0);
+  expect(timeouts).toHaveLength(3);
+  expect(Math.min(...timeouts)).toBeGreaterThan(500);
+  expect(Math.max(...timeouts)).toBeLessThanOrEqual(1000);
+});
+
 it.each(["not loaded", "not found"])(
   "proves absence from systemd 239 text replies when the unit is %s",
   async (state) => {
