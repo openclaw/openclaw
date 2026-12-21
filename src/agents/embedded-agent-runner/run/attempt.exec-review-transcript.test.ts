@@ -168,6 +168,40 @@ it("returns gated guidance for Code Mode skill search and read outside the execu
     },
   });
 });
+it("returns gated guidance for Code Mode skill search and read when review omits skill bindings", async () => {
+  enableSkills();
+  hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
+    createInstalledSkillTools(options?.installedSkills ?? []),
+  );
+  let result: unknown;
+  await run({
+    sessionKey: "agent:main:skill-read-unbound-gated",
+    sessionPrompt: async () => {
+      result = await sessionTool("exec").execute("unbound-gated-skills", {
+        title: "Check unbound gated skill search and read",
+        code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+      });
+    },
+    disableTools: false,
+    toolExecutionAllow: ["skill_workshop"],
+    config: { tools: { codeMode: true } },
+  });
+  expect(result).toMatchObject({
+    details: {
+      status: "completed",
+      value: {
+        read: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_read", ["skill_workshop"]),
+        },
+        search: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_search", ["skill_workshop"]),
+        },
+      },
+    },
+  });
+});
 it("gates catalog-hidden tools during review while skill_workshop stays callable", async () => {
   const sessionManager = SessionManager.inMemory();
   const executed: string[] = [];

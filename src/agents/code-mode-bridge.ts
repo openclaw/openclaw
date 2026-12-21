@@ -509,6 +509,16 @@ export async function runBridgeRequest(params: {
           (entry) => entry.source === "openclaw" && entry.name === toolName,
         );
         if (!binding) {
+          if (
+            params.ctx.toolExecutionAllow &&
+            !isToolExecutionAllowed(params.ctx.toolExecutionAllow, toolName)
+          ) {
+            value = {
+              gated: true,
+              message: formatToolExecutionGatedMessage(toolName, params.ctx.toolExecutionAllow),
+            };
+            break;
+          }
           throw new ToolInputError(`${toolName} is not available in this run.`);
         }
         const called = await params.runtime.callExactId(
