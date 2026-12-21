@@ -10,6 +10,12 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { buildCliTranscriptCounters } from "./cli-transcript-usage.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "./embedded-agent-runner/usage-accumulator.js";
 import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
@@ -19,6 +25,7 @@ import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
+import { normalizeUsage } from "./usage.js";
 
 type NoteExtraction = {
   systemPrompt: string;
@@ -194,7 +201,8 @@ export class MemoryScribeWork {
     });
     const guidance = prompt === extraction.defaultPrompt ? undefined : prompt;
     const { runIsolatedCompletion } = await import("./isolated-completion.js");
-    let answered = false;
+    const totals = createUsageAccumulator();
+    let modelIterations = 0;
     let providerFailure: unknown;
     for (const [path, note] of this.files) {
       if (note.state !== "unverified" || !note.sha256 || note.savedMemory) {
@@ -245,7 +253,16 @@ export class MemoryScribeWork {
               }
               throw error;
             });
-            answered = true;
+            modelIterations++;
+            mergeUsageIntoAccumulator(
+              totals,
+              normalizeUsage(reply.diagnosticUsage ?? reply.usage) ?? {
+                usageReport: { state: "unavailable" },
+              },
+            );
+            if (reply.truncated) {
+              throw new Error("The model stopped before it finished reading the passage.");
+            }
             const result = extraction.readResult(JSON.parse(reply.text), excerpt);
             if (!Array.isArray(result)) {
               review = result;
@@ -283,14 +300,23 @@ export class MemoryScribeWork {
         }
       }
     }
-    if (!answered && providerFailure) {
-      throw providerFailure;
-    }
     if (this.savedMemories === "pending") {
       await invoke(progress, { operation: "import_lancedb" });
     }
+    if (!modelIterations && providerFailure) {
+      throw providerFailure;
+    }
     current();
-    return this.report();
+    const usage = toNormalizedUsage(totals);
+    const transcriptUsage = buildCliTranscriptCounters(usage);
+    transcriptUsage.contextUsage = { state: "unavailable" };
+    transcriptUsage.usageReport = usage?.usageReport;
+    transcriptUsage.cost = {
+      ...transcriptUsage.cost,
+      ...usage?.cost,
+      status: usage?.cost ? "complete" : "unavailable",
+    };
+    return { text: this.report(), usage, transcriptUsage, modelIterations };
   }
 
   observe = async (

@@ -157,8 +157,7 @@ async function openImport(text: string) {
 }
 
 it("continues the selected import after a failed read and model reply, then retries only unfinished notes", async () => {
-  const { f, workspace } = await openImport("Excluded root note.");
-  const sources = ["daily-notes"] as const;
+  const { f, workspace, selectSavedMemories } = await openImport("Root note.");
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   const notes = [
     "Lab F7 closes on Mondays and visitors must be escorted.",
@@ -199,11 +198,12 @@ it("continues the selected import after a failed read and model reply, then retr
               ),
         provider: "test",
         model: "scribe",
+        usage: { input: 100, output: 20, cost: { total: 0.003 } },
         owner: { kind: "harness", id: "openclaw" },
       };
     });
   onTestFinished(() => complete.mockRestore());
-  const run = async (failRead: boolean) => {
+  const run = async (failRead: boolean, sources: MemoryScribeWork["sources"] = ["daily-notes"]) => {
     const work = new MemoryScribeWork(sources);
     Object.assign(f.context.toolBindings, {
       knowledge_scribe: { kind: "memory", sources },
@@ -226,10 +226,12 @@ it("continues the selected import after a failed read and model reply, then retr
       timeoutMs: 10000,
     });
   };
-  const unavailable = new IsolatedCompletionError("runtime-unavailable", "Provider unavailable");
-  notes.forEach(() => complete.mockRejectedValueOnce(unavailable));
-  await expect(run(false)).rejects.toBe(unavailable);
-  expect(await run(true)).toMatch(/needs attention.*Processed 1 file.*2 files/);
+  const firstRun = await run(true);
+  expect(firstRun).toMatchObject({
+    text: expect.stringMatching(/needs attention.*Processed 1 file.*2 files/),
+    usage: { input: 200, output: 40, total: 240, cost: { total: 0.006 } },
+    transcriptUsage: { totalTokens: 240, cost: { total: 0.006 } },
+  });
   expect(seen).toEqual(notes.slice(1));
   const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
   expect(hits).toHaveLength(1);
@@ -239,7 +241,7 @@ it("continues the selected import after a failed read and model reply, then retr
     createHash("sha256").update("The label is Birch-42.").digest("hex"),
   );
 
-  expect(await run(false)).toMatch(
+  expect((await run(false)).text).toMatch(
     /done.*Processed 1 file.*Checked 1 file.*Already imported: 1 file/,
   );
   expect(seen.slice(2)).toEqual(notes.slice(0, 2));
@@ -250,7 +252,66 @@ it("continues the selected import after a failed read and model reply, then retr
       expect.objectContaining({ record: expect.objectContaining({ title }) }),
     );
   }
+  const unavailable = new IsolatedCompletionError("runtime-unavailable", "Provider unavailable");
+  complete.mockRejectedValueOnce(unavailable);
+  selectSavedMemories(() => ({
+    entries: [{ id: "one", text: "Saved Juniper.", category: "fact", createdAt: 1700000000000 }],
+  }));
+  await expect(run(false, ["memory-md", "lancedb"])).rejects.toBe(unavailable);
+  expect((await f.ui("grep", { query: "Juniper", kind: "claim" })).hits).toHaveLength(1);
 });
+
+it.each([false, true])(
+  "publishes all 25 facts from one passage and never checkpoints a truncated result (truncated=%s)",
+  async (truncated) => {
+    const stations = Array.from(
+      { length: 25 },
+      (_, i) => `Station S${i} opens at ${i + 1} minutes past noon.`,
+    );
+    const excerpt = stations.join(" ");
+    const { f, workspace, work, checkpoints, key, file } = await openImport(excerpt);
+    const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (readPage) =>
+      work.observe({ completed: [], readPage }),
+    );
+    const isolated = await import("../src/agents/isolated-completion.js");
+    const complete = vi
+      .spyOn(isolated, "runIsolatedCompletion")
+      .mockImplementation(async ({ outputSchema }) => {
+        const items = stations.map((_, i) => ({
+          kind: "fact",
+          text: `Station S${i} opens at 12:${String(i + 1).padStart(2, "0")}.`,
+          excerpt,
+        }));
+        const limit =
+          truncated || !Check(expectDefined(outputSchema, "extraction schema"), { items })
+            ? 20
+            : items.length;
+        return {
+          text: JSON.stringify({ items: items.slice(0, limit) }),
+          ...(truncated && { truncated: true as const }),
+          provider: "test",
+          model: "scribe",
+          owner: { kind: "harness", id: "openclaw" },
+        };
+      });
+    onTestFinished(() => complete.mockRestore());
+    const result = await work.runSelected({
+      tools: [read, ...f.registeredTools()],
+      provider: "test",
+      model: "scribe",
+      timeoutMs: 10000,
+    });
+    const { hits } = await f.ui("grep", { query: "Station", kind: "claim", limit: 50 });
+    if (truncated) {
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(result.text).toContain("needs attention");
+    } else {
+      expect(hits).toHaveLength(25);
+      expect(await checkpoints.lookup(key)).toBe(file.sha256);
+      expect(result.transcriptUsage.usageReport?.state).toBe("unavailable");
+    }
+  },
+);
 
 it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {
   const first = {

@@ -10,7 +10,7 @@ import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run
 import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/types.js";
 import type { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
-import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
+import { buildAssistantMessage } from "../stream-message-shared.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { runBeforeAgentRunGate } from "./before-agent-run.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./hook-helpers.js";
@@ -88,13 +88,14 @@ export async function runHarnessMemoryImport(
   const executionTools = executionAllow
     ? tools.filter((tool) => isToolExecutionAllowed(executionAllow, tool.name))
     : tools;
-  const text = await work.runSelected({
+  const { text, usage, transcriptUsage, modelIterations } = await work.runSelected({
     tools: applyEmbeddedAttemptToolsAllow(executionTools, prompt.toolsAllow),
     instructions: params.userTurnTranscriptRecorder?.message?.content,
     agentId: params.agentId,
     config: params.config,
     provider: params.provider,
     model: params.modelId,
+    agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
     authProfileId: params.authProfileId,
     operatorAuthority,
     abortSignal: params.abortSignal,
@@ -107,7 +108,7 @@ export async function runHarnessMemoryImport(
       model: params.model,
       content: [{ type: "text", text }],
       stopReason: "stop",
-      usage: buildUsageWithNoCost({}),
+      usage: transcriptUsage,
     }),
     idempotencyKey,
   };
@@ -176,7 +177,8 @@ export async function runHarnessMemoryImport(
     messagingToolSentMediaUrls: [],
     messagingToolSentTargets: [],
     cloudCodeAssistFormatError: false,
-    modelIterations: 0,
+    modelIterations,
+    attemptUsage: usage,
     replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
     itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
   };

@@ -1,7 +1,12 @@
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
-import { REMEMBER_EXCERPT_MAX_BYTES, RememberInput, RememberItem } from "./remember-contract.js";
+import {
+  REMEMBER_EXCERPT_MAX_BYTES,
+  REMEMBER_ITEMS_MAX,
+  RememberInput,
+  RememberItem,
+} from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({ minLength: 1, maxLength: 4096 });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
@@ -56,14 +61,12 @@ const reviewed = Type.Object(
 );
 const extracted = Type.Object(
   {
-    items: {
-      ...learning.properties.items,
-      minItems: 0,
-      items: Type.Object(
+    items: Type.Array(
+      Type.Object(
         { ...learning.properties.items.items.properties, excerpt: learning.properties.excerpt },
         { additionalProperties: false },
       ),
-    },
+    ),
     noDurableFacts: Type.Optional(reviewed.properties.noDurableFacts),
   },
   { additionalProperties: false },
@@ -126,8 +129,10 @@ export const memoryNoteExtraction = {
         Check(RememberItem.properties.text, excerpt)
       ) {
         verified.push({ excerpt, items: [{ ...items[0]!, text: excerpt }] });
-      } else if (valid.length) {
-        verified.push({ excerpt, items: valid });
+      } else {
+        for (let i = 0; i < valid.length; i += REMEMBER_ITEMS_MAX) {
+          verified.push({ excerpt, items: valid.slice(i, i + REMEMBER_ITEMS_MAX) });
+        }
       }
     }
     if (!verified.length) {

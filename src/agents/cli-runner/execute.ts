@@ -113,21 +113,20 @@ export async function executePreparedCliRun(
 ): Promise<CliOutput> {
   const { params, executionTarget, backendResolved } = context;
   if (context.memoryScribe?.sources) {
-    return {
-      text: await context.memoryScribe.runSelected({
-        tools: context.memoryImportTools ?? [],
-        instructions: params.userTurnTranscriptRecorder?.message?.content,
-        provider: params.provider,
-        model: context.modelId,
-        agentId: params.agentId,
-        config: params.config,
-        authProfileId: context.effectiveAuthProfileId,
-        operatorAuthority: readRunOperatorAuthority(params),
-        abortSignal: params.abortSignal,
-        assertCurrent: params.assertCurrent,
-        timeoutMs: params.timeoutMs,
-      }),
-    };
+    const { text, usage } = await context.memoryScribe.runSelected({
+      tools: context.memoryImportTools ?? [],
+      instructions: params.userTurnTranscriptRecorder?.message?.content,
+      provider: params.provider,
+      model: context.modelId,
+      agentId: params.agentId,
+      config: params.config,
+      authProfileId: context.effectiveAuthProfileId,
+      operatorAuthority: readRunOperatorAuthority(params),
+      abortSignal: params.abortSignal,
+      assertCurrent: params.assertCurrent,
+      timeoutMs: params.timeoutMs,
+    });
+    return { text, usage, diagnosticUsage: usage };
   }
   const { backend } = context.preparedBackend;
   const cwd = context.cwd ?? context.workspaceDir;

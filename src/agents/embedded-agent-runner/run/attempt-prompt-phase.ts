@@ -17,7 +17,7 @@ import type { CompactionRequestBudget } from "../../sessions/compaction/preparat
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
-import { buildAssistantMessage, buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { buildAssistantMessage } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
@@ -287,13 +287,14 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt.operation !== "settled-tool-finalization"
     ) {
       await attempt.userTurnTranscriptRecorder?.persistApproved({ cwd: effectiveWorkspace });
-      const text = await memory.runSelected({
+      const { text, transcriptUsage } = await memory.runSelected({
         tools: promptToolPolicy.current.effectiveTools,
         instructions: attempt.userTurnTranscriptRecorder?.message?.content,
         config: attempt.config,
         agentId: sessionAgentId,
         provider: attempt.provider,
         model: attempt.modelId,
+        agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride,
         authProfileId: attempt.authProfileId,
         operatorAuthority: readRunOperatorAuthority(attempt),
         abortSignal: runAbortController.signal,
@@ -304,7 +305,7 @@ export async function runEmbeddedAttemptPromptPhase(
         model: attempt.model,
         content: [{ type: "text", text }],
         stopReason: "stop",
-        usage: buildUsageWithNoCost({}),
+        usage: transcriptUsage,
       });
       await withTranscriptWrite(async () => {
         runAbortController.signal.throwIfAborted();
