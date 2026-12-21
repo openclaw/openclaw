@@ -61,8 +61,11 @@ when prompted. Keep the kit you already saved.
 Choose which members to invite back with the roles shown. All eligible members are
 selected by default. For unassigned members, choose a role in **Reconnect people**
 after the switch. If a selected role changes, review the list again before proceeding.
-Sign in with the owner account and save the new recovery kit. Compare
+Sign in with the owner account and save the new recovery kit. Then compare
 the address and kit ID with the downloaded file name. If either differs, cancel.
+The confirmation is valid for two minutes after you save the kit. If it expires,
+choose **Sign in again** with the same account and confirm again. Keep the kit you
+saved; nothing changes until you confirm.
 Until you switch, v1 keeps working. If you reopen an interrupted upgrade and see
 **Sign in to cancel**, sign in with the owner account to discard the attempt.
 If another tab is still running setup, cancel there first. Canceling or restarting

@@ -37,16 +37,17 @@ const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
 itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
   const { db, search } = createKeywordSearch("trigram");
-  insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Email follow-up" });
+  insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Project email" });
   insertKeywordFixture(db, {
     id: "project",
     path: "MEMORY.md",
-    text: "İş: ✈️AI for Ukraine users",
+    text: "İş: ✈️AI project for Ukraine users",
   });
   insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
 
   const options = { limit: 1, boostFallbackRanking: true };
   expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI project", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
   expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
 });

@@ -69,6 +69,11 @@ const enOpenClawIdDialogs = {
     remoteMatch: "Both match",
     remoteSwitch: "Switch remote access",
     remoteFinish: "Finish setup",
+    remoteExpired: "Your sign-in expired",
+    remoteExpiredBody:
+      "Your sign-in expired before you confirmed. Sign in again to continue. Keep the kit you saved; nothing has changed yet.",
+    remoteExpiredAccount: "Sign in with the same OpenClaw ID account you started with.",
+    remoteSignInAgain: "Sign in again",
     remotePreparing: "Preparing remote access…",
     remoteConfirmed: "Address confirmed. Starting the switch…",
     remoteSwitching: "Switching remote access…",
