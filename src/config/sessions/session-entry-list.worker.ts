@@ -70,6 +70,7 @@ import {
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
 import type { SessionEntrySnapshotRow } from "./session-entry-storage.types.js";
+import { projectSessionRowEntry } from "./session-row-entry-projection.js";
 import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
@@ -558,6 +559,9 @@ export function readSessionStoreProjection(
           control.throwIfCancelled();
           const page = readSessionEntryPage(database, scope, [], true, unseededKeys);
           if (page.entries.length) {
+            for (const summary of page.entries) {
+              summary.entry = projectSessionRowEntry(summary.entry);
+            }
             await sendPage(page.entries);
           }
           scope.afterSessionKey = page.nextSessionKey;
