@@ -27,13 +27,16 @@ afterEach(() => {
 it("keeps keyboard choices and the next question in view in a scrolling dock", async () => {
   await page.viewport(400, 800);
   const options = Array.from({ length: 16 }, (_, index) => ({ label: `Project ${index + 1}` }));
+  const firstPrompt = ["Which project goes first?", ...options.map(({ label }) => label)].join(
+    "\n\n",
+  );
   const panel: QuestionPanelProps = {
     model: {
       requestKey: "project-review",
       title: "Project review",
       message: options.map(({ label }) => label + " is ready for review.").join("\n\n"),
       questions: [
-        { questionId: "first", header: "First", question: "Which project goes first?", options },
+        { questionId: "first", header: "First", question: firstPrompt, options },
         { questionId: "second", header: "Second", question: "Which project goes next?", options },
       ],
       collapsed: false,
@@ -62,6 +65,10 @@ it("keeps keyboard choices and the next question in view in a scrolling dock", a
   const prompt = host.querySelector(".chat-question-panel__prompt")!;
   expect(prompt.textContent?.trim()).toBe("Which project goes next?");
   expectInView(prompt);
+  await page.getByRole("button", { name: "Back" }).click();
+  const opening = host.querySelector(".chat-question-panel__prompt p")!;
+  expect(opening.textContent).toBe("Which project goes first?");
+  expectInView(opening);
   expect(panel.onSubmit).not.toHaveBeenCalled();
 });
 

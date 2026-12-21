@@ -97,8 +97,18 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     setCurrentQuestionIndex((index) => index + step);
     onSettled(() => {
       const prompt = heading?.isConnected ? heading : header;
-      const scrollOptions = { block: "center", inline: "nearest", container: "nearest" } as const;
-      prompt?.scrollIntoView(scrollOptions);
+      if (!prompt || !panel) {
+        return;
+      }
+      const scrollOptions = {
+        block:
+          prompt.offsetHeight > Math.min(panel.clientHeight, window.innerHeight)
+            ? "start"
+            : "center",
+        inline: "nearest",
+        container: "nearest",
+      } as const;
+      prompt.scrollIntoView(scrollOptions);
     });
   };
   const toggleOption = (item: QuestionPanelQuestion, value: string, advance = true) => {
