@@ -1,0 +1,91 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  evaluateControlUiInteractionBudgets,
+  parseControlUiInteractionBudgetConfig,
+  type InteractionSampleMap,
+} from "../../scripts/check-control-ui-interaction-budgets.mts";
+import { hasControlUiPerformanceAffectingChange } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+
+const CONFIG_PATH = path.resolve(process.cwd(), "config/control-ui-interaction-budgets.json");
+
+function makeSamples(overrides: Partial<InteractionSampleMap> = {}): InteractionSampleMap {
+  return {
+    "CORE-SESSION-SWITCH": [40, 42, 44, 46, 48],
+    "CORE-SEND": [12, 13, 14, 15, 16],
+    "CORE-PALETTE-OPEN": [18, 19, 20, 21, 22],
+    "CORE-SETTINGS-OPEN": [25, 26, 27, 28, 29],
+    ...overrides,
+  };
+}
+
+describe("control-ui interaction budgets", () => {
+  it("enforces Rule (a) (>15% and >+10ms median with 1 rerun) and Rule (b) (independent 100ms p95 ceiling)", async () => {
+    const config = parseControlUiInteractionBudgetConfig(
+      JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) as unknown,
+    );
+    expect(config.regression).toEqual({ relativeRatio: 0.15, minDeltaMs: 10 });
+    expect(config.maxAutomaticReruns).toBe(1);
+    expect(config.absoluteCeilingP95Ms).toBe(100);
+
+    const belowThresholds = await evaluateControlUiInteractionBudgets(config, async () => ({
+      base: makeSamples({ "CORE-SESSION-SWITCH": [78, 79, 80, 81, 82] }),
+      candidate: makeSamples({
+        "CORE-SEND": [20, 21, 22, 23, 24],
+        "CORE-SESSION-SWITCH": [88, 89, 91, 92, 93],
+      }),
+    }));
+    expect(belowThresholds.passed).toBe(true);
+
+    const transient = await evaluateControlUiInteractionBudgets(config, async (pass) => ({
+      base: makeSamples(),
+      candidate:
+        pass === 1
+          ? makeSamples({ "CORE-PALETTE-OPEN": [40, 41, 42, 43, 44] })
+          : makeSamples({ "CORE-PALETTE-OPEN": [19, 20, 21, 22, 23] }),
+    }));
+    expect(transient.passed).toBe(true);
+    expect(transient.transientRegressions).toEqual(["CORE-PALETTE-OPEN"]);
+
+    const confirmed = await evaluateControlUiInteractionBudgets(config, async () => ({
+      base: makeSamples(),
+      candidate: makeSamples({ "CORE-SETTINGS-OPEN": [50, 52, 54, 56, 58] }),
+    }));
+    expect(confirmed.passed).toBe(false);
+    expect(confirmed.confirmedRegressions).toEqual(["CORE-SETTINGS-OPEN"]);
+
+    let ceilingCalls = 0;
+    const ceilingOnly = await evaluateControlUiInteractionBudgets(config, async () => {
+      ceilingCalls += 1;
+      const slow = makeSamples({ "CORE-SESSION-SWITCH": [98, 99, 100, 101, 112] });
+      return { base: slow, candidate: slow };
+    });
+    expect(ceilingCalls).toBe(1);
+    expect(ceilingOnly.passed).toBe(false);
+    expect(ceilingOnly.ceilingViolations).toEqual(["CORE-SESSION-SWITCH"]);
+
+    const rerunCeiling = await evaluateControlUiInteractionBudgets(config, async (pass) => ({
+      base: makeSamples(),
+      candidate:
+        pass === 1
+          ? makeSamples({ "CORE-PALETTE-OPEN": [40, 41, 42, 43, 44] })
+          : makeSamples({ "CORE-SETTINGS-OPEN": [25, 26, 27, 28, 120] }),
+    }));
+    expect(rerunCeiling.passed).toBe(false);
+    expect(rerunCeiling.ceilingViolations).toEqual(["CORE-SETTINGS-OPEN"]);
+  });
+
+  it("rejects invalid budget config and routes checker dependencies to control-ui-performance", () => {
+    expect(() => parseControlUiInteractionBudgetConfig({ version: 2 })).toThrow(/version 1/u);
+    expect(
+      hasControlUiPerformanceAffectingChange(["scripts/lib/perf-duration-distribution.ts"]),
+    ).toBe(true);
+    expect(hasControlUiPerformanceAffectingChange(["ui/src/test-helpers/control-ui-e2e.ts"])).toBe(
+      true,
+    );
+    expect(
+      hasControlUiPerformanceAffectingChange(["ui/src/pages/activity/activity-page.test.ts"]),
+    ).toBe(false);
+  });
+});
