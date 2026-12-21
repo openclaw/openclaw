@@ -38,7 +38,7 @@ import { getToolResultTextBudget } from "./tool-result-text-budget.js";
 import {
   toolResultWarningDedupe,
   truncateOversizedToolResultsInSessionManager,
-} from "./tool-result-transcript-truncation.js";
+} from "./tool-result-transcript-truncation.test-support.js";
 import {
   truncateToolResultMessage,
   truncateOversizedToolResultsInMessages as truncate,

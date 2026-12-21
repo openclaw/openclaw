@@ -109,6 +109,7 @@ it("lists awaited commands without inventing runs or exposing detached and priva
   const projection = projectionFixture({
     store: rows({
       awaited: { createdActor: actor(adaId) },
+      "subagent:worker": { createdActor: actor(adaId), spawnedBy: sessionKey("awaited") },
       detached: { createdActor: actor(adaId) },
       hidden: { createdActor: actor(bobId), visibility: "draft" },
       otherAgent: { createdActor: actor(adaId) },
@@ -116,8 +117,7 @@ it("lists awaited commands without inventing runs or exposing detached and priva
   });
   const client = createOperatorClient({ profileId: adaId, scopes: ["operator.read"] });
   client.preparedSessionProfile = { profileId: adaId, aliases: new Set([adaId]), role: null };
-  const names = ["awaited", "detached", "hidden", "otherAgent"];
-  const commands = names.map((name) => {
+  const addCommand = (name: string) => {
     const command = createProcessSessionFixture({ id: name, backgrounded: true });
     command.scopeKey = name === "awaited" ? name : sessionKey(name);
     command.sessionKey = sessionKey(name);
@@ -131,7 +131,8 @@ it("lists awaited commands without inventing runs or exposing detached and priva
     addSession(command);
     onTestFinished(() => deleteSession(command.id));
     return command;
-  });
+  };
+  const commands = ["awaited", "detached", "hidden", "otherAgent"].map(addCommand);
   const active = () =>
     listProjectedSessions({
       projection,
@@ -139,6 +140,15 @@ it("lists awaited commands without inventing runs or exposing detached and priva
       client,
       opts: { activeOnly: true },
     });
+  const running = async () =>
+    (
+      await listProjectedSessions({
+        projection,
+        context: requestContext(cfg),
+        client,
+        opts: { includeOwnerSessionCounts: true, limit: 1 },
+      })
+    ).ownerSessionCounts;
   expect((await active()).sessions).toEqual([]);
   for (const command of commands.filter((candidate) => candidate.id !== "detached")) {
     await markProcessAwaitedByYield(command, command.id);
@@ -152,12 +162,19 @@ it("lists awaited commands without inventing runs or exposing detached and priva
     yieldWaitReasons: ["background-command"],
   });
   expect(waiting[0]?.status).toBeUndefined();
+  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 1 }]);
   await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
   expect((await active()).sessions).toEqual([]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 0 }]);
   await markProcessAwaitedByYield(commands[0]!, "awaited");
   expect((await active()).sessions).toHaveLength(1);
   markExited(commands[0]!, 0, null, "completed");
   expect((await active()).sessions).toEqual([]);
+  const worker = addCommand("subagent:worker");
+  await markProcessAwaitedByYield(worker, worker.id);
+  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 2 }]);
+  markExited(worker, 0, null, "completed");
+  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 0 }]);
 });
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {

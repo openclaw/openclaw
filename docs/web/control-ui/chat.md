@@ -286,7 +286,7 @@ If the renderer fails to load or times out, reload the dashboard and check proxy
 
 ### Code, links, and sources
 
-- **Copy code** preserves leading whitespace and the final newline. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
+- **Copy code** preserves the source's indentation and trailing newlines. It omits the extra newline before the closing fence. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
 - Hover an external link to preview its title, description, and image, subject to **Automatically Fetch Link Favicons** (see [the privacy details](/web/control-ui/security-model#content-security-policy)).
 - Completed replies can show a **Sources** strip for links that match `web_search` or `web_fetch` results from the same run. Previews reuse retrieved content.
 - Hover a `SKILL.md` link to preview the installed skill's source.
