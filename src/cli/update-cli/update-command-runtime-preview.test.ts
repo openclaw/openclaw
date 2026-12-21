@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { emitNodeSecurityWarning } from "../../../node-version.mjs";
+import { emitNodeSecurityWarning, formatNodeSecurityWarning } from "../../../node-version.mjs";
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import * as daemonService from "../../daemon/service.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
@@ -78,6 +78,11 @@ it.each([
       ...targetMetadata,
       nodeEngine: ">=24.16.0 <25 || >=26.1.0",
     });
+    const prepare = vi.mocked(commandRun.prepareUpdateCommand).getMockImplementation()!;
+    vi.mocked(commandRun.prepareUpdateCommand).mockImplementation(async (opts) => ({
+      ...(await prepare(opts)),
+      nodeSecurityWarning: formatNodeSecurityWarning(version) ?? undefined,
+    }));
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
 
     await updateCommand({ tag: targetMetadata.version, yes: true, dryRun: true, json });
