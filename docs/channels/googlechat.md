@@ -168,6 +168,10 @@ Target a named space and copy the full thread resource name, including case.
 The space in both arguments must match. Google Chat receives
 [`REPLY_MESSAGE_OR_FAIL`](https://developers.google.com/workspace/chat/api/reference/rest/v1/spaces.messages/create#messagereplyoption)
 so a missing thread fails the request without starting a new one.
+The send receipt includes the message ID and the thread name returned by
+Google Chat. Sessions stay scoped to the space. For a normal send to
+a user, OpenClaw checks the thread against the direct message space
+returned for that user before posting.
 
 ```bash
 openclaw message thread reply --channel googlechat --target spaces/AAA \

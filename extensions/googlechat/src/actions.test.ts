@@ -54,6 +54,44 @@ it("supports only send actions", () => {
   expect(googlechatMessageActions.supportsAction?.({ action: "upload-file" })).toBe(false);
 });
 
+const threadResource = "spaces/AAA/threads/Root";
+it.each(["", " ", false, 7, {}, "spaces/AAA/messages/id"])(
+  "rejects invalid explicit thread %j before a DM lookup",
+  async (threadId) => {
+    await expect(
+      send({ to: "users/alice", message: "test", threadId, replyTo: threadResource }),
+    ).rejects.toThrow("--thread-id");
+    expect(resolveGoogleChatOutboundSpace).not.toHaveBeenCalled();
+    expect(sendGoogleChatMessage).not.toHaveBeenCalled();
+  },
+);
+
+it("reports a suppressed approval follow-up without accepting a thread send", async () => {
+  sendGoogleChatMessage.mockResolvedValueOnce(null);
+  const result = await send({ to: "spaces/AAA", message: "follow-up", threadId: threadResource });
+  expect(result.details).toEqual({ status: "suppressed", reason: "approval_followup" });
+});
+
+it.each([null, undefined])(
+  "uses reply context only when an explicit thread is absent (%j)",
+  async (threadId) => {
+    sendGoogleChatMessage.mockResolvedValueOnce({ messageName: "spaces/AAA/messages/m" });
+    const result = await send({
+      to: "spaces/AAA",
+      threadId,
+      replyTo: threadResource,
+      message: "reply",
+    });
+    expect(sendGoogleChatMessage.mock.lastCall?.[0].thread).toBe(threadResource);
+    expect(result.details).toMatchObject({
+      ok: true,
+      messageId: "spaces/AAA/messages/m",
+      receipt: { platformMessageIds: ["spaces/AAA/messages/m"] },
+    });
+    expect(result.details).not.toHaveProperty("receipt.threadId");
+  },
+);
+
 it("stops a thread reply for a disabled account or a different space before dispatch", async () => {
   const params = { to: "spaces/AAA", message: "reply", threadId: "spaces/BBB/threads/root" };
   resolveGoogleChatAccount.mockReturnValueOnce({
@@ -85,8 +123,14 @@ it.each([
   expect(result.details).toEqual({
     ok: true,
     to: "spaces/AAA",
+    chatId: "spaces/AAA",
     messageName: "spaces/AAA/messages/msg-1",
     threadName: "spaces/AAA/threads/thread-1",
+    messageId: "spaces/AAA/messages/msg-1",
+    receipt: expect.objectContaining({
+      threadId: "spaces/AAA/threads/thread-1",
+      primaryPlatformMessageId: "spaces/AAA/messages/msg-1",
+    }),
   });
 });
 

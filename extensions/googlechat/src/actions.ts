@@ -8,8 +8,9 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleChatAccount } from "./accounts.js";
 import { sendGoogleChatMessage } from "./api.js";
 import { formatGoogleChatMediaText } from "./format.js";
+import { googleChatSendResult } from "./send-result.js";
 import { resolveGoogleChatOutboundSpace } from "./targets.js";
-import { resolveGoogleChatThread } from "./thread-target.js";
+import { readGoogleChatThreadId, resolveGoogleChatThread } from "./thread-target.js";
 
 const OUTBOUND_MEDIA_KEYS = ["media", "mediaUrl", "path", "filePath", "fileUrl"] as const;
 const STRUCTURED_ATTACHMENT_MEDIA_KEYS = [...OUTBOUND_MEDIA_KEYS, "url"] as const;
@@ -65,6 +66,7 @@ export async function handleGoogleChatAction({
 
   if (action === "send") {
     const to = readStringParam(params, "to", { required: true });
+    const threadId = readGoogleChatThreadId(params.threadId ?? params.thread_id);
     const space = await resolveGoogleChatOutboundSpace({
       account,
       target: to,
@@ -75,15 +77,14 @@ export async function handleGoogleChatAction({
       account,
       space,
       text: content,
-      thread: resolveGoogleChatThread(
-        space,
-        readStringParam(params, "threadId"),
-        readStringParam(params, "replyTo"),
-      ),
+      thread: resolveGoogleChatThread(space, threadId, readStringParam(params, "replyTo")),
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });
-    return jsonResult({ ok: true, to: space, ...sent });
+    if (!sent) {
+      return jsonResult({ status: "suppressed", reason: "approval_followup" });
+    }
+    return jsonResult({ ok: true, to: space, ...sent, ...googleChatSendResult(space, sent) });
   }
 
   throw new Error(`Action ${action} is not supported for provider googlechat.`);

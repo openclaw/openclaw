@@ -58,12 +58,13 @@ export function isGoogleChatGroupSpace(space: GoogleChatSpace): boolean {
   return resolveGoogleChatSpaceChatType(space) !== "direct";
 }
 
-function stripMessageSuffix(target: string): string {
-  const index = target.indexOf("/messages/");
-  if (index === -1) {
-    return target;
+export function normalizeGoogleChatParentTarget(target: string) {
+  const normalized = normalizeGoogleChatTarget(target);
+  if (!normalized) {
+    return undefined;
   }
-  return target.slice(0, index);
+  const index = normalized.indexOf("/messages/");
+  return index === -1 ? normalized : normalized.slice(0, index);
 }
 
 async function resolveGoogleChatOutboundSpaceDetails(params: {
@@ -71,11 +72,10 @@ async function resolveGoogleChatOutboundSpaceDetails(params: {
   target: string;
   assertDirectAdapterHandoff?: () => void;
 }) {
-  const normalized = normalizeGoogleChatTarget(params.target);
-  if (!normalized) {
+  const base = normalizeGoogleChatParentTarget(params.target);
+  if (!base) {
     throw new Error("Missing Google Chat target.");
   }
-  const base = stripMessageSuffix(normalized);
   if (isGoogleChatUserTarget(base)) {
     const dm = await findGoogleChatDirectMessage({
       account: params.account,

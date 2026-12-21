@@ -190,6 +190,92 @@ describe("googlechatPlugin outbound", () => {
 });
 
 describe("googlechatPlugin threading", () => {
+  it("validates a native address before binding", () => {
+    expect(googlechatThreadingAdapter.deliveryThreadIds?.send).toBeTypeOf("function");
+    const select = googlechatThreadingAdapter.deliveryThreadIds.send;
+    const threadId = "spaces/ChatCase/threads/Root";
+    const resolve = select({ to: "Builds", threadId: " " + threadId + " " });
+    expect(resolve).toBeTypeOf("function");
+    for (const to of [
+      "spaces/ChatCase",
+      "googlechat:spaces/ChatCase",
+      "google-chat:spaces/ChatCase/messages/M",
+      "gchat:space:ChatCase",
+    ]) {
+      expect(resolve?.(to)).toBe(threadId);
+      expect(googlechatThreadingAdapter.resolveCurrentChannelId({ to })).toBe("spaces/ChatCase");
+    }
+    for (const to of ["spaces/chatcase", "spaces/BBB", "space:BBB/messages/m"]) {
+      expect(() => resolve?.(to)).toThrow("--thread-id");
+    }
+    expect(select({ thread_id: threadId })?.("spaces/ChatCase")).toBe(threadId);
+    expect(select({ threadId: null })).toBeUndefined();
+    expect(select({ replyTo: threadId })).toBeUndefined();
+    for (const id of [" ", false, {}, 17, "spaces/AAA/messages/123"]) {
+      expect(() => select({ threadId: id, replyTo: threadId })).toThrow("--thread-id");
+    }
+  });
+
+  it("checks a user thread against the resolved Google Chat DM", async () => {
+    const to = "users/alice";
+    const dispatch = googlechatOutboundAdapter.attachedResults.sendText;
+    const select = googlechatThreadingAdapter.deliveryThreadIds.send;
+    const dm = { cfg: createGoogleChatCfg(), to, text: "reply" };
+    const threadId = "spaces/DM-alice/threads/Root";
+    expect(select({ threadId })?.(to)).toBe(threadId);
+    await expect(dispatch({ ...dm, threadId: "spaces/DM-bob/threads/Root" })).rejects.toThrow(
+      "--thread-id",
+    );
+    expect(sendGoogleChatMessageMock).not.toHaveBeenCalled();
+    sendGoogleChatMessageMock.mockResolvedValueOnce({
+      messageName: "spaces/DM-alice/messages/m",
+      threadName: threadId,
+    });
+    const sent = await dispatch({ ...dm, threadId });
+    expect(sent.receipt.threadId).toBe(threadId);
+    expect(sendGoogleChatMessageMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ space: "spaces/DM-alice", thread: threadId }),
+    );
+  });
+
+  it("rejects blank durable thread input before resolving the space", async () => {
+    await expect(
+      googlechatOutboundAdapter.attachedResults.sendText({
+        cfg: createGoogleChatCfg(),
+        to: "users/alice",
+        text: "reply",
+        threadId: " ",
+        replyToId: "spaces/AAA/threads/Root",
+      }),
+    ).rejects.toThrow("--thread-id");
+    expect(resolveGoogleChatOutboundSpaceMock).not.toHaveBeenCalled();
+    expect(sendGoogleChatMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("records a provider-selected durable thread and an intentional suppression separately", async () => {
+    const params = {
+      cfg: createGoogleChatCfg(),
+      to: "spaces/AAA",
+      text: "reply",
+      threadId: "spaces/AAA/threads/Root",
+    };
+    sendGoogleChatMessageMock
+      .mockResolvedValueOnce({
+        messageName: "spaces/AAA/messages/id",
+        threadName: "spaces/AAA/threads/Delivered",
+      })
+      .mockResolvedValueOnce(null);
+    const confirmed = await googlechatOutboundAdapter.attachedResults.sendText(params);
+    expect(confirmed.receipt.threadId).toBe("spaces/AAA/threads/Delivered");
+    expect(confirmed.receipt.parts[0]?.threadId).toBe("spaces/AAA/threads/Delivered");
+    const suppressed = await googlechatOutboundAdapter.attachedResults.sendText(params);
+    expect(suppressed).toMatchObject({
+      outcome: "not_sent",
+      receipt: { platformMessageIds: [], parts: [] },
+    });
+    expect(suppressed.receipt.threadId).toBeUndefined();
+  });
+
   it("honors per-account replyToMode overrides", () => {
     const cfg = chatConfig({ replyToMode: "all", accounts: { work: { replyToMode: "first" } } });
 

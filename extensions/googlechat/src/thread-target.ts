@@ -1,14 +1,28 @@
+const THREAD_NAME = /^spaces\/[^/\s?#]+\/threads\/[^/\s?#]+$/u;
+
 function matchesThread(space: string, name: string) {
-  return (
-    /^spaces\/[^/\s?#]+\/threads\/[^/\s?#]+$/u.test(name) && name.startsWith(`${space}/threads/`)
+  return THREAD_NAME.test(name) && name.startsWith(`${space}/threads/`);
+}
+
+function invalidThread() {
+  return new Error(
+    "Set --thread-id to spaces/{space}/threads/{thread} in the target Google Chat space.",
   );
+}
+
+export function readGoogleChatThreadId(value: unknown): string | undefined {
+  if (value == null) {
+    return undefined;
+  }
+  if (typeof value !== "string" || !THREAD_NAME.test(value.trim())) {
+    throw invalidThread();
+  }
+  return value.trim();
 }
 
 export function requireGoogleChatThread(space: string, thread?: string) {
   if (!thread || !matchesThread(space, thread)) {
-    throw new Error(
-      "Set --thread-id to spaces/{space}/threads/{thread} in the target Google Chat space.",
-    );
+    throw invalidThread();
   }
   return thread;
 }

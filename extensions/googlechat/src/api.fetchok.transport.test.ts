@@ -153,6 +153,68 @@ describe("Google Chat real guarded transport", () => {
     });
   });
 
+  it("reports the actual Google Chat thread to the message action caller", async () => {
+    const { googlechatMessageActions } = await import("./message-tool-api.js");
+    const requests: unknown[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push([request.method, request.url, JSON.parse(body)]);
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            name: "spaces/AAA/messages/result",
+            thread: { name: "spaces/AAA/threads/Observed" },
+          }),
+        );
+      });
+    });
+    await withTransportServer(server, async () => {
+      const result = await googlechatMessageActions.handleAction({
+        channel: "googlechat",
+        action: "send",
+        accountId: "default",
+        cfg: {
+          channels: {
+            googlechat: {
+              enabled: true,
+              serviceAccount: {
+                client_email: "transport@example.test",
+                private_key: "not-a-real-key",
+              },
+            },
+          },
+        },
+        params: { to: "spaces/AAA", threadId: "spaces/AAA/threads/Selected", message: "a reply" },
+      });
+      expect(requests).toEqual([
+        [
+          "POST",
+          "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL",
+          { text: "a reply", thread: { name: "spaces/AAA/threads/Selected" } },
+        ],
+      ]);
+      expect(result.details).toMatchObject({
+        ok: true,
+        messageId: "spaces/AAA/messages/result",
+        threadName: "spaces/AAA/threads/Observed",
+        receipt: {
+          threadId: "spaces/AAA/threads/Observed",
+          parts: [
+            {
+              platformMessageId: "spaces/AAA/messages/result",
+              threadId: "spaces/AAA/threads/Observed",
+            },
+          ],
+        },
+      });
+    });
+  });
+
   it("reports a missing Google Chat thread without posting to the space", async () => {
     const requests: string[] = [];
     const server = createServer((request, response) => {
