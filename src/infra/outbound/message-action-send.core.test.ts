@@ -194,6 +194,44 @@ describe("runMessageAction core send routing", () => {
   });
 
   it.each([{ topLevel: true }, { threadId: null }])(
+    "selects explicit quotes without inheriting the current thread for %j",
+    async (selection) => {
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "C1"));
+      const inherit = vi.fn(() => "current");
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          threading: {
+            resolveAutoThreadId: inherit,
+            deliveryThreadIds: {
+              send: ({ replyTo }) => {
+                if (replyTo === "broken") {
+                  throw new Error("Invalid root");
+                }
+                return replyTo === "quoted" ? "canonical" : undefined;
+              },
+            },
+          },
+        },
+      );
+      const send = (message: string, replyTo?: string) =>
+        runMessageAction({ params: { ...selection, message, replyTo } });
+      await send("direct", "quoted");
+      await send("[[reply_to:quoted]] inline");
+      await send("[[reply_to:broken]] precedence", "quoted");
+      await send("[[reply_to:1234]] flat");
+      await expect(send("[[reply_to:broken]] invalid")).rejects.toThrow("Invalid root");
+      expect(sendText.mock.calls.map(([params]) => params.threadId)).toEqual([
+        "canonical",
+        "canonical",
+        "canonical",
+        undefined,
+      ]);
+      expect(inherit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ topLevel: true }, { threadId: null }])(
     "does not recover a suppressed thread from the source session for %j",
     async (selection) => {
       const route = vi.fn(() => null);

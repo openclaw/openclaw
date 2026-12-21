@@ -102,10 +102,21 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
                 id: "~nec/3456",
                 response: { add: { essay } },
               });
+              await getSubscription("chat").event({
+                whom: "~nec",
+                id: "~nec/3.456",
+                response: {
+                  reply: {
+                    id: "~nec/5.678",
+                    meta: null,
+                    delta: { add: { memo: essay, time: "5.678" } },
+                  },
+                },
+              });
               const contexts = inboundRuntimeMock.dispatch.mock.calls.map(
                 ([call]) => call.ctxPayload,
               );
-              expect(contexts).toHaveLength(3);
+              expect(contexts).toHaveLength(4);
               for (const context of contexts) {
                 // An open group records the sender without checking an allowlist.
                 // The owner DM and a restricted group both enforce the sender match.
@@ -124,17 +135,32 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
                       : "enforced",
                 });
               }
-              const [thread, post, dm] = contexts;
+              const [thread, post, dm, dmReply] = contexts;
               expect(thread).toMatchObject({
                 MessageSid: "5678",
                 ChatType: "group",
                 CommandBody: "/whoami",
                 MessageThreadId: "1234",
                 ReplyToId: "1234",
+                OriginatingTo: `tlon:${nest}`,
                 ThreadParentId: nest,
               });
               expect(post).toMatchObject({ MessageSid: "9012", ChatType: "group" });
-              expect(dm.ChatType).toBe("direct");
+              expect(dm).toMatchObject({
+                ChatType: "direct",
+                To: "tlon:~zod",
+                OriginatingTo: "tlon:~nec",
+              });
+              expect(dmReply).toMatchObject({
+                MessageSid: "~nec/5.678",
+                ChatType: "direct",
+                To: "tlon:~zod",
+                OriginatingTo: "tlon:~nec",
+                MessageThreadId: "~nec/3.456",
+                ReplyToId: "~nec/3.456",
+                ThreadParentId: "~nec",
+              });
+              expect(dmReply.ReplyDeliveryTo ?? dmReply.OriginatingTo).toBe("tlon:~nec");
               for (const context of [post, dm]) {
                 expect(context.MessageThreadId).toBeUndefined();
                 expect(context.ThreadParentId).toBeUndefined();
@@ -189,16 +215,23 @@ describe("monitorTlonProvider bot-owned thread mention policy", () => {
       expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
       const delivery = inboundRuntimeMock.dispatch.mock.calls[0]?.[0].delivery;
       const info = { kind: "final" };
-      const prepare = (replyToId: string, replyToTag: boolean) =>
-        delivery.preparePayload({ text: "hello back", replyToId, replyToTag }, info);
-      const other = await prepare("2.345", true);
+      const prepare = (replyToId: string, replyToTag: boolean, replyToCurrent = false) =>
+        delivery.preparePayload(
+          { text: "hello back", replyToId, replyToTag, replyToCurrent },
+          info,
+        );
+      const other = await prepare("2.345", true, true);
       expect(other.replyToId).toBe("2345");
       expect(await delivery.durable(other, info)).toEqual({
         to: nest,
         threadId: "2345",
         replyToId: "2345",
       });
-      for (const reply of [await prepare("5678", true), await prepare("5678", false)]) {
+      for (const reply of [
+        await prepare("5678", true),
+        await prepare("5678", false),
+        await prepare("5.678", true, true),
+      ]) {
         expect(reply.replyToId).toBe("1234");
         expect(await delivery.durable(reply, info)).toEqual({
           to: nest,

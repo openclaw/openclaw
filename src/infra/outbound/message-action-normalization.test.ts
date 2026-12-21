@@ -33,6 +33,38 @@ describe("normalizeMessageActionInput", () => {
     currentMessageId: "thread",
   };
 
+  it.each([
+    { message: "[[reply_to:1234]] Ready" },
+    { message: "  ", caption: "[[reply_to:1234]] Ready" },
+    { text: "[[reply_to:1234]] Ready" },
+    { message: "[[reply_to:5678]] Ready", replyTo: "1234" },
+  ])("selects the quoted post before checking a stale root from %j", (args) => {
+    const select = vi.fn(({ threadId, replyTo }: Readonly<Record<string, unknown>>) => {
+      if (!replyTo && threadId === "1.23") {
+        throw new Error("Invalid inherited root");
+      }
+      return String(replyTo);
+    });
+    const result = normalizeArgs({
+      action: "send",
+      args: { target: "room", threadId: "1.23", ...args },
+      threading: { deliveryThreadIds: { send: select } },
+    });
+    expect(select).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ threadId: "1234", replyTo: "1234" });
+  });
+
+  it("does not use a quoted code sample or an unused caption as a thread selector", () => {
+    const select = vi.fn(() => undefined);
+    const args = normalizeArgs({
+      action: "send",
+      args: { target: "room", message: "`[[reply_to:1234]]`", caption: "[[reply_to:5678]]" },
+      threading: { deliveryThreadIds: { send: select } },
+    });
+    expect(select).toHaveBeenCalledOnce();
+    expect(args.replyTo).toBeUndefined();
+  });
+
   it.each(["thread-create", "topic-create", "thread-list", "download-file"] as const)(
     "keeps the built-in thread policy for %s even with a parser",
     (action) => {

@@ -7,7 +7,10 @@ import {
   bindIngressLifecycleToReplyOptions,
   waitUntilAbort,
 } from "openclaw/plugin-sdk/channel-outbound";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
 import { hasExplicitReplyTarget } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
@@ -25,7 +28,9 @@ import { getTlonRuntime } from "../runtime.js";
 import { createSettingsManager, type PendingApproval, putTlonSetting } from "../settings.js";
 import {
   TLON_CLUB_ID_RE,
+  isTlonDmPost,
   normalizeShip,
+  normalizeTlonChatPostId,
   normalizeTlonPostId,
   parseChannelNest,
   resolveTlonReplyTransport,
@@ -281,10 +286,15 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const { senderShip, senderId, channelNest, clubId, conversation } = peer;
     const { messageId, messageContent, timestamp } = message;
     const parentId =
-      channelNest && message.isThreadReply && message.parentId
-        ? normalizeTlonPostId(message.parentId)
+      message.isThreadReply && message.parentId
+        ? channelNest
+          ? normalizeTlonPostId(message.parentId)
+          : normalizeTlonChatPostId(message.parentId)
         : undefined;
-    if (message.isThreadReply && !parentId) {
+    if (
+      message.isThreadReply &&
+      (!parentId || (!channelNest && !clubId && !isTlonDmPost(parentId, senderShip, botShipName)))
+    ) {
       runtime.log?.("[tlon] Skipping a thread reply with no valid parent post.");
       return;
     }
@@ -482,7 +492,8 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       },
       reply: {
         to: `tlon:${botShipName}`,
-        originatingTo: `tlon:${groupConversation ? conversationId : botShipName}`,
+        // Deferred replies use the admitted conversation. The inbound To is the bot itself.
+        originatingTo: `tlon:${conversationId}`,
         replyToId: parentId,
         messageThreadId: scope.threadId,
         threadParentId: scope.parentId,
@@ -500,7 +511,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         CommandAuthorized: commandAuthorized,
         CommandSource: "text" as const,
         ...(attachments.length > 0 && { Attachments: attachments }),
-        ...(groupConversation && { ReplyThreading: { implicitCurrentMessage: "deny" as const } }),
+        ReplyThreading: { implicitCurrentMessage: "deny" as const },
       },
     });
 
@@ -508,21 +519,38 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
-    const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
-      const transport = channelNest
-        ? resolveTlonReplyTransport({
-            threadId: parentId,
-            currentMessageId: messageId,
-            replyToId: input.replyToId,
-            replyToIsExplicit: hasExplicitReplyTarget(input),
-            replyToCurrent: input.replyToCurrent,
-          })
-        : undefined;
+    const prepareReplyPayload = (input: ReplyPayload): ReplyPayload | null => {
+      const replyToIsExplicit = hasExplicitReplyTarget(input);
+      const transport = resolveTlonReplyTransport({
+        to: conversationId,
+        threadId: parentId,
+        currentMessageId: messageId,
+        replyToId: input.replyToId,
+        replyToIsExplicit,
+      });
       const selected = transport?.replyToId ?? input.replyToId;
-      const replyToId =
-        channelNest && groupTarget
-          ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
-          : selected;
+      let replyToId: string | undefined;
+      try {
+        replyToId =
+          channelNest && groupTarget
+            ? resolveTlonThreadRoot({ kind: "group", nest: channelNest, ...groupTarget }, selected)
+            : channelNest
+              ? selected
+              : resolveTlonThreadRoot(
+                  clubId !== undefined
+                    ? { kind: "club", clubId }
+                    : { kind: "dm", ship: senderShip },
+                  transport?.threadId,
+                  selected,
+                  botShipName,
+                  replyToIsExplicit ? "explicit" : "implicit",
+                );
+      } catch (cause) {
+        throw new PlatformMessageNotDispatchedError(formatErrorMessage(cause), {
+          cause,
+          retryable: false,
+        });
+      }
       const payload = replyToId === input.replyToId ? input : { ...input, replyToId };
       const replyText = payload.text;
       if (!replyText || !settingsState.effectiveShowModelSig) {
@@ -564,7 +592,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         preparePayload: prepareReplyPayload,
         durable: conversationId
           ? (payload) => {
-              const root = channelNest ? (payload.replyToId ?? parentId) : undefined;
+              const root = payload.replyToId ?? parentId;
               return { to: conversationId, replyToId: root, threadId: root };
             }
           : false,
@@ -586,12 +614,17 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             return { visibleReplySent: true, replyToId: sent.receipt.threadId };
           }
 
-          if (clubId !== undefined) {
-            await sendClubMessage({ api, fromShip: botShipName, clubId, text: replyText });
-          } else {
-            await sendDm({ api, fromShip: botShipName, toShip: senderShip, text: replyText });
-          }
-          return { visibleReplySent: true };
+          const outgoing = {
+            api,
+            fromShip: botShipName,
+            text: replyText,
+            parentId: payload.replyToId ?? parentId,
+          };
+          const sent =
+            clubId !== undefined
+              ? await sendClubMessage({ ...outgoing, clubId })
+              : await sendDm({ ...outgoing, toShip: senderShip });
+          return { visibleReplySent: true, replyToId: sent.receipt.threadId };
         },
         onDelivered: (payload, _info, result) => {
           if (result?.visibleReplySent) {
@@ -819,11 +852,11 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         }
         return;
       }
-      const message = decodeTlonChatEvent(event);
+      const message = decodeTlonChatEvent(event, botShipName);
       if (!message) {
         return;
       }
-      const { whom, messageId, essay } = message;
+      const { whom, messageId, essay, parentId } = message;
 
       const authorShip = readTlonShip(essay.author);
       const partnerShip = readTlonShip(whom);
@@ -856,6 +889,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         messageText: rawText,
         messageContent: essay.content,
         timestamp: asFiniteNumber(essay.sent) ?? Date.now(),
+        ...(parentId ? { parentId, isThreadReply: true } : {}),
       });
       const ownerDm = clubId === undefined && isOwner(senderShip);
       const peer = createPeer(senderShip, { clubId }, () => ({
@@ -938,6 +972,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
   const firehoses = { channels: handleChannelsFirehose, chat: handleChatFirehose };
   const ingress = createTlonIngressMonitor({
+    botShipName,
     accountId: account.accountId,
     runtime,
     abortSignal: opts.abortSignal,

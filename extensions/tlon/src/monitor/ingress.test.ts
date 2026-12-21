@@ -88,6 +88,7 @@ beforeEach(async () => {
 function start(dispatch: TlonIngressDispatch, ingressQueue = queue) {
   openChannelIngressQueue.mockReturnValue(ingressQueue);
   const monitor = createTlonIngressMonitor({
+    botShipName: "~zod",
     accountId: "default",
     dispatch,
     runtime: { error: vi.fn(), log: vi.fn() },
@@ -120,6 +121,30 @@ const adopt = vi.fn<TlonIngressDispatch>(async (_source, _event, lifecycle) => {
 });
 
 describe("Tlon durable ingress", () => {
+  it.each([
+    { parent: "~nec/1.234" },
+    { author: "~nec" },
+    { peer: "~nec" },
+    { peer: "invalid chat" },
+  ])("checks a Tlon chat reply before claiming the child ID %j", async (row) => {
+    const monitor = start(adopt);
+    const reply = ({ parent = "~zod/1.234", peer = "~bus", author = "~bus" } = {}) => ({
+      whom: peer,
+      id: parent,
+      response: {
+        reply: {
+          id: "~bus/5.678",
+          meta: null,
+          delta: { add: { memo: essay(author), time: "5.678" } },
+        },
+      },
+    });
+    const valid = reply();
+    await receive(monitor, reply(row), "chat");
+    await receive(monitor, valid, "chat");
+    await receive(monitor, valid, "chat");
+    expect(adopt).toHaveBeenCalledExactlyOnceWith("chat", valid, expect.any(Object));
+  });
   it("propagates durable append failure before dispatch", async () => {
     const appendError = new Error("sqlite unavailable");
     const dispatch = vi.fn();

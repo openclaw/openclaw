@@ -28,13 +28,29 @@ import {
   normalizeShip,
   normalizeTlonPostId,
   parseTlonTarget,
+  requireTlonTarget,
   resolveTlonOutboundTarget,
   resolveTlonReplyTransport,
+  resolveTlonSelectedRoot,
   resolveTlonThreadRoot,
+  tlonTargetId,
 } from "./targets.js";
 import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
 
 const TLON_CHANNEL_ID = "tlon" as const;
+
+function resolveTlonActionTarget({
+  to,
+  target,
+  threadId,
+  replyTo,
+}: Readonly<Record<string, unknown>>) {
+  if (threadId == null && replyTo == null) {
+    return undefined;
+  }
+  const peer = requireTlonTarget(to ?? target);
+  return { peer, root: resolveTlonSelectedRoot(peer, threadId, replyTo) };
+}
 
 function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRouteParams) {
   const parsed = parseTlonTarget(params.target);
@@ -42,12 +58,7 @@ function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRoutePara
     return null;
   }
   const isGroup = parsed.kind !== "dm";
-  const peerId =
-    parsed.kind === "dm"
-      ? parsed.ship
-      : parsed.kind === "club"
-        ? `club:${parsed.clubId}`
-        : parsed.nest;
+  const peerId = tlonTargetId(parsed);
 
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
@@ -156,35 +167,30 @@ export const tlonPlugin = createChatChannelPlugin<
     doctor: tlonDoctor,
     threading: {
       threadAddressing: "message",
-      deliveryThreadIds: {
-        send: ({ to, target, threadId, replyTo }) => {
-          if (threadId == null && replyTo == null) {
-            return undefined;
-          }
-          const raw = to ?? target;
-          const peer = typeof raw === "string" && parseTlonTarget(raw);
-          if (!peer) {
-            throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
-          }
-          return resolveTlonThreadRoot(peer, threadId, replyTo);
-        },
-      },
+      deliveryThreadIds: { send: (args) => resolveTlonActionTarget(args)?.root },
+      // Tool completion also projects rejected sends. Keep validation in deliveryThreadIds.send.
+      resolveAutoThreadId: ({ to, replyToId }) =>
+        resolveTlonReplyTransport({ to, replyToId, replyToIsExplicit: true })?.replyToId,
       operations: {
         reply: {
           action: "send",
           resolveTarget: ({ target, threadId, replyTo }) => {
-            const peer = parseTlonTarget(target);
-            const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
+            const { peer, root } = resolveTlonActionTarget({ target, threadId, replyTo }) ?? {};
             // The thread command takes two explicit spellings of one root.
-            if (threadId != null && replyTo != null && root !== normalizeTlonPostId(threadId)) {
+            if (
+              peer?.kind === "group" &&
+              threadId != null &&
+              replyTo != null &&
+              root !== normalizeTlonPostId(threadId)
+            ) {
               throw new Error("Use one numeric Tlon root post ID for --thread-id and --reply-to.");
             }
-            if (!peer || peer.kind !== "group" || !root) {
+            if (!peer || !root) {
               throw new Error(
-                "Use --target chat/~host/channel and --thread-id with the root post ID.",
+                "Use --target with a Tlon channel, DM or club and --thread-id with the root post ID.",
               );
             }
-            return { target: peer.nest, threadId: root };
+            return { target: tlonTargetId(peer), threadId: root };
           },
         },
       },
@@ -215,7 +221,36 @@ export const tlonPlugin = createChatChannelPlugin<
       },
       resolveOutboundSessionRoute: resolveTlonOutboundSessionRoute,
     },
-    message: tlonMessageAdapter,
+    message: {
+      ...tlonMessageAdapter,
+      durableFinal: {
+        ...tlonMessageAdapter.durableFinal,
+        admitDeferredDelivery: ({ cfg, accountId, to, threadId }) => {
+          if (threadId != null) {
+            try {
+              const peer = requireTlonTarget(to);
+              // A group quote can replace the inherited root after queue admission.
+              // The sender validates that choice before upload or login.
+              if (peer.kind !== "group") {
+                const { ship } = resolveTlonAccount(cfg, accountId);
+                resolveTlonThreadRoot(
+                  peer,
+                  threadId,
+                  undefined,
+                  ship ? normalizeShip(ship) : undefined,
+                );
+              }
+            } catch (error) {
+              return {
+                status: "permanent_rejection",
+                reason: error instanceof Error ? error.message : String(error),
+              };
+            }
+          }
+          return { status: "allowed" };
+        },
+      },
+    },
     status: createComputedAccountStatusAdapter<ReturnType<typeof resolveTlonAccount>>({
       defaultRuntime: createDefaultChannelRuntimeState(DEFAULT_ACCOUNT_ID),
       collectStatusIssues: (accounts) => {
