@@ -28,6 +28,7 @@ For Android, set `ANDROID_SERIAL` to the emulator serial and `ANDROID_APK` to th
 node --import ./scripts/tsx.mjs test/fixtures/mobile-chat/run.ts android "$ANDROID_SERIAL" "$ANDROID_APK"
 ```
 
-Append `--video` to either command to keep the e2e recording and trace across the restart.
-The launcher prints the private output directory under `test/fixtures/mobile-chat/.e2e/`.
-These files can contain the setup code. Redact them before sharing.
+Append `--video` to keep two clips under `test/fixtures/mobile-chat/.e2e/`.
+`onboarding.mp4` stops before setup code entry. Recording resumes after pairing in
+`chat.mp4`, which includes the restart and follow-up. The launcher discards the
+runner report and leaves tracing off. Review the clips before sharing.

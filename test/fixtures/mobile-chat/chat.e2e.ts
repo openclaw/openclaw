@@ -1,13 +1,13 @@
 import { test } from "@e2e-dev/mobile";
 import { expect } from "e2e";
 import { chatScreen } from "./support/chat.ts";
-import { pairWithGateway, restartPairedChat } from "./support/launch.ts";
+import { closePairedChat, pairWithGateway, restartPairedChat } from "./support/launch.ts";
 import { conversation, submittedMessages } from "./support/messages.ts";
 
 test.describe("Chat after an app restart", () => {
   test.beforeEach(pairWithGateway);
 
-  test("Send a follow-up without pairing again", async ({ device, platform, screen }) => {
+  test("Send a follow-up without pairing again", async ({ app, device, platform, screen }) => {
     const phone = { device, platform, screen };
     const chat = chatScreen(phone);
     const { firstMessage, secondMessage, followUpMessage } = conversation();
@@ -26,7 +26,7 @@ test.describe("Chat after an app restart", () => {
     const followUpReplies = await chat.readReplies(followUpMessage);
     const followUpSent = await chat.message(followUpMessage).allTextContents();
     const finalDraft = await chat.composer.inputValue();
-    await device.closeApp();
+    await closePairedChat(app, device);
 
     expect(firstTurn).toEqual({
       draftBeforeSend: firstMessage.prompt,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempDisposable, rm } from "node:fs/promises";
+import { mkdir, mkdtempDisposable } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { startQaMockOpenAiServer } from "../../../extensions/qa-lab/api.ts";
@@ -84,11 +84,12 @@ await withBuiltGateway(
     }
 
     const id = randomUUID().slice(0, 8);
-    const output = join(import.meta.dirname, ".e2e", `results-${id}`);
+    const output = join(import.meta.dirname, ".e2e");
+    await mkdir(output, { recursive: true });
+    await using report = await mkdtempDisposable(join(output, "private-"));
+    const videoDir = join(output, `results-${id}`);
     if (option === "--video") {
-      console.log("Private video and trace (may contain the setup code):", output);
-    } else {
-      cleanup.defer(() => rm(output, { recursive: true, force: true }));
+      await mkdir(videoDir);
     }
     const runner = spawn(
       process.execPath,
@@ -100,8 +101,7 @@ await withBuiltGateway(
         "--device",
         device,
         "--output",
-        output,
-        ...(option === "--video" ? ["--video", "on", "--trace", "on"] : []),
+        report.path,
       ],
       {
         cwd: import.meta.dirname,
@@ -116,6 +116,7 @@ await withBuiltGateway(
           OC_DEVICE: device,
           OC_BUILD: resolve(build),
           OC_RUN_ID: id,
+          ...(option === "--video" ? { OC_VIDEO_DIR: videoDir } : {}),
           OC_MOCK_URL: mock.baseUrl,
           E2E_SECRET_SETUP: pairingInput,
         },
@@ -123,6 +124,9 @@ await withBuiltGateway(
     );
     const [exit] = await once(runner, "close");
     assert.equal(exit, 0, "Mobile test failed");
+    if (option === "--video") {
+      console.log("Recordings without the pairing code:", videoDir);
+    }
   },
   { scopes: ["operator.admin", "operator.pairing"] },
 );
