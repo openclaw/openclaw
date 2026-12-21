@@ -521,12 +521,13 @@ export function upsertWebPushSubscriptionInDatabase(
           existingRow.subscription_id,
         ) ?? null)
       : null;
-    const bindingChanged = Boolean(
+    const ownerChanged = Boolean(
       existingRow &&
       (existingRow.device_id !== row.device_id ||
-        existingRow.user_profile_id !== row.user_profile_id ||
-        existingPrincipalJson !== principalJson),
+        existingRow.user_profile_id !== row.user_profile_id),
     );
+    const bindingChanged =
+      ownerChanged || Boolean(existingRow && existingPrincipalJson !== principalJson);
     if (
       bindingChanged &&
       existingRow &&
@@ -549,7 +550,7 @@ export function upsertWebPushSubscriptionInDatabase(
             auth: row.auth,
             device_id: row.device_id,
             user_profile_id: row.user_profile_id,
-            preferences_json: bindingChanged ? null : (existingRow?.preferences_json ?? null),
+            preferences_json: ownerChanged ? null : (existingRow?.preferences_json ?? null),
             updated_at_ms: row.updated_at_ms,
           }),
         ),
