@@ -9,9 +9,11 @@ import {
   type ThemeColorMode,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
+import { CONTROL_UI_BOOT_COLORS } from "../../../src/shared/control-ui-theme-boot.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { ThemeValidationError, type ImportedCustomTheme } from "./custom-theme.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { settingsKeyForGateway } from "./settings.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import type { ThemeName } from "./theme.ts";
 
@@ -243,6 +245,37 @@ export function createThemeCatalog(
   }
 
   return {
+    select(id: ThemeName) {
+      if (gateway.connection.gatewayUrl !== ownerScope) {
+        return null;
+      }
+      const theme = this.theme(id);
+      if (!id.includes("/")) {
+        return theme;
+      }
+      const unavailable =
+        !snapshot.error &&
+        snapshot.themes.length > 0 &&
+        !snapshot.themes.some((entry) => entry.id === id);
+      try {
+        const key = settingsKeyForGateway(ownerScope) + ":palette";
+        if (theme) {
+          localStorage.setItem(
+            key,
+            JSON.stringify({ theme: id, fixedMode: theme.mode, ...theme.palette }, [
+              "theme",
+              "fixedMode",
+              "light",
+              "dark",
+              ...CONTROL_UI_BOOT_COLORS,
+            ]),
+          );
+        } else if (unavailable && JSON.parse(localStorage.getItem(key) ?? "null")?.theme === id) {
+          localStorage.removeItem(key);
+        }
+      } catch {}
+      return unavailable ? null : theme;
+    },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
       for (const entry of snapshot.themes) {
         ensureDefinition(entry.id);
