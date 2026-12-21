@@ -39,8 +39,10 @@ class LiveCameraInstrumentedTest {
       val runtime = checkNotNull(app.peekRuntime()) { "Manually pair the emulator before running live proof" }
       val target = runtime.chat.selectedTalkTarget()
       val endpoint =
-        app.prefs.gatewayRegistry.entries.value
-          .singleOrNull { it.stableId == target.gatewayId }
+        checkNotNull(
+          app.prefs.gatewayRegistry.entries.value
+            .singleOrNull { it.stableId == target.gatewayId },
+        ) { "Manually pair the emulator before live proof" }
       check(runtime.gatewayConnectionDisplay.value.isConnected && app.prefs.gatewayRegistry.activeStableId.value == target.gatewayId && endpoint.host == expectedGateway.host && endpoint.port == expectedGateway.port && endpoint.tls && endpoint.contextPath.isEmpty()) { "The selected Gateway is not the expected isolated test Gateway" }
       check(target.callKey == expectedCallKey) { "Select the expected test conversation before running live proof" }
     }
