@@ -106,6 +106,7 @@ import {
   type SubagentLifecycleOptions,
 } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { publishSubagentRunChanges } from "./subagent-registry-publication.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "./subagent-registry-read.js";
 import { settleRequesterTurnAfterSessionSpawns } from "./subagent-registry-requester-yield.js";
 import {
@@ -118,7 +119,10 @@ import { registerTerminalStateSignalAuthorityTests } from "./subagent-registry-t
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
-import { copySubagentRunRuntimeOwner } from "./subagent-run-generation.js";
+import {
+  copySubagentRunRuntimeOwner,
+  getSubagentRunRuntimeKey,
+} from "./subagent-run-generation.js";
 import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 type LifecycleControllerParams = SubagentLifecycleOptions;
@@ -481,6 +485,48 @@ describe("subagent registry lifecycle hardening", () => {
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockResolvedValue(true);
     internalSessionEffectsMocks.removeInternalSessionEffectsSession.mockClear();
+  });
+
+  it("prunes published retirements in tracking order without visiting unrelated runs", async () => {
+    const first = createRunEntry({ runId: "retire-first", collect: true, swarmRunId: "collector" });
+    const second = createRunEntry({ runId: "retire-second" });
+    const unrelated = createRunEntry({ runId: "retire-unrelated" });
+    const controller = createLifecycleController({ entry: first });
+    const entries = [first, second, unrelated];
+    const release = entries.map(seedResidentLifecycleRun);
+    onTestFinished(() => {
+      controller.clearRuntimeState();
+      for (const restore of release) {
+        restore();
+      }
+    });
+    controller.options.runs = subagentRuns;
+    const tracked = entries.map(({ runId }) => {
+      const current = subagentRuns.get(runId)!;
+      return copySubagentRunRuntimeOwner(current, { ...current });
+    });
+    for (const run of tracked) {
+      controller.bumpCleanupGeneration(run);
+      controller.options.resumedRuns.add(getSubagentRunRuntimeKey(run));
+    }
+    const readUnrelatedRun = vi.fn(() => unrelated.runId);
+    Object.defineProperty(tracked[2]!, "runId", { get: readUnrelatedRun });
+    const retire = vi.spyOn(controller.options.resumedRuns, "delete");
+    const wake = vi.fn(async () => {});
+
+    await controller.runRequesterSettleWake(tracked[0]!, wake, () => true);
+    expect(wake).toHaveBeenCalledOnce();
+    expect(retire).not.toHaveBeenCalled();
+    subagentRuns.delete(first.runId);
+    subagentRuns.delete(second.runId);
+    publishSubagentRunChanges([first.childSessionKey], [second.runId, "collector"]);
+
+    expect(readUnrelatedRun).not.toHaveBeenCalled();
+    expect(retire.mock.calls).toEqual([
+      [getSubagentRunRuntimeKey(tracked[0]!)],
+      [getSubagentRunRuntimeKey(tracked[1]!)],
+    ]);
+    expect([...controller.options.resumedRuns]).toEqual([getSubagentRunRuntimeKey(tracked[2]!)]);
   });
 
   it.each([
@@ -2887,18 +2933,12 @@ describe("subagent registry lifecycle hardening", () => {
       });
       await completeRun(controller, entry, {
         triggerCleanup: true,
-        ...(scenario === "missing output"
-          ? {}
-          : {
-              outcome: {
-                status: "error",
-                error:
-                  scenario === "tool-only success"
-                    ? "completed"
-                    : "provider failed after tool output",
-              },
+        ...(scenario === "provider failure"
+          ? {
+              outcome: { status: "error", error: "provider failed after tool output" },
               reason: SUBAGENT_ENDED_REASON_ERROR,
-            }),
+            }
+          : {}),
       });
       await waitForLifecycleState(() =>
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),

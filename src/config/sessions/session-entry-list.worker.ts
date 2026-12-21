@@ -66,6 +66,7 @@ import type {
 } from "./session-entry-read.types.js";
 import {
   attachSessionEntrySnapshots,
+  projectSessionRowEntry,
   sessionEntrySnapshotColumnsDefinition,
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
@@ -558,6 +559,9 @@ export function readSessionStoreProjection(
           control.throwIfCancelled();
           const page = readSessionEntryPage(database, scope, [], true, unseededKeys);
           if (page.entries.length) {
+            for (const summary of page.entries) {
+              summary.entry = projectSessionRowEntry(summary.entry);
+            }
             await sendPage(page.entries);
           }
           scope.afterSessionKey = page.nextSessionKey;
