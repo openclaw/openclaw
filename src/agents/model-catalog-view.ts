@@ -225,18 +225,20 @@ export function prepareModelCatalogView(params: {
   const agentDir = params.agentDir ?? resolveAgentDir(params.cfg, params.agentId);
   const catalog = [...params.snapshot.entries];
   if (
-    (params.view === "configured" || params.view === "default") &&
+    (params.view === "configured" || params.view === "default" || params.view === "all") &&
     params.snapshot.staticEntries?.length
   ) {
-    const policy = createModelVisibilityPolicy({
-      cfg: params.cfg,
-      catalog,
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel,
-      agentId: params.agentId,
-      ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
-      manifestPlugins: params.metadataSnapshot,
-    });
+    const createPolicy = () =>
+      createModelVisibilityPolicy({
+        cfg: params.cfg,
+        catalog: params.snapshot.entries,
+        defaultProvider: DEFAULT_PROVIDER,
+        defaultModel,
+        agentId: params.agentId,
+        ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+        manifestPlugins: params.metadataSnapshot,
+      });
+    let policy: ReturnType<typeof createPolicy> | undefined;
     const keyOf = createModelCatalogIdentityKeyResolver();
     const seen = new Set(catalog.map(keyOf));
     const retainedKey = params.retainedModel
@@ -246,21 +248,24 @@ export function prepareModelCatalogView(params: {
         })
       : undefined;
     let discovered: Set<string> | undefined;
-    if (params.view === "default" && params.snapshot.acceptedDiscoveryOrigins) {
+    if (params.view !== "configured" && params.snapshot.acceptedDiscoveryOrigins) {
       for (const { provider } of params.snapshot.acceptedDiscoveryOrigins) {
         (discovered ??= new Set<string>()).add(normalizeProviderId(provider));
       }
     }
     for (const entry of params.snapshot.staticEntries) {
       const key = keyOf(entry);
-      const explicit = policy.configuredKeys.has(key) || key === retainedKey;
-      const include =
-        params.view === "configured"
-          ? explicit
-          : explicit ||
-            (!discovered?.has(normalizeProviderId(entry.provider)) &&
-              policy.allows({ provider: entry.provider, model: entry.id }));
-      if (!seen.has(key) && include) {
+      if (seen.has(key)) {
+        continue;
+      }
+      const fallback =
+        params.view !== "configured" && !discovered?.has(normalizeProviderId(entry.provider));
+      if (
+        (fallback && params.view === "all") ||
+        key === retainedKey ||
+        (policy ??= createPolicy()).configuredKeys.has(key) ||
+        (fallback && policy.allows({ provider: entry.provider, model: entry.id }))
+      ) {
         seen.add(key);
         catalog.push(entry);
       }
