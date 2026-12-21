@@ -17,6 +17,7 @@ import {
 } from "../config/sessions/session-pending-input-value.js";
 import type { SessionPendingInputRow } from "../config/sessions/session-pending-input.types.js";
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
+import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
@@ -184,8 +185,7 @@ async function recoverScriptWake(
   assertCurrent();
   if (
     expectedTarget.retainedScriptWake?.jobRevision !== origin.jobRevision ||
-    expectedTarget.sessionId !== target.sessionId ||
-    expectedTarget.sessionKey !== target.sessionKey
+    !matchesSessionTranscriptRef(expectedTarget, target.sessionKey, target.sessionId)
   ) {
     throw new Error("The automation or its original conversation changed.");
   }
