@@ -1,4 +1,60 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e-real-gateway (2/3)",
+      "reason": "The result disclosure detached on reload after approval and configuration checks passed."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate gate for the waived real-Gateway UI failure."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Aggregate gate for the two waived native qualification jobs."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Android dependency resolution prevented native qualification before runtime tests."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "reason": "Accept the unresolved first-send UNAVAILABLE risk for this beta after intermittent native qualification results."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-1 (bun)",
+      "reason": "Accept the intermittent memory watcher readiness assertion before crash simulation."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Aggregate gate for the waived extension shard."
+    },
+    {
+      "targetVersion": "2026.12.18-beta.3",
+      "targetSha": "0ad63f16054f0bacfcfda4a3ef37740bd0f3184f",
+      "childRole": "releaseChecksIndependent",
+      "reason": "Independent checks passed after the original dispatch adoption deadline and cannot be bound to the parent."
+    }
+  ]
 }
