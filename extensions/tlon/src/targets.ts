@@ -108,8 +108,8 @@ export function formatTargetHint(): string {
   return "dm/~sampel-palnet | ~sampel-palnet | club:0v1.abcde | chat/~host-ship/channel | group:~host-ship/channel";
 }
 
-export function normalizeTlonPostId(input: string | number): string | undefined {
-  if (typeof input === "number" && !Number.isSafeInteger(input)) {
+export function normalizeTlonPostId(input: unknown): string | undefined {
+  if (typeof input !== "string" && !Number.isSafeInteger(input)) {
     return undefined;
   }
   const raw = String(input).trim();
@@ -119,11 +119,7 @@ export function normalizeTlonPostId(input: string | number): string | undefined 
   return raw.replaceAll(".", "");
 }
 
-export function resolveTlonThreadRoot(
-  target: TlonTarget,
-  threadId?: string | number | null,
-  replyTo?: string | number | null,
-) {
+export function resolveTlonThreadRoot(target: TlonTarget, threadId?: unknown, replyTo?: unknown) {
   if (target.kind !== "group") {
     if (threadId != null) {
       throw new Error("Use a Tlon channel target to reply to a group post.");

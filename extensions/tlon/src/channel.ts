@@ -154,6 +154,19 @@ export const tlonPlugin = createChatChannelPlugin<
     doctor: tlonDoctor,
     threading: {
       threadAddressing: "message",
+      deliveryThreadIds: {
+        send: ({ to, target, threadId, replyTo }) => {
+          if (threadId == null && replyTo == null) {
+            return undefined;
+          }
+          const raw = to ?? target;
+          const peer = typeof raw === "string" && parseTlonTarget(raw);
+          if (!peer) {
+            throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
+          }
+          return resolveTlonThreadRoot(peer, threadId, replyTo);
+        },
+      },
       operations: {
         reply: {
           action: "send",

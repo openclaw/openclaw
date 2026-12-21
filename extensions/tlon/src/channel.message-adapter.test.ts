@@ -12,6 +12,31 @@ import { tlonPlugin } from "./channel.js";
 
 const cfg = {};
 
+it("selects a canonical Tlon parent before binding ordinary sends", () => {
+  const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
+  const to = "chat/~nec/general";
+  expect(select({ to, threadId: "1.234", replyTo: "1234" })).toBe("1234");
+  expect(select({ target: "group:~nec/general", replyTo: "1.234" })).toBe("1234");
+  expect(select({ to, threadId: 1234 })).toBe("1234");
+  expect(select({ to, threadId: null })).toBeUndefined();
+  expect(select({ to: "~nec" })).toBeUndefined();
+  expect(() => select({ to, threadId: "1234", replyTo: "2.345" })).toThrow(/one numeric/);
+  for (const threadId of [
+    "",
+    " ",
+    "1.23",
+    0,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    false,
+    [1234],
+    {},
+  ]) {
+    expect(() => select({ to, threadId })).toThrow(/numeric/);
+  }
+});
+
 it("uses the same numeric group post in the command and session route", async () => {
   const operation = expectDefined(tlonPlugin.threading?.operations?.reply, "Tlon thread reply");
   const target = "chat/~nec/general";
