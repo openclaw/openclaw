@@ -228,3 +228,23 @@ it("carries the writer's display seq from a matching anchor to public listeners"
   expect(internalListener.mock.calls[0]?.[0]).toMatchObject({ messageSeq: 3, anchor });
   expect(internalListener.mock.calls[1]?.[0]).not.toHaveProperty("anchor");
 });
+
+it("prefers the writer's display seq over a caller's position-derived seq", () => {
+  const { publicListener } = listen();
+  emitSessionTranscriptUpdate({
+    target,
+    messageId: "msg-1",
+    messageSeq: 7,
+    anchor: {
+      ...target,
+      storePath: "/tmp/sessions.json",
+      generation: "gen-1",
+      entryId: "msg-1",
+      rawSeq: 9,
+      effectiveParentId: null,
+      activeMessagePosition: 6,
+      displaySeq: 2,
+    },
+  });
+  expect(publicListener).toHaveBeenCalledWith({ ...identity, messageId: "msg-1", messageSeq: 2 });
+});

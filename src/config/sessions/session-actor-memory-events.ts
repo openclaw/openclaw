@@ -93,7 +93,8 @@ export function createSessionActorMemoryEvents(options: {
             isRecord(node.entry) && typeof node.entry.parentId === "string"
               ? node.entry.parentId
               : null,
-          activeMessagePosition: messagePosition++,
+          activeMessagePosition: messagePosition,
+          displaySeq: ++messagePosition,
           ...(idempotencyKey ? { idempotencyKey } : {}),
           ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
           ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),

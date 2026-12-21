@@ -429,8 +429,17 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       entryId: params.messageId,
       message: params.message,
     });
-  const existingAppendResult = (found: { message: unknown; messageId: string }) => {
-    const anchor = readAnchor(found);
+  const existingAppendResult = (found: {
+    message: unknown;
+    messageId: string;
+    timestamp?: string;
+  }) => {
+    const anchor = stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      readAnchor(found),
+      found,
+    );
     if (pending) {
       if (
         found.messageId !== pending.inputId ||

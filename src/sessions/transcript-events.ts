@@ -159,7 +159,7 @@ function normalizeSessionTranscriptUpdate(
   const messageId = normalizeOptionalString(update.messageId);
   const anchor = messageId && update.anchor?.entryId === messageId ? update.anchor : undefined;
   const messageSeq =
-    asPositiveSafeInteger(update.messageSeq) ?? asPositiveSafeInteger(anchor?.displaySeq);
+    asPositiveSafeInteger(anchor?.displaySeq) ?? asPositiveSafeInteger(update.messageSeq);
   const sessionKey = normalizeOptionalString(update.sessionKey) ?? target?.sessionKey;
   const agentId = normalizeOptionalString(update.agentId) ?? target?.agentId;
   const sessionId = normalizeOptionalString(update.sessionId) ?? target?.sessionId;

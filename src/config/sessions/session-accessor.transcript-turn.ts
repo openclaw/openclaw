@@ -578,7 +578,7 @@ async function publishTranscriptTurnUpdate(params: {
   }
   const sequencedMessages = appendedMessages.map((message) => ({
     message,
-    messageSeq: readCommittedTranscriptMessageSequence(message),
+    messageSeq: message.anchor?.displaySeq ?? readCommittedTranscriptMessageSequence(message),
   }));
   if (
     sequencedMessages.length > 1 &&
@@ -594,6 +594,7 @@ async function publishTranscriptTurnUpdate(params: {
       message: message.message,
       messageId: message.messageId,
       ...(messageSeq !== undefined ? { messageSeq } : {}),
+      ...(message.anchor ? { anchor: message.anchor } : {}),
       ...(runId ? { runId } : {}),
     });
   }
