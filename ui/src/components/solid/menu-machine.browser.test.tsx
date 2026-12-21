@@ -73,9 +73,11 @@ it("resolves the first registered highlight still owned by the menu", async () =
   const duplicate = view.getByText("Duplicate");
   const nested = view.getByRole("menu", { name: "Nested" });
   active.before(duplicate);
+  using closest = vi.spyOn(view.getByText("Other"), "closest");
   expect(service.computed("highlightedId")).toBe(active.id);
   nested.append(active);
   expect(service.computed("highlightedId")).toBe(duplicate.id);
+  expect(closest).not.toHaveBeenCalled();
 });
 
 it.each(["ltr", "rtl"] as const)("backs out of a cold submenu before Escape in %s", (dir) => {
