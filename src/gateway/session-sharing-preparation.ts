@@ -247,8 +247,12 @@ export async function prepareSessionMutationFacts(
       }
       const created = readSessionEntryCreatedEntry(change, creation);
       if (created && adoptCreatedEntry) {
-        adoptCreatedEntry(created, change);
         creation = undefined;
+        try {
+          adoptCreatedEntry(created, change);
+        } catch {
+          invalidate();
+        }
         return;
       }
     }
@@ -545,8 +549,10 @@ export async function prepareSessionMutationFacts(
     const readSource = selectedSharing?.source;
     selectedPaths.add(path.resolve(selected.storePath));
     selectedPaths.add(
-      readSource?.path ??
-        resolveUnsuffixedSqliteTargetFromSessionStorePath(selected.storePath).path,
+      path.resolve(
+        readSource?.path ??
+          resolveUnsuffixedSqliteTargetFromSessionStorePath(selected.storePath).path,
+      ),
     );
     if (sharing) {
       const sourceCandidates = discoveryCandidates.filter((candidate) =>
