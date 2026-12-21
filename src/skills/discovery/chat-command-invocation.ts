@@ -121,8 +121,11 @@ export function expandBundleCommandPromptTemplate(template: string, args?: strin
   let usedArgs = false;
   const rendered = template
     .replace(
-      /\$(?:ARGUMENTS(?:\[(\d+)\])?|(\d+))/gu,
+      /(?:(?<!\\)\\)?\$(?:ARGUMENTS(?:\[(\d+)\])?|(\d+))/gu,
       (placeholder, index: string | undefined, shorthand: string | undefined) => {
+        if (placeholder.startsWith("\\")) {
+          return placeholder.slice(1);
+        }
         const position = index ?? shorthand;
         const value =
           position === undefined

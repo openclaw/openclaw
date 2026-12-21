@@ -158,6 +158,10 @@ describe("skill commands", () => {
         { ...command, promptTemplate: "$0 / $1 / $2 / $3 / $4\n$ARGUMENTS" },
       ]).body,
     ).toBe(`old $1.md / new file.md /  / #123 / $4\n${args}`);
+    const escaped = String.raw`Cost: \$1.00. Path: \\$1. Input: $ARGUMENTS`;
+    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate: escaped }]).body).toBe(
+      String.raw`Cost: $1.00. Path: \\new.md. Input: old.md new.md`,
+    );
   });
 
   it("leaves unknown leading slash commands byte-identical", () => {
