@@ -287,7 +287,7 @@ describe("Gateway catalog worker pool", () => {
       });
       try {
         await refresh();
-        expect(process.env[envKey]).toBe(value);
+        expect(process.env[envKey]).toBeUndefined();
       } finally {
         restore();
       }

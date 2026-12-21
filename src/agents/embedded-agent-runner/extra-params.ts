@@ -1,4 +1,6 @@
 import {
+  type TransportStream,
+  resolveWrappedOutputReservation,
   isOpenAIResponsesApi,
   canonicalizeMaxTokensParam,
   resolveMaxTokensParam,
@@ -565,8 +567,13 @@ export function applyExtraParamsToAgent(
     fallbackActive?: boolean;
     auth?: ProviderPrepareExtraParamsContext["auth"];
     nativeWebSearchPolicyContext?: NativeWebSearchToolPolicyParams;
+    resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   },
-) {
+): {
+  effectiveExtraParams: Record<string, unknown>;
+  nativeWebSearchAllowedByToolPolicy: boolean | undefined;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
+} {
   const selectedModel = { provider, modelId };
   const providerRuntimeHandle = ensureProviderRuntimePluginHandle({
     ...selectedModel,
@@ -700,10 +707,20 @@ export function applyExtraParamsToAgent(
 
   agent.streamFn = createMinimaxThinkingDisabledWrapper(agent.streamFn, thinkingLevel);
 
-  agent.streamFn = createOpenAICompletionsPayloadPolicyWrapper(
+  const providerOutputTokens =
+    pluginWrappedStreamFn && pluginWrappedStreamFn !== providerStreamBase
+      ? resolveWrappedOutputReservation(
+          options?.resolveOutputTokens,
+          pluginWrappedStreamFn.resolveRequestOutputTokens ??
+            providerRuntimeHandle.plugin?.resolveRequestOutputTokens,
+        )
+      : options?.resolveOutputTokens;
+  const payloadPolicy = createOpenAICompletionsPayloadPolicyWrapper(
     requireBaseStreamFn(agent.streamFn),
     [effectiveExtraParams, override],
+    providerOutputTokens,
   );
+  agent.streamFn = payloadPolicy;
 
   const rawParallelToolCalls = resolveAliasedParamValue(
     [effectiveExtraParams, override],
@@ -720,5 +737,11 @@ export function applyExtraParamsToAgent(
   // Payload patches run inside out. Apply the model's opt-out after extra_body
   // and parallel calls so the next observer sees only admitted controls.
   agent.streamFn = createOpenAICompletionsToolsCompatWrapper(agent.streamFn);
-  return { effectiveExtraParams, nativeWebSearchAllowedByToolPolicy };
+  return {
+    effectiveExtraParams,
+    nativeWebSearchAllowedByToolPolicy,
+    resolveOutputTokens: resolveExplicitCachedContent(streamParams)
+      ? undefined
+      : payloadPolicy.resolveOutputTokens,
+  };
 }

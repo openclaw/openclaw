@@ -420,6 +420,7 @@ export function buildCodexRuntimeThreadConfigForRun(
   config: JsonObject | undefined,
   options: {
     nativeCodeModeEnabled?: boolean;
+    hostedWebSearchSurfaceEnabled?: boolean;
     nativeExecutionPolicy?: CodexThreadConfigurationOptions["nativeExecutionPolicy"];
     nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
     nativeCodeModeOnlyEnabled?: boolean;
@@ -461,7 +462,9 @@ export function buildCodexRuntimeThreadConfigForRun(
   const webSearchConfig = resolveCodexWebSearchPlan({
     config: params.config,
     disableTools: params.disableTools,
-    nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled,
+    nativeToolSurfaceEnabled:
+      options.hostedWebSearchSurfaceEnabled ??
+      (isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled),
     nativeProviderWebSearchSupport: options.nativeProviderWebSearchSupport,
     webSearchAllowed: webSearchDenied ? false : options.webSearchAllowed,
   }).threadConfig;

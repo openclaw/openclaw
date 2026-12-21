@@ -166,6 +166,19 @@ it.each([
   }
 });
 
+it("skips a text-only music model when its sibling accepts the supplied cover", async () => {
+  const provider = createProvider("music", {
+    edit: { enabled: true, maxInputImages: 2, maxInputImagesByModel: { song: 0 } },
+  });
+  providers = [provider];
+  const result = await runGenerateMusic(
+    { inputImages: [{ url: "https://example.test/cover.png" }] },
+    { primary: "music/song", fallbacks: ["music/clip"] },
+  );
+  expect(provider.generateMusic).toHaveBeenCalledTimes(1);
+  expect(result.model).toBe("clip");
+});
+
 it("skips candidates with insufficient reference-image capacity", async () => {
   const incompatible = createProvider("fal", { edit: { enabled: true, maxInputImages: 1 } });
   providers = [

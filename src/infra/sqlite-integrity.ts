@@ -1,6 +1,5 @@
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
-import type { SqliteCleanCloseSealRefusal } from "./sqlite-clean-close-seal.js";
 import { recordSqliteDatabaseIntegrity } from "./sqlite-database-admission.js";
 import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import {
@@ -34,7 +33,7 @@ export type SqliteIntegrityCheck = SqliteIntegrityCheckOptions & {
 export type SqliteIntegrityOperation<T> = Generator<SqliteIntegrityCheck, T, void>;
 
 export type SqliteIntegrityDiagnostics = {
-  integrityGateReason?: "revoked" | "dirty-receipt" | SqliteCleanCloseSealRefusal | "lease-class";
+  integrityGateReason?: "revoked" | "dirty-receipt" | "no-proof" | "lease-class";
   integrityGateMode?: "quick" | "full" | "deferred";
   integrityGateMs?: number;
   integrityGateOutcome?: "healthy" | "failed" | "cached" | "pending";

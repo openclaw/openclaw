@@ -2,7 +2,8 @@ import type { CopilotClient, CopilotClientOptions } from "@microsoft/copilot-sdk
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ClientCreateOptions, PoolKey } from "./runtime.js";
+import type { ClientCreateOptions } from "./client-options.js";
+import type { PoolKey } from "./runtime.js";
 import { createCopilotClientPool } from "./runtime.js";
 
 const artifactMock = vi.hoisted(() => ({ capture: vi.fn(), validate: vi.fn() }));

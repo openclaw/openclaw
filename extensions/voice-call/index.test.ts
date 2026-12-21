@@ -468,6 +468,22 @@ it.each(["voicecall.initiate", "voicecall.start"])(
   },
 );
 
+it("names the answered call when a call turn places a call", async () => {
+  const { service, toolFactory } = registerVoiceCall({ logger: noopLogger });
+  await service.start(createServiceContext());
+  const place = (toolBindings?: Record<string, unknown>) =>
+    toolFactory({
+      agentId: "main",
+      sessionKey: "agent:main:voice:15550001111",
+      toolBindings,
+    }).execute("id", { action: "initiate_call", to: "+15550001234", message: "Hi" });
+  await place({ voice_call: { kind: "call-turn", callId: "call-answered" } });
+  await place();
+
+  const placed = vi.mocked(runtimeStub.manager["initiateCall"]).mock.calls.map((c) => c[2]);
+  expect(placed.map((opts) => opts?.placingCallId)).toEqual(["call-answered", undefined]);
+});
+
 it("keeps a sandboxed placing session's requirement on calls by tool or named requester", async () => {
   const { methods, service, toolFactory } = registerVoiceCall({
     logger: noopLogger,

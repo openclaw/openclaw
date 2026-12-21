@@ -56,6 +56,39 @@ function pacedServices(
 }
 
 describe("CronService restart catch-up with dynamic cadence", () => {
+  it("does not reuse a consumed paced deadline after reported writes", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({ status: "ok", nextCheck: { delayMs: PACED_DELAY } })
+      .mockResolvedValue({
+        status: "error",
+        error: "provider overloaded",
+        hadPotentialSideEffects: true,
+      });
+    const { original, restarted } = pacedServices(storePath, run);
+    try {
+      await original.start();
+      const job = await original.add(pacedReminder("paced write", "0 12 * * *"));
+      vi.setSystemTime(FIRST_RUN_AT);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.state.pacedNextRunAtMs).toBe(
+        FIRST_RUN_AT + PACED_DELAY,
+      );
+      vi.setSystemTime(FIRST_RUN_AT + PACED_DELAY);
+      await original.run(job.id, "due");
+      expect((await original.readJob(job.id))?.state.nextRunAtMs).toBe(
+        FIRST_RUN_AT + 24 * 60 * MINUTE,
+      );
+      vi.setSystemTime(FIRST_RUN_AT + PACED_DELAY + MINUTE);
+      expect(await original.run(job.id, "due")).toMatchObject({ ok: true, ran: false });
+      expect(run).toHaveBeenCalledTimes(2);
+    } finally {
+      original.stop();
+      restarted.stop();
+    }
+  });
+
   it.each([
     "Session target preparation outlived its attempt: This agent run is no longer active. Start a new turn to retry.",
     "temporary timeout",

@@ -116,11 +116,15 @@ function resolveOllamaNativeNumCtx(model: ProviderRuntimeModel): number | undefi
   return effective !== undefined && effective > 0 ? Math.floor(effective) : undefined;
 }
 
-function resolveOllamaModelOptions(model: ProviderRuntimeModel): Record<string, unknown> {
+export function resolveOllamaModelOptions(
+  model: ProviderRuntimeModel,
+  maxTokens?: number,
+): Record<string, unknown> {
   const numCtx = resolveOllamaNativeNumCtx(model);
   return {
     num_predict: model.maxTokens,
     ...pickOllamaParams(model.params, OLLAMA_OPTION_PARAM_KEYS),
+    ...(typeof maxTokens === "number" ? { num_predict: maxTokens } : {}),
     ...(numCtx !== undefined ? { num_ctx: numCtx } : {}),
   };
 }
@@ -150,7 +154,7 @@ function resolveStreamingTextDelta(previousText: string, nextText: string): stri
   return nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
 }
 
-export function buildOllamaChatRequest(params: {
+type OllamaChatRequestParams = {
   modelId: string;
   providerId?: string;
   messages: OllamaChatMessage[];
@@ -158,15 +162,45 @@ export function buildOllamaChatRequest(params: {
   options?: Record<string, unknown>;
   requestParams?: Record<string, unknown>;
   stream?: boolean;
-}): OllamaChatRequest {
+};
+
+export function buildOllamaChatRequest(params: OllamaChatRequestParams): OllamaChatRequest {
+  return buildChatRequest(params, "reference");
+}
+
+function buildChatRequest(
+  params: OllamaChatRequestParams,
+  source: "reference" | "selected",
+): OllamaChatRequest {
+  // A selected ID already excludes the provider. Its first segment can be
+  // an installed namespace, even if it matches the configured provider key.
   return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
+    model:
+      source === "selected"
+        ? params.modelId.trim()
+        : normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
     messages: params.messages,
     stream: params.stream ?? true,
     ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
     ...(params.options ? { options: params.options } : {}),
     ...params.requestParams,
   };
+}
+
+export function resolveOllamaRequestFormat(
+  model: ProviderRuntimeModel,
+  hasTools: boolean,
+  responseFormat?: Record<string, unknown>,
+  baseUrl = model.baseUrl,
+) {
+  return hasTools
+    ? { omitsResponseFormat: true, format: undefined }
+    : {
+        omitsResponseFormat: false,
+        format:
+          resolveOllamaResponseFormat(responseFormat, { baseUrl, modelId: model.id }) ??
+          model.params?.format,
+      };
 }
 
 function resolveOllamaResponseFormat(
@@ -405,6 +439,7 @@ function refusedConfiguredSocket(error: unknown, url: string): boolean {
 }
 
 function createRawOllamaStreamFn(
+  modelIdSource: "reference" | "selected",
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
@@ -439,10 +474,12 @@ function createRawOllamaStreamFn(
         );
         const ollamaTools = extractOllamaTools(context.tools);
 
-        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(model);
+        const ollamaOptions: Record<string, unknown> = resolveOllamaModelOptions(
+          model,
+          options?.maxTokens,
+        );
         for (const [option, wireKey] of [
           ["temperature", "temperature"],
-          ["maxTokens", "num_predict"],
           ["topP", "top_p"],
           ["frequencyPenalty", "frequency_penalty"],
           ["presencePenalty", "presence_penalty"],
@@ -457,13 +494,12 @@ function createRawOllamaStreamFn(
         }
         normalizeOllamaGreedySamplingOptions(ollamaOptions);
 
-        const responseFormat =
-          ollamaTools.length > 0
-            ? undefined
-            : (resolveOllamaResponseFormat(options?.responseFormat, {
-                baseUrl,
-                modelId: model.id,
-              }) ?? model.params?.format);
+        const { format: responseFormat } = resolveOllamaRequestFormat(
+          model,
+          ollamaTools.length > 0,
+          options?.responseFormat,
+          baseUrl,
+        );
         const think = resolveOllamaThink(
           model,
           baseUrl,
@@ -477,15 +513,18 @@ function createRawOllamaStreamFn(
           ...(responseFormat !== undefined ? { format: responseFormat } : {}),
         };
 
-        const body = buildOllamaChatRequest({
-          modelId: model.id,
-          providerId: model.provider,
-          messages: ollamaMessages,
-          stream: true,
-          tools: ollamaTools,
-          options: ollamaOptions,
-          requestParams,
-        });
+        const body = buildChatRequest(
+          {
+            modelId: model.id,
+            providerId: model.provider,
+            messages: ollamaMessages,
+            stream: true,
+            tools: ollamaTools,
+            options: ollamaOptions,
+            requestParams,
+          },
+          modelIdSource,
+        );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
         const headers =
@@ -896,7 +935,9 @@ export function createOllamaStreamFn(
   defaultHeaders?: ModelRequestHeaders,
 ): StreamFn {
   return wrapOllamaToolNames(
-    createPlainTextToolCallCompatWrapper(createRawOllamaStreamFn(baseUrl, defaultHeaders)),
+    createPlainTextToolCallCompatWrapper(
+      createRawOllamaStreamFn("reference", baseUrl, defaultHeaders),
+    ),
   );
 }
 
@@ -914,6 +955,7 @@ export function createConfiguredOllamaStreamFn(params: {
   return wrapOllamaToolNames(
     createPlainTextToolCallCompatWrapper(
       createRawOllamaStreamFn(
+        "selected",
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,

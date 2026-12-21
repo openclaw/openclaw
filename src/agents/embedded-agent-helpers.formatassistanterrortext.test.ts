@@ -152,9 +152,6 @@ describe("formatAssistantErrorText", () => {
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("4381 min");
     expect(result).toContain("go plan");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
   });
 
   it("returns context overflow for Anthropic 'Request size exceeds model context window'", () => {
@@ -347,7 +344,6 @@ describe("formatAssistantErrorText", () => {
   ])("surfaces token limits from %s", (_carrier, msg) => {
     const userFacing = formatUserFacingAssistantErrorText(msg);
     expect(userFacing).toBe(replyLimitCopy);
-    expect(userFacing).not.toContain("deepseek-v4-flash:0731");
   });
 
   it("surfaces token limits from provider-wrapped HTTP errors", () => {
@@ -373,9 +369,6 @@ describe("formatAssistantErrorText", () => {
     );
     const result = formatAssistantErrorText(msg);
     expect(result).toContain("30 seconds");
-    expect(result).not.toBe(
-      "⚠️ The AI service needs a short break. Please try again in a few minutes.",
-    );
     expect(formatUserFacingAssistantErrorText(msg)).toContain("30 seconds");
   });
 
@@ -406,7 +399,6 @@ describe("formatAssistantErrorText", () => {
     const reportedPayload = makeAssistantError('HTTP 401: "Invalid token"');
     const friendly = formatAssistantErrorText(reportedPayload);
     expect(friendly).toBe(authInvalidTokenCopy);
-    expect(friendly).not.toContain("Invalid token");
   });
 
   it("uses structured error body detail for model-not-found copy", () => {

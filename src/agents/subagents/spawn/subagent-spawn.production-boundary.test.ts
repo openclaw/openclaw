@@ -2,7 +2,6 @@
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -16,7 +15,6 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
-import { beginSessionEffect } from "../../../sessions/session-controller.lifecycle.js";
 import {
   getRpcSource,
   getRpcSourceIdentity,
@@ -56,7 +54,6 @@ import { registerNativePluginSpawnCases } from "./subagent-spawn.plugin-native.t
 import { readBoundExecutionState } from "./subagent-spawn.production-boundary.diagnostics.test-support.js";
 import {
   createBoundSpawnInvocation,
-  createBoundWorker,
   createSpawnBoundaryParent,
   createSpawnOperatorSource,
   holdSpawnCapacity,
@@ -514,176 +511,113 @@ describe("recursive spawn production boundary", () => {
     },
   );
 
-  it.each([
-    "current",
-    "replaced-session",
-    "replaced-gateway",
-    "worker-current",
-    "worker-reassigned",
-    "worker-reassigned-during-delete",
-  ] as const)("fences queued cleanup at the real session deletion boundary: %s", async (target) => {
-    const bound = await createBoundParent();
-    const { context, runtime } = await createBoundGateway(bound);
-    const childSessionKey = "agent:main:subagent:queued-cleanup";
-    const childScope = { storePath: bound.storePath, sessionKey: childSessionKey };
-    const original = {
-      sessionId: "queued-cleanup-session",
-      lifecycleRevision: "queued-cleanup-generation",
-      updatedAt: 1,
-      label: "original",
-    };
-    await upsertSessionEntryCore(childScope, original);
-    let expectedEntry = loadSessionEntry(childScope);
-    const worker = target.startsWith("worker-") ? await createBoundWorker(bound) : undefined;
-    let replacementClaim:
-      | Awaited<ReturnType<NonNullable<typeof worker>["store"]["claimTurn"]>>
-      | undefined;
-    const results: boolean[] = [];
-    const errors: unknown[] = [];
-    const failures: unknown[] = [];
-    const interrupted = createDeferred();
-    let work: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
-    const caller = expectDefined(
-      createAdmittedGatewayToolCallerIdentity({
-        admittedRunContext: bound.admitted,
-        agentId: "main",
-        sessionKey: parentSessionKey,
-      }),
-      "admitted cleanup caller",
-    );
-    const reassignWorker = async () => {
-      const current = expectDefined(worker, "worker to reassign");
-      await current.store.releaseTurn(current.claim);
-      replacementClaim = await current.store.claimTurn({
-        ...current.session,
-        owner: current.claim.owner,
-        claimId: "replacement-claim",
-        runId: "replacement-run",
-      });
-    };
-    reserveSwarmRun({
-      groupId: "queued-cleanup",
-      runId: "queued-cleanup",
-      maxConcurrent: 1,
-      activeRunIds: ["cleanup-capacity"],
-    });
-    const activate = (identity: typeof caller) =>
-      withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
-        withGatewayToolCallerIdentity(identity, () =>
-          activateSwarmRun({
-            groupId: "queued-cleanup",
-            runId: "queued-cleanup",
-            start: async () => {},
-            onStartFailure: () => true,
-            onRemoved: async () => {
-              results.push(
-                await cleanupProvisionalSession(childSessionKey, {
-                  expectedSessionId: original.sessionId,
-                  expectedLifecycleRevision: original.lifecycleRevision,
-                  callGateway: async (request) => {
-                    try {
-                      return await callSubagentGateway(request);
-                    } catch (error) {
-                      errors.push(error);
-                      throw error;
-                    }
-                  },
-                }),
-              );
-            },
-          }),
-        ),
-      );
-    try {
-      if (target === "worker-reassigned-during-delete") {
-        work = await beginSessionEffect({
-          scope: bound.storePath,
-          identities: [childSessionKey, original.sessionId],
-          assertAllowed: () => {},
-          onInterrupt: () => interrupted.resolve(),
-        });
-      }
-      if (worker) {
-        expect(bound.admitted.executionIdentityToken).toBeDefined();
-        await worker.capability.run((identity) =>
-          activate({
-            ...caller,
-            workerTurnClaim: identity.turnClaim,
-            workerTurnExecutionIdentityCapability: worker.capability,
-            executionIdentityToken: identity.executionIdentityToken,
-          }),
-        );
-      } else {
-        await activate(caller);
-      }
-      if (target === "replaced-session") {
-        await upsertSessionEntryCore(childScope, {
-          ...original,
-          sessionId: "replacement-session",
-          lifecycleRevision: "replacement-generation",
-          label: "replacement",
-        });
-        expectedEntry = loadSessionEntry(childScope);
-      } else if (target === "replaced-gateway") {
-        bound.gatewayBinding.current = { ...context };
-      } else if (target === "worker-reassigned" && worker) {
-        await reassignWorker();
-      }
-      const removal = withGatewayToolCallerIdentity(
-        {
+  it.each(["current", "replaced-session", "replaced-gateway"] as const)(
+    "fences queued cleanup at the real session deletion boundary: %s",
+    async (target) => {
+      const bound = await createBoundParent();
+      const { context, runtime } = await createBoundGateway(bound);
+      const childSessionKey = "agent:main:subagent:queued-cleanup";
+      const childScope = { storePath: bound.storePath, sessionKey: childSessionKey };
+      const original = {
+        sessionId: "queued-cleanup-session",
+        lifecycleRevision: "queued-cleanup-generation",
+        updatedAt: 1,
+        label: "original",
+      };
+      await upsertSessionEntryCore(childScope, original);
+      let expectedEntry = loadSessionEntry(childScope);
+      const results: boolean[] = [];
+      const errors: unknown[] = [];
+      const failures: unknown[] = [];
+      const caller = expectDefined(
+        createAdmittedGatewayToolCallerIdentity({
+          admittedRunContext: bound.admitted,
           agentId: "main",
-          sessionKey: "agent:main:subagent:cleanup-remover",
-          gatewayContextResolver: () => context,
-        },
-        async () => {
-          const hold = expectDefined(holdQueuedSwarmRun("queued-cleanup"), "cleanup reservation");
-          expect(hold.withdraw()).toBe(true);
-          await hold.release();
-        },
+          sessionKey: parentSessionKey,
+        }),
+        "admitted cleanup caller",
       );
-      if (target === "worker-reassigned-during-delete" && worker) {
-        await Promise.race([
-          interrupted.promise,
-          removal.then(() => {
-            throw new Error("cleanup ended before the session mutation barrier");
-          }),
-        ]);
-        await reassignWorker();
-        work?.release();
-      }
-      await removal;
-      const deleted = target === "current" || target === "worker-current";
-      expect(results, errors.map(String).join("\n")).toEqual([deleted]);
-      if (deleted) {
-        expect(errors).toEqual([]);
-        expect(loadSessionEntry(childScope)).toBeUndefined();
-      } else {
-        expect(errors).toHaveLength(1);
-        expect(loadSessionEntry(childScope)).toEqual(expectedEntry);
-      }
-      if (replacementClaim && worker) {
-        expect(worker.store.validateTurnClaim(replacementClaim)).toBe(true);
-      }
-      expect(runEmbeddedAgent).not.toHaveBeenCalled();
-    } catch (error) {
-      failures.push(error);
-    } finally {
-      await collectFailures(failures, () => {
-        work?.release();
+      reserveSwarmRun({
+        groupId: "queued-cleanup",
+        runId: "queued-cleanup",
+        maxConcurrent: 1,
+        activeRunIds: ["cleanup-capacity"],
       });
-      bound.gatewayBinding.current = context;
-      await collectFailures(
-        failures,
-        () => closeSwarmScheduler(),
-        () => releaseSwarmRun("cleanup-capacity"),
-        async () => {
-          if (worker && worker.store.validateTurnClaim(replacementClaim ?? worker.claim)) {
-            await worker.store.releaseTurn(replacementClaim ?? worker.claim);
-          }
-        },
-      );
-      failures.push(...(await closeBoundGateway(bound, runtime)));
-      throwBoundFailures(failures);
-    }
-  });
+      const activate = (identity: typeof caller) =>
+        withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
+          withGatewayToolCallerIdentity(identity, () =>
+            activateSwarmRun({
+              groupId: "queued-cleanup",
+              runId: "queued-cleanup",
+              start: async () => {},
+              onStartFailure: () => true,
+              onRemoved: async () => {
+                results.push(
+                  await cleanupProvisionalSession(childSessionKey, {
+                    expectedSessionId: original.sessionId,
+                    expectedLifecycleRevision: original.lifecycleRevision,
+                    callGateway: async (request) => {
+                      try {
+                        return await callSubagentGateway(request);
+                      } catch (error) {
+                        errors.push(error);
+                        throw error;
+                      }
+                    },
+                  }),
+                );
+              },
+            }),
+          ),
+        );
+      try {
+        await activate(caller);
+        if (target === "replaced-session") {
+          await upsertSessionEntryCore(childScope, {
+            ...original,
+            sessionId: "replacement-session",
+            lifecycleRevision: "replacement-generation",
+            label: "replacement",
+          });
+          expectedEntry = loadSessionEntry(childScope);
+        } else if (target === "replaced-gateway") {
+          bound.gatewayBinding.current = { ...context };
+        }
+        const removal = withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey: "agent:main:subagent:cleanup-remover",
+            gatewayContextResolver: () => context,
+          },
+          async () => {
+            const hold = expectDefined(holdQueuedSwarmRun("queued-cleanup"), "cleanup reservation");
+            expect(hold.withdraw()).toBe(true);
+            await hold.release();
+          },
+        );
+        await removal;
+        const deleted = target === "current";
+        expect(results, errors.map(String).join("\n")).toEqual([deleted]);
+        if (deleted) {
+          expect(errors).toEqual([]);
+          expect(loadSessionEntry(childScope)).toBeUndefined();
+        } else {
+          expect(errors).toHaveLength(1);
+          expect(loadSessionEntry(childScope)).toEqual(expectedEntry);
+        }
+        expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        bound.gatewayBinding.current = context;
+        await collectFailures(
+          failures,
+          () => closeSwarmScheduler(),
+          () => releaseSwarmRun("cleanup-capacity"),
+        );
+        failures.push(...(await closeBoundGateway(bound, runtime)));
+        throwBoundFailures(failures);
+      }
+    },
+  );
 });

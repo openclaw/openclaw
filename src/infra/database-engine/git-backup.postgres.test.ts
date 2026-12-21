@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import "./database-suite-workers.test-support.js";
 import { randomUUID } from "node:crypto";

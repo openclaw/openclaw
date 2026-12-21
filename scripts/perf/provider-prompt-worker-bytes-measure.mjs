@@ -8,7 +8,7 @@ import { performance, PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { isProxy } from "node:util/types";
 import { compileFunction } from "node:vm";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const [file, mode] = process.argv.slice(2);
 assert(file && ["timing", "allocation"].includes(mode));
@@ -70,8 +70,7 @@ const cpu = process.threadCpuUsage(cpuStart);
 let allocatedBytes;
 if (session) {
   const { profile } = await session.post("HeapProfiler.stopSampling");
-  const sum = (node) => node.selfSize + node.children.reduce((n, child) => n + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   session.disconnect();
 }
 await setImmediate();

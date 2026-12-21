@@ -370,14 +370,6 @@ const reviewed = new Map([
     },
   ],
   [
-    "src/config/sessions/session-accessor.sqlite-display-position.ts",
-    {
-      priority: 99,
-      evidence:
-        "History workers share this query with plugin-sdk/session-transcript-runtime.readSessionTranscriptCatalogTitle -> readLegacySessionTranscriptCatalogTitle -> readSessionTranscriptHistoryEventPage. The synchronous SDK reader shipped in v2026.10.4 and remains deprecated through 2026-12-31.",
-    },
-  ],
-  [
     "src/config/sessions/session-accessor.sqlite-provenance.ts",
     {
       priority: 99,
@@ -564,6 +556,17 @@ const reviewedOperations = new Map([
         ],
         evidence:
           "inspectSqliteSource is called only by port-command.worker.ts inspectSqliteImage; migrateSqliteSource is called only by port.worker.ts migrateDatabasePortSource on the CLI's private source copy. Other descriptor consumers use admission/export operations, not these SQL callbacks.",
+      },
+    ],
+  ],
+  [
+    "src/config/sessions/session-accessor.sqlite-display-position.ts",
+    [
+      {
+        tier: "W",
+        operations: ["positionTranscriptDisplayEvents"],
+        evidence:
+          "History query, interval and source positioning run in transcript history, preview, anchor and activity workers. The only synchronous SDK consumer, readLegacySessionTranscriptCatalogTitle, omits positioning on both fixed-offset pages. The projection also imports the SQL-free readTranscriptDisplaySource.",
       },
     ],
   ],
@@ -2521,9 +2524,13 @@ const reviewedOperations = new Map([
     [
       {
         tier: "W",
-        operations: ["loadMemorySourceFileState", "refreshMemorySessionSourceState"],
+        operations: [
+          "loadMemorySourceFileState",
+          "refreshMemorySourceState",
+          "restoreMemoryFileProvenance",
+        ],
         evidence:
-          "manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata are the only runtime callers. Source synchronization and inspection await MemoryIndexDatabase.readSourceState; the kernel remains directly callable only by isolated tests.",
+          "manager-publication.worker.ts and the reviewed PostgreSQL publication worker own source.refresh and source.restoreFileProvenance; manager-publication.worker.ts source.state and manager-search.worker.ts source-state/recall-metadata own reads. Source synchronization and inspection await MemoryIndexDatabase operations; the kernels remain directly callable only by isolated tests.",
       },
     ],
   ],
@@ -3638,11 +3645,9 @@ const reviewedOperations = new Map([
         operations: [
           "appendSqliteTrajectoryRuntimeEventsWithWriter",
           "prepareSqliteTrajectoryRuntimeWindow",
-          "trimGuardedTrajectoryWindow",
-          "trajectoryWindowBytes",
         ],
         evidence:
-          "Durable sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. Its append kernel is the sole caller of the private window preparation helper. Incognito sinks append through the session actor memory backend without SQLite. Synchronous fixture append and retention exist only in runtime-store.test-support.ts.",
+          "PostgreSQL sinks dispatch trajectory.events.append through openclaw-agent-execution-operations.ts. SQLite capture and retention use session logs. SQL fixtures seed legacy events in runtime-store.test-support.ts.",
       },
       {
         tier: "T3",
@@ -3688,7 +3693,6 @@ const workerModules = new Set([
   "src/config/sessions/session-cold-storage-payload-read.ts",
   "src/boards/sqlite-board-store.kernel.ts",
   "src/infra/session-cost-usage-cache.kernel.ts",
-  "src/trajectory/runtime-retention.sqlite.ts",
   "src/config/sessions/session-reaction-store.read.ts",
   "src/config/sessions/session-sharing-store.native.ts",
   "src/config/sessions/session-participation-queue.kernel.ts",
@@ -3868,6 +3872,10 @@ const exceptionModules = new Set([
   "src/infra/sqlite-staging-token.ts",
 ]);
 const cliModules = new Map([
+  [
+    "extensions/knowledge/recovery-api.ts",
+    "Only scripts/knowledge-recover-device.ts reads and rebinds an accepted plan under exclusive offline Gateway ownership. Normal publication stays on the Knowledge worker.",
+  ],
   [
     "src/trajectory/runtime-archive-read.ts",
     "Only the owner-local export-trajectories command reads these bounded native SQLite snapshots; Gateway registration and acknowledgment use the agent execution worker.",

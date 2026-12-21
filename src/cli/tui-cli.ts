@@ -7,10 +7,12 @@ import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
 import { requireInteractiveTty, TUI_REQUIRES_TTY } from "./run-main-policy.js";
-import { resolveSessionTarget } from "./session-target.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
-type TuiCliOptions = Omit<TuiOptions, "timeoutMs" | "historyLimit" | "initialMessageTimeoutMs"> & {
+export type TuiCliOptions = Omit<
+  TuiOptions,
+  "timeoutMs" | "historyLimit" | "initialMessageTimeoutMs"
+> & {
   timeoutMs?: string;
   historyLimit?: string;
 };
@@ -55,7 +57,9 @@ export async function runTuiCliAction(
     tlsFingerprint: opts.tlsFingerprint,
   };
   const resolved = target
-    ? await resolveSessionTarget({
+    ? await (
+        await import("./session-target.js")
+      ).resolveSessionTarget({
         raw: target,
         requiredScope: "operator.admin",
         gateway,
@@ -76,6 +80,19 @@ export async function runTuiCliAction(
   });
 }
 
+export async function runTuiCliCommand(
+  target: string | undefined,
+  opts: TuiCliOptions,
+  invokedSubcommand = "tui",
+): Promise<void> {
+  try {
+    await runTuiCliAction(target, opts, invokedSubcommand);
+  } catch (err) {
+    defaultRuntime.error(formatErrorMessage(err));
+    defaultRuntime.exit(1);
+  }
+}
+
 export function registerTuiCli(program: Command) {
   const command = program
     .command("tui")
@@ -93,12 +110,7 @@ export function registerTuiCli(program: Command) {
     .option("--history-limit <n>", "History entries to load", "200")
     .addHelpText("after", () => formatDocsHelp("/cli/tui"))
     .action(async (target: string | undefined, opts: TuiCliOptions, cmd: Command) => {
-      try {
-        const invokedSubcommand = cmd.parent?.args[0];
-        await runTuiCliAction(target, opts, invokedSubcommand);
-      } catch (err) {
-        defaultRuntime.error(formatErrorMessage(err));
-        defaultRuntime.exit(1);
-      }
+      const invokedSubcommand = cmd.parent?.args[0];
+      await runTuiCliCommand(target, opts, invokedSubcommand);
     });
 }

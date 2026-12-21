@@ -17,6 +17,7 @@ import {
 const DOC_PATH = "docs/plugins/plugin-inventory.md";
 const REFERENCE_INDEX_PATH = "docs/plugins/reference.md";
 const REFERENCE_DIR = "docs/plugins/reference";
+const DOCS_JSON_PATH = "docs/docs.json";
 const ROOT = process.cwd();
 
 const PROVIDER_DOC_ALIASES = new Map([
@@ -119,21 +120,26 @@ function pluginReferencePath(id: string) {
   return `/plugins/reference/${id}`;
 }
 
-function hasGeneratedReferencePage(record: PluginRecord) {
-  if (!SKIPPED_REFERENCE_PAGE_IDS.has(record.id)) {
-    return true;
+function handWrittenPluginDoc(record: PluginRecord) {
+  if (fileExists(`docs/plugins/${record.id}.md`)) {
+    return `/plugins/${record.id}`;
   }
-  if (PLUGIN_DOC_ALIASES.has(record.id)) {
-    return false;
+  if (!SKIPPED_REFERENCE_PAGE_IDS.has(record.id)) {
+    return null;
+  }
+  const alias = PLUGIN_DOC_ALIASES.get(record.id);
+  if (alias) {
+    return alias;
   }
   throw new Error(`skipped plugin reference page ${record.id} needs a plugin doc alias`);
 }
 
+function hasGeneratedReferencePage(record: PluginRecord) {
+  return handWrittenPluginDoc(record) === null;
+}
+
 function pluginInventoryHref(record: PluginRecord) {
-  if (hasGeneratedReferencePage(record)) {
-    return pluginReferencePath(record.id);
-  }
-  return PLUGIN_DOC_ALIASES.get(record.id) ?? null;
+  return handWrittenPluginDoc(record) ?? pluginReferencePath(record.id);
 }
 
 function pluginReferenceLabel(record: PluginRecord) {
@@ -608,6 +614,51 @@ function* referencePages(records: PluginRecord[]) {
   }
 }
 
+function readDocsRedirects() {
+  const docsJsonPath = path.join(ROOT, DOCS_JSON_PATH);
+  if (!fs.existsSync(docsJsonPath)) {
+    return new Map<string, string>();
+  }
+  const { redirects } = readJsonPath(docsJsonPath) as { redirects?: unknown };
+  const entries = Array.isArray(redirects) ? (redirects as Record<string, unknown>[]) : [];
+  return new Map(
+    entries.flatMap(({ source, destination }) =>
+      typeof source === "string" && typeof destination === "string"
+        ? [[source, destination] as const]
+        : [],
+    ),
+  );
+}
+
+function syncSkippedReferencePages(records: PluginRecord[], write: boolean) {
+  const redirects = readDocsRedirects();
+  for (const record of records) {
+    const destination = handWrittenPluginDoc(record);
+    if (!destination) {
+      continue;
+    }
+    const relativePath = path.join(REFERENCE_DIR, `${record.id}.md`);
+    const fullPath = path.join(ROOT, relativePath);
+    if (fs.existsSync(fullPath)) {
+      if (!write) {
+        throw new Error(
+          `${relativePath} duplicates ${destination}. Run \`pnpm plugins:inventory:gen\`.`,
+        );
+      }
+      if (readManualReferenceSections(relativePath)) {
+        throw new Error(
+          `${relativePath} has hand-written sections. Move them to ${destination}, then rerun.`,
+        );
+      }
+      fs.rmSync(fullPath);
+    }
+    const source = pluginReferencePath(record.id);
+    if (redirects.get(source)?.split("#")[0] !== destination) {
+      throw new Error(`${DOCS_JSON_PATH} needs a redirect from ${source} to ${destination}.`);
+    }
+  }
+}
+
 function renderDocument(records: PluginRecord[]) {
   const groups = {
     core: records.filter((record) => record.status === "core"),
@@ -869,6 +920,7 @@ function main(argv = process.argv.slice(2)) {
   const write = mode === "--write";
 
   const records = collectPluginRecords();
+  syncSkippedReferencePages(records, write);
   const next = renderDocument(records);
   const docPath = path.join(ROOT, DOC_PATH);
   if (write) {

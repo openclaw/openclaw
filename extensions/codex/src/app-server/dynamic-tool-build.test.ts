@@ -9,7 +9,6 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   createMockPluginRegistry,
   createOutboundTestPlugin,
@@ -939,7 +938,7 @@ it.each([false, true])(
   },
 );
 
-it("quarantines exposed Codex memory writes and edits after a network tool", async () => {
+it("preserves turn taint across exposed Codex writes and edits after a network tool", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
   await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
@@ -1005,17 +1004,26 @@ it("quarantines exposed Codex memory writes and edits after a network tool", asy
   const freshTools = await buildDynamicToolsForTest(fresh, workspaceDir, { sandbox: null });
   await write(freshTools, "fresh", "fresh owner note\n");
 
-  const origin = async (relativePath: string) =>
-    (await readMemoryArtifactProvenance({ workspaceDir, relativePath }))?.originClass;
-  const origins = await Promise.all(
-    ["memory/trusted.md", "memory/network.md", "memory/fresh.md"].map(origin),
-  );
-  expect(origins).toEqual(["untrusted", "untrusted", "agent"]);
   await expect(fs.readFile(path.join(workspaceDir, "memory/trusted.md"), "utf8")).resolves.toBe(
     "network edit\n",
   );
   await expect(fs.readFile(path.join(workspaceDir, "memory/network.md"), "utf8")).resolves.toBe(
     "network note\n",
+  );
+});
+
+it.each([
+  { provider: "codex", allowProviderRuntimePluginLoad: false },
+  { provider: "openrouter", allowProviderRuntimePluginLoad: undefined },
+])("builds the runtime tool catalog for $provider without a prepared plan", async (row) => {
+  params.provider = row.provider;
+  params.model = createCodexTestModel(row.provider);
+  delete params.runtimePlan;
+  mockTools(["ask_user"]);
+
+  await expect(buildTools({ sandbox: null })).resolves.toMatchObject([{ name: "ask_user" }]);
+  expect(hoisted.normalizeAgentRuntimeTools).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining(row),
   );
 });
 

@@ -119,11 +119,16 @@ export class KnowledgeStorage extends StorageConversations {
       return vault.evidenceRead(input, withdrawn);
     });
   }
-  async search(input: SearchInput, access: VaultAccess, minScore?: number) {
+  async search(
+    input: SearchInput,
+    access: VaultAccess,
+    minScore?: number,
+    includeMatchOffset = false,
+  ) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
-      return this.store.withDatabase((db) =>
+      const result = this.store.withDatabase((db) =>
         keywordSearch(
           db,
           data,
@@ -132,8 +137,17 @@ export class KnowledgeStorage extends StorageConversations {
           this.config.vaultId,
           withdrawnIds(db, this.retrievalBinding(access)),
           minScore,
+          includeMatchOffset,
         ),
       );
+      // Historical searches also include records outside their validity period.
+      if ((input.lifecycle ?? "active") === "active" && result.hits.length && data.ontology) {
+        result.writeFences = {
+          expectedVaultId: this.config.vaultId,
+          expectedOntologyFingerprint: data.ontology.fingerprint,
+        };
+      }
+      return result;
     });
   }
   async verify(input: VerifyInput, access: VaultAccess): Promise<VerifyOutput> {

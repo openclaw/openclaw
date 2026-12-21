@@ -5,6 +5,7 @@ import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
 import { ignoreMissingPath } from "../infra/errno.js";
+import type { SystemdUserUnitIdentity } from "../infra/gateway-supervision.js";
 import { assertGatewayServiceUpdateCurrent } from "./service-update-authority.js";
 
 const identityField = z.union([
@@ -46,6 +47,7 @@ export type GatewayServiceDefinitionBackupReceipt = z.infer<
 export type GatewayServiceDefinitionTransactionHooks = {
   preservePolicy?: readonly string[];
   execStartOnly?: boolean;
+  systemdUserUnit?: SystemdUserUnitIdentity;
   assertCurrent: () => void;
   beforeWrite: () => Promise<void>;
   filePrepared: (sourcePath: string, temporaryPath: string | null) => Promise<void>;
@@ -121,6 +123,41 @@ export async function publishServiceFile(params: {
     },
   });
   await hooks?.fileWritten(params.filePath, params.contents);
+}
+
+export async function removeReconcileBackups(primary: string): Promise<void> {
+  const base = path.basename(primary);
+  const names = await fs.readdir(path.dirname(primary)).catch(() => []);
+  const ids = new Set(
+    names.flatMap(
+      (name) =>
+        /^\.reconcile-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\.receipt)?\.bak$/u.exec(
+          name.startsWith(`${base}.`) ? name.slice(base.length) : "",
+        )?.[1] ?? [],
+    ),
+  );
+  for (const id of ids) {
+    const receiptFile = `${primary}.reconcile-${id}.receipt.bak`;
+    try {
+      const text = await fs.readFile(receiptFile, "utf8").catch(ignoreMissingPath);
+      const receipt =
+        text === undefined
+          ? undefined
+          : GatewayServiceDefinitionBackupReceiptSchema.parse(JSON.parse(text));
+      if (receipt && (receipt.id !== id || receipt.files[0]?.sourcePath !== primary)) {
+        continue;
+      }
+      const sources = [
+        ...(receipt?.files.slice(1).map((source) => source.sourcePath) ?? []),
+        ...(receipt?.task ? [`${primary}.task.xml`] : []),
+        primary,
+      ];
+      for (const source of sources) {
+        await fs.unlink(`${source}.reconcile-${id}.bak`).catch(ignoreMissingPath);
+      }
+      await fs.unlink(receiptFile).catch(ignoreMissingPath);
+    } catch {}
+  }
 }
 
 export async function readServiceFileState(file: string): Promise<GatewayServiceFileState | null> {

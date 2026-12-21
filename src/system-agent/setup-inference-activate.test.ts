@@ -18,7 +18,7 @@ import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
-import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
@@ -53,7 +53,6 @@ function saveProfile(
 }
 async function writeConfig(setup: Setup, value: Setup["config"] | string) {
   await fs.writeFile(setup.configPath, typeof value === "string" ? value : JSON.stringify(value));
-  clearConfigCache();
 }
 
 afterEach(resetSetupInferenceState);

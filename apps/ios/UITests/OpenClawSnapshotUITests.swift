@@ -741,7 +741,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sidebar only")
         let destinations = [
             "chat", "overview", "activity", "agents", "workboard", "skillWorkshop",
-            "instances", "sessions", "files", "dreaming", "usage", "cron", "terminal",
+            "instances", "sessions", "files", "usage", "cron", "terminal",
             "docs",
         ]
         var testedDestinations: [String] = []
@@ -1289,7 +1289,11 @@ extension OpenClawSnapshotUITests {
 
     func testLocalDeviceSettingsWorkWithoutDashboard() throws {
         func openOfflineSettings(appearance: String?) throws -> XCUIApplication {
-            self.launchApp(for: Self.settingsFallbackTarget, appearance: appearance, screenshotMode: false)
+            self.launchApp(
+                for: Self.settingsFallbackTarget,
+                appearance: appearance,
+                screenshotMode: false,
+                additionalArguments: ["-appearance.accentHex", "#12ab34"])
             let app = try XCTUnwrap(self.app)
             // A previously onboarded device without a saved connection opens its details first.
             let connection = app.navigationBars.containing(.staticText, identifier: "Settings.Title.gateway").firstMatch
@@ -1319,7 +1323,16 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(deviceSettings.waitForExistence(timeout: 5))
         deviceSettings.tap()
         XCTAssertTrue(app.buttons["LocalDeviceSettings.Theme"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["LocalDeviceSettings.Accent"].exists)
+        let accent = app.buttons["LocalDeviceSettings.Accent"]
+        XCTAssertTrue(accent.exists)
+        self.attachScreenshot(named: "native-settings-custom-accent")
+        XCTAssertEqual(accent.value as? String, "#12ab34")
+        accent.tap()
+        app.buttons["#ffc233"].tap()
+        XCTAssertEqual(accent.value as? String, "#ffc233")
+        accent.tap()
+        app.buttons["#12ab34"].tap()
+        XCTAssertEqual(accent.value as? String, "#12ab34")
         app.navigationBars.containing(.staticText, identifier: "Settings.Title.deviceSettings")
             .firstMatch.buttons["BackButton"].tap()
 

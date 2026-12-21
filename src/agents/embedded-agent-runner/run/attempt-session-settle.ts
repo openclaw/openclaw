@@ -13,7 +13,7 @@ import { clearToolSearchCatalog, type ToolSearchCatalogRef } from "../../tool-se
 import { log } from "../logger.js";
 import type { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
-import { findActiveUserMessageIndex, resolveUserTranscriptMessages } from "./attempt-history.js";
+import { findActiveUserMessageIndex, resolveUserTranscriptContexts } from "./attempt-history.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import type { EmitDiagnosticRunCompleted } from "./attempt-setup.js";
 import {
@@ -97,7 +97,9 @@ export function createEmbeddedAttemptSessionResources(signal: AbortSignal) {
         .getUserTranscriptContexts?.()
         ?.filter(({ recorder }) => recorder?.getPersistedMessage?.());
       return Array.from(
-        resolveUserTranscriptMessages(inputs, committed, undefined)?.values() ?? [],
+        resolveUserTranscriptContexts(inputs, committed, undefined)?.values() ?? [],
+        ({ transcriptMessage, timestampedExcerpt }) =>
+          timestampedExcerpt ? { transcriptMessage, timestampedExcerpt } : transcriptMessage,
       );
     },
     takeForCleanup: () => {

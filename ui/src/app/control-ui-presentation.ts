@@ -212,17 +212,18 @@ export function syncControlUiSystemChrome(
 
 export function applyControlUiAccent(userAccent?: string): void {
   const root = document.documentElement;
-  if (nativeAppearance()) {
-    return;
+  const native = nativeAppearance();
+  // Keep the host palette, but discard states generated for the previous appearance.
+  for (const property of ACCENT_CSS_VARIABLES) {
+    if (!native || !Object.hasOwn(native.variables, property)) {
+      root.style.removeProperty(property);
+    }
   }
-  userAccentOverride = userAccent;
+  userAccentOverride = native ? "theme" : userAccent;
   const accent =
     userAccentOverride === "theme" ? undefined : (userAccentOverride ?? operatorSeamColor);
   const hex = accent?.trim().replace(/^#/, "");
   const color = hex && /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex}` : null;
-  for (const property of ACCENT_CSS_VARIABLES) {
-    root.style.removeProperty(property);
-  }
   if (color) {
     for (const property of ["--accent", "--accent-muted", "--primary"]) {
       root.style.setProperty(property, color);
@@ -244,7 +245,8 @@ export function applyControlUiAccent(userAccent?: string): void {
       family === "chat-send" ? "primary" : family === "sidebar-rail-action" ? "accent" : family;
     const background = color ?? resolveThemeColor(computed, "--" + source);
     const hoverProperty = "--" + family + (iconAction ? "-hover-bg" : "-hover");
-    const hover = color ? undefined : resolveThemeColor(computed, hoverProperty) || undefined;
+    const hover =
+      color || native ? undefined : resolveThemeColor(computed, hoverProperty) || undefined;
     const foreground = iconAction
       ? actionInk[family] || undefined
       : color
@@ -271,6 +273,9 @@ export function applyControlUiAccent(userAccent?: string): void {
         root.style.setProperty("--" + family + "-foreground", pair.foreground);
       }
     }
+  }
+  if (native) {
+    return;
   }
   const surfaces = [
     ...focusSurfaces,

@@ -97,6 +97,11 @@ import {
 import { isGitWorktreeRoot } from "./check-file-utils.ts";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
+import {
   getChangedPathFacts,
   isTestFileTarget,
   isTestOnlyPath,
@@ -130,10 +135,13 @@ import {
 import { resolveVitestCliEntry } from "./lib/vitest-build-prerequisites.mts";
 import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest-cache-slots.mts";
 import {
+  appendVitestFileFilters,
   collectVitestFileFilters,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
+  resolveTestProjectsCliBoundary,
   vitestOptionConsumesNextArg,
+  withoutVitestRunSubcommand,
 } from "./lib/vitest-cli-mode.mts";
 import {
   isCiLikeEnv,
@@ -265,8 +273,6 @@ const AGENTS_TOOLS_VITEST_CONFIG = agentVitestProjectOwners.tools.config;
 const AGENTS_VITEST_CONFIG = agentVitestProjectOwners.all.config;
 const ACP_VITEST_CONFIG = "test/vitest/vitest.acp.config.ts";
 const AUTO_REPLY_CORE_VITEST_CONFIG = "test/vitest/vitest.auto-reply-core.config.ts";
-const AUTO_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply.config.ts";
-const AUTO_REPLY_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply-reply.config.ts";
 const AUTO_REPLY_TOP_LEVEL_VITEST_CONFIG = "test/vitest/vitest.auto-reply-top-level.config.ts";
 const BOUNDARY_VITEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 const BUNDLED_VITEST_CONFIG = "test/vitest/vitest.bundled.config.ts";
@@ -1272,6 +1278,7 @@ function ownsIncludeSelection(
 function resolveInheritedIncludeScope(
   includePatterns: string[],
   inheritedPatterns: string[],
+  cwd: string,
   ownedTargets?: ReadonlySet<string>,
 ) {
   const owned = includePatterns.filter((pattern) => ownedTargets?.has(pattern));
@@ -1283,6 +1290,7 @@ function resolveInheritedIncludeScope(
       uniqueOrdered([...inheritedPatterns, ...owned]),
       includePatterns,
       path.matchesGlob,
+      cwd,
     ) ?? includePatterns
   );
 }
@@ -1292,10 +1300,11 @@ function createBoundedExtensionPlans(
   cwd: string,
   env?: NodeJS.ProcessEnv,
   ownedTargets?: ReadonlySet<string>,
+  nativeCommand?: string,
 ) {
   const { config, forwardedArgs, watchMode } = plan;
   const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
-  if (watchMode || !roots) {
+  if (watchMode || nativeCommand === "list" || !roots) {
     return [plan];
   }
   const includeFilePath = ownsIncludeSelection(plan.includePatterns, ownedTargets)
@@ -1307,7 +1316,7 @@ function createBoundedExtensionPlans(
     }
     const inheritedTargets = loadIncludePatternsForSpecFilter(env ?? {}) ?? [];
     const scopedTargets = plan.includePatterns
-      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, ownedTargets)
+      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, cwd, ownedTargets)
       : inheritedTargets;
     if (scopedTargets.length === 0) {
       return [];
@@ -1341,7 +1350,7 @@ function createBoundedExtensionPlans(
     config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG && plan.includePatterns
       ? expandVitestIncludePatterns(plan.includePatterns, cwd)
       : roots,
-    forwardedArgs,
+    withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
     cwd,
   );
   if (chunks.length === 0) {
@@ -1563,7 +1572,6 @@ function resolveExplicitSourceTestTargets(
       cwd,
       forceFullImportGraph: options.forceFullImportGraph === true,
     }) ?? []),
-    ...(options.watchMode ? [] : resolveKovaSchemaTestTargets(relative)),
   ];
   if (preciseTargets.length > 0) {
     return [...new Set(preciseTargets)].toSorted((left, right) => left.localeCompare(right));
@@ -3060,8 +3068,12 @@ function listChangedPathsFromGit(baseRef: string, cwd: string) {
 }
 
 function extractChangedBaseRef(args: string[]) {
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
+  const { forwardedArgs } = parseTestProjectsArgs(args);
+  for (let index = 0; index < forwardedArgs.length; index += 1) {
+    const arg = forwardedArgs[index];
+    if (arg === "--") {
+      break;
+    }
     if (arg === undefined) {
       continue;
     }
@@ -3072,7 +3084,7 @@ function extractChangedBaseRef(args: string[]) {
     if (match[1]) {
       return match[1];
     }
-    const nextArg = args[index + 1];
+    const nextArg = forwardedArgs[index + 1];
     return nextArg && nextArg !== "--" && !nextArg.startsWith("-") ? nextArg : "HEAD";
   }
   return null;
@@ -3082,6 +3094,10 @@ function stripChangedArgs(args: string[]) {
   const strippedArgs = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
+    if (arg === "--") {
+      strippedArgs.push(...args.slice(index));
+      break;
+    }
     if (arg === undefined) {
       continue;
     }
@@ -3193,7 +3209,7 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   }
   const targets = ["test/scripts/docs-i18n.test.ts"];
   if (changedPath === "scripts/docs-i18n/go.mod") {
-    targets.push("test/scripts/ci-workflow-planning.test.ts");
+    targets.push("test/scripts/ci-workflow-planning.platforms.test.ts");
   }
   return targets;
 }
@@ -3512,13 +3528,6 @@ function resolvePackageFixtureTargets(changedPath: string, cwd: string) {
 
 function resolveAppcastTargets(changedPath: string) {
   return /^appcast(?:-(?:arm64|x86_64))?\.xml$/u.test(changedPath) ? APPCAST_TEST_TARGETS : null;
-}
-
-function resolveKovaSchemaTestTargets(changedPath: string) {
-  return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
-    changedPath === "src/config/zod-schema.agent-defaults-base.ts"
-    ? ["test/scripts/openclaw-performance-workflow.test.ts"]
-    : [];
 }
 
 function resolvePreciseChangedTestTargets(
@@ -3986,10 +3995,7 @@ function resolveBoundedChangedTestTargetPlan(
     mode: "targets",
     ownerTargets: uniqueOrdered(ownerTargets),
     ownerAreas: uniqueOrdered(ownerAreas),
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : changedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
 }
 
@@ -4054,10 +4060,7 @@ export function resolveChangedTestTargetPlan(
   }
   const plan: ChangedTestTargetPlan = {
     mode: "targets",
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : executableChangedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
   if (skippedBroadFallbackPaths.length > 0) {
     plan.skippedBroadFallbackPaths = [...new Set(skippedBroadFallbackPaths)];
@@ -4392,6 +4395,7 @@ function shouldUseWholeConfigTarget(kind: string, targetArg: string, cwd: string
 export function createVitestArgs(
   params: Pick<VitestRunPlan, "config" | "forwardedArgs" | "watchMode"> & {
     env?: NodeJS.ProcessEnv;
+    nativeCommand?: string;
   },
 ) {
   return [
@@ -4399,7 +4403,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode ? [] : ["run"]),
+    ...(params.nativeCommand === "run" || params.nativeCommand === "list" ? [] : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4414,17 +4418,37 @@ export function createVitestPreflightPnpmArgs(config: string) {
   return ["exec", "node", "--import", "tsx", "scripts/ensure-playwright-chromium.mts"];
 }
 
-export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
+export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
+  const { args, nativeSeparator, commandIndex } = resolveTestProjectsCliBoundary(argv);
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
+  const listGroups: { args: string[]; operand: boolean; target: boolean }[] = [];
+  let nativeTail: string[] = [];
   let watchMode = false;
   let passthrough = false;
+  const nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
+    if (index === commandIndex) {
+      if (nativeCommand === "list") {
+        continue;
+      }
+      if (nativeCommand === "run") {
+        forwardedArgs.push(arg);
+        nonTargetArgs.push(arg);
+        continue;
+      }
+    }
     if (arg === "--") {
-      passthrough = targetArgs.length > 0;
+      if (index === nativeSeparator) {
+        nativeTail = args.slice(index);
+        forwardedArgs.push(...nativeTail);
+        nonTargetArgs.push(...nativeTail);
+        break;
+      }
+      passthrough = targetArgs.length > 0 || nativeCommand === "list";
       continue;
     }
     const watch = resolveBooleanModeFlag(args, index, "watch", "-w");
@@ -4432,22 +4456,49 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
       watchMode = watch.value;
     }
     const next = args[index + 1];
-    if (!passthrough && arg === "--watch" && next !== "true" && next !== "false") {
+    if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {
+      forwardedArgs.push("--changed=HEAD");
+      nonTargetArgs.push("--changed=HEAD");
+      listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });
       continue;
     }
     forwardedArgs.push(arg);
     if (vitestOptionConsumesNextArg(arg, next)) {
       forwardedArgs.push(next!);
       nonTargetArgs.push(arg, next!);
+      listGroups.push({ args: [arg, next!], operand: false, target: false });
       index++;
-    } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
-      targetArgs.push(arg);
     } else {
-      nonTargetArgs.push(arg);
+      const target = !passthrough && isPathLikeTargetArg(arg, cwd);
+      if (target) {
+        targetArgs.push(arg);
+      } else {
+        nonTargetArgs.push(arg);
+      }
+      listGroups.push({ args: [arg], operand: !arg.startsWith("-"), target });
     }
   }
 
-  return { forwardedArgs, nonTargetArgs, targetArgs, watchMode };
+  const listOperands = listGroups.filter((group) => group.operand);
+  const listOptions = listGroups.filter((group) => !group.operand).flatMap((group) => group.args);
+  return {
+    forwardedArgs:
+      nativeCommand === "list"
+        ? ["list", ...listOperands.flatMap((group) => group.args), ...listOptions, ...nativeTail]
+        : forwardedArgs,
+    nonTargetArgs:
+      nativeCommand === "list"
+        ? [
+            "list",
+            ...listOperands.filter((group) => !group.target).flatMap((group) => group.args),
+            ...listOptions,
+            ...nativeTail,
+          ]
+        : nonTargetArgs,
+    targetArgs,
+    watchMode: nativeCommand !== "list" && watchMode,
+    ...(nativeCommand ? { nativeCommand } : {}),
+  };
 }
 
 export function buildVitestRunPlans(
@@ -4461,6 +4512,7 @@ export function buildVitestRunPlans(
     nonTargetArgs: remainingArgs,
     targetArgs,
     watchMode,
+    nativeCommand,
   } = parseTestProjectsArgs(args, cwd);
   const changedTargetArgs =
     targetArgs.length === 0
@@ -4552,10 +4604,13 @@ export function buildVitestRunPlans(
       kind === "packageContract" && relative !== PACKAGE_CONTRACT_VITEST_CONFIG,
   );
   const hasE2eTarget =
-    classifiedTargets.some(({ kind }) => kind === "e2e") ||
-    (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
-      hasPackageFileTarget &&
-      collectVitestFileFilters(["run", ...nonTargetArgs]).length > 0);
+    nativeCommand !== "list" &&
+    (classifiedTargets.some(({ kind }) => kind === "e2e") ||
+      (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
+        hasPackageFileTarget &&
+        collectVitestFileFilters(
+          nativeCommand === "run" ? nonTargetArgs : ["run", ...nonTargetArgs],
+        ).length > 0));
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
@@ -4580,6 +4635,8 @@ export function buildVitestRunPlans(
           },
           cwd,
           options.env,
+          undefined,
+          nativeCommand,
         ),
       );
   }
@@ -4777,23 +4834,26 @@ export function buildVitestRunPlans(
           includePatterns: null,
           watchMode,
         };
-        plans.push(...createBoundedExtensionPlans(plan, cwd, options.env));
+        plans.push(
+          ...createBoundedExtensionPlans(plan, cwd, options.env, undefined, nativeCommand),
+        );
       }
       continue;
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      kind === "e2e" ||
-      kind === "packageContract" ||
-      grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
-      (kind === "default" &&
-        grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd))));
+      nativeCommand !== "list" &&
+      (kind === "e2e" ||
+        kind === "packageContract" ||
+        grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
+        (kind === "default" &&
+          grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)))));
     const useWholeConfigTarget = grouped.some((targetArg) =>
       shouldUseWholeConfigTarget(kind, targetArg, cwd),
     );
     const scopedTargetArgs =
       useCliTargetArgs && !useWholeConfigTarget ? uniqueOrdered(grouped) : [];
-    const forwardedPlanArgs = [...nonTargetArgs, ...scopedTargetArgs];
+    const forwardedPlanArgs = appendVitestFileFilters(nonTargetArgs, scopedTargetArgs);
     const unitCliIncludes =
       kind === "default" &&
       useCliTargetArgs &&
@@ -4820,13 +4880,16 @@ export function buildVitestRunPlans(
               return lightLanePatterns ?? [toScopedIncludePattern(targetArg, cwd)];
             }),
           );
-    const broadToolingScriptPlans = createBroadToolingScriptPlans({
-      config,
-      cwd,
-      forwardedArgs: forwardedPlanArgs,
-      includePatterns,
-      watchMode,
-    });
+    const broadToolingScriptPlans =
+      nativeCommand === "list"
+        ? null
+        : createBroadToolingScriptPlans({
+            config,
+            cwd,
+            forwardedArgs: forwardedPlanArgs,
+            includePatterns,
+            watchMode,
+          });
     if (broadToolingScriptPlans) {
       plans.push(...broadToolingScriptPlans);
       continue;
@@ -4857,6 +4920,7 @@ export function buildVitestRunPlans(
             cwd,
             options.env,
             ownedTargets,
+            nativeCommand,
           )
         : null;
     if (boundedExtensionPlans) {
@@ -4874,7 +4938,7 @@ export function buildVitestRunPlans(
 }
 
 export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()): VitestRunPlan[] {
-  const { forwardedArgs, targetArgs, watchMode } = parseTestProjectsArgs(args, cwd);
+  const { forwardedArgs, targetArgs, watchMode, nativeCommand } = parseTestProjectsArgs(args, cwd);
   if (watchMode) {
     return [
       {
@@ -4907,7 +4971,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (expandShard && targetArgs.length === 0) {
+      if (expandShard && targetArgs.length === 0 && nativeCommand !== "list") {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
           chunks = splitTargetChunks(
@@ -4948,25 +5012,36 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
                 FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
             ),
           );
+        } else if (config === AUTO_REPLY_REPLY_VITEST_CONFIG) {
+          const batches = createAutoReplyTestTargetChunks(config, cwd, forwardedArgs, process.env);
+          chunks = batches.length > 1 ? batches : null;
         } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
           chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
           const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
           if (roots) {
-            chunks = createExtensionTestProcessTargetChunks(config, roots, forwardedArgs, cwd);
+            chunks = createExtensionTestProcessTargetChunks(
+              config,
+              roots,
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
+              cwd,
+            );
           }
         }
         if (chunks !== null) {
           if (
             config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG &&
             !isCiLikeEnv(process.env) &&
-            shouldSplitExtensionTestProcesses(config, forwardedArgs)
+            shouldSplitExtensionTestProcesses(
+              config,
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
+            )
           ) {
             chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
           }
           return chunks.map((targets) => ({
             config,
-            forwardedArgs: [...forwardedArgs, ...targets],
+            forwardedArgs: appendVitestFileFilters(forwardedArgs, targets),
             timingTargets: targets,
             includePatterns: null,
             watchMode: false,
@@ -5165,7 +5240,8 @@ export function createVitestRunSpecs(
 ) {
   const cwd = params.cwd ?? process.cwd();
   const baseEnv = params.baseEnv ?? process.env;
-  const ownedTargets = explicitIncludeTargets(parseTestProjectsArgs(args, cwd).targetArgs, cwd);
+  const { targetArgs, nativeCommand } = parseTestProjectsArgs(args, cwd);
+  const ownedTargets = explicitIncludeTargets(targetArgs, cwd);
   const plans = filterPlansForContractIncludeFile(
     buildVitestRunPlans(args, cwd, listChangedPathsFromGit, {
       env: baseEnv,
@@ -5188,6 +5264,7 @@ export function createVitestRunSpecs(
             includePatterns: resolveInheritedIncludeScope(
               originalPlan.includePatterns,
               inheritedIncludes,
+              cwd,
               ownedTargets,
             ),
           }
@@ -5195,19 +5272,25 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
+    if (plan.watchMode || nativeCommand === "list") {
       return [plan];
     }
-    const chunks = createGatewayServerTestTargetChunks(
-      cwd,
-      plan.forwardedArgs,
-      baseEnv,
-      plan.includePatterns ?? undefined,
-    );
+    const isGateway = plan.config === GATEWAY_SERVER_VITEST_CONFIG;
+    const chunks = isGateway
+      ? createGatewayServerTestTargetChunks(cwd, plan.forwardedArgs, baseEnv, plan.includePatterns)
+      : createAutoReplyTestTargetChunks(
+          plan.config,
+          cwd,
+          plan.forwardedArgs,
+          baseEnv,
+          plan.includePatterns,
+        );
     return chunks.length > 1
       ? chunks.map((targets) =>
           Object.assign({}, plan, {
             forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),
+            includePatterns:
+              isGateway || plan.includePatterns === null ? plan.includePatterns : targets,
             timingTargets: targets,
           }),
         )
@@ -5237,7 +5320,11 @@ export function createVitestRunSpecs(
           : baseEnv,
       includeFilePath,
       includePatterns: plan.includePatterns,
-      pnpmArgs: createVitestArgs({ ...plan, env: baseEnv }),
+      pnpmArgs: createVitestArgs({
+        ...plan,
+        env: baseEnv,
+        nativeCommand,
+      }),
       preflightPnpmArgs: createVitestPreflightPnpmArgs(plan.config),
       watchMode: plan.watchMode,
     };

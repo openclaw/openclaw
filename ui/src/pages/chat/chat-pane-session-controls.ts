@@ -4,6 +4,7 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { hasOperatorReadAccess, invitedSessionAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayCapabilityAdvertised } from "../../lib/gateway-methods.ts";
@@ -152,7 +153,7 @@ export function readChatPaneRouteMutationAccess(
 
 export function createChatPanePendingInputControls(
   access: ReturnType<typeof readChatPaneMutationAccess>,
-  session: Pick<GatewaySessionRow, "sharingRole"> | undefined,
+  session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
   options: { nativeConversation: boolean; participationBlocked: boolean },
 ) {
   const canParticipate =
@@ -161,7 +162,8 @@ export function createChatPanePendingInputControls(
     !options.participationBlocked;
   return {
     canDismissPendingInputs: canParticipate && access.pendingInputDismiss.allowed,
-    canSteerNow: canParticipate && access.pendingInputSteer.allowed,
+    canSteerNow:
+      canParticipate && !invitedSessionAccess(session) && access.pendingInputSteer.allowed,
   };
 }
 
@@ -254,6 +256,25 @@ export function renderChatPaneComposerControls(params: {
   const permissionPending = Boolean(
     (currentChange && !currentChange.retainWhileCurrent) || selectedSession?.permissionModePending,
   );
+  const updateModel = async (
+    model: string,
+    target = sessionKey,
+    runtime?: string | null,
+    defaultModel?: string,
+  ) => {
+    const changed = await switchChatModel(state, model, target, runtime, defaultModel);
+    if (changed && client && ownsRoute() && target === sessionKey && state.chatModelRecording) {
+      state.chatModelRecording = undefined;
+      invalidateChatMetadataStore(
+        client,
+        { sessionKey, agentId: resolveChatAgentId(state) ?? undefined },
+        undefined,
+        "refresh",
+        { commandsChanged: false },
+      );
+    }
+    return changed;
+  };
   const modelCatalogState = readChatModelCatalogState(state);
   const accessProgramAccess = readSessionMethodAccess(
     { client: state.client, hello: state.hello, phase: state.connected ? "connected" : "offline" },
@@ -335,7 +356,7 @@ export function renderChatPaneComposerControls(params: {
             ownsSelection: () => ownsSelection() && state.chatAccountSelection === accountSelection,
             onSelect: (account) =>
               modelAccess.allowed && canPatch({ model: `${accountModel}@${account.authProfileId}` })
-                ? switchChatModel(state, `${accountModel}@${account.authProfileId}`, sessionKey)
+                ? updateModel(`${accountModel}@${account.authProfileId}`)
                 : Promise.resolve(false),
             navigate,
           }),
@@ -427,7 +448,7 @@ export function renderChatPaneComposerControls(params: {
         },
         onModelSelect: (next, targetSessionKey, agentRuntime) =>
           modelAccess.allowed && canPatch({ model: next, agentRuntime }, targetSessionKey)
-            ? switchChatModel(state, next, targetSessionKey, agentRuntime, agentDefaultModel)
+            ? updateModel(next, targetSessionKey, agentRuntime, agentDefaultModel)
             : Promise.resolve(false),
         onThinkingSelect: (next, targetSessionKey) =>
           effortAccess.allowed && canPatch({ thinkingLevel: next }, targetSessionKey)

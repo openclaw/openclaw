@@ -114,13 +114,13 @@ export const agentListHandlers: GatewayRequestHandlers = {
                         ...(profile
                           ? {
                               providerId: profile.provider,
-                              executionModes:
-                                context.workerEnvironmentService?.supportsExecutionMode(
-                                  required,
-                                  "worker-turn",
-                                ) === true
-                                  ? ["worker-turn" as const]
-                                  : [],
+                              executionModes: (["worker-turn", "remote-exec"] as const).filter(
+                                (mode) =>
+                                  context.workerEnvironmentService?.supportsExecutionMode(
+                                    required,
+                                    mode,
+                                  ) === true,
+                              ),
                               ...workerInferenceMetadata({
                                 providerId: profile.provider,
                                 profileSnapshot: profile,

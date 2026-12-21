@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"コントロール"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"会話"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"ウォッチの音声に失敗しました"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"別のアプリによって中断されました。「ライブ」をタップして再試行してください。"</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"マイクの使用許可が必要"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"設定を開く"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"音声入力する"</string>

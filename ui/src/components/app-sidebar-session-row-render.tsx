@@ -16,6 +16,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
@@ -151,9 +152,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const pinnedRowDrag = (event: DragEvent) => {
-    if (params.pinReorder) {
+  const movable = createMemo(() => {
+    const row = session();
+    return (
+      !row.snapshot &&
+      !row.archived &&
+      !row.incognito &&
+      Boolean(row.sessionId) &&
+      archiveAllowed() &&
+      readSessionMethodAccess(host().sessionDataContext?.gateway.snapshot, {
+        method: "sessions.patch",
+        params: { key: row.key, sidebarParentKey: row.key },
+        sessionScope: true,
+        session: row,
+      }).allowed
+    );
+  });
+  const rowDrag = (event: DragEvent) => {
+    if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
+    } else {
+      host().sessionOrganizer.dragOverSession(event, actionSession(), movable());
     }
   };
   const archiveLabel = createMemo(() => {
@@ -170,7 +189,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
+  const rowDraggable = createMemo(() => pinnable() || movable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -218,6 +237,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--team": team(),
           "sidebar-recent-session--colored": Boolean(color()),
           "sidebar-recent-session--child": session().isChild,
+          "sidebar-recent-session--nest":
+            host().sessionOrganizer.parentDropTarget === session().key,
           "sidebar-recent-session--single-line":
             team() || (!subtitle() && !session().channelPresentation),
           "sidebar-session--archived": session().archived,
@@ -255,13 +276,14 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
-      onDragOver={pinnedRowDrag}
+      onDragOver={rowDrag}
       onDragLeave={(event: DragEvent) => {
+        host().sessionOrganizer.leaveSession(event, session().key);
         if (params.pinReorder) {
           host().sessionOrganizer.handleSidebarZoneDragLeave(event);
         }
       }}
-      onDrop={pinnedRowDrag}
+      onDrop={rowDrag}
       onContextMenu={openMenuFromEvent}
       onKeyDown={openMenuFromEvent}
     >

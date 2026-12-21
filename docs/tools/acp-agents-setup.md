@@ -156,10 +156,8 @@ To prevent new native Grok turns and catalog discovery, set
 
 Install [Mistral Vibe](https://github.com/mistralai/mistral-vibe) on the Gateway
 host and run `vibe` as the Gateway user to complete setup. Make sure the Gateway
-can find `vibe-acp` on its `PATH`. Vibe is off by default: in **Settings → Models →
-Installed agents**, turn on Mistral Vibe (or set
-`plugins.entries.acpx.config.nativeAgents.vibe` to `true`), select **Check
-again**, then choose an `acp-vibe/<model-id>` entry in chat.
+can find `vibe-acp` on its `PATH`. Choose an `acp-vibe/<model-id>` entry in chat.
+If it is missing, select **Check again** in **Settings → Models → Installed agents**.
 
 For a standard `mistral/<model-id>` that Vibe also advertises, set
 `agents.defaults.models["mistral/<model-id>"].agentRuntime.id` to `"acp-vibe"`
@@ -174,7 +172,7 @@ Vibe manages its own credentials, tools, and model menu. Configuring the
 direct Mistral provider in OpenClaw does not sign you in to Vibe. Review
 Vibe's local shell, file, web, and subagent permissions before use.
 
-Set `plugins.entries.acpx.config.nativeAgents.vibe` back to `false` to stop native
+Set `plugins.entries.acpx.config.nativeAgents.vibe` to `false` to stop native
 discovery and new native turns. An explicit `agents.vibe` command overrides
 the default launcher.
 

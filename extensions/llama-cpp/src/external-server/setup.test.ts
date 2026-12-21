@@ -554,6 +554,41 @@ it.each(["merge", "replace"] as const)(
   },
 );
 
+it.each([undefined, LLAMA_APP_SERVER])(
+  "seeds only writable chat rows and the explicit weak match for %j",
+  async (server) => {
+    const discovery = successfulDiscovery();
+    const manual = modelConfig({ id: "text-embedding-custom" });
+    discovery.models.push(
+      {
+        config: modelConfig({ id: "embed", inference: { chat: false } }),
+        status: "loaded",
+        failed: false,
+      },
+      {
+        config: { ...manual, inference: { chat: true, chatEvidence: "unlikely" } },
+        status: "loaded",
+        failed: false,
+      },
+    );
+    discoverMock.mockResolvedValue(discovery);
+    const id = server?.id ?? LLAMA_CPP_PROVIDER_ID;
+    const config = { models: { mode: "replace" as const } };
+    const guided = await prepare({ config, env: {}, modelRef: `${id}/${MODEL_ID}` }, server);
+    expect(guided?.configPatch?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+    ]);
+    const ctx = nonInteractiveContext({ customModelId: manual.id });
+    ctx.config = config;
+    const cli = await configure(ctx, server);
+    expect(cli?.models?.providers?.[id]?.models).toStrictEqual([
+      discovery.models[0]?.config,
+      manual,
+    ]);
+    expect(discovery.models.at(-1)?.config.inference?.chatEvidence).toBe("unlikely");
+  },
+);
+
 it("detects and rechecks Llama without changing installed llama.cpp or its primary model", async () => {
   const method = createLlamaServerAuthMethod(LLAMA_APP_SERVER);
   const guided = method.appGuidedSetup;

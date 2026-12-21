@@ -585,7 +585,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
     deprecated: "2026-07-23",
     warningStarts: "2026-07-23",
     replacement:
-      "retain until supported published packages migrate to plugin-owned config schemas plus generic `openclaw/plugin-sdk/channel-config-schema` and `openclaw/plugin-sdk/setup-runtime` primitives",
+      "Use plugin-owned schemas with buildChannelConfigSchema from channel-config-schema. Replace the legacy setup helpers with createChannelDmPolicy from channel-dm-policy and promptResolvedAllowFrom from setup-runtime. Retain all six exports until the minimum supported published packages no longer import them.",
     docsPath: "/plugins/sdk-migration#published-channel-setup-compatibility",
     surfaces: [
       "openclaw/plugin-sdk/bundled-channel-config-schema SlackConfigSchema",
@@ -596,7 +596,7 @@ export const PLUGIN_COMPAT_RECORDS = defineCompatRecords([
       "openclaw/plugin-sdk/setup-runtime promptLegacyChannelAllowFromForAccount",
     ],
     diagnostics: [
-      "repository deprecated API usage guard for core and bundled plugins; no external runtime import warning",
+      "Source deprecation annotations and shipped channel compatibility tests. No runtime import warning.",
     ],
   },
   {

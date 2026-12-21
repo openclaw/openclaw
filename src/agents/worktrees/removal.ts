@@ -8,9 +8,9 @@ import type { startGitOperationTiming } from "../../infra/git-operation-timing.j
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { runOutsideCommandProcessScope } from "../../process/exec-spawn.js";
 import type { WorktreeAllocationGuard } from "./allocation.js";
+import { inspectManagedWorktreeCheckout } from "./checkout-inspection.js";
 import { withManagedWorktreeGit } from "./checkout-policy.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
-import type { WorktreeCleanupMutation } from "./gc-removal.js";
 import { lockState } from "./git-lock.js";
 import { commandError, requireGit, runGit } from "./git.js";
 import {
@@ -19,7 +19,11 @@ import {
   readRegistryWorktreeForMutation,
   requireActiveWorktreeRecord,
 } from "./registry-read.js";
-import { deferFailedWorktreeRemoval, removalDeferralReason } from "./registry-retirement.js";
+import {
+  deferFailedWorktreeRemoval,
+  removalDeferralReason,
+  workspaceByteLimitDeferral,
+} from "./registry-retirement.js";
 import {
   clearRegistryWorktreeProvisionedChunks,
   createWorktreeRemovalClaimsGuard,
@@ -54,6 +58,7 @@ import type {
   ManagedWorktreeRunEndCleanup,
   ManagedWorktreeRecord,
   RemoveManagedWorktreeResult,
+  WorktreeCleanupMutation,
   WorktreeWorkerAuthority,
   WorktreeRemovalDeferral,
 } from "./types.js";
@@ -87,14 +92,18 @@ export type RemoveWorktreeParams = Pick<CreateManagedWorktreeParams, "signal" | 
   reason: string;
   allowSnapshotLoss?: boolean;
   retryPreserved?: boolean;
+  previousRetry?: ManagedWorktreeRecord["gcRetry"];
   exactState?: ExactStateRetirement;
   requireLossless?: boolean;
+  /** Conditional owner cleanup also refuses files outside ordinary snapshot custody. */
+  requireIgnoredCustody?: boolean;
   inspectedHead?: string;
   claimToken?: string;
   rollbackGuard?: () => void;
   runEndCleanup?: ManagedWorktreeRunEndCleanup;
   withOwnerMutation?: WorktreeCleanupMutation;
   onRemovalRecorded?: () => void;
+  admitRepositoryBinding?: (record: ManagedWorktreeRecord) => Promise<void>;
 };
 
 export async function removeManagedWorktreeWithAllocation(
@@ -168,18 +177,24 @@ export async function removeManagedWorktreeWithAllocation(
     }
     let failure = error;
     try {
-      const reason = removalDeferralReason(error);
+      const byteLimit = workspaceByteLimitDeferral(error);
+      const reason = byteLimit ?? removalDeferralReason(error);
       if (timing && reason) {
-        const deferred = await deferFailedWorktreeRemoval({
-          env: context.env,
-          id: record.id,
-          ...timing.removalProgress(),
-          ...reason,
-          now: Date.now(),
-          previousAttempts: record.gcRetry?.attempts ?? 0,
-          claimToken,
-          assertCurrent: params.rollbackGuard,
-        });
+        const defer = () =>
+          deferFailedWorktreeRemoval({
+            env: context.env,
+            id: record.id,
+            ...timing.removalProgress(),
+            ...reason,
+            now: Date.now(),
+            // Explicit GC clears the old receipt before it retries removal.
+            previousRetry: record.gcRetry ?? params.previousRetry,
+            claimToken,
+            assertCurrent: byteLimit ? params.commitGuard : params.rollbackGuard,
+          });
+        const deferred = await (byteLimit && params.withOwnerMutation
+          ? params.withOwnerMutation(defer)
+          : defer());
         onDeferred?.(deferred);
       }
     } catch (deferralError) {
@@ -411,12 +426,13 @@ async function removeSettledManagedWorktree(
         gitOptions,
       );
       if (changed) {
+        const cleanup = { outcome: "retained-dirty" as const, at: Date.now() };
         await abortWorktreeRemoval(env, record.id, claimToken);
         await updateRegistryWorktree(
           env,
           record.id,
           {
-            runEndCleanup: { outcome: "retained-dirty", at: Date.now() },
+            runEndCleanup: cleanup,
           },
           {
             onlyIfLive: true,
@@ -424,17 +440,17 @@ async function removeSettledManagedWorktree(
             workerAuthority: params.workerAuthority,
           },
         );
-        return { removed: false };
+        return { removed: false, cleanup };
       }
     }
     if (snapshot) {
       await archiveSnapshot?.(snapshot);
     }
-    await git.require(
-      record.repoRoot,
-      ["update-ref", pendingRef, snapshot ?? head, ""],
-      gitOptions,
-    );
+    const pinRecovery = () =>
+      git.require(record.repoRoot, ["update-ref", pendingRef, snapshot ?? head, ""], gitOptions);
+    if (!params.requireIgnoredCustody) {
+      await pinRecovery();
+    }
     const finalize = async (recoveryPath?: string): Promise<RemoveManagedWorktreeResult> => {
       timing?.markRemovalStage("finalization");
       const runEndCleanup = params.runEndCleanup;
@@ -468,7 +484,9 @@ async function removeSettledManagedWorktree(
           snapshotRef,
           ...(runEndCleanup ? { runEndCleanup } : {}),
         });
-      await (withOwnerMutation ? withOwnerMutation(publish, { settle: true }) : publish());
+      await (withOwnerMutation && !params.requireIgnoredCustody
+        ? withOwnerMutation(publish, { settle: true })
+        : publish());
       exactFinalized = true;
       params.onRemovalRecorded?.();
       try {
@@ -560,15 +578,35 @@ async function removeSettledManagedWorktree(
         },
       });
     }
-    await removeManagedCheckout(
-      record,
-      git,
-      params.requireLossless,
-      "bounded",
-      params.commitGuard,
-      params.signal,
-      env,
-    );
-    return await runOutsideCommandProcessScope(() => finalize());
+    const removeAndFinalize = async () => {
+      if (params.requireIgnoredCustody) {
+        const custody = await inspectManagedWorktreeCheckout(record, "custody", {
+          env,
+          getConfig,
+          signal: params.signal,
+          beforeRun: params.commitGuard,
+        });
+        if (custody.retainedReason) {
+          throw new WorktreeRemovalLockError(
+            "busy",
+            "ignored-files: checkout contains files or nested filesystems outside snapshot custody",
+          );
+        }
+        await pinRecovery();
+      }
+      await removeManagedCheckout(
+        record,
+        git,
+        params.requireLossless,
+        "bounded",
+        params.commitGuard,
+        params.signal,
+        env,
+      );
+      return await runOutsideCommandProcessScope(() => finalize());
+    };
+    return await (params.requireIgnoredCustody && params.withOwnerMutation
+      ? params.withOwnerMutation(removeAndFinalize)
+      : removeAndFinalize());
   });
 }

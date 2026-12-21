@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createComponent } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
 // The lazily loaded modal shares window-lifetime focus listeners. Initialize them before leak tracking starts.
 import "../../../lib/programmatic-focus.ts";
@@ -15,6 +14,7 @@ import {
 import { disposeSidebarContextLifecycles } from "../../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -550,9 +550,7 @@ it.each([undefined, false, true])(
           return page([working]);
         }
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Finished preview unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Finished preview unavailable", {
             retryable: true,
           });
         }

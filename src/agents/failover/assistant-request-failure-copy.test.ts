@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatUserFacingAssistantErrorText } from "../embedded-agent-helpers/error-text.js";
 import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  appendFailedCandidateAttempt,
+  throwFallbackFailureSummary,
+} from "../model-fallback-attempt.js";
+import type { FallbackAttempt } from "../model-fallback.types.js";
 import { makeAssistantMessageFixture as makeAssistant } from "../test-helpers/assistant-message-fixtures.js";
 import {
   appendFailoverErrorDetail,
@@ -337,7 +343,6 @@ it("appends the provider's reason to classified and generic failure copy", () =>
     expect(live.split(detail)).toHaveLength(2);
   }
   for (const raw of [
-    "Request timed out.",
     "connect ECONNREFUSED 10.0.0.5:11434",
     '400 {"error":{"type":"invalid_request_error","message":"Bad tool schema"}}',
     '429 {"error":{"type":"rate_limit_error","message":"Rate limit reached: try again in 20s"}}',
@@ -366,6 +371,137 @@ it("reads the requested model's reason after fallbacks fail", () => {
   });
   expect(appendFailoverErrorDetail("⚠️ Failed.", error)).toBe(
     "⚠️ Failed.\n\nError details: Upstream gateway failed",
+  );
+});
+
+it("shows timeout diagnostics without inventing a duration for generic errors", () => {
+  const idle = formatUserFacingAssistantErrorText(
+    makeAssistant({ errorMessage: "LLM idle timeout (120s): no response from model" }),
+  );
+  expect(idle).toContain(
+    "Error details: Model response watchdog limit: 120s; elapsed time not reported; no response from model",
+  );
+  expect(appendProviderErrorDetail("Timed out.", "Request timed out.", "timeout")).toBe(
+    "Timed out.\n\nError details: Timeout stage and duration were not reported.",
+  );
+  expect(appendProviderErrorDetail("Failed.", "Connection error.", "timeout")).toBe("Failed.");
+});
+
+it("applies direct and group timeout-detail settings without losing safe shared facts", () => {
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    rawError: "LLM idle timeout (120s): no response from model",
+  });
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "direct" })).toContain("120s");
+  expect(appendAudienceFailureDetail("Failed.", error, { ChatType: "group" })).toBe("Failed.");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "group" },
+      {
+        messages: { providerErrorDetails: { group: true } },
+      },
+    ),
+  ).toContain("120s");
+  expect(
+    appendAudienceFailureDetail(
+      "Failed.",
+      error,
+      { ChatType: "direct" },
+      {
+        messages: { providerErrorDetails: { direct: false } },
+      },
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps known native timeout details in opted-in shared replies", () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.003829s; limit: 1200s; pending stage: saving conversation progress.";
+  expect(appendProviderErrorDetail("Failed.", detail, "timeout", undefined, true)).toBe(
+    "Failed.\n\nError details: " + detail,
+  );
+});
+
+it("does not share unstructured timeout diagnostics", () => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Timeout while reading Confidential Forecast",
+      "timeout",
+      undefined,
+      true,
+    ),
+  ).toBe("Failed.");
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    timeout: { timeoutPhase: "provider", retryCount: 6 },
+  });
+  expect(appendFailoverErrorDetail("Failed.", error, true)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+  );
+});
+
+it.each([false, true])("does not disclose timeout payload echoes (shared=%s)", (shared) => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      '408 {"error":{"message":"Timeout while processing private project summary"}}',
+      "timeout",
+      undefined,
+      shared,
+    ),
+  ).toBe("Failed.");
+});
+
+it("keeps the aggregate provider diagnostic when the requested attempt has no diagnostic", () => {
+  const error = new FailoverError("All models failed", {
+    reason: "server_error",
+    rawError: '502 {"error":{"message":"Upstream unavailable"}}',
+    requested: { provider: "openai", model: "example" },
+    attempts: [
+      { provider: "openai", model: "example", reason: "unknown", error: "Local setup failure" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Upstream unavailable",
+  );
+});
+
+it("keeps the requested timeout stage and retries separate from fallback failures", () => {
+  const requested = { provider: "openai", model: "example" };
+  const fallback = { provider: "other", model: "example" };
+  const attempts: FallbackAttempt[] = [];
+  appendFailedCandidateAttempt({
+    attempts,
+    candidate: requested,
+    error: new FailoverError("Request timed out.", {
+      ...requested,
+      reason: "timeout",
+      rawError: "Request timed out.",
+      timeout: { timeoutPhase: "provider", retryCount: 6 },
+    }),
+  });
+  const lastError = new FailoverError("Unavailable", { ...fallback, reason: "server_error" });
+  appendFailedCandidateAttempt({ attempts, candidate: fallback, error: lastError });
+  let error: unknown;
+  try {
+    throwFallbackFailureSummary({
+      attempts,
+      lastError,
+      label: "models",
+      formatAttempt: (attempt) => attempt.error,
+      candidates: [
+        { ...requested, routeOrigin: "requested", routeResolution: "resolved" },
+        { ...fallback, routeOrigin: "configured-fallback", routeResolution: "resolved" },
+      ],
+    });
+  } catch (failure) {
+    error = failure;
+  }
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
   );
 });
 

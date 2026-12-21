@@ -7,6 +7,7 @@ import type { CoreTsgoGraph } from "./check-tsgo-core-boundary.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
+import { hasUnjoinedWork } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   expandTsgoExecutionGraphs,
@@ -282,6 +283,9 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     try {
       boundaryCode = await check.checkBoundary();
     } catch (error) {
+      if (hasUnjoinedWork(error)) {
+        throw error;
+      }
       console.error(error);
       boundaryCode = 1;
     }

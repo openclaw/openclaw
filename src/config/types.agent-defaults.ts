@@ -22,6 +22,8 @@ export type AgentContextPruningConfig = NonNullable<SchemaAgentDefaultsConfig["c
 
 export type AgentContextLimitsConfig = NonNullable<SchemaAgentDefaultsConfig["contextLimits"]>;
 
+export type AgentContextHandoffConfig = NonNullable<SchemaAgentDefaultsConfig["contextHandoff"]>;
+
 export type AgentDefaultsConfig = Omit<SchemaAgentDefaultsConfig, "sandbox"> & {
   /** @deprecated Doctor input only; proactive checks are ordinary automation jobs. */
   heartbeat?: LegacyHeartbeatConfig;

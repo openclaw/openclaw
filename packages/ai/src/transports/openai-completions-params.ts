@@ -51,6 +51,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -277,6 +278,83 @@ export function resolveCompletionsContextOutputBudget(
   return budget.cap;
 }
 
+function resolveProxyContextBudget(
+  model: OpenAIModeModel,
+  detection: ReturnType<typeof detectOpenAICompletionsCompat> | undefined,
+) {
+  if (!detection?.capabilities.usesExplicitProxyLikeEndpoint) {
+    return undefined;
+  }
+  const window =
+    asPositiveFiniteNumber(model.contextTokens) ?? asPositiveFiniteNumber(model.contextWindow);
+  return window === undefined ? undefined : { window, usable: Math.max(0, window - 1) };
+}
+
+function resolveRequestFormat(
+  model: OpenAIModeModel,
+  format: OpenAICompletionsOptions["responseFormat"],
+  supportsSchema: boolean,
+  hasTools: () => boolean,
+) {
+  if (
+    !format ||
+    shouldOmitOllamaCompatResponseFormat({
+      provider: model.provider,
+      baseUrl: model.baseUrl,
+      hasTools,
+    })
+  ) {
+    return undefined;
+  }
+  return resolveOpenAICompletionsResponseFormat(format, supportsSchema);
+}
+
+export function resolveManagedCompletionsOutput(
+  model: OpenAIModeModel,
+  requested?: number,
+  extraBody?: Readonly<Record<string, unknown>>,
+  hasTools = false,
+  responseFormat?: OpenAICompletionsOptions["responseFormat"],
+) {
+  const { maxTokens } = resolveCompletionsMaxTokens(model, requested, "managed");
+  const budget = resolveProxyContextBudget(model, detectOpenAICompletionsCompat(model));
+  const override = budget ? undefined : extraBody?.[getCompat(model).maxTokensField];
+  const limit = typeof override === "number" ? override : maxTokens;
+  if (
+    responseFormat &&
+    !resolveRequestFormat(
+      model,
+      responseFormat,
+      getCompat(model).supportsJsonSchemaResponseFormat,
+      () => hasTools,
+    )
+  ) {
+    return { maxTokens: limit, contextWindow: budget?.usable, omitsResponseFormat: true };
+  }
+  return budget && limit !== undefined ? { maxTokens: limit, contextWindow: budget.usable } : limit;
+}
+
+function resolveCompletionsMaxTokens(
+  model: Pick<OpenAIModeModel, "params" | "maxTokens">,
+  requested: number | undefined,
+  mode: "direct" | "managed",
+) {
+  const limit = asPositiveFiniteNumber(model.maxTokens);
+  const modelMaxTokens = limit === undefined ? undefined : Math.floor(limit);
+  const useDefault = mode === "managed" && !requested;
+  const effectiveMaxTokens = useDefault
+    ? resolveMaxTokensParam(model.params) || model.maxTokens
+    : requested;
+  const maxTokens =
+    !useDefault &&
+    requested !== undefined &&
+    modelMaxTokens !== undefined &&
+    requested > modelMaxTokens
+      ? modelMaxTokens
+      : effectiveMaxTokens;
+  return { effectiveMaxTokens, maxTokens, modelMaxTokens };
+}
+
 export function buildOpenAICompletionsRequest(
   model: OpenAIModeModel,
   context: ProviderContext,
@@ -324,6 +402,8 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
+    replayMistralThinking: endpointClass === "mistral-public",
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount
@@ -337,7 +417,7 @@ export function buildOpenAICompletionsRequest(
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
-  applyCompletionsReplay(convertedMessages, context, model, compat);
+  applyCompletionsReplay(convertedMessages, model, compat);
   if (options?.cachePrewarm) {
     // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
     // after it are already opted out). It is never cached: the checkpoint stays where the
@@ -380,20 +460,12 @@ export function buildOpenAICompletionsRequest(
   if (policy.mode === "managed" && options?.topP !== undefined && !isOpenAIGpt6Model(model)) {
     params.top_p = options.topP;
   }
-  const requestedResponseFormat = options?.responseFormat;
-  const responseFormat =
-    policy.mode === "direct" && requestedResponseFormat === undefined
-      ? undefined
-      : resolveOpenAICompletionsResponseFormat(
-          shouldOmitOllamaCompatResponseFormat({
-            provider: model.provider,
-            baseUrl: model.baseUrl,
-            hasTools: () => Boolean(context.tools?.length),
-          })
-            ? undefined
-            : requestedResponseFormat,
-          compat.supportsJsonSchemaResponseFormat,
-        );
+  const responseFormat = resolveRequestFormat(
+    model,
+    options?.responseFormat,
+    compat.supportsJsonSchemaResponseFormat,
+    () => Boolean(context.tools?.length),
+  );
   if (responseFormat !== undefined) {
     params.response_format = responseFormat;
   }
@@ -473,47 +545,31 @@ export function buildOpenAICompletionsRequest(
   const { effort, thinkingEnabled } = resolveOpenAIRequestReasoning(model, requestedEffort);
   const direct = policy.mode === "direct";
   {
-    let effectiveMaxTokens = options?.maxTokens;
-    const clampToModelMaxTokens = direct || Boolean(effectiveMaxTokens);
-    if (!direct && !effectiveMaxTokens) {
-      effectiveMaxTokens = resolveMaxTokensParam(model.params) || model.maxTokens;
+    const { effectiveMaxTokens, maxTokens, modelMaxTokens } = resolveCompletionsMaxTokens(
+      model,
+      options?.maxTokens,
+      policy.mode,
+    );
+    let clampedMaxTokens = maxTokens;
+    const budget = resolveProxyContextBudget(model, compatDetection);
+    if (!direct && effectiveMaxTokens && clampedMaxTokens !== effectiveMaxTokens) {
+      emitModelTransportDebug(
+        log,
+        () =>
+          `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
+          `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
+          `modelMaxTokens=${modelMaxTokens}`,
+      );
     }
-    const effectiveContextTokens =
-      asPositiveFiniteNumber((model as { contextTokens?: number }).contextTokens) ??
-      asPositiveFiniteNumber(model.contextWindow);
-    let clampedMaxTokens = effectiveMaxTokens;
-    const modelOutputLimit = asPositiveFiniteNumber(model.maxTokens);
-    const modelMaxTokens =
-      modelOutputLimit === undefined ? undefined : Math.floor(modelOutputLimit);
-    if (
-      clampToModelMaxTokens &&
-      clampedMaxTokens !== undefined &&
-      modelMaxTokens !== undefined &&
-      clampedMaxTokens > modelMaxTokens
-    ) {
-      clampedMaxTokens = modelMaxTokens;
-      if (policy.mode === "managed") {
-        emitModelTransportDebug(
-          log,
-          () =>
-            `[completions] clamp_max_tokens provider=${model.provider} api=${model.api} ` +
-            `model=${model.id} requested=${effectiveMaxTokens} output=${clampedMaxTokens} ` +
-            `modelMaxTokens=${modelMaxTokens}`,
-        );
-      }
-    }
-    if (
-      compatDetection?.capabilities.usesExplicitProxyLikeEndpoint &&
-      clampedMaxTokens !== undefined &&
-      effectiveContextTokens !== undefined
-    ) {
+    if (budget && clampedMaxTokens !== undefined) {
+      const effectiveContextTokens = budget.window;
       const measuredInputTokens =
         params.response_format === undefined
           ? measuredRequestPressure.get(model, context)
           : undefined;
       const estimatedInputTokens =
         measuredInputTokens ?? estimateOpenAICompletionsInputTokens(params);
-      const remainingBudget = Math.max(0, effectiveContextTokens - estimatedInputTokens - 1);
+      const remainingBudget = Math.max(0, budget.usable - estimatedInputTokens);
       if (clampedMaxTokens > remainingBudget) {
         const minimumOutputTokens =
           params.tools?.length && params.tool_choice !== "none"
@@ -602,6 +658,16 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+  // Keep the model's max capability for requests routed to Responses.
+  // https://github.com/QwenLM/qwen-code/issues/18200
+  if (
+    params.reasoning_effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+  ) {
+    params.reasoning_effort = "xhigh";
   }
   if (direct) {
     if (compat.openRouterRouting) {

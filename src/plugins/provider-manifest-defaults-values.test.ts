@@ -19,8 +19,6 @@ it("projects the YAML scalar over the raw baseline without mutation or ownership
     ...model,
     compat: { ...model.compat, defaultThinkingLevel: "high" },
   });
-  expect(projected).not.toBe(model);
-  expect(projected.compat).not.toBe(model.compat);
   expect(model.compat?.defaultThinkingLevel).toBe("low");
   expect(Object.getOwnPropertySymbols(projected)).toEqual([]);
   expect(Object.getOwnPropertySymbols(projected.compat!)).toEqual([]);

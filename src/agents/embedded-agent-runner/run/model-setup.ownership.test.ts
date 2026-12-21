@@ -40,6 +40,37 @@ vi.mock("../../harness/runtime-plugin.js", () => ({
 }));
 
 describe("model chat and native model ownership", () => {
+  it.each(["catalog", "renewal"] as const)(
+    "rejects a non-chat native model from %s before turn setup",
+    async (source) => {
+      const fixture = await createFixture();
+      const entry = {
+        provider: fixture.generation.provider,
+        id: fixture.generation.modelId,
+        name: "Audio only",
+        nativeRuntime: fixture.harness.id,
+        inference: { chat: false },
+      };
+      const catalog = { entries: [entry], routeVariants: [entry] };
+      fixture.harness.loadModelCatalog = vi.fn(async () => [entry]);
+      registerAgentHarness(fixture.harness);
+      const loadNativeModelCatalog = vi.fn(async () => catalog);
+      await expect(
+        fixture.resolve(undefined, {
+          ...fixture.generation.preparedModelRuntime,
+          modelCatalog: source === "renewal" ? { entries: [], routeVariants: [] } : catalog,
+          loadNativeModelCatalog,
+        }),
+      ).rejects.toMatchObject({
+        code: "model_chat_unsupported",
+        reason: "format",
+        provider: entry.provider,
+        model: entry.id,
+      });
+      expect(loadNativeModelCatalog).toHaveBeenCalledTimes(source === "renewal" ? 1 : 0);
+      expect(fixture.generation.resolveDynamicModel).not.toHaveBeenCalled();
+    },
+  );
   it("preserves native catalog capabilities for a turn", async () => {
     const fixture = await createFixture();
     const row = {

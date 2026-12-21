@@ -13,6 +13,7 @@ import {
 import type { StreamFn } from "../../src/llm/types.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const model: ProviderRuntimeModel = makeProviderModelFixture<"openai-completions">({
@@ -146,11 +147,7 @@ describe("vLLM Nemotron Super thinking", () => {
     for (const level of ["off", "low", "high"] as const) {
       expect(select(model, prepare(), level)).toStrictEqual(select(model, undefined, level));
     }
-    expect(select(model, prepare(), "high")).toStrictEqual({
-      requestedLevel: "high",
-      level: "low",
-      supported: false,
-    });
+    expect(select(model, prepare(), "high")).toStrictEqual(expectedThinking("high", "low", false));
     const offDisabled = { ...model, thinkingLevelMap: { off: null } };
     expect(select(offDisabled)).toStrictEqual(low);
     expect(select(offDisabled, prepare(offDisabled))).toStrictEqual(low);
@@ -197,6 +194,25 @@ describe("vLLM Nemotron Super thinking", () => {
     expect(select(candidate, alternate)).toStrictEqual(previous);
     expect(payload(candidate, selected.level)).toStrictEqual(payload(candidate, previous.level));
   });
+
+  it.each(["nemotron-3_super_fp8", "nemotron-3_super-fp8", "nvidia/Nemotron-3_Nano_FP4"])(
+    "keeps binary thinking for the precision suffix in %s",
+    (id) => {
+      const candidate = { ...model, id };
+      const prepared = prepare(candidate);
+      expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
+      expect(select(candidate, prepared)).toStrictEqual(off);
+      expect(payload(candidate, "off")).toStrictEqual({ chat_template_kwargs: disabled });
+      expect(payload(candidate, "low")).toStrictEqual({});
+    },
+  );
+
+  it.each(["nemotron-30_super_fp8", "nemotron-3_superficial_fp4", "nemotron-3_super_fp82"])(
+    "does not treat a partial name as a binary model: %s",
+    (id) => {
+      expect(payload({ ...model, id }, "off")).toStrictEqual({});
+    },
+  );
 
   it("rejects runtime and prepared identity mismatches", () => {
     expect(prepare(model, "native").modelProfile.resolved.profileId).toBe("openclaw/base");

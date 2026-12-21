@@ -51,10 +51,19 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
   const appearance = {
     theme: "tide",
     themeMode: "dark",
-    variables: { "--bg": "#10151b", "--primary": "#5ab6d8", "--text": "#c9d2da" },
+    variables: {
+      "--bg": "#10151bff",
+      "--primary": "#5ab6d8ff",
+      "--accent": "#5ab6d8ff",
+      "--accent-foreground": "#0b1116ff",
+      "--primary-foreground": "#0b1116ff",
+      "--chat-send-foreground": "#0b1116ff",
+      "--text": "#c9d2daff",
+    },
   };
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", host);
-  vi.stubGlobal("__OPENCLAW_NATIVE_APPEARANCE__", appearance);
+  const claw = document.head.appendChild(document.createElement("style"));
+  claw.textContent = ":root { --accent: #ff6b66; --primary: #ff6b66; }";
   document.documentElement.classList.add("openclaw-native-ios");
   const applyHostVariables = () => {
     for (const [name, value] of Object.entries(appearance.variables)) {
@@ -62,16 +71,26 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
     }
   };
   try {
-    applyHostVariables();
     theme = createApplicationTheme(loadSettings(), gateway);
     document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    const style = document.documentElement.style;
+    const clawHover = style.getPropertyValue("--chat-send-hover-bg");
+    const clawActive = style.getPropertyValue("--sidebar-rail-action-active-bg");
+    vi.stubGlobal("__OPENCLAW_NATIVE_APPEARANCE__", appearance);
+    applyHostVariables();
+    window.dispatchEvent(new Event("openclaw:native-appearance-changed"));
+    document.getElementById("openclaw-theme-palette-native-ios")!.dispatchEvent(new Event("load"));
+    expect(style.getPropertyValue("--chat-send-hover-bg")).not.toBe(clawHover);
+    expect(style.getPropertyValue("--sidebar-rail-action-active-bg")).not.toBe(clawActive);
+    expect(style.getPropertyValue("--chat-send-hover-bg")).toMatch(/^#[a-f0-9]{6}$/i);
+    expect(style.getPropertyValue("--sidebar-rail-action-active-bg")).toMatch(/^#[a-f0-9]{6}$/i);
     expect(document.documentElement.dataset.theme).toBe("tide");
-    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8ff");
     patchSettings({ theme: "rose", themeMode: "light", accent: "#abcdef" });
     applyControlUiAccent("#ffffff");
     expect(theme.settings.theme).toBe("rose");
     expect(document.documentElement.dataset.theme).toBe("tide");
-    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8");
+    expect(document.documentElement.style.getPropertyValue("--primary")).toBe("#5ab6d8ff");
     appearance.theme = "beacon";
     appearance.variables["--primary"] = "#ffc233";
     applyHostVariables();
@@ -92,6 +111,7 @@ it("keeps native palette authoritative across web edits, Gateway branding, and n
     expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#ffc233");
     expect(document.documentElement.style.getPropertyValue("--ring")).toBe("#000000");
   } finally {
+    claw.remove();
     theme.dispose();
     gateway.stop();
     document.documentElement.classList.remove("openclaw-native-ios");

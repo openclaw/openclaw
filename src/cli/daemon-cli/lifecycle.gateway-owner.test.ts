@@ -2,6 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import {
   lifecycleTestRuntime,
   lifecycleRuntimeLogs,
@@ -136,10 +137,7 @@ beforeEach(() => {
   service.restart.mockRejectedValue(new Error("gateway port 18789 is still busy before restart"));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function expectChangedOwnerRefusal() {
   const { signalGatewayRestart } = await import("./lifecycle-unmanaged.js");

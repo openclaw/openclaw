@@ -4,8 +4,10 @@ import {
   stripClientHeaders,
   type HeaderPair,
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
+import { TUNNEL_CHANNEL_ID_HEADER } from "../tunnel-ipc.js";
 
 export type IngressFacts = {
+  channelId?: number;
   peerKey: string;
   proxyToken: string;
   peerAddress: string;
@@ -23,6 +25,9 @@ export function upstreamHeaders(
     const name = rawName.toLowerCase();
     const existing = out[name];
     out[name] = existing === undefined ? value : [existing, value].flat();
+  }
+  if (facts.channelId !== undefined) {
+    out[TUNNEL_CHANNEL_ID_HEADER] = String(facts.channelId);
   }
   out[INGRESS_HEADERS.peerKey] = facts.peerKey;
   out[INGRESS_HEADERS.proxyToken] = facts.proxyToken;

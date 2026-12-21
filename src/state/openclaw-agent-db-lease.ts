@@ -252,11 +252,7 @@ function claimAgentDatabaseLeaseInDatabase(
 export function releaseOpenClawAgentDatabaseLease(
   leaseId: string,
   options: OpenClawStateDatabaseOptions = {},
-  closeOutcome?:
-    | { path: string; publishSeal: () => boolean }
-    | "read-only"
-    | "uncheckpointed"
-    | "postgres-closed",
+  closeOutcome?: { path: string } | "read-only" | "uncheckpointed" | "postgres-closed",
   timing?: OpenClawAgentDatabase["closeTiming"],
 ): string {
   const leaseStartedAt = performance.now();
@@ -296,11 +292,7 @@ export function releaseOpenClawAgentDatabaseLease(
       receipt = "path-mismatch";
     } else {
       blockingLease = findAgentDatabasePathLease(database, closeOutcome.path);
-      receipt = blockingLease
-        ? "active-leases"
-        : closeOutcome.publishSeal()
-          ? "written"
-          : "verification-missing";
+      receipt = blockingLease ? "active-leases" : "clean";
     }
     const publish = () => {
       const blockingLeaseKind =

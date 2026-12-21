@@ -20,6 +20,7 @@ import { getReplyOperationSessionReader } from "../../../sessions/session-contro
 import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import {
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agent-tools.async.js";
@@ -33,6 +34,7 @@ import { projectConversationToolNames } from "../../conversation-tool-policy-pip
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
+import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createConversationScribeToolBindings } from "../../knowledge-conversation-scribe.js";
 import {
@@ -111,6 +113,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   toolSearchCatalogExecutor: ToolSearchCatalogToolExecutor;
 }) {
   const { attempt } = params;
+  const toolFacts = captureHarnessToolConstructionFacts(attempt);
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
   const participationCeiling = pluginExecutionAuthority?.participationCeiling;
@@ -410,6 +413,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
+        exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
@@ -418,7 +422,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
         agentId: params.setup.sessionAgentId,
-        spillOwner,
         ...(sessionEventSteerEligibility.eligible
           ? { sessionEventSteerEligible: () => sessionEventSteerEligibility.eligible }
           : {}),
@@ -470,8 +473,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             allowsConversationTool("web_search") &&
             resolveWebSearchRoute().kind === "managed";
         },
-        githubPublicationAvailable: attempt.githubPublicationAvailable,
-        sessionProjectMoveEligible: attempt.sessionProjectMoveEligible,
+        ...toolFacts,
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,
@@ -490,6 +492,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inboundEventKind: attempt.currentInboundEventKind,
         inputProvenance: attempt.inputProvenance,
         disableMessageTool: attempt.disableMessageTool,
+        progressCardVisibleInChat: attempt.progressCardVisibleInChat,
         retainUnavailableMessageTool: true,
         onMessageToolAvailability: (available) => {
           messageToolAvailable = available;
@@ -604,6 +607,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         const permission = await prepareRunSessionPermissionPolicy({
           root: params.setup.sessionPermissionRoot,
           mode: attempt.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(attempt.admittedRunContext),
           fullAccessConsentSessionId: attempt.permissionChange?.fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: attempt.config,

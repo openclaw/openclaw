@@ -16,6 +16,7 @@ struct LocalDeviceSettingsScreen: View {
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.scenePhase) private var scenePhase
+    @State private var previousCustomAccent: String?
     @State private var notificationStatus: UNAuthorizationStatus?
     @State private var locationServicesEnabled: Bool?
     @State private var eventKitStatus: IOSDeviceSettingsPermissions.EventKitStatus?
@@ -103,6 +104,22 @@ struct LocalDeviceSettingsScreen: View {
         .task(id: self.refreshID) { await self.refreshPermissions() }
     }
 
+    private static let accentPresets = [
+        "#ffc233", "#ff5c5c", "#ff7f6b", "#f2b84b", "#5ccfa5",
+        "#3cb8b0", "#5a9bef", "#9b7aef", "#e96cb7",
+    ]
+
+    private var customAccent: String? {
+        guard let selected = self.appearanceModel.accentPreference,
+              selected != "theme", !Self.accentPresets.contains(selected) else { return nil }
+        return selected
+    }
+
+    private var accentSwatches: [String] {
+        guard let custom = self.customAccent ?? self.previousCustomAccent else { return Self.accentPresets }
+        return Self.accentPresets + [custom]
+    }
+
     private func appearanceSection(_ snapshot: DeviceSettingsSnapshot) -> some View {
         Section {
             Picker(selection: Binding(
@@ -134,25 +151,14 @@ struct LocalDeviceSettingsScreen: View {
             Picker(selection: Binding(
                 get: { self.appearanceModel.accentPreference ?? "" },
                 set: {
+                    // Keep the synced swatch available while trying presets on this screen.
+                    if let customAccent { self.previousCustomAccent = customAccent }
                     self.appearanceModel.selectAccent($0.isEmpty ? nil : $0)
                     Task { await self.appModel.syncAppearancePreferences() }
                 })) {
                     Text("Default").font(SettingsType.label).tag("")
                     Text("Theme").font(SettingsType.label).tag("theme")
-                    ForEach(
-                        [
-                            "#ffc233",
-                            "#ff5c5c",
-                            "#ff7f6b",
-                            "#f2b84b",
-                            "#5ccfa5",
-                            "#3cb8b0",
-                            "#5a9bef",
-                            "#9b7aef",
-                            "#e96cb7",
-                        ],
-                        id: \.self)
-                    { hex in
+                    ForEach(self.accentSwatches, id: \.self) { hex in
                         Label {
                             Text(verbatim: hex).font(SettingsType.label)
                         } icon: {
@@ -169,6 +175,9 @@ struct LocalDeviceSettingsScreen: View {
                     Text("Accent color").font(SettingsType.label)
                 }
                 .settingsMenuPicker()
+                    .accessibilityValue(
+                        Text(verbatim: self.appearanceModel.accentPreference ?? ""),
+                        isEnabled: self.appearanceModel.accentPreference?.hasPrefix("#") == true)
                     .accessibilityIdentifier("LocalDeviceSettings.Accent")
         } footer: {
             SettingsFootnote(

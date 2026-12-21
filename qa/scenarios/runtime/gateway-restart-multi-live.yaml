@@ -25,7 +25,7 @@ scenario:
     - Each graceful replacement adds one ordinary resume input under current permissions, and the completed audit is delivered exactly once.
   docsRefs:
     - docs/tools/code-mode.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/suite-runtime-agent-session.ts
     - extensions/qa-lab/src/suite-runtime-gateway.ts

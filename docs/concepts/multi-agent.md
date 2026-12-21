@@ -178,7 +178,7 @@ Use `--prefix <p>` to namespace all team ids, `--coordinator <id>` to rename the
 coordinator, and `--workspace-root <dir>` to choose the parent directory for the
 separate workspaces. All ids are checked for conflicts before creation. See
 [`agents team create`](/cli/agents#agents-team-create) for flags and examples,
-or use the team choice during [onboarding](/start/wizard#choose-one-agent-or-a-team).
+or use the team choice during [onboarding](/start/onboarding#choose-one-agent-or-a-team).
 
 ## Quick start
 
