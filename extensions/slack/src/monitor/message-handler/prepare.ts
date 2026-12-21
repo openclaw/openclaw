@@ -1035,6 +1035,7 @@ export async function prepareSlackMessage(params: {
     storePath,
     sessionKey,
     forceInitialHistory: Boolean(directThreadRoutedToDmSession),
+    sessionStartedAt: sessionEntry?.sessionStartedAt,
     allowFromLower: threadContextAllowFromLower,
     allowNameMatching: ctx.allowNameMatching,
     contextVisibilityMode,

@@ -18,6 +18,7 @@ import {
 import { compileSafeRegexDetailed } from "openclaw/plugin-sdk/security-runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedSlackAccount } from "../../accounts.js";
 import { slackPlugin } from "../../channel.js";
@@ -1372,6 +1373,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const rootTs = `${threadNumber}.000`;
+      const botRoot = historyKind === "bot-root";
       await seedSessionEntries(
         storePath,
         mpim
@@ -1387,6 +1389,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
                 sessionId: "existing-dm-session",
                 updatedAt: now,
                 lastInteractionAt: now,
+                ...(botRoot ? { sessionStartedAt: now } : {}),
               },
               [`agent:main:main:thread:${rootTs}`]: {
                 sessionId: "existing-dm-thread-session",
@@ -1394,7 +1397,21 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
               },
             },
       );
-      const botRoot = historyKind === "bot-root";
+      if (botRoot) {
+        await appendSqliteSessionTranscriptEventForTest({
+          agentId: "main",
+          sessionId: "existing-dm-session",
+          sessionKey: "agent:main:main",
+          storePath,
+          event: {
+            type: "reset",
+            id: "cleared-dm-context",
+            parentId: null,
+            timestamp: new Date(now - 500).toISOString(),
+            reason: "reset",
+          },
+        });
+      }
       const rootText = botRoot
         ? "Confirmed Saturday 12:30pm meeting with Alice"
         : mpim
@@ -1552,13 +1569,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it.each(["assistant", "captured context"] as const)(
-    "omits an available bot root across answered DM replies (%s)",
+  it.each(["assistant", "captured context", "short-root collision"] as const)(
+    "handles available and cleared bot roots across answered DM replies (%s)",
     async (source) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const root = {
-        text: 'Confirmed "Saturday"\n12:30pm with Alice',
+        text: source === "short-root collision" ? "Done." : "see <https://example.com|docs>",
         bot_id: "B1",
         ts: ((now - 1_000) / 1_000).toFixed(6),
       };
@@ -1571,27 +1588,48 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       await seedSessionEntries(storePath, {
         [target.sessionKey]: {
           sessionId: target.sessionId,
-          sessionStartedAt: now - 2_000,
+          sessionStartedAt: source === "assistant" ? now - 2_000 : now - 500,
           updatedAt: now,
           lastInteractionAt: now,
         },
       });
+      if (source !== "assistant") {
+        await appendSqliteSessionTranscriptEventForTest({
+          ...target,
+          event: {
+            type: "reset",
+            id: "cleared-root-context",
+            parentId: null,
+            timestamp: new Date(now - 500).toISOString(),
+            reason: "reset",
+          },
+        });
+      }
       await appendSessionTranscriptMessageByIdentity({
         ...target,
         message:
           source === "assistant"
-            ? { role: "assistant", content: root.text, stopReason: "stop" }
+            ? { role: "assistant", content: "see [docs](https://example.com)", stopReason: "stop" }
             : {
                 role: "user",
-                content: "Earlier correction",
-                __openclaw: {
-                  modelPromptProjection: { version: 1, text: JSON.stringify(root.text) },
-                },
+                content: "Unrelated task: Done.",
+                ...(source === "captured context"
+                  ? {
+                      __openclaw: {
+                        modelPromptProjection: {
+                          version: 1,
+                          text: JSON.stringify(
+                            `[Thread history - for context]\n${root.text}\n[slack message id: ${root.ts} channel: D123]`,
+                          ),
+                        },
+                      },
+                    }
+                  : {}),
               },
       });
       await appendSessionTranscriptMessageByIdentity({
         ...target,
-        message: { role: "assistant", content: "Unrelated answer", stopReason: "stop" },
+        message: { role: "assistant", content: "Done. Unrelated answer", stopReason: "stop" },
       });
       const replies = vi.fn();
       const ctx = createInboundSlackCtx({
@@ -1609,17 +1647,35 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
         assert(prepared);
         expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
-        expect.soft(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
-          sessionKey: target.sessionKey,
-          body: "",
-        });
+        if (source === "short-root collision" && index === 0) {
+          const body =
+            prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+            prepared.ctxPayload.ThreadHistoryBody;
+          expect.soft(body).toContain(`[slack message id: ${root.ts} channel: D123]`);
+          expect.soft(body).toContain("Done.");
+        } else {
+          expect.soft(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+            sessionKey: target.sessionKey,
+            body: "",
+          });
+        }
         await appendSessionTranscriptMessageByIdentity({
           ...target,
           message: {
             role: "user",
             content: text,
             timestamp: now + index * 1_000,
-            __openclaw: { transport: { channel: "slack", messageId: ts } },
+            __openclaw: {
+              transport: { channel: "slack", messageId: ts },
+              ...(source === "short-root collision" && index === 0
+                ? {
+                    modelPromptProjection: {
+                      version: 1,
+                      text: `[Thread history - for context]\n${prepared.ctxPayload.ThreadHistoryBody}\n${text}`,
+                    },
+                  }
+                : {}),
+            },
           },
         });
         const answer = index === 0 ? "Changed to Sunday" : "Time retained";

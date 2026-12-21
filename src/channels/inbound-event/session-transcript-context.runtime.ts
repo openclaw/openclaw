@@ -4,10 +4,7 @@ import {
   limitHistoryTurns,
 } from "../../agents/embedded-agent-runner/history.js";
 import { resolveEmbeddedSessionContextLimits } from "../../agents/embedded-agent-runner/run/session-context-limits.js";
-import {
-  escapeInternalRuntimeContextDelimiters,
-  readRuntimeContextFragments,
-} from "../../agents/internal-runtime-context.js";
+import { readRuntimeContextFragments } from "../../agents/internal-runtime-context.js";
 import { isSessionBoundaryCommandText } from "../../auto-reply/command-detection.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import { normalizeInboundTextNewlines } from "../../auto-reply/reply/inbound-text.js";
@@ -22,11 +19,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
-import {
-  extractAssistantTranscriptSourceText,
-  extractFirstTextBlock,
-  prepareAssistantTranscriptText,
-} from "../../shared/chat-message-content.js";
+import { extractFirstTextBlock } from "../../shared/chat-message-content.js";
 import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { stripInlineDirectiveTagsForDelivery } from "../../utils/directive-tags.js";
 
@@ -75,24 +68,21 @@ function mergeableChatWindowEntries(ctx: FinalizedMsgContext) {
 
 const RECENT_HISTORY_CLOCK_SKEW_MS = 10 * 60_000;
 
-export async function hasSessionModelContextText(params: {
+export async function shouldRecoverSessionContextRecord(params: {
   agentId: string;
   sessionKey: string;
   storePath: string;
-  text: string;
+  record: string;
+  timestamp: number;
   cfg?: OpenClawConfig;
   accountId?: string;
   signal?: AbortSignal;
 }): Promise<boolean> {
-  const text = normalizeInboundTextNewlines(params.text).trim();
-  if (!text) {
+  const record = params.record.trim();
+  if (!record || !Number.isFinite(params.timestamp)) {
     return false;
   }
-  const quoted = JSON.stringify(escapeInternalRuntimeContextDelimiters(text)).slice(1, -1);
-  const contains = (value: string | undefined) => {
-    const normalized = value === undefined ? "" : normalizeInboundTextNewlines(value);
-    return normalized.includes(text) || normalized.includes(quoted);
-  };
+  const contains = (value: string | undefined) => value?.includes(record) ?? false;
   return withSessionEntryReadOnlyInWorker(
     { agentId: params.agentId, sessionKey: params.sessionKey, storePath: params.storePath },
     () => {},
@@ -124,22 +114,29 @@ export async function hasSessionModelContextText(params: {
         throw error;
       }
       owner.assertCurrent();
+      const boundary = manager
+        .getBranch()
+        .findLast((entry) => entry.type === "reset" || entry.type === "compaction");
+      if (
+        boundary?.type !== "reset" ||
+        (boundary.reason !== "new" && boundary.reason !== "reset") ||
+        (boundary.firstKeptEntryId !== undefined && boundary.firstKeptEntryId !== boundary.id) ||
+        !(params.timestamp < Date.parse(boundary.timestamp))
+      ) {
+        return false;
+      }
       const projected = projectTranscriptForModel(manager.buildSessionContext().messages);
       const historyLimit = getHistoryLimitFromSessionKey(params.sessionKey, params.cfg, {
         accountId: params.accountId,
       });
       const messages = historyLimit ? limitHistoryTurns([...projected], historyLimit) : projected;
-      return messages.some((stored) => {
+      return !messages.some((stored) => {
         const message = projectRecordedModelPrompt(stored);
-        const body =
-          message.role === "assistant"
-            ? prepareAssistantTranscriptText(message, extractAssistantTranscriptSourceText(message))
-            : message.role === "compactionSummary" || message.role === "branchSummary"
-              ? message.summary
-              : extractFirstTextBlock(message);
         return (
-          contains(body) ||
-          readRuntimeContextFragments(message).some((fragment) => contains(fragment.text))
+          (message.role === "user" && contains(extractFirstTextBlock(message))) ||
+          readRuntimeContextFragments(message).some(
+            (fragment) => fragment.kind === "conversation-data" && contains(fragment.text),
+          )
         );
       });
     },
