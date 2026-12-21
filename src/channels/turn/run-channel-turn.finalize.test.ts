@@ -1,9 +1,9 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bindTestChannelParticipantAdmissionEvidence } from "../../../test/helpers/channel-admission-evidence.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { HistoryEntry } from "../../auto-reply/reply/history.types.js";
 import {
@@ -17,6 +17,7 @@ import {
   resolveChannelTurnDispatchCounts,
 } from "./dispatch-result.js";
 import { runPreparedChannelTurn } from "./execution.js";
+import { createChannelHistoryWindow } from "./history-window.js";
 import {
   createCtx,
   createDispatch,
@@ -165,7 +166,10 @@ describe("channel turn finalize", () => {
     const error = new Error("transcript read failed");
     const turn = prepared({
       history,
-      ctxPayload: createCtx({ AgentId: "main", SessionTranscriptContext: { historyLimit: 1 } }),
+      ctxPayload: createCtx({
+        AgentId: "main",
+        SessionTranscriptContext: { chatWindow: true, historyLimit: 1 },
+      }),
     });
     readRecentUserAssistantTextForSession.mockRejectedValueOnce(error);
     await expect(runPreparedChannelTurn(turn)).rejects.toBe(error);
@@ -334,4 +338,54 @@ describe("channel turn finalize", () => {
     );
     expect(history.historyMap.get("room")).toStrictEqual([]);
   });
+
+  it.each(["success", "record failure", "dispatch failure"])(
+    "keeps fresh history for the next context after %s",
+    async (outcome) => {
+      const history = pendingHistory();
+      const capturedEntries = createChannelHistoryWindow({
+        historyMap: history.historyMap,
+      }).capture({
+        historyKey: "room",
+        limit: 50,
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      const error = new Error(outcome);
+      const blocked = async () => {
+        entered.resolve();
+        await release.promise;
+        if (outcome !== "success") {
+          throw error;
+        }
+        return fixture.finalDispatch();
+      };
+      const pending = runPreparedChannelTurn(
+        prepared({
+          history: { ...history, capturedEntries },
+          ...(outcome === "record failure"
+            ? {
+                recordInboundSession: async () => {
+                  await blocked();
+                },
+              }
+            : { runDispatch: blocked }),
+        }),
+      );
+      const settled =
+        outcome === "success"
+          ? expect(pending).resolves.toMatchObject({ dispatched: true })
+          : expect(pending).rejects.toBe(error);
+      await entered.promise;
+      history.historyMap.get("room")!.push({ sender: "Bob", body: "fresh correction" });
+      release.resolve();
+      await settled;
+      expect(
+        createChannelHistoryWindow({ historyMap: history.historyMap }).buildInboundHistory({
+          historyKey: "room",
+          limit: 50,
+        }),
+      ).toEqual([{ sender: "Bob", body: "fresh correction" }]);
+    },
+  );
 });

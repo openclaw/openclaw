@@ -58,7 +58,6 @@ export function runSqliteWorkerClientOperation<Operations extends SqliteWorkerOp
       return isPromise(result) ? await result : result;
     } finally {
       scope.active = false;
-      // A callback can throw after dispatch or leave a command unawaited.
       await Promise.allSettled(scope.pending);
       client.scopes.delete(released.promise);
       untrack();
@@ -113,19 +112,28 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
         );
       }
       let payload: Buffer<ArrayBuffer>;
+      let transferredInput: typeof options.transferredInput;
+      let transferredBytes = 0;
       let requestClass: string;
       let assertCurrent: (() => void) | undefined;
       const admission = scope?.assertCurrent;
       const createAdmission = scope?.createAdmission;
-      // Queued callbacks run from Worker replies, outside this command's async context.
       const inCaller = admission || createAdmission ? AsyncLocalStorage.snapshot() : undefined;
       try {
         const commandType = command.type;
         requestClass = classifyWorkerRequest(commandType, command.input);
         assertCurrent = admission && inCaller ? () => inCaller(admission, commandType) : undefined;
         assertCurrent?.();
-        // The queued guard and wire command must observe the same captured type.
         payload = v8.serialize({ type: commandType, input: command.input });
+        if (options.transferredInput) {
+          const buffers = [
+            ...new Set(Object.values(options.transferredInput).map((value) => value.buffer)),
+          ];
+          transferredBytes = buffers.reduce((bytes, buffer) => bytes + buffer.byteLength, 0);
+          transferredInput = structuredClone(options.transferredInput, {
+            transfer: buffers,
+          });
+        }
       } catch (error) {
         return Promise.reject(
           toErrorObject(error, "SQLite worker command could not be serialized"),
@@ -137,9 +145,10 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
           actor: owner.actor.id,
           databaseIdentity: owner.databaseIdentity,
           input: payload,
+          transferredInput,
           ...(scope?.stateContext ? { stateContext: scope.stateContext } : {}),
         },
-        sqliteWorkerRequestBytes(payload, scope?.stateContext),
+        sqliteWorkerRequestBytes(payload, scope?.stateContext) + transferredBytes,
         {
           signal: options.signal,
           requestClass,
@@ -174,7 +183,6 @@ export function createSqliteWorkerClient<Operations extends SqliteWorkerOperatio
     close: () => {
       if (!closed) {
         client.sealed = true;
-        // The idle owner seals synchronously; carry that close mode through settlement.
         const reclaimingIdle = reclaiming;
         closed = (async () => {
           await Promise.allSettled(client.scopes);

@@ -4,17 +4,19 @@ import { normalizeOptionalString as asNonEmptyString } from "@openclaw/normaliza
 import type {
   ArtifactSummary,
   ArtifactsListParams,
+  ArtifactsListResult,
 } from "../../packages/gateway-protocol/src/schema/artifacts.js";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import type { SessionTranscriptReadScope } from "../config/sessions/session-accessor.sqlite-contract.js";
 import type { CurrentTranscriptProjection } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
+  iterateVisibleMessageMetadata,
   iterateVisibleMessageRange,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { LruCache } from "../infra/lru-cache.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../infra/sqlite-schema-facts.js";
 import { isImageMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
@@ -64,6 +66,7 @@ export type SessionArtifactReadQuery = SessionArtifactFilters &
         sessionKey: string;
         includeDownloadData?: boolean;
         downloadArtifactIds?: string[];
+        includeAttachments?: boolean;
       }
     | {
         kind: "image-page";
@@ -93,7 +96,7 @@ export type SessionArtifactReadQuery = SessionArtifactFilters &
   );
 
 export type SessionArtifactReadResult =
-  | { kind: "list"; artifacts: ArtifactRecord[] }
+  | { kind: "list"; artifacts: ArtifactRecord[]; attachments?: ArtifactsListResult["attachments"] }
   | {
       kind: "image-page";
       artifacts: ArtifactSummary[];
@@ -122,7 +125,6 @@ const artifactTypes = new Map([
   ["input_file", "file"],
 ]);
 
-/** Generates a stable id from transcript position plus display metadata. */
 function artifactId(parts: {
   sessionKey: string;
   messageSeq: number;
@@ -163,6 +165,7 @@ function collectArtifactsFromMessage(
     messageRole?: ArtifactsListParams["messageRole"];
     includeDownloadData?: boolean;
     downloadArtifactIds?: Set<string>;
+    byBlock?: Map<number, ArtifactRecord>;
   } & (
     | { imagesOnly: true; collection: { artifacts: (ArtifactRecord | undefined)[]; count: number } }
     | { imagesOnly?: false; collection: { artifacts: ArtifactRecord[]; count: number } }
@@ -207,8 +210,6 @@ function collectArtifactsFromMessage(
     if (!isArtifactBlock(block)) {
       continue;
     }
-    // Fallback titles participate in existing artifact IDs. Count omitted roles
-    // too so adding a role filter cannot rename an otherwise identical artifact.
     params.collection.count += 1;
     if (params.messageRole && msg.role !== params.messageRole) {
       continue;
@@ -244,11 +245,9 @@ function collectArtifactsFromMessage(
             title,
             type,
           });
-    // Preserve the first match without inspecting or normalizing sibling payloads.
     if (params.downloadArtifactIds && !params.downloadArtifactIds.delete(id)) {
       continue;
     }
-    // Size inline payloads before materializing them so discovery never decodes large screenshots.
     const sized = params.imagesOnly
       ? resolveBlockDownload(attachment ?? block, { includeData: false })
       : undefined;
@@ -257,7 +256,6 @@ function collectArtifactsFromMessage(
       sized.mode !== "bytes" ||
       (sized.payloadSizeBytes ?? 0) <= IMAGE_INLINE_PREVIEW_MAX_BYTES;
     if (params.imagesOnly && !previewable && !transcriptImage) {
-      // Preserve omitted slots so notices follow the cursor's actual scan window.
       params.collection.artifacts.push(undefined);
       continue;
     }
@@ -311,19 +309,50 @@ function collectArtifactsFromMessage(
       ...(params.includeDownloadData !== false && download.url ? { url: download.url } : {}),
     };
     params.collection.artifacts.push(summary);
+    params.byBlock?.set(contentIndex, summary);
   }
 }
 
-function createArtifactListCollector(query: Extract<SessionArtifactReadQuery, { kind: "list" }>) {
-  const artifacts: ArtifactRecord[] = [];
-  const collection = { artifacts, count: 0 };
+type AttachmentProjector =
+  typeof import("./session-file-attachment-message.js").sessionFileAttachmentMessage;
+
+type ArtifactListCollectorSeed = {
+  artifacts: readonly ArtifactRecord[];
+  artifactCount: number;
+  attachments?: ArtifactsListResult["attachments"];
+  metadataBytes: number;
+};
+
+function createArtifactListCollector(
+  query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
+  sessionId?: string,
+  projectAttachment?: AttachmentProjector,
+  seed?: ArtifactListCollectorSeed,
+) {
+  const attachments: ArtifactsListResult["attachments"] =
+    query.includeAttachments && sessionId
+      ? seed?.attachments
+        ? {
+            sessionId,
+            messages: [...seed.attachments.messages],
+            ...(seed.attachments.truncated ? { truncated: true } : {}),
+          }
+        : { sessionId, messages: [] }
+      : undefined;
+  let metadataBytes = seed?.metadataBytes ?? 0;
+  const artifacts: ArtifactRecord[] = seed ? [...seed.artifacts] : [];
+  const collection = { artifacts, count: seed?.artifactCount ?? 0 };
   const downloadArtifactIds = query.downloadArtifactIds
     ? new Set(query.downloadArtifactIds)
     : undefined;
-  const visit = (message: unknown, seq: number) => {
+  const blockRows = attachments ? new Map<number, ArtifactRecord>() : undefined;
+  const visit = (message: unknown, seq: number, entry?: Parameters<AttachmentProjector>[2]) => {
+    const byBlock = attachments?.truncated ? undefined : blockRows;
+    byBlock?.clear();
     collectArtifactsFromMessage({
       message,
       messageFallbackSeq: seq,
+      byBlock,
       collection,
       sessionKey: query.sessionKey,
       runId: query.runId,
@@ -331,64 +360,257 @@ function createArtifactListCollector(query: Extract<SessionArtifactReadQuery, { 
       includeDownloadData: query.includeDownloadData,
       downloadArtifactIds,
     });
+    const record = asOptionalRecord(message);
+    if (attachments && byBlock && record && projectAttachment) {
+      const projected = projectAttachment(record, byBlock, entry);
+      if (projected) {
+        metadataBytes += Buffer.byteLength(JSON.stringify(projected));
+        if (metadataBytes <= 4 * 1024 * 1024) {
+          attachments.messages.push(projected);
+        } else {
+          attachments.truncated = true;
+        }
+      }
+    }
   };
-  return { artifacts, visit };
+  return {
+    artifacts,
+    attachments,
+    visit,
+    isDone: () => !attachments && downloadArtifactIds?.size === 0,
+    getState: () => ({ artifactCount: collection.count, metadataBytes }),
+  };
 }
 
-const summaryLists = new WeakMap<
-  EngineConnection,
-  Map<string, { revision: string; artifacts: ArtifactRecord[] }>
->();
+const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
 
-/** Reuse metadata only after admission and revision selection in the worker's current snapshot. */
+type ArtifactSummaryCacheEntry = {
+  resultBytes: number;
+  assistantMask?: Uint8Array;
+  assistantResult?: Extract<SessionArtifactReadResult, { kind: "list" }>;
+  revision: string;
+  indexedSeq: number;
+  boundaryActivePosition: number | undefined;
+  postStart: number;
+  keptCount: number;
+  visibleTotal: number;
+  lastVisibleSeq: number | undefined;
+  artifactCount: number;
+  metadataBytes: number;
+  result: Extract<SessionArtifactReadResult, { kind: "list" }>;
+};
+
+const summaryLists = new WeakMap<EngineConnection, LruCache<ArtifactSummaryCacheEntry>>();
+
+function readVisibleBoundarySeq(
+  projection: CurrentTranscriptProjection,
+  position: number,
+): number | undefined {
+  for (const row of iterateVisibleMessageMetadata(projection, position, position + 1)) {
+    return row.event_seq;
+  }
+  return undefined;
+}
+
 export function readArtifactSummariesFromProjection(
   projection: CurrentTranscriptProjection,
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
-): ArtifactRecord[] {
+  projectAttachment?: AttachmentProjector,
+): Extract<SessionArtifactReadResult, { kind: "list" }> {
   const cacheable =
     !hasUncommittedSqliteWrites(projection.database.db) &&
     !resolveSessionTranscriptReadFence(projection.resolved);
   let cache = summaryLists.get(projection.database.db);
   if (!cache && cacheable) {
-    cache = new Map();
+    cache = new LruCache<ArtifactSummaryCacheEntry>(512, {
+      maxBytes: ARTIFACT_SUMMARY_CACHE_BYTES,
+      sizeOf: (entry) => entry.resultBytes,
+    });
     summaryLists.set(projection.database.db, cache);
   }
-  const key = JSON.stringify([
-    projection.resolved.sessionId,
-    query.sessionKey,
-    query.runId,
-    query.messageRole,
-  ]);
+  const keyFor = (role: typeof query.messageRole, attachments: boolean) =>
+    JSON.stringify([
+      projection.resolved.sessionId,
+      projection.generation,
+      query.sessionKey,
+      query.runId,
+      role,
+      attachments,
+    ]);
+  const key = keyFor(query.messageRole, Boolean(query.includeAttachments));
   const revision = JSON.stringify([
-    projection.generation,
     projection.state.indexedSeq,
     projection.state.leafEventId,
     projection.state.activeMessageCount,
   ]);
   const cached = cacheable ? cache?.get(key) : undefined;
   if (cached?.revision === revision) {
-    return cached.artifacts;
+    return cached.result;
   }
-  const { artifacts, visit } = createArtifactListCollector({
-    ...query,
-    includeDownloadData: false,
-  });
-  const visible = resolveVisibleMessagePositions(projection);
-  for (const entry of iterateVisibleMessageRange(projection, 0, visible.total)) {
-    const message = asOptionalRecord(entry.event)?.message;
-    if (message !== undefined) {
-      visit(message, entry.seq);
+  const scanAndCache = (
+    scanQuery: Extract<SessionArtifactReadQuery, { kind: "list" }>,
+    scanKey: string,
+    scanCached: ArtifactSummaryCacheEntry | undefined,
+  ) => {
+    const visible = resolveVisibleMessagePositions(projection);
+    const canExtend =
+      scanCached !== undefined &&
+      projection.state.indexedSeq >= scanCached.indexedSeq &&
+      visible.boundaryActivePosition === scanCached.boundaryActivePosition &&
+      visible.postStart === scanCached.postStart &&
+      visible.kept.length === scanCached.keptCount &&
+      visible.total >= scanCached.visibleTotal &&
+      (scanCached.visibleTotal === 0 ||
+        (scanCached.lastVisibleSeq !== undefined &&
+          readVisibleBoundarySeq(projection, scanCached.visibleTotal - 1) ===
+            scanCached.lastVisibleSeq));
+    const { artifacts, attachments, visit, getState } = createArtifactListCollector(
+      {
+        ...scanQuery,
+        includeDownloadData: false,
+      },
+      projection.resolved.sessionId,
+      scanQuery.includeAttachments ? projectAttachment : undefined,
+      canExtend
+        ? {
+            artifacts: scanCached.result.artifacts,
+            artifactCount: scanCached.artifactCount,
+            attachments: scanCached.result.attachments,
+            metadataBytes: scanCached.metadataBytes,
+          }
+        : undefined,
+    );
+    const start = canExtend ? scanCached.visibleTotal : 0;
+    let lastVisibleSeq = canExtend ? scanCached.lastVisibleSeq : undefined;
+    let roles: number[] | undefined;
+    if (
+      cacheable &&
+      scanQuery.includeAttachments &&
+      !scanQuery.messageRole &&
+      !scanQuery.downloadArtifactIds
+    ) {
+      if (!canExtend) {
+        roles = [];
+      } else if (scanCached.assistantMask) {
+        roles = Array.from(scanCached.assistantMask);
+      }
+    }
+    for (const entry of iterateVisibleMessageRange(projection, start, visible.total)) {
+      lastVisibleSeq = entry.eventSeq;
+      const message = asOptionalRecord(entry.event)?.message;
+      if (message !== undefined) {
+        visit(message, entry.seq, entry);
+        if (roles && artifacts.length > ARTIFACT_SUMMARY_CACHE_BYTES) {
+          roles = undefined;
+        } else if (roles && roles.length < artifacts.length) {
+          const role = asOptionalRecord(message)?.role === "assistant" ? 1 : 0;
+          while (roles.length < artifacts.length) {
+            roles.push(role);
+          }
+        }
+      }
+    }
+    const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
+    const { artifactCount, metadataBytes } = getState();
+    let entry: ArtifactSummaryCacheEntry | undefined;
+    if (cacheable && cache) {
+      const resultBytes = Buffer.byteLength(JSON.stringify(result));
+      if (resultBytes <= ARTIFACT_SUMMARY_CACHE_BYTES) {
+        const assistantMask =
+          roles && resultBytes + roles.length <= ARTIFACT_SUMMARY_CACHE_BYTES
+            ? Uint8Array.from(roles)
+            : undefined;
+        entry = {
+          resultBytes: resultBytes + (assistantMask?.byteLength ?? 0),
+          assistantMask,
+          revision,
+          indexedSeq: projection.state.indexedSeq,
+          boundaryActivePosition: visible.boundaryActivePosition,
+          postStart: visible.postStart,
+          keptCount: visible.kept.length,
+          visibleTotal: visible.total,
+          lastVisibleSeq,
+          artifactCount,
+          metadataBytes,
+          result,
+        };
+        cache.set(scanKey, entry);
+      } else {
+        cache.delete(scanKey);
+      }
+    }
+    return { result, roles, entry, visible, lastVisibleSeq, artifactCount };
+  };
+  if (
+    cacheable &&
+    cache &&
+    query.messageRole === "assistant" &&
+    !query.includeAttachments &&
+    !query.downloadArtifactIds &&
+    !query.runId
+  ) {
+    const filesKey = keyFor(undefined, true);
+    const files = cache.get(filesKey);
+    if (files?.revision === revision && files.assistantMask) {
+      files.assistantResult ??= {
+        kind: "list" as const,
+        artifacts: files.result.artifacts.filter((_, index) => files.assistantMask![index] === 1),
+      };
+      return files.assistantResult;
+    }
+    if (projectAttachment && (!cached || files !== undefined)) {
+      const scanned = scanAndCache(
+        { ...query, messageRole: undefined, includeAttachments: true },
+        filesKey,
+        files,
+      );
+      if (scanned.roles) {
+        const result = {
+          kind: "list" as const,
+          artifacts: scanned.result.artifacts.filter((_, index) => scanned.roles![index] === 1),
+        };
+        if (scanned.entry) {
+          scanned.entry.assistantResult = result;
+          cache.delete(key);
+        } else {
+          const resultBytes = Buffer.byteLength(JSON.stringify(result));
+          if (resultBytes <= ARTIFACT_SUMMARY_CACHE_BYTES) {
+            cache.set(key, {
+              resultBytes,
+              assistantMask: undefined,
+              revision,
+              indexedSeq: projection.state.indexedSeq,
+              boundaryActivePosition: scanned.visible.boundaryActivePosition,
+              postStart: scanned.visible.postStart,
+              keptCount: scanned.visible.kept.length,
+              visibleTotal: scanned.visible.total,
+              lastVisibleSeq: scanned.lastVisibleSeq,
+              artifactCount: scanned.artifactCount,
+              metadataBytes: 0,
+              result,
+            });
+          } else {
+            cache.delete(key);
+          }
+        }
+        return result;
+      }
+    }
+    if (!cached && files?.assistantMask) {
+      const assistantSeed: ArtifactSummaryCacheEntry = {
+        ...files,
+        result: files.assistantResult ?? {
+          kind: "list" as const,
+          artifacts: files.result.artifacts.filter((_, index) => files.assistantMask![index] === 1),
+        },
+        assistantMask: undefined,
+        assistantResult: undefined,
+        metadataBytes: 0,
+      };
+      return scanAndCache(query, key, assistantSeed).result;
     }
   }
-  if (cacheable && cache) {
-    cache.delete(key);
-    // Bound both metadata bytes and query variants; transcript payloads never enter this cache.
-    if (Buffer.byteLength(JSON.stringify(artifacts)) <= 256 * 1024) {
-      cache.set(key, { revision, artifacts });
-      pruneMapToMaxSize(cache, 32);
-    }
-  }
-  return artifacts;
+  return scanAndCache(query, key, cached).result;
 }
 
 async function readArtifactList(
@@ -396,12 +618,11 @@ async function readArtifactList(
   query: Extract<SessionArtifactReadQuery, { kind: "list" }>,
   readers: ArtifactReaders,
 ): Promise<ArtifactRecord[]> {
-  const { artifacts, visit } = createArtifactListCollector(query);
-  await readers.visitSessionMessagesAsync(scope, visit);
+  const { artifacts, visit, isDone } = createArtifactListCollector(query);
+  await readers.visitSessionMessagesAsync(scope, visit, isDone);
   return artifacts;
 }
 
-/** Select transcript artifacts inside the caller's admitted read owner. */
 export async function selectSessionArtifacts(
   scope: SessionTranscriptReadScope,
   query: SessionArtifactReadQuery,
@@ -453,7 +674,16 @@ export async function selectSessionArtifacts(
     };
   }
   if (query.kind === "list") {
-    return { kind: "list", artifacts: await readArtifactList(scope, query, readers) };
+    const projectAttachment = query.includeAttachments
+      ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
+      : undefined;
+    const { artifacts, attachments, visit, isDone } = createArtifactListCollector(
+      query,
+      scope.sessionId,
+      projectAttachment,
+    );
+    await readers.visitSessionMessagesAsync(scope, visit, isDone);
+    return { kind: "list", artifacts, ...(attachments ? { attachments } : {}) };
   }
   if (query.kind === "image-page") {
     const page = await readers.readSessionMessagesPageWithStatsAsync(scope, {
@@ -466,7 +696,6 @@ export async function selectSessionArtifacts(
       captureReadWindow: true,
       expectedReadWindow: query.readWindow,
     });
-    // Image cursors also address positions within a message; that contract requires restarting.
     if (page.windowReset) {
       throw new SessionTranscriptProjectionUnavailableError(scope.sessionId, "window-changed");
     }

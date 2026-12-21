@@ -56,7 +56,6 @@ async function runSystemGatewayCommand(
   }
 }
 
-/** Register Gateway-backed system event, heartbeat, and presence commands. */
 export function registerSystemCli(program: Command) {
   const system = program
     .command("system")
@@ -123,7 +122,7 @@ export function registerSystemCli(program: Command) {
       const signal = method === "set-heartbeats" ? undefined : getAsyncWorkSignal();
       await runSystemGatewayCommand(
         opts,
-        () => callGatewayFromCli(method, opts, params, { expectFinal: false, signal }),
+        () => callGatewayFromCli(method, opts, params, { expectFinal: false }),
         undefined,
         signal,
       );

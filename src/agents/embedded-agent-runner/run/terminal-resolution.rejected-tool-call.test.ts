@@ -104,7 +104,7 @@ async function refusedExecThenRejectedCall() {
   return { ...turn, failure, failedTool, failedResult, modelApi: "anthropic-messages" };
 }
 
-function terminalCase(turn: Partial<TerminalInput>) {
+function terminalCase(turn: Parameters<typeof makeTerminalInput>[0]) {
   const activateInternalPrompt = vi.fn();
   const input = makeTerminalInput({
     ...turn,
@@ -253,5 +253,89 @@ it("does not continue after an unrelated provider error", async () => {
   const result = await resolve();
 
   expect(result.action).toBe("complete");
+  expect(activateInternalPrompt).not.toHaveBeenCalled();
+});
+
+it("continues a rejected call once in a scheduled run", async () => {
+  const turn = rejectedCallAfterSettledTool();
+  const { resolve, activateInternalPrompt } = terminalCase({
+    ...turn,
+    runParams: { trigger: "cron" },
+  });
+  await expect(resolve()).resolves.toEqual({ action: "retry" });
+  expect(activateInternalPrompt).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("rejected before it ran"),
+  );
+});
+
+function rejectedFirstStep(text?: string) {
+  return rejectedCallAfterSettledTool(
+    {
+      toolMetas: [],
+      itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
+      ...(text ? { assistantTexts: [text] } : {}),
+    },
+    text ? { content: [{ type: "text", text }] } : {},
+  );
+}
+
+it("continues once when visible text preceded a rejected call on the first step (#178907)", async () => {
+  const turn = rejectedFirstStep("I'll read that file for you.");
+  expect(turn.attempt.replayMetadata).toMatchObject({
+    replaySafe: true,
+    hadPotentialSideEffects: false,
+  });
+  const { resolve, activateInternalPrompt } = terminalCase(turn);
+  await expect(resolve()).resolves.toEqual({ action: "retry" });
+  expect(activateInternalPrompt).toHaveBeenCalledExactlyOnceWith(
+    expect.stringContaining("Any visible text from that turn has already been shown"),
+  );
+  await expect(resolve()).resolves.toMatchObject({
+    action: "complete",
+    result: { meta: { error: { kind: "incomplete_turn" } } },
+  });
+  expect(activateInternalPrompt).toHaveBeenCalledOnce();
+});
+
+it("leaves a silent rejected first step to the replay-safe resubmission (#164274)", async () => {
+  const { resolve, activateInternalPrompt } = terminalCase(rejectedFirstStep());
+  await expect(resolve()).resolves.toMatchObject({ action: "complete" });
+  expect(activateInternalPrompt).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["after a settled tool", () => rejectedCallAfterSettledTool()],
+  ["on the first step after visible text", () => rejectedFirstStep("Writing the file now.")],
+  ["on a silent first step", () => rejectedFirstStep()],
+])(
+  "asks for smaller calls when the arguments exceeded the buffer limit %s (#204771)",
+  async (_label, build) => {
+    const turn = build();
+    Object.assign(turn.attemptAssistant, {
+      errorCode: "oversized_tool_call_arguments",
+      errorMessage: "Exceeded tool-call argument buffer limit",
+    });
+    const { resolve, activateInternalPrompt } = terminalCase(turn);
+    await expect(resolve()).resolves.toEqual({ action: "retry" });
+    expect(activateInternalPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("exceeded the 256,000-byte limit"),
+    );
+  },
+);
+
+it("keeps a refused first step terminal even after a malformed call", async () => {
+  const turn = rejectedFirstStep("Let me check that.");
+  Object.assign(turn.attemptAssistant, {
+    errorCode: "malformed_tool_call_arguments",
+    diagnostics: [
+      {
+        type: "provider_refusal",
+        timestamp: 0,
+        details: { provider: "openai", category: "cyber" },
+      },
+    ],
+  });
+  const { resolve, activateInternalPrompt } = terminalCase(turn);
+  await expect(resolve()).resolves.toMatchObject({ action: "complete" });
   expect(activateInternalPrompt).not.toHaveBeenCalled();
 });

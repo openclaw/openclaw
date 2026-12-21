@@ -1,7 +1,5 @@
 /* @vitest-environment jsdom */
 import type {
-  BackupRunRecord,
-  BackupStatusResult,
   EnvironmentSummary,
   SessionPlacement,
   SystemInfoResult,
@@ -15,7 +13,6 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { DesktopClient } from "../../components/desktop/desktop-client.ts";
 import { createConnectionHandle } from "../../components/desktop/desktop-panel.test-support.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
-import type { SparklineSample } from "../../components/sparkline-tile.tsx";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { setupSidebarTest } from "../../test-helpers/app-sidebar-setup.ts";
 import {
@@ -29,6 +26,7 @@ import { createActiveSessionPlacement } from "../../test-helpers/session-placeme
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { renderSidebar, renderSolid } from "./systems-route-view.tsx";
 import { createSystems, type Systems, type SystemsRouteData } from "./systems-state.ts";
+import { metricSeries } from "./systems-telemetry.ts";
 import "./systems-sidebar.tsx";
 import { systemInfo as baseSystemInfo } from "./systems.test-support.ts";
 
@@ -58,25 +56,29 @@ const systemInfo: SystemInfoResult = {
   ...baseSystemInfo,
   loadAverage: [0.5, 0.4, 0.3],
 };
-const emptyBackups = (): BackupStatusResult => ({ targets: [], schedules: [], locations: [] });
 
 function harness(
   inventory: () => Promise<EnvironmentSummary[]> = async () => [host, worker, offline],
   nodes: () => NodeListNode[] = () => [{ nodeId: "offline", connected: false, paired: true }],
-  backups: () => Promise<BackupStatusResult> = async () => emptyBackups(),
+  extraHandlers: Record<string, () => unknown> = {},
 ) {
   const handlers: Record<string, () => unknown> = {
     "environments.list": async () => ({ environments: await inventory() }),
     "system.info": () => systemInfo,
     "node.list": () => ({ nodes: nodes() }),
-    "backup.status": backups,
-    "storage.locations.probe": () => ({ state: "ok", freeBytes: 1024 ** 3 }),
+    "systems.history": () => ({
+      sampledAtMs: Date.now(),
+      intervalMs: 60_000,
+      gateway: [],
+      nodes: [],
+    }),
     "desktop.observe": () => ({
       transport: "rfb",
       wsPath: "/desktop/proof",
       expiresAtMs: Date.now() + 60000,
       control: false,
     }),
+    ...extraHandlers,
   };
   const request = vi.fn(
     async (method: string, _params?: unknown, _options?: { signal?: AbortSignal }) => {
@@ -93,9 +95,11 @@ function harness(
         "environments.list",
         "node.list",
         "system.info",
+        "systems.history",
         "desktop.observe",
         "config.get",
         "config.patch",
+        ...Object.keys(extraHandlers),
       ],
       ["operator.admin"],
     ),
@@ -127,8 +131,13 @@ function waitForContent(root: ParentNode, selector: string, expected: string) {
 function desktopConfig(enabled: boolean) {
   return { config: { desktop: { host: { enabled } } }, hash: String(enabled), valid: true };
 }
-function points(root: ParentNode) {
-  return root.querySelector(".sparkline-tile__chart polyline")?.getAttribute("points")?.split(" ");
+function reading(root: ParentNode, metric: string) {
+  return text(root, `.systems-chart-row[data-metric="${metric}"] .systems-chart-row__value strong`);
+}
+function sidebarButton(sidebar: ParentNode, name: string) {
+  return [...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine")].find(
+    (button) => button.querySelector(".systems-machine__name")?.textContent === name,
+  );
 }
 function calls(request: ReturnType<typeof harness>["request"], method: string) {
   return request.mock.calls.filter(([name]) => name === method);
@@ -166,7 +175,95 @@ async function mount(controller: Systems, presented = () => true) {
   return { page, sidebar, unmount: mounted.unmount };
 }
 
+const GIB = 1024 ** 3;
+
+function nodeStats(
+  fields: Partial<NonNullable<NodeListNode["hostStats"]>> = {},
+): NonNullable<NodeListNode["hostStats"]> {
+  return {
+    cpuCount: 8,
+    loadAverage: [2, 1, 1],
+    memoryTotalBytes: 16 * GIB,
+    memoryFreeBytes: 8 * GIB,
+    diskTotalBytes: 1024 ** 4,
+    diskAvailableBytes: 256 * GIB,
+    updatedAtMs: Date.now(),
+    ...fields,
+  };
+}
+
 describe("Systems workspace", () => {
+  it("opens on the command center with fleet totals, machine cards and offline devices", async () => {
+    const laptop = environment("node:laptop", "node", "Laptop");
+    const { controller } = harness(
+      async () => [host, laptop, offline],
+      () => [
+        {
+          nodeId: "laptop",
+          connected: true,
+          paired: true,
+          hostStats: nodeStats({ cpuModel: "Apple M5 Max" }),
+        },
+        { nodeId: "offline", connected: false, paired: true },
+      ],
+    );
+    const { page, sidebar } = await mount(controller);
+    expect(controller.state.selectedId).toBe("overview");
+    expect(text(page, "h1")).toBe("Command center");
+    const cardNames = () =>
+      [...page.querySelectorAll(".systems-card__head strong")].map((name) => name.textContent);
+    await waitForSolid(() => expect(cardNames()).toEqual(["Test Gateway", "Laptop"]));
+    const laptopCard = page.querySelectorAll<HTMLButtonElement>(".systems-card")[1]!;
+    await waitForSolid(() => expect(text(laptopCard, ".systems-card__chip")).toBe("Apple M5 Max"));
+    expect(text(laptopCard, ".systems-card__percent")).toBe("25%");
+    expect(text(laptopCard, ".systems-card__busy")).toContain("load 2.00");
+    const band = [...page.querySelectorAll(".systems-band__stats dd")].map(
+      (value) => value.textContent,
+    );
+    expect(band[0]).toBe("2of 3");
+    expect(band[1]).toBe(String(systemInfo.cpuCount + 8));
+    expect(text(page, ".systems-offline-list")).toContain("Offline laptop");
+    expect(page.querySelector(".systems-card--add")).toBeNull();
+    const overviewRow = sidebar.querySelector<HTMLButtonElement>(".systems-machine--overview")!;
+    expect(overviewRow.getAttribute("aria-pressed")).toBe("true");
+    expect(text(overviewRow, ".systems-machine__meta")).toBe("2 online · 12 cores");
+    expect(text(sidebarButton(sidebar, "Laptop")!, ".systems-machine__busy")).toBe("25%");
+
+    laptopCard.click();
+    await waitForContent(page, "h1", "Laptop");
+    expect(controller.state.selectedId).toBe(laptop.id);
+    await waitForSolid(() => expect(reading(page, "load")).toBe("2.00"));
+    expect(text(page, ".systems-chips")).toContain("Apple M5 Max");
+    overviewRow.click();
+    await waitForContent(page, "h1", "Command center");
+  });
+
+  it("shows SSH machines on demand without counting them as online or paired", async () => {
+    const { controller } = harness(
+      async () => [host, environment("node:ssh:Cedar", "node", "Cedar")],
+      () => [],
+    );
+    const { page, sidebar } = await mount(controller);
+    await waitForContent(page, ".systems-fleet", "Cedar");
+    expect(text(page, ".systems-band__stats dd")).toBe("1of 2");
+    sidebarButton(sidebar, "Cedar")!.click();
+    await waitForContent(page, "h1", "Cedar");
+    expect(page.textContent).toContain("Connects when a command runs");
+    expect(page.textContent).not.toContain("Paired device");
+  });
+
+  it("invites a second machine while only the Gateway is online", async () => {
+    const { controller } = harness(
+      async () => [host],
+      () => [],
+    );
+    const { page } = await mount(controller);
+    await waitForSolid(() => expect(page.querySelectorAll(".systems-card")).toHaveLength(2));
+    expect(text(page, ".systems-card--add")).toContain("Add a machine");
+    expect(page.querySelector(".systems-offline-list")).toBeNull();
+    expect(text(page, ".systems-panel__empty")).toBe("No related sessions yet.");
+  });
+
   it.each(["system.info", "node.list"])(
     "shows the device inventory while %s is pending",
     async (method) => {
@@ -183,11 +280,9 @@ describe("Systems workspace", () => {
       expect(sidebar.textContent).toContain("Cloud worker");
       const selectedId = method === "system.info" ? host.id : offline.id;
       controller.select(selectedId);
-      await waitForSolid(() => expect(text(page, ".systems-no-telemetry")).toBe("Loading…"));
+      await waitForContent(page, "h1", method === "system.info" ? "Gateway" : "Offline laptop");
       controller.select(worker.id);
-      controller.updatePresentation({ showDetails: true });
-      await waitForSolid(() => expect(text(page, ".systems-heading h2")).toBe("Cloud worker"));
-      expect(page.querySelector(".systems-details")).not.toBeNull();
+      await waitForContent(page, "h1", "Cloud worker");
       const healthyMethod = method === "system.info" ? "node.list" : "system.info";
       controller.select(healthyMethod === "system.info" ? host.id : offline.id);
       const reads = calls(request, healthyMethod).length;
@@ -196,84 +291,24 @@ describe("Systems workspace", () => {
       expect(calls(request, healthyMethod)).toHaveLength(reads + 1);
       controller.select(selectedId);
       telemetry.reject(new Error("Telemetry unavailable"));
-      await waitForSolid(() =>
-        expect(text(page, ".systems-no-telemetry")).toBe("Telemetry unavailable"),
-      );
+      await waitForContent(page, ".systems-callout", "Telemetry unavailable");
       request.mockImplementation(respond);
       await controller.refreshTelemetry();
-      await waitForSolid(() =>
-        expect(text(page, ".systems-no-telemetry")).not.toBe("Telemetry unavailable"),
-      );
-    },
-  );
-
-  const cloudWorker: NonNullable<EnvironmentSummary["worker"]> = {
-    providerId: "crabbox",
-    profileId: "standard",
-    state: "ready",
-    ageMs: 0,
-    attachedSessionIds: [],
-    tunnelStatus: "stopped",
-  };
-  it.each([
-    [worker, "Device"],
-    [{ ...worker, worker: { ...cloudWorker, providerId: "device" } }, "Device"],
-    [{ ...worker, worker: cloudWorker }, "Cloud device · standard"],
-  ] satisfies [EnvironmentSummary, string][])(
-    "labels device placement from provisioned metadata %#",
-    async (device, label) => {
-      const { controller } = harness(async () => [device]);
-      controller.select(device.id);
-      const { page } = await mount(controller);
-      expect(text(page, ".systems-heading span")).toBe(label);
+      await waitForSolid(() => expect(page.querySelector(".systems-callout")).toBeNull());
     },
   );
 
   it.each([
-    [[], "You need admin access to view a desktop.", "You need read access to view backups."],
-    [["operator.admin"], "Desktop access isn’t available on this device.", "No backups yet."],
-  ])(
-    "distinguishes desktop permissions from unavailable service %#",
-    async (scopes, hint, backup) => {
-      const { controller, gateway } = harness(async () => [{ ...host, desktop: true }]);
-      controller.select(host.id);
-      const { page } = await mount(controller);
-      gateway.publish({
-        hello: gatewayHelloForMethods(["environments.list", "node.list", "system.info"], scopes),
-      });
-      await waitForContent(page, ".systems-state", hint);
-      await waitForContent(page, ".systems-backups", backup);
-    },
-  );
-  it("shows and refreshes backup health on the landing view without machines", async () => {
-    vi.useFakeTimers();
-    const pending = createDeferred<BackupStatusResult>();
-    const backups = vi
-      .fn<() => Promise<BackupStatusResult>>()
-      .mockReturnValueOnce(pending.promise)
-      .mockResolvedValue(emptyBackups());
-    const { controller, request } = harness(
-      async () => [],
-      () => [],
-      backups,
-    );
+    [[], "You need admin access to view a desktop."],
+    [["operator.admin"], "The Gateway isn’t offering desktop access to this device."],
+  ])("distinguishes desktop permissions from unavailable service %#", async (scopes, hint) => {
+    const { controller, gateway } = harness(async () => [{ ...host, desktop: true }]);
+    controller.select(host.id);
     const { page } = await mount(controller);
-    expect(text(page, ".systems-heading h2")).toBe("Select a device");
-    expect(text(page, ".systems-backups")).toContain("Loading backups…");
-    pending.reject(new Error("Backup history unavailable"));
-    await waitForContent(page, '.systems-backups [role="alert"]', "Backup history unavailable");
-    await controller.refreshBackups();
-    await waitForContent(page, ".systems-backups", "No backups yet.");
-    page.querySelector<HTMLButtonElement>('[aria-label="Device details"]')!.click();
-    await waitForSolid(() =>
-      expect(text(page, ".systems-details .systems-backups code")).toBe(
-        "openclaw backup enable --to <location>",
-      ),
-    );
-    const backupReads = () => calls(request, "backup.status");
-    expect(backupReads()).toHaveLength(2);
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(backupReads()).toHaveLength(3);
+    gateway.publish({
+      hello: gatewayHelloForMethods(["environments.list", "node.list", "system.info"], scopes),
+    });
+    await waitForContent(page, ".systems-screen", hint);
   });
 
   it("retains inventory while a failed refresh is retried through its visible error", async () => {
@@ -294,181 +329,12 @@ describe("Systems workspace", () => {
     await refresh;
     await waitForContent(page, '[role="alert"]', "Inventory unavailable");
     expect(controller.state.inventory).toBe(original);
-    expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(2);
+    expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(3);
     read = async () => [host, worker, offline];
     page.querySelector<HTMLButtonElement>('[role="alert"] button')!.click();
-    await waitForSolid(() => expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(3));
+    await waitForSolid(() => expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(4));
     expect(page.querySelector('[role="alert"]')).toBeNull();
-    expect(controller.state.selectedId).toBe(host.id);
-  });
-
-  it("renders backup outcomes and namespace-owned schedules, probing storage only on request", async () => {
-    const now = Date.UTC(2026, 8, 30, 12);
-    vi.spyOn(Date, "now").mockReturnValue(now);
-    const makeTarget = (fields: Partial<BackupRunRecord> = {}, target = "offsite") => {
-      const latest: BackupRunRecord = {
-        id: "backup",
-        createdAt: now,
-        archivePath: "/backup",
-        kind: "archive",
-        status: "ok",
-        ...fields,
-      };
-      return {
-        kind: latest.kind,
-        target,
-        namespace: latest.namespace,
-        latest,
-        latestOk: latest,
-      };
-    };
-    const success = makeTarget({
-      createdAt: now - 3_600_000,
-      location: {
-        name: "offsite",
-        provider: "filesystem",
-        locationId: "fixture-location",
-        namespace: "gateway",
-        key: "20260930T110000Z-12345678.tar.gz",
-        plaintextBytes: 1024,
-        storedBytes: 2048,
-      },
-    }).latest;
-    const otherNamespace = makeTarget({ namespace: "host-a", bytes: 4096 });
-    const gitTargets = [undefined, "Git remote rejected the push: permission denied."].map(
-      (error) =>
-        makeTarget(
-          {
-            createdAt: now - 3_600_000,
-            kind: "git",
-            pushFailed: true,
-            ...(error ? { error } : {}),
-          },
-          "/backups/git",
-        ),
-    );
-    const { controller, request } = harness(undefined, undefined, async () => ({
-      targets: [
-        {
-          kind: "archive",
-          target: "offsite",
-          namespace: "gateway",
-          latest: {
-            ...success,
-            status: "failed",
-            createdAt: now,
-            error: "Disk disconnected. Run openclaw storage test offsite.",
-          },
-          latestOk: success,
-        },
-        otherNamespace,
-        ...gitTargets,
-      ],
-      schedules: ["gateway", "host-b"].map((namespace) => ({
-        id: namespace,
-        namespace,
-        mode: "offsite" as const,
-        target: "offsite",
-        enabled: true,
-        everyMs: 86_400_000,
-        nextRunAtMs: now + 3_600_000,
-      })),
-      locations: [
-        {
-          name: "offsite",
-          provider: "filesystem",
-          displayTarget: "/Volumes/Archive/openclaw",
-          encrypted: true,
-        },
-      ],
-    }));
-    const { page } = await mount(controller);
-    expect(text(page, ".systems-backups__summary")).toBe("Recorded: 4 · Failed: 3");
-    page.querySelector<HTMLButtonElement>(".systems-backups .systems-summary-link")!.click();
-    await waitForSolid(() => expect(page.querySelector(".systems-details")).not.toBeNull());
-    const section = page.querySelector(".systems-details .systems-backups")!;
-    expect(section.textContent).toMatch(/Last success: .*ago/);
-    expect(section.textContent).toContain("2 KB");
-    expect(section.textContent).toContain("/Volumes/Archive/openclaw");
-    expect(section.textContent).toContain("Next run:");
-    expect(section.textContent).toContain("Disk disconnected. Run openclaw storage test offsite.");
-    const rows = [...section.querySelectorAll(".systems-backup")];
-    expect(rows[1]?.getAttribute("data-status")).toBe("ok");
-    expect(rows[1]?.textContent).toContain("4 KB");
-    expect(rows[1]?.textContent).not.toContain("Next run:");
-    expect(text(section, ".systems-backups__hint")).toContain("Next run:");
-    for (const [index, target] of gitTargets.entries()) {
-      const backup = rows[index + 2]!;
-      expect(backup.getAttribute("data-status")).toBe("failed");
-      expect(text(backup, ".systems-backup__state")?.trim()).toBe("Push failed");
-      expect(backup.textContent).toMatch(/Last local success: .*ago/);
-      expect(text(backup, ".systems-backup__error")).toBe(
-        target.latest.error ??
-          "The local backup succeeded, but couldn’t be pushed to the Git remote. Check the remote and try again.",
-      );
-    }
-    expect(calls(request, "storage.locations.probe")).toHaveLength(0);
-    const probe = createDeferred<{ state: "ok"; freeBytes: number }>();
-    request.mockReturnValueOnce(probe.promise);
-    const check = section.querySelector<HTMLButtonElement>('[aria-label="Check offsite"]')!;
-    check.click();
-    flush();
-    expect(check.disabled).toBe(true);
-    probe.resolve({ state: "ok", freeBytes: 1024 ** 3 });
-    await probe.promise;
-    flush();
-    expect(section.textContent).toContain("Available");
-    expect(section.textContent).toContain("1 GB free");
-    expect(request).toHaveBeenCalledWith(
-      "storage.locations.probe",
-      { name: "offsite" },
-      expect.anything(),
-    );
-    controller.select(worker.id);
-    flush();
-    expect(page.querySelector(".systems-backups")).toBeNull();
-  });
-
-  it("discards a backup response from the previous connection", async () => {
-    const pending = createDeferred<BackupStatusResult>();
-    const { controller, gateway } = harness(undefined, undefined, () => pending.promise);
-    const { page } = await mount(controller);
-    gateway.publish({ phase: "offline" });
-    pending.resolve({
-      targets: [],
-      schedules: [],
-      locations: [{ name: "old-host", provider: "filesystem", encrypted: false }],
-    });
-    await pending.promise;
-    flush();
-    expect(controller.state.backups).toBeNull();
-    expect(page.querySelector(".systems-backups")).toBeNull();
-    expect(page.textContent).not.toContain("old-host");
-  });
-
-  it("retires a pending storage probe when the connection leaves", async () => {
-    const { controller, gateway, request } = harness(undefined, undefined, async () => ({
-      targets: [],
-      schedules: [],
-      locations: [{ name: "offsite", provider: "filesystem", encrypted: false }],
-    }));
-    const { page } = await mount(controller);
-    page.querySelector<HTMLButtonElement>(".systems-backups .systems-summary-link")!.click();
-    await waitForSolid(() =>
-      expect(page.querySelector('[aria-label="Check offsite"]')).not.toBeNull(),
-    );
-    const pending = createDeferred<{ state: "ok"; freeBytes: number }>();
-    request.mockReturnValueOnce(pending.promise);
-    page.querySelector<HTMLButtonElement>('[aria-label="Check offsite"]')!.click();
-    await waitForSolid(() => expect(page.textContent).toContain("Checking"));
-    gateway.publish({ phase: "offline" });
-    await waitForSolid(() => expect(page.textContent).not.toContain("Checking"));
-    pending.resolve({ state: "ok", freeBytes: 1024 ** 3 });
-    await pending.promise;
-    flush();
-    expect(controller.storageProbes.size).toBe(0);
-    expect(page.querySelector(".systems-backups")).toBeNull();
-    expect(page.textContent).not.toContain("1 GB free");
+    expect(controller.state.selectedId).toBe("overview");
   });
 
   it("defers hidden initial and event reads, preserving inventory until visible recovery", async () => {
@@ -492,8 +358,6 @@ describe("Systems workspace", () => {
     expect(statusReads()).toHaveLength(1);
     const inventory = controller.state.inventory;
     expect(inventory?.gatewaySystemInfo?.machineName).toBe(systemInfo.machineName);
-    controller.updatePresentation({ showStats: !controller.statsVisible() });
-    expect(controller.statsVisible() || controller.state.showDetails).toBe(false);
 
     visibility = "hidden";
     document.dispatchEvent(new Event("visibilitychange"));
@@ -533,12 +397,16 @@ describe("Systems workspace", () => {
       ),
     );
     await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
-    const enable = mounted.container.querySelector<HTMLButtonElement>(".systems-state button")!;
+    controller.select(host.id);
+    const setupButton = () =>
+      mounted.container.querySelector<HTMLButtonElement>(".systems-screen__setup button");
+    await waitForSolid(() => expect(setupButton()).not.toBeNull());
+    const enable = setupButton()!;
     enable.click();
     await waitForSolid(() => expect(patch).toHaveBeenCalledOnce());
     setRoute({ data: { controller }, loaderPending: true, presented: true });
     flush();
-    expect(mounted.container.querySelector(".systems-state button")).toBe(enable);
+    expect(setupButton()).toBe(enable);
     expect(enable.disabled).toBe(true);
     expect(enable.textContent).toContain("Enabling");
     pending.reject(new Error("Desktop configuration could not be saved"));
@@ -552,19 +420,28 @@ describe("Systems workspace", () => {
 
   it("updates desktop setup when only the configuration owner publishes", async () => {
     const { controller, context } = harness(async () => [desktopSetupHost]);
+    controller.select(host.id);
     const { page } = await mount(controller);
-    expect(text(page, ".systems-state button")).toContain("Enable desktop access in OpenClaw");
+    await waitForContent(
+      page,
+      ".systems-screen__setup button",
+      "Enable desktop access in OpenClaw",
+    );
     const request = vi.spyOn(context.gateway.snapshot.client!, "request");
     for (const enabled of [true, false]) {
       request.mockResolvedValueOnce(desktopConfig(enabled));
       await context.runtimeConfig.refresh();
       if (enabled) {
         await waitForSolid(() =>
-          expect(text(page, ".systems-state h2")).toBe("Desktop access is enabled"),
+          expect(text(page, ".systems-screen__setup strong")).toBe("Desktop access is enabled"),
         );
-        expect(page.querySelector(".systems-state button")).toBeNull();
+        expect(page.querySelector(".systems-screen__setup button")).toBeNull();
       } else {
-        await waitForContent(page, ".systems-state button", "Enable desktop access in OpenClaw");
+        await waitForContent(
+          page,
+          ".systems-screen__setup button",
+          "Enable desktop access in OpenClaw",
+        );
       }
     }
   });
@@ -580,8 +457,12 @@ describe("Systems workspace", () => {
       vi.spyOn(context.runtimeConfig, "ensureLoaded").mockReturnValue(loaded.promise);
       const patch = vi.spyOn(context.runtimeConfig, "patch");
       const [presented, setPresented] = createSignal(true);
+      controller.select(host.id);
       const { page } = await mount(controller, presented);
-      page.querySelector<HTMLButtonElement>(".systems-state button")!.click();
+      await waitForSolid(() =>
+        expect(page.querySelector(".systems-screen__setup button")).not.toBeNull(),
+      );
+      page.querySelector<HTMLButtonElement>(".systems-screen__setup button")!.click();
       await waitForSolid(() => expect(controller.desktopSetupBusy()).toBe(true));
       if (change === "selection") {
         controller.select(worker.id);
@@ -604,19 +485,21 @@ describe("Systems workspace", () => {
       expect(patch).not.toHaveBeenCalled();
       if (change === "route") {
         setPresented(true);
-        await waitForContent(page, ".systems-state button", "Enable desktop access in OpenClaw");
+        await waitForContent(
+          page,
+          ".systems-screen__setup button",
+          "Enable desktop access in OpenClaw",
+        );
       }
     },
   );
 
-  it("sorts and filters the machine inventory without replacing the selected machine", async () => {
+  it("groups and filters the machine inventory without replacing the selected machine", async () => {
     const warnings = vi.spyOn(console, "warn");
-    // Open menus need frame boundaries instead of the sidebar fixture's recursive microtasks.
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     const environments: EnvironmentSummary[] = [
       host,
       { ...offline, id: "node:delta", label: "Delta laptop" },
-      // Auxiliary node data says disconnected; the environment inventory owns availability.
       { ...offline, label: "Zulu laptop", status: "available" },
       { ...offline, id: "node:alpha", label: "Álpha" },
       { ...offline, id: "node:beta", label: "Be\u0301ta", status: "available" },
@@ -636,8 +519,7 @@ describe("Systems workspace", () => {
     let { sidebar } = initial;
     const names = (selector = ".systems-machine__name") =>
       [...sidebar.querySelectorAll(selector)].map((entry) => entry.textContent?.trim());
-    const nodeNames = () => names(".systems-group:first-of-type .systems-machine__name");
-    const counts = () => names(".systems-group__count");
+    const group = (name: string) => names(`[data-group="${name}"] .systems-machine__name`);
     const choose = async (value: string) => {
       const menu = sidebar.querySelector(".systems-filter-menu");
       const trigger = menu?.querySelector<HTMLButtonElement>(".oc-menu-trigger");
@@ -660,33 +542,56 @@ describe("Systems workspace", () => {
       await sidebar.updateComplete;
     };
 
-    expect(nodeNames()).toEqual(["Be\u0301ta", "Zulu laptop", "Álpha", "Delta laptop"]);
-    expect(counts()).toEqual(["4", "3"]);
-    const selected = [...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine")].find(
-      (button) => button.querySelector(".systems-machine__name")?.textContent === "Zulu laptop",
-    );
-    selected!.click();
+    expect(group("machines")).toEqual(["Test Gateway", "Be\u0301ta", "Zulu laptop"]);
+    expect(group("workers")).toEqual(["Cloud worker", "Preparing worker", "Retained worker"]);
+    expect(group("offline")).toEqual(["Álpha", "Delta laptop"]);
+    expect(sidebar.querySelector<HTMLDetailsElement>('[data-group="offline"]')?.open).toBe(false);
+    sidebarButton(sidebar, "Zulu laptop")!.click();
     flush();
 
     await choose("sort:name");
-    expect(nodeNames()).toEqual(["Álpha", "Be\u0301ta", "Delta laptop", "Zulu laptop"]);
+    expect(group("machines")).toEqual([
+      "Álpha",
+      "Be\u0301ta",
+      "Delta laptop",
+      "Test Gateway",
+      "Zulu laptop",
+    ]);
+    expect(sidebar.querySelector('[data-group="offline"]')).toBeNull();
+    expect(group("workers")).toEqual(["Cloud worker", "Preparing worker", "Retained worker"]);
     await choose("sort:offline-first");
-    expect(nodeNames()).toEqual(["Álpha", "Delta laptop", "Be\u0301ta", "Zulu laptop"]);
+    expect(names()).toEqual([
+      "Command center",
+      "Álpha",
+      "Delta laptop",
+      "Test Gateway",
+      "Be\u0301ta",
+      "Zulu laptop",
+      "Retained worker",
+      "Cloud worker",
+      "Preparing worker",
+    ]);
+    expect(sidebar.querySelector<HTMLDetailsElement>('[data-group="offline"]')?.open).toBe(true);
     await choose("status:offline");
-    expect(names()).toEqual(["Álpha", "Delta laptop", "Retained worker"]);
-    expect(counts()).toEqual(["2", "1"]);
-    expect(text(page, ".systems-heading h2")).toBe("Zulu laptop");
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(offline.id);
+    expect(names()).toEqual(["Command center", "Álpha", "Delta laptop", "Retained worker"]);
+    expect(sidebar.querySelector<HTMLDetailsElement>('[data-group="offline"]')?.open).toBe(true);
+    expect(text(page, "h1")).toBe("Zulu laptop");
 
     await choose("status:online");
-    expect(names()).toEqual(["Test Gateway", "Be\u0301ta", "Zulu laptop", "Cloud worker"]);
+    expect(names()).toEqual([
+      "Command center",
+      "Test Gateway",
+      "Be\u0301ta",
+      "Zulu laptop",
+      "Cloud worker",
+    ]);
     await search("  A\u0301LPHA  ");
-    expect(names()).toEqual([]);
+    expect(names()).toEqual(["Command center"]);
     expect(text(sidebar, ".systems-sidebar__empty")).toBe("No devices match your search.");
     await choose("status:all");
-    expect(names()).toEqual(["Álpha"]);
+    expect(names()).toEqual(["Command center", "Álpha"]);
     await choose("status:offline");
-    expect(names()).toEqual(["Álpha"]);
+    expect(names()).toEqual(["Command center", "Álpha"]);
     expect(controller.state.selectedId).toBe(offline.id);
     expect(calls(request, "environments.list")).toHaveLength(1);
 
@@ -694,11 +599,11 @@ describe("Systems workspace", () => {
     ({ sidebar } = await mount(controller));
     await waitForSolid(() => expect(controller.loading()).toBe(false));
     await sidebar.updateComplete;
-    expect(names()).toEqual(["Álpha"]);
+    expect(names()).toEqual(["Command center", "Álpha"]);
     await search("BÉTA");
-    expect(names()).toEqual([]);
+    expect(names()).toEqual(["Command center"]);
     await choose("status:all");
-    expect(nodeNames()).toEqual(["Be\u0301ta"]);
+    expect(group("machines")).toEqual(["Be\u0301ta"]);
     expect(controller.state.inventory?.environments).toEqual(environments);
     expect(
       warnings.mock.calls
@@ -707,195 +612,159 @@ describe("Systems workspace", () => {
     ).toEqual([]);
   });
 
-  it.each([1, 4, 12])(
-    "summarizes %i disks without losing the full list in Details",
-    async (count) => {
-      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-      const { controller, request } = harness();
-      const { page } = await mount(controller);
-      clock.mockReturnValue(Date.now() + 15_000);
-      const disks = Array.from({ length: count }, (_, index) => ({
-        path: `/volume-${index}`,
-        totalBytes: 1024 ** 4,
-        availableBytes: (count - index) * 1024 ** 3,
-      }));
-      request.mockResolvedValueOnce({ ...systemInfo, disks });
-      await controller.refreshTelemetry();
-      await waitForSolid(() =>
-        expect(text(page, ".systems-volume-summary")).toContain(`/volume-${count - 1}`),
-      );
-      expect(page.querySelectorAll(".systems-volume-summary li")).toHaveLength(3);
-      expect(
-        [...page.querySelectorAll(".systems-volume-summary li span:first-child")].map(
-          (element) => element.textContent,
-        ),
-      ).toEqual(
-        disks
-          .toReversed()
-          .slice(0, 3)
-          .map((disk) => disk.path),
-      );
-      const more = page.querySelector<HTMLButtonElement>(".systems-volume-summary button")!;
-      expect(more.textContent).toBe(
-        count > 3 ? `+${count - 3} more volumes in Details` : "All volumes in Details",
-      );
-      more.focus();
-      more.click();
-      await waitForSolid(() =>
-        expect(page.querySelectorAll(".systems-details .systems-vital--disk")).toHaveLength(count),
-      );
-      expect(document.activeElement).toBe(page.querySelector(".systems-details"));
-      page.querySelector<HTMLButtonElement>('[aria-label="Close details"]')!.click();
-      await waitForSolid(() => expect(page.querySelector(".systems-details")).toBeNull());
-      expect(document.activeElement).toBe(more);
-    },
-  );
-
-  it("keeps disk histories attached to mount paths through reordering, removal, and return", async () => {
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-    const { controller, request } = harness();
-    const { page } = await mount(controller);
-    controller.updatePresentation({ showStats: false, showDetails: true });
-    flush();
-    const root = { path: "/", totalBytes: 1024 ** 4, availableBytes: 100 * 1024 ** 3 };
-    const archive = {
-      path: "/Volumes/Archive",
-      totalBytes: 2 * 1024 ** 4,
-      availableBytes: 800 * 1024 ** 3,
-    };
-    const publish = async (disks: NonNullable<SystemInfoResult["disks"]>) => {
-      clock.mockReturnValue(Date.now() + 15_000);
-      request.mockResolvedValueOnce({
-        ...systemInfo,
-        diskTotalBytes: root.totalBytes,
-        diskAvailableBytes: root.availableBytes,
-        disks,
+  it("folds device-folder workspaces into one row under their machine", async () => {
+    const laptop = environment("node:laptop", "node", "Laptop");
+    const folder = (id: string) =>
+      environment(id, "worker", "Folder", {
+        worker: {
+          providerId: "device",
+          profileId: "device:laptop",
+          state: "attached",
+          ageMs: 1,
+          attachedSessionIds: [],
+          tunnelStatus: "stopped",
+        },
       });
-      await controller.refreshTelemetry();
-      flush();
-    };
-    type DiskTile = HTMLElement & { samples: readonly SparklineSample[] };
-    const disk = (path: string) =>
-      page.querySelector<DiskTile>(`.systems-vital--disk[title="${path}"]`);
-    await publish([root, archive]);
-    await waitForSolid(() => expect(disk(archive.path)?.textContent).toContain("800 GB"));
-    expect(page.querySelectorAll(".systems-vital--disk")).toHaveLength(2);
-    const rootTile = disk(root.path);
-    const archiveTile = disk(archive.path);
-    expect(rootTile?.querySelector(".sparkline-tile__chart")).toBeNull();
-
-    await publish([
-      { ...archive, availableBytes: 750 * 1024 ** 3 },
-      { ...root, availableBytes: 90 * 1024 ** 3 },
-    ]);
-    await waitForSolid(() => expect(disk(archive.path)?.textContent).toContain("750 GB"));
-    expect(disk(root.path)).toBe(rootTile);
-    expect(disk(archive.path)).toBe(archiveTile);
-    expect(rootTile?.samples.map((sample) => sample.value / 1024 ** 3)).toEqual([100, 90]);
-    expect(archiveTile?.samples.map((sample) => sample.value / 1024 ** 3)).toEqual([800, 750]);
-
-    await publish([root]);
-    expect(disk(archive.path)).toBeNull();
-    await publish([root, archive]);
-    await waitForSolid(() => expect(disk(archive.path)?.textContent).toContain("800 GB"));
-    expect(disk(archive.path)?.samples).toHaveLength(1);
-    expect(disk(archive.path)?.querySelector(".sparkline-tile__chart")).toBeNull();
-    await publish([]);
-    expect(page.querySelectorAll(".systems-vital--disk")).toHaveLength(0);
+    const { controller } = harness(
+      async () => [host, laptop, folder("worker:a"), folder("worker:b")],
+      () => [{ nodeId: "laptop", connected: true, paired: true, hostStats: nodeStats() }],
+    );
+    const { sidebar } = await mount(controller);
+    await waitForSolid(() =>
+      expect(text(sidebar, '[data-group="workspaces"]')).toContain("2 folders on Laptop"),
+    );
+    expect(sidebar.querySelector('[data-group="workers"]')).toBeNull();
+    sidebar.querySelector<HTMLButtonElement>('[data-group="workspaces"] button')!.click();
+    expect(controller.state.selectedId).toBe(laptop.id);
   });
 
-  it("adds fresh Gateway readings and marks a failed poll as last-known without adding a point", async () => {
+  it("adds fresh Gateway readings and keeps the last reading through a failed poll", async () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const { controller, request } = harness();
+    controller.select(host.id);
     const { page } = await mount(controller);
+    await waitForSolid(() => expect(reading(page, "load")).toBe("0.50"));
     clock.mockReturnValue(now + 15_000);
     request.mockResolvedValueOnce({ ...systemInfo, loadAverage: [2, 1, 0.5] });
     await controller.refreshTelemetry();
-    await waitForSolid(() => expect(text(page, ".sparkline-tile__value")?.trim()).toBe("2.00"));
-    expect(points(page)).toHaveLength(2);
-    expect(page.querySelector('.systems-metrics[data-stale="false"]')).not.toBeNull();
+    await waitForSolid(() => expect(reading(page, "load")).toBe("2.00"));
+    expect(controller.telemetryHistory(host.id)).toHaveLength(2);
     clock.mockReturnValue(now + 30_000);
     request.mockRejectedValueOnce(new Error("Telemetry unavailable"));
     await controller.refreshTelemetry();
     flush();
-    expect(points(page)).toHaveLength(2);
-    expect(page.querySelector('.systems-metrics[data-stale="true"]')).not.toBeNull();
-    expect(text(page, ".systems-sample-time")).toContain("Last reported");
+    expect(controller.telemetryHistory(host.id)).toHaveLength(2);
+    expect(reading(page, "load")).toBe("2.00");
+    expect(text(page, ".systems-callout > summary")).toBe(
+      "Couldn’t refresh some device information. Select Refresh devices in the sidebar when available.",
+    );
   });
 
-  it("graphs genuine node reports, preserves per-machine history, and leaves gaps for missing metrics", async () => {
+  it("graphs live node reports without refetching and leaves gaps for missing metrics", async () => {
     let node: EnvironmentSummary = { ...offline, status: "available" };
-    let stats: NonNullable<NodeListNode["hostStats"]> = {
-      cpuCount: 8,
-      loadAverage: [2, 1, 1],
-      memoryTotalBytes: 16 * 1024 ** 3,
-      memoryFreeBytes: 8 * 1024 ** 3,
-      diskTotalBytes: 1024 ** 4,
-      diskAvailableBytes: 256 * 1024 ** 3,
-      updatedAtMs: Date.now() - 60_000,
-    };
+    let stats = nodeStats({ updatedAtMs: Date.now() - 60_000 });
     const { controller, gateway, request } = harness(
       async () => [host, node],
       () => [{ nodeId: "offline", connected: true, paired: true, hostStats: stats }],
     );
     const connect = vi.spyOn(DesktopClient.prototype, "connect");
+    controller.select(node.id);
     const { page } = await mount(controller);
+    await waitForSolid(() => expect(reading(page, "load")).toBe("2.00"));
+    expect(reading(page, "memory")).toBe("8.0 GB");
+    expect(reading(page, "disk")).toBe("256 GB");
+    expect(page.querySelector('.systems-chart-row[data-metric="network"]')).toBeNull();
+
     const initialCalls = request.mock.calls.length;
-    gateway.publishEvent("node.hostStats", { nodeId: "unrelated-node" });
-    expect(request.mock.calls).toHaveLength(initialCalls);
-    controller.select(node.id);
-    controller.updatePresentation({ showStats: false, showDetails: true });
-    const readings = () =>
-      [...page.querySelectorAll(".sparkline-tile__value")].map((tile) => tile.textContent?.trim());
-    await waitForSolid(() => expect(readings()).toEqual(["2.00", "8.0 GB", "256 GB"]));
-    expect(page.querySelector('.systems-metrics[data-stale="false"]')).not.toBeNull();
-    expect(page.querySelectorAll(".sparkline-tile__chart")).toHaveLength(0);
-
-    stats = { ...stats, loadAverage: [4, 2, 1], updatedAtMs: stats.updatedAtMs + 60_000 };
-    await controller.refreshTelemetry();
-    await waitForSolid(() => expect(readings()[0]).toBe("4.00"));
-    expect(points(page)).toHaveLength(2);
-    await controller.refreshTelemetry();
-    flush();
-    expect(points(page)).toHaveLength(2);
-    controller.select(host.id);
-    await waitForSolid(() => expect(readings()[0]).toBe("0.50"));
-    controller.select(node.id);
-    await waitForSolid(() => expect(readings()[0]).toBe("4.00"));
-    expect(points(page)).toHaveLength(2);
-
-    stats = {
-      ...stats,
-      loadAverage: undefined,
-      diskAvailableBytes: undefined,
-      diskTotalBytes: undefined,
+    gateway.publishEvent("node.hostStats", { nodeId: "unrelated-node", hostStats: stats });
+    stats = nodeStats({
+      loadAverage: [4, 2, 1],
+      networkRxBytes: 1_000,
+      networkTxBytes: 1_000,
       updatedAtMs: stats.updatedAtMs + 60_000,
-    };
-    await controller.refreshTelemetry();
-    await waitForSolid(() => expect(readings()).toEqual(["–", "8.0 GB", "–"]));
-    expect(page.querySelectorAll(".sparkline-tile__chart")).toHaveLength(1);
-    stats = { ...stats, loadAverage: [3, 2, 1], updatedAtMs: stats.updatedAtMs + 60_000 };
-    await controller.refreshTelemetry();
-    await waitForSolid(() => expect(readings()[0]).toBe("3.00"));
+    });
+    gateway.publishEvent("node.hostStats", { nodeId: "offline", hostStats: stats });
+    await waitForSolid(() => expect(reading(page, "load")).toBe("4.00"));
+    expect(request.mock.calls).toHaveLength(initialCalls);
+    expect(controller.telemetryHistory(node.id)).toHaveLength(2);
+
+    stats = nodeStats({
+      loadAverage: undefined,
+      networkRxBytes: 61_000,
+      networkTxBytes: 61_000,
+      updatedAtMs: stats.updatedAtMs + 60_000,
+    });
+    gateway.publishEvent("node.hostStats", { nodeId: "offline", hostStats: stats });
+    await waitForSolid(() => expect(reading(page, "network")).toBe("2.0 KB/s"));
+    // The newest report has no load: unknown now, while the line keeps the older readings.
+    expect(reading(page, "load")).toBe("—");
     expect(
-      page.querySelector("openclaw-sparkline")?.querySelector(".sparkline-tile__chart"),
-    ).toBeNull();
+      metricSeries(controller.telemetryHistory(node.id), "load", 0).map((point) => point.value),
+    ).toEqual([2, 4, null]);
 
     node = { ...node, status: "unavailable" };
     await controller.refresh();
     flush();
-    expect(page.textContent).toContain("This device is offline");
-    expect(page.textContent).toContain("Last reported");
-    expect(page.querySelector('.systems-metrics[data-stale="true"]')).not.toBeNull();
+    await waitForContent(page, ".systems-screen", "Its last reported information is shown.");
+    expect(reading(page, "load")).toBe("—");
     expect(connect).not.toHaveBeenCalled();
+  });
 
-    gateway.publish({ phase: "offline" });
-    await waitForSolid(() =>
-      expect(page.querySelectorAll(".sparkline-tile__chart")).toHaveLength(0),
-    );
-    expect(readings()[0]).toBe("3.00");
-    expect(page.querySelector('.systems-metrics[data-stale="true"]')).not.toBeNull();
+  it("seeds charts from Gateway history and widens the window only when needed", async () => {
+    const now = Date.now();
+    const sample = (minutesAgo: number, load: number) => ({
+      atMs: now - minutesAgo * 60_000,
+      loadAverage: [load, load, load] as [number, number, number],
+      memoryTotalBytes: 8_192,
+      memoryFreeBytes: 4_096,
+    });
+    const { controller, request } = harness(undefined, undefined, {
+      "systems.history": () => ({
+        sampledAtMs: now,
+        intervalMs: 60_000,
+        gateway: [sample(3, 1), sample(2, 3), sample(1, 2)],
+        nodes: [{ nodeId: "offline", samples: [sample(2, 1)] }],
+      }),
+    });
+    await mount(controller);
+    await waitForSolid(() => expect(controller.telemetryHistory(host.id).length).toBe(4));
+    expect(calls(request, "systems.history")).toEqual([
+      ["systems.history", { windowMs: 60 * 60_000 }, expect.anything()],
+    ]);
+    expect(controller.telemetryHistory(offline.id)).toHaveLength(1);
+    controller.setRange("15m");
+    controller.setRange("1h");
+    expect(calls(request, "systems.history")).toHaveLength(1);
+    controller.setRange("6h");
+    await waitForSolid(() => expect(calls(request, "systems.history")).toHaveLength(2));
+    expect(calls(request, "systems.history")[1]?.[1]).toEqual({ windowMs: 6 * 60 * 60_000 });
+    expect(controller.telemetryHistory(host.id)).toHaveLength(4);
+    // Polls keep Gateway-held series (such as Gateway network counters) moving.
+    await controller.refreshTelemetry();
+    expect(calls(request, "systems.history")[2]?.[1]).toEqual({
+      windowMs: 6 * 60 * 60_000,
+      sinceMs: now,
+    });
+  });
+
+  it("shows a failed history read and retries it", async () => {
+    let fail = true;
+    const { controller } = harness(undefined, undefined, {
+      "systems.history": () => {
+        if (fail) {
+          throw new Error("history offline");
+        }
+        return { sampledAtMs: Date.now(), intervalMs: 60_000, gateway: [], nodes: [] };
+      },
+    });
+    const { page } = await mount(controller);
+    await waitForContent(page, ".systems-history-error", "history offline");
+    fail = false;
+    page.querySelector<HTMLButtonElement>(".systems-history-error button")!.click();
+    await waitForSolid(() => expect(controller.state.historyError).toBeNull());
+    flush();
+    expect(page.querySelector(".systems-history-error")).toBeNull();
   });
 
   it("re-reads worker lifecycle when a session placement changes", async () => {
@@ -915,7 +784,6 @@ describe("Systems workspace", () => {
     expect(sidebar.textContent).toContain("Cloud worker");
     const reads = () => calls(request, "environments.list").length;
     const initialReads = reads();
-    // The session need not be in the loaded session list; events alone carry placement.
     const place = (placement: SessionPlacement | null, reason = "placement") =>
       gateway.publishEvent("sessions.changed", {
         sessionKey: "agent:main:cloud",
@@ -946,7 +814,6 @@ describe("Systems workspace", () => {
     place({ ...reclaimed, state: "reclaimed" }, "reclaim");
     await waitForSolid(() => expect(sidebar.textContent).toContain("Stopping"));
     expect(reads()).toBe(initialReads + 2);
-    // Teardown completes without another session event; the page tick re-reads it.
     expect(controller.needsInventoryRefresh()).toBe(true);
     environments = [host, cloud("destroyed")];
     await controller.refresh();
@@ -955,7 +822,7 @@ describe("Systems workspace", () => {
     unmount();
   });
 
-  it("shares inventory, keeps a single view-only connection through presentation changes, and retains a removed selection", async () => {
+  it("opens the screen on demand, keeps one view-only connection, and retains a removed selection", async () => {
     let environments = [host, worker, offline];
     const { controller, request } = harness(async () => environments);
     const handle = createConnectionHandle();
@@ -966,13 +833,15 @@ describe("Systems workspace", () => {
         return handle;
       });
     const { page, sidebar, unmount } = await mount(controller);
-    expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(3);
-    expect(page.textContent).toContain("No desktop available");
+    expect(sidebar.querySelectorAll(".systems-machine")).toHaveLength(4);
     expect(calls(request, "environments.list")).toHaveLength(1);
-    const entry = [...sidebar.querySelectorAll<HTMLButtonElement>(".systems-machine")].find(
-      (button) => button.textContent?.includes("Cloud worker"),
-    );
-    entry!.click();
+    sidebarButton(sidebar, "Cloud worker")!.click();
+    await waitForContent(page, "h1", "Cloud worker");
+    expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
+    expect(connect).not.toHaveBeenCalled();
+    const view = page.querySelector<HTMLButtonElement>(".systems-actions .btn")!;
+    expect(view.textContent).toContain("View screen");
+    view.click();
     await waitForSolid(() => expect(connect).toHaveBeenCalledOnce());
     expect(request).toHaveBeenCalledWith("desktop.observe", {
       source: { kind: "environment", environmentId: worker.id },
@@ -980,19 +849,19 @@ describe("Systems workspace", () => {
     });
     const viewer = page.querySelector("openclaw-desktop-panel");
     expect(viewer?.embedded).toBe(true);
-    controller.updatePresentation({ showStats: !controller.statsVisible() });
-    controller.updatePresentation({ showDetails: !controller.state.showDetails });
+    controller.setRange("15m");
     await controller.refresh();
     flush();
     expect(page.querySelector("openclaw-desktop-panel")).toBe(viewer);
     expect(connect).toHaveBeenCalledOnce();
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe(worker.id);
     environments = [host, offline];
     await controller.refresh();
     flush();
     expect(controller.state.selectedId).toBe(worker.id);
     expect(page.textContent).toContain("This device is no longer listed");
-    expect(page.querySelector<HTMLSelectElement>(".systems-mobile-picker")?.value).toBe("");
+    expect(text(page, ".systems-state p")).toBe(
+      "Select Refresh devices in the sidebar when available, or choose another listed device. Your selection hasn’t changed.",
+    );
     expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
     await waitForSolid(() => expect(handle.disconnect).toHaveBeenCalled());
     openDesktop("worker-no-longer-known");
@@ -1000,6 +869,8 @@ describe("Systems workspace", () => {
     expect(controller.state.selectedId).toBe("worker-no-longer-known");
     expect(page.textContent).toContain("This device is no longer listed");
     expect(connect).toHaveBeenCalledOnce();
+    page.querySelector<HTMLButtonElement>(".systems-state .btn")!.click();
+    await waitForContent(page, "h1", "Command center");
     unmount();
   });
 
@@ -1025,7 +896,6 @@ describe("Systems workspace", () => {
     expect(controller.state.inventory).toBeNull();
     setPresented(true);
     await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
-    // Simulate a new revision from the Gateway owner; consumers only read this property.
     Object.defineProperty(gateway.gateway, "connectionRevision", { value: 1 });
     gateway.publish({});
     expect(controller.state.rows).toEqual([]);
@@ -1039,6 +909,24 @@ describe("Systems workspace", () => {
     openDesktop(worker.id);
     replacement.gateway.publishEvent("presence", {});
     expect(replacement.request.mock.calls).toHaveLength(initialCalls);
-    expect(replacement.controller.state.selectedId).toBe(host.id);
+    expect(replacement.controller.state.selectedId).toBe("overview");
+  });
+
+  it("reloads instead of going dark when sign-in replaces the Gateway scope", async () => {
+    const { controller, gateway, request } = harness();
+    controller.setPresented(true);
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    const inventoryReads = () =>
+      request.mock.calls.filter(([method]) => method === "environments.list").length;
+    expect(inventoryReads()).toBe(1);
+
+    Object.defineProperty(gateway.gateway, "connectionRevision", { value: 1 });
+    gateway.publish({});
+    expect(controller.state.inventory).toBeNull();
+
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    expect(inventoryReads()).toBe(2);
+    expect(controller.connected()).toBe(true);
+    controller.setPresented(false);
   });
 });

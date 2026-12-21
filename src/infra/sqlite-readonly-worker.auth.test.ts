@@ -34,6 +34,8 @@ import * as directoryWatch from "./directory-watch-host.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { SQLITE_READONLY_CHILD_ARG } from "./runtime-process-entrypoints.js";
 import { cleanupSnapshotOperations } from "./sqlite-readonly-location-cleanup.js";
+import { withSqliteAuthReaderReuse } from "./sqlite-readonly-worker-context.js";
+import { seedAuthProfileRows } from "./sqlite-readonly-worker.auth-fixture.test-support.js";
 import {
   createSqliteReadOnlyWorkerScope,
   runSqliteReadOnlyOperation,
@@ -60,7 +62,6 @@ const skipBroker = process.platform === "win32";
 it.skipIf(skipBroker)(
   "reuses the Gateway reader through detached observations and retained-state restart",
   async () => {
-    // Hold native notifications so only explicit and recovery reads drive this transport proof.
     vi.spyOn(directoryWatch, "watchDirectory").mockImplementation(() =>
       Object.assign(new EventEmitter(), { close() {} }),
     );
@@ -87,7 +88,6 @@ it.skipIf(skipBroker)(
       if (observed.length === 2) {
         fallbackObserved.resolve();
       }
-      // Credential publication can replace the observation's refresh callback.
       refresh = () => read(source, "canonical");
     };
     try {
@@ -101,7 +101,6 @@ it.skipIf(skipBroker)(
         .prepare("UPDATE auth_profile_state SET state_json = ?")
         .run('{"lastGood":{"fixture":"fixture-next"}}');
       await runInDetachedAsyncContext(refreshAuthProfileFileState);
-      // Exercise the next wall-clock recovery boundary without racing the explicit refreshes.
       await vi.advanceTimersByTimeAsync(1);
       await fallbackObserved.promise;
       const rotated = { ...store, profiles: {} };
@@ -204,35 +203,9 @@ it.skipIf(skipBroker)(
   },
 );
 
-function createAuthDatabase(key = "synthetic", metadata?: Record<string, string>) {
+function createAuthDatabase(key?: string, metadata?: Record<string, string>) {
   const source = path.join(tempDirs.make("openclaw-auth-transport-"), "source.sqlite");
-  const store = {
-    version: 1,
-    profiles: {
-      "fixture:default": {
-        type: "api_key",
-        provider: "fixture",
-        key,
-        ...(metadata ? { metadata } : {}),
-      },
-    },
-  };
-  const state = { lastGood: { fixture: "fixture:default" } };
-  const database = new (requireNodeSqlite().DatabaseSync)(source);
-  try {
-    database.exec(`
-      CREATE TABLE auth_profile_store (store_key TEXT PRIMARY KEY, store_json TEXT);
-      CREATE TABLE auth_profile_state (state_key TEXT PRIMARY KEY, state_json TEXT);
-    `);
-    database
-      .prepare("INSERT INTO auth_profile_store VALUES (?, ?)")
-      .run("primary", JSON.stringify(store));
-    database
-      .prepare("INSERT INTO auth_profile_state VALUES (?, ?)")
-      .run("primary", JSON.stringify(state));
-  } finally {
-    database.close();
-  }
+  const { store, state } = seedAuthProfileRows(source, key, metadata);
   return {
     source,
     store,
@@ -277,6 +250,22 @@ function read(
     signal,
   });
 }
+
+it("queues detached CLI auth reads without sharing rows or cancelling other reads", async () => {
+  const first = createAuthDatabase("first-key");
+  const second = createAuthDatabase("second-key");
+  await withSqliteAuthReaderReuse(async () => {
+    const firstRead = runInDetachedAsyncContext(() => read(first.source, "canonical"));
+    const abort = new AbortController();
+    const cancelled = read(first.source, "canonical", abort.signal);
+    const secondRead = runInDetachedAsyncContext(() => read(second.source, "canonical"));
+    const reason = new Error("cancel this read only");
+    abort.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    await expect(Promise.all([firstRead, secondRead])).resolves.toEqual([first.rows, second.rows]);
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+});
 
 it.each(["delete", "drained-wal", "journal"])(
   "reads custodied auth rows without bypassing journal recovery (%s)",
@@ -360,42 +349,50 @@ it.each(["delete", "drained-wal", "journal"])(
   },
 );
 
-it("rejects stale auth identity before transferring credentials from a replaced database", async () => {
-  const { source } = createAuthDatabase("original");
-  const replacement = createAuthDatabase("replacement");
-  const expectedIdentity = readDatabasePathIdentitySync(source).key;
-  await withSqliteReadOnlyWorkerScope(async () => {
-    await read(source, "canonical");
-    const child: ChildProcess = vi.mocked(spawn).mock.results[0]?.value;
-    const replies: unknown[] = [];
-    child.on("message", (message: unknown) => replies.push(message));
-    fs.renameSync(source, `${source}.retired`);
-    fs.renameSync(replacement.source, source);
-    await expect(
-      runSqliteReadOnlyWorker(source, {
-        mode: "auth-profile-rows",
-        source: "canonical",
-        expectedIdentity,
-        env: { ...process.env },
-      }),
-    ).rejects.toThrow("identity changed");
-    expect(replies).toEqual([
-      {
-        id: expect.any(Number),
-        result: { ok: false, message: expect.stringContaining("identity changed") },
-      },
-    ]);
-    expect((await read(source, "canonical")).store).toEqual({
-      status: "readable",
-      raw: replacement.store,
+it.each(["file", "birthtime"] as const)(
+  "rejects stale auth %s identity before transferring credentials",
+  async (changed) => {
+    const { source, store } = createAuthDatabase("original");
+    const replacement = createAuthDatabase("replacement");
+    const identity = readDatabasePathIdentitySync(source);
+    await withSqliteReadOnlyWorkerScope(async () => {
+      await read(source, "canonical");
+      const child: ChildProcess = vi.mocked(spawn).mock.results[0]?.value;
+      const replies: unknown[] = [];
+      child.on("message", (message: unknown) => replies.push(message));
+      if (changed === "file") {
+        fs.renameSync(source, `${source}.retired`);
+        fs.renameSync(replacement.source, source);
+      }
+      await expect(
+        runSqliteReadOnlyWorker(source, {
+          mode: "auth-profile-rows",
+          source: "canonical",
+          expectedIdentity: identity.key,
+          expectedBirthtime:
+            changed === "birthtime" ? String(BigInt(identity.birthtime!) + 1n) : identity.birthtime,
+          env: { ...process.env },
+        }),
+      ).rejects.toThrow("identity changed");
+      expect(replies).toEqual([
+        {
+          id: expect.any(Number),
+          result: { ok: false, message: expect.stringContaining("identity changed") },
+        },
+      ]);
+      expect((await read(source, "canonical")).store).toEqual({
+        status: "readable",
+        raw: changed === "file" ? replacement.store : store,
+      });
     });
-  });
-});
+  },
+);
 
 it("observes agent initialization after a cold auth read in the same worker", async () => {
   const root = tempDirs.make("openclaw-auth-bootstrap-");
   const source = path.join(root, "openclaw-agent.sqlite");
-  const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+  const readEnv = { OPENCLAW_STATE_DIR: root };
+  const env = { ...process.env, ...readEnv };
   new (requireNodeSqlite().DatabaseSync)(source).close();
   const expectedIdentity = readDatabasePathIdentitySync(source).key;
   const store = {
@@ -405,7 +402,7 @@ it("observes agent initialization after a cold auth read in the same worker", as
     },
   };
   await withSqliteReadOnlyWorkerScope(async () => {
-    expect(await read(source, "canonical", undefined, env)).toMatchObject({
+    expect(await read(source, "canonical", undefined, readEnv)).toMatchObject({
       store: { status: "missing", reason: "table" },
       state: { status: "missing", reason: "table" },
     });
@@ -428,10 +425,10 @@ it("observes agent initialization after a cold auth read in the same worker", as
             env,
           ),
         },
-        { source: "canonical", expectedIdentity, env },
+        { source: "canonical", expectedIdentity, env: readEnv },
       ),
     ).resolves.toEqual({ blocker: "survivor" });
-    expect((await read(source, "canonical", undefined, env)).store).toEqual({
+    expect((await read(source, "canonical", undefined, readEnv)).store).toEqual({
       status: "readable",
       raw: store,
     });
@@ -445,7 +442,7 @@ describe.each([
   { label: "broker", broker: true, sourceKind: "canonical" },
 ] as const)("auth SQLite transport: $label", (transport) => {
   it.skipIf(transport.broker && skipBroker)(
-    "serializes fresh auth reads and retains the process across scope close",
+    "spreads fresh auth reads over bounded processes and retains them across scope close",
     async () => {
       const { source, store, rows: expectedRows } = createAuthDatabase();
       const writer = openNodeSqliteDatabase(source);
@@ -461,6 +458,7 @@ describe.each([
               Array.from({ length: 4 }, () => read(source, transport.sourceKind)),
             );
             expect(rows).toEqual(Array.from({ length: 4 }, () => expectedRows));
+            const concurrentSpawns = (brokerSpawn ?? vi.mocked(spawn)).mock.calls.length;
             writer.prepare("UPDATE auth_profile_state SET state_json = ?").run('{"lastGood":{}}');
             expect((await read(source, transport.sourceKind)).state).toEqual({
               status: "readable",
@@ -496,6 +494,7 @@ describe.each([
               state: { status: "unreadable" },
               cacheable: false,
             });
+            expect((brokerSpawn ?? vi.mocked(spawn)).mock.calls.length).toBe(concurrentSpawns);
             const child =
               transport.label === "broker"
                 ? brokerSpawn?.mock.results[0]?.value
@@ -504,10 +503,12 @@ describe.each([
           });
         await (broker ? runWithSpawnBroker(broker, reading) : reading());
         const spawning = transport.label === "broker" ? brokerSpawn! : vi.mocked(spawn);
-        expect(spawning).toHaveBeenCalledTimes(1);
-        expect(spawning.mock.results[0]?.value.exitCode).toBeNull();
+        const children = spawning.mock.results.map((result) => result.value as ChildProcess);
+        expect(children.length).toBeGreaterThanOrEqual(1);
+        expect(children.length).toBeLessThanOrEqual(4);
+        expect(children.map((child) => child.exitCode)).toEqual(children.map(() => null));
         await cleanupSnapshotOperations();
-        expect(spawning.mock.results[0]?.value.connected).toBe(false);
+        expect(children.map((child) => child.connected)).toEqual(children.map(() => false));
       } finally {
         writer.close();
         await broker?.close();
@@ -562,7 +563,6 @@ describe.each([
         if (broker) {
           const brokerSpawn = broker.spawn.bind(broker);
           vi.spyOn(broker, "spawn").mockImplementation((...args) => observe(brokerSpawn(...args)));
-          // A previous generation's cleanup error must not poison a new native exit.
           vi.spyOn(broker, "waitForCleanup").mockRejectedValue(
             new Error("prior broker generation cleanup failed"),
           );

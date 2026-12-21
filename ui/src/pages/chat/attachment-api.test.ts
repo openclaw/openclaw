@@ -25,6 +25,61 @@ it.each([
   },
 );
 
+it("preserves only explicit MP3 recording intent on restore", () => {
+  const mp3 = { mimeType: "audio/mpeg", fileName: "clip.mp3", content: "SUQzBAAAAAAAFA==" };
+  const sent = [
+    { ...mp3, type: "native-audio" },
+    { ...mp3, type: "file" },
+  ];
+  expect(buildChatApiAttachments(restoreChatApiAttachments(sent))).toEqual(sent);
+});
+
+it("requires native audio only for recorded WAVs, including after draft recovery", () => {
+  const wav = {
+    origin: "file" as const,
+    fileName: "recording-123.wav",
+    mimeType: "audio/wav",
+    dataUrl: "data:audio/wav;base64,UklGRg==",
+  };
+  const submitted = buildChatApiAttachments([
+    { ...wav, id: "recorded", recordedAudio: true },
+    { ...wav, id: "uploaded" },
+  ]);
+  const payload = {
+    origin: "file",
+    fileName: wav.fileName,
+    mimeType: wav.mimeType,
+    content: "UklGRg==",
+  };
+  expect(submitted).toEqual([
+    { ...payload, type: "native-audio" },
+    { ...payload, type: "file" },
+  ]);
+  expect(buildChatApiAttachments(restoreChatApiAttachments(submitted))).toEqual(submitted);
+  const voiceNote = restoreChatApiAttachments([{ ...payload, type: "audio" }]);
+  expect(buildChatApiAttachments(voiceNote)).toEqual([{ ...payload, type: "file" }]);
+});
+
+it("preserves a headerless CSV through upload serialization and draft recovery", () => {
+  const submitted = buildChatApiAttachments([
+    {
+      id: "headerless-attachment",
+      dataUrl: 'data:text/csv;name=report.csv;Header="absent";base64,bm90ZXM=',
+      mimeType: "text/csv",
+      fileName: "report.csv",
+    },
+  ]);
+  expect(submitted).toEqual([
+    {
+      type: "file",
+      mimeType: "text/csv; header=absent",
+      fileName: "report.csv",
+      content: "bm90ZXM=",
+    },
+  ]);
+  expect(buildChatApiAttachments(restoreChatApiAttachments(submitted))).toEqual(submitted);
+});
+
 it("serializes supported-size parameterized attachments without losing bytes", () => {
   const content = Buffer.alloc(4 * 1024 * 1024, 0xab).toString("base64");
   expect(

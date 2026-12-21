@@ -188,7 +188,6 @@ describe("searchVector sqlite-vec KNN", () => {
       insertVectorChunk(db, `chunk-${index}`);
     }
     db.exec("COMMIT; ANALYZE");
-    // Deliberately make the chunks table look cheaper to scan.
     db.exec(
       "UPDATE sqlite_stat1 SET stat = '1 1' WHERE tbl = 'memory_index_chunks'; ANALYZE sqlite_schema",
     );
@@ -201,7 +200,6 @@ describe("searchVector sqlite-vec KNN", () => {
 
   it("rejects an invalid native row before underfill counts", async () => {
     using db = await createVectorDb();
-    // SQLite accepts this source; the native result boundary must reject it.
     insertVectorChunk(db, "invalid", [1, 0], "target-model", "invalid");
     using prepare = vi.spyOn(db, "prepare");
     await expect(queryKnn(db, 2)).rejects.toThrow(
@@ -239,8 +237,6 @@ describe("searchVector sqlite-vec KNN", () => {
     "scans the full signed rowid domain across sparse unsafe-integer batch boundaries from %s",
     async (firstHighRowid) => {
       using db = createFallbackDb();
-      // Four low identities put an unsafe odd rowid at the first batch boundary;
-      // the two starting values exercise both Number rounding directions.
       const highRows = Array.from(
         { length: 252 },
         (_, index) => firstHighRowid + BigInt(index) * 2n,
@@ -360,9 +356,7 @@ describe("searchVector sqlite-vec KNN", () => {
     }
     blobs.push(encodeMemoryEmbedding(Array.from({ length: queryDims }, () => 0)));
     blobs.push(new Uint8Array([1, 2, 3]));
-    // Truncated by a stray byte: a whole coordinate is present but the blob is still invalid.
     blobs.push(new Uint8Array([...encodeMemoryEmbedding([0.5, 0.25]), 7]));
-    // Non-finite coordinates at the start, the end of the query prefix, and past it.
     for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
       const vector = Array.from({ length: queryDims + 3 }, () => random());
       for (const position of [0, queryDims - 1, queryDims + 2]) {
@@ -372,7 +366,6 @@ describe("searchVector sqlite-vec KNN", () => {
       }
     }
     blobs.push(encodeMemoryEmbedding(Array.from({ length: queryDims }, () => 1e200)));
-    // Blobs that are views into a larger buffer, at aligned and unaligned offsets, and a Buffer.
     const whole = encodeMemoryEmbedding(Array.from({ length: queryDims }, () => random() - 0.5));
     for (const offset of [1, 3, 8]) {
       const backing = new Uint8Array(whole.length + offset + 5);
@@ -392,7 +385,6 @@ describe("searchVector sqlite-vec KNN", () => {
     const limit = 7;
     const queryVec = Array.from({ length: queryDims }, () => random() * 2 - 1);
     const rows: Array<{ id: string; blob: Uint8Array }> = [];
-    // Three full batches also exercise the final empty cursor read.
     const rowCount = 768;
     for (let index = 0; index < rowCount; index += 1) {
       const dims = index % 97 === 0 ? queryDims - 11 : index % 89 === 0 ? queryDims + 5 : queryDims;
@@ -418,15 +410,11 @@ describe("searchVector sqlite-vec KNN", () => {
     using sqrt = vi.spyOn(Math, "sqrt");
     const results = await search(db, { queryVec, limit });
     expect(results.map(({ id, score }) => ({ id, score }))).toEqual(expected);
-    // Allow one norm per stored vector and one per query prefix, without timing noise.
     expect(sqrt.mock.calls.length).toBeLessThanOrEqual(rowCount + queryDims);
   });
 
   it("picks up rows inserted during the inter-batch event-loop yield (rowid cursor)", async () => {
-    // Regression #81172: a synchronous scan cannot observe these scheduled inserts.
     using db = createFallbackDb();
-    // 257 baseline rows: first batch sees 256 (score 0 vs. query), second
-    // batch would have seen just 1 until our setImmediate insert lands.
     for (let i = 0; i < 257; i += 1) {
       insertFallbackChunk(db, `baseline-${i}`, [0, 1]);
     }
@@ -529,7 +517,6 @@ describe("searchVector sqlite-vec KNN", () => {
       insertFallbackChunk(db, id, [1, index / 10]);
       db.prepare("UPDATE memory_index_chunks SET text = ? WHERE id = ?").run(text, id);
     }
-    // Read stored text first: the SQLite binding normalizes unpaired surrogates.
     const stored = db.prepare("SELECT id, text FROM memory_index_chunks ORDER BY rowid").all();
     const expectSnippets = (results: Awaited<ReturnType<typeof search>>, limit: number) =>
       expect(results.map(({ id, snippet }) => ({ id, snippet }))).toEqual(
@@ -569,7 +556,6 @@ describe("searchVector sqlite-vec KNN", () => {
     for (const snippetMaxChars of snippetLimits) {
       await checkLimit(snippetMaxChars);
     }
-    // Allow encoding expansion without materializing complete chunk bodies.
     const totalSnippetLimit = snippetLimits.reduce((sum, limit) => sum + limit, 0);
     expect(fetchedBytes).toBeLessThanOrEqual(texts.length * totalSnippetLimit * 8);
     for (const snippetMaxChars of [

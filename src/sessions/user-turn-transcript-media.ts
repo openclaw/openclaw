@@ -1,5 +1,6 @@
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { resolveSessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.transcript-target.js";
+import { readQueuedChatInputAdmission } from "../gateway/queued-chat-input-admission.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { persistUserTurnTranscript } from "./user-turn-transcript.persistence.js";
@@ -11,8 +12,6 @@ import type {
 const uncertainInputOwners = new WeakSet<UserTurnTranscriptRecorder>();
 
 function retainUncertainInputMedia(recorder: UserTurnTranscriptRecorder, error: unknown): never {
-  // Lost settlement can hide a committed input that references the media.
-  // Missing commit evidence does not give cleanup ownership of those bytes.
   if (hasSqliteWorkerOutcomeUnknown(error)) {
     uncertainInputOwners.add(recorder);
   }
@@ -42,10 +41,27 @@ export async function stageUserTurnPendingInput(
   const runtimeTarget =
     storageTarget ?? (await resolveSessionTranscriptRuntimeTarget(target, config));
   phase.mark("persist.stage.custody");
+  const replay = readQueuedChatInputAdmission(options.runId);
   try {
+    const media = options.message["__openclaw"]?.media;
+    const sourceMedia =
+      options.reclaimCancelledSourceTurn &&
+      !options.requestFingerprint &&
+      Array.isArray(media) &&
+      media.length
+        ? await (
+            await import("../media/inbound-media-identity.js")
+          ).identifyInboundMedia(media, target.cwd)
+        : undefined;
     return await stageSessionPendingInput(
       { ...target, ...runtimeTarget },
-      { ...stageOptions, assertFreshInputCurrent: recorder.assertOriginalInputCommit, config },
+      {
+        ...stageOptions,
+        sourceMedia,
+        reattachInputId: replay?.target.inputId ?? options.reattachInputId,
+        assertFreshInputCurrent: recorder.assertOriginalInputCommit,
+        config,
+      },
     );
   } catch (error) {
     return retainUncertainInputMedia(recorder, error);

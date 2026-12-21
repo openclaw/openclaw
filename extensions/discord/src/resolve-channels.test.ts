@@ -42,6 +42,20 @@ function resolve(
 }
 
 describe("resolveDiscordChannelAllowlist", () => {
+  it("leaves ambiguous guild and channel rules unresolved", async () => {
+    const guilds = [
+      { id: "111", name: "Ops" },
+      { id: "222", name: "Ops" },
+    ];
+    expect(
+      await resolve(["ops", "ops/general", "111/general"], { guilds, channels: [channel("333")] }),
+    ).toMatchObject([
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: true, guildId: "111" },
+    ]);
+  });
+
   it("prefers a matching guild channel over a public thread", async () => {
     const res = await resolve(["My Guild/general"], {
       guilds: [{ id: "g1", name: "My Guild" }],
@@ -54,20 +68,39 @@ describe("resolveDiscordChannelAllowlist", () => {
     expect(res[0]).toMatchObject({ resolved: true, guildId: "g1", channelId: "c1" });
   });
 
-  it("matches channel names by their letters in any script", async () => {
-    const entries = [
-      "111/雑談",
-      "111/助手",
-      "111/alerts",
-      "111/general",
-      "111/ops",
-      "111/雑談-ops",
-      "111/\u26A0\uFE0F",
-    ];
+  describe.each([
+    ["Japanese", "雑談", "お知らせ", "助手"],
+    ["Cyrillic", "разговор", "новости", "помощь"],
+    ["Chinese", "聊天", "公告", "助手"],
+    ["Korean", "대화", "공지", "도움"],
+    ["Arabic", "دردشة", "أخبار", "مساعدة"],
+    ["Hebrew", "שיחה", "חדשות", "עזרה"],
+  ])("%s channel names", (_script, target, decoy, missing) => {
+    it.each(["", "-ops"].flatMap((suffix) => [0, 1, 2].map((position) => ({ suffix, position }))))(
+      "keeps identity with suffix=$suffix at position $position",
+      async ({ suffix, position }) => {
+        const targetName = target + suffix;
+        const missingName = missing + suffix;
+        const channels = [
+          channel("other-1", decoy + suffix),
+          channel("other-2", decoy + decoy + suffix),
+        ];
+        channels.splice(position, 0, channel("target", targetName));
+
+        expect(
+          await resolve([`111/${targetName}`, `111/${missingName}`], { channels }),
+        ).toMatchObject([
+          { resolved: true, guildId: "111", channelId: "target", channelName: targetName },
+          { resolved: false, guildId: "111", channelName: missingName },
+        ]);
+      },
+    );
+  });
+
+  it("preserves ASCII aliases and rejects emoji-only channel names", async () => {
+    const entries = ["111/alerts", "111/general", "111/ops", "111/\u26A0\uFE0F"];
     const res = await resolve(entries, {
       channels: [
-        channel("c1", "お知らせ"),
-        channel("c2", "雑談"),
         channel("c3", "\u26A0\uFE0F-alerts"),
         channel("c4", "общий-general"),
         channel("c5", "чат-ops"),
@@ -75,15 +108,10 @@ describe("resolveDiscordChannelAllowlist", () => {
         channel("c7", "\u2757\uFE0F"),
       ],
     });
-    // ASCII keys match by a name's ASCII letters, as before (the first such channel wins).
-    // A key with other letters never matches by its ASCII part; an emoji-only key matches nothing.
     expect(res.map(({ resolved, channelId }) => ({ resolved, channelId }))).toEqual([
-      { resolved: true, channelId: "c2" },
-      { resolved: false, channelId: undefined },
       { resolved: true, channelId: "c3" },
       { resolved: true, channelId: "c4" },
       { resolved: true, channelId: "c5" },
-      { resolved: false, channelId: undefined },
       { resolved: false, channelId: undefined },
     ]);
   });
@@ -174,7 +202,6 @@ describe("resolveDiscordChannelAllowlist", () => {
   });
 
   it("bare numeric guild id is misrouted as channel id (regression)", async () => {
-    // Provider must prefix guild-only entries; a bare ID follows channel lookup.
     const res = await resolve(["999"], {
       guilds: [{ id: "999", name: "My Server" }],
       lookup: () => new Response(JSON.stringify({ message: "Unknown Channel" }), { status: 404 }),

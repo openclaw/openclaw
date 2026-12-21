@@ -27,7 +27,6 @@ export function resetMemorySessionEntryLifecycle(
     {
       authority,
       lifetime: { assertCurrent, assertReadable: assertCurrent },
-      // The reset API also creates its replacement when the prior entry is absent.
       create: true,
     },
     async (memory) => {
@@ -111,6 +110,7 @@ export function deleteMemorySessionEntryLifecycle(
         return absent;
       }
       const owner = captured.owner!;
+      const { sessionKey } = memory.actor.target;
       const target = captureSessionTranscriptTargetBinding({
         agentId: memory.agentId,
         storePath: memory.path,
@@ -123,7 +123,7 @@ export function deleteMemorySessionEntryLifecycle(
           env: target.env,
           ownerStorePath: params.storePath,
         },
-        [{ sessionKey: scope.sessionKey, entry }],
+        [{ sessionKey, entry }],
         async (assertDeletionCurrent, capture, settleReceipts) => {
           let authorityError: unknown;
           const companions: { settlement?: ReturnType<typeof capture> } = {};
@@ -162,7 +162,7 @@ export function deleteMemorySessionEntryLifecycle(
               beforeCommit(receipt) {
                 if (receipt.value.deleted && receipt.value.deletedEntry) {
                   companions.settlement = capture([
-                    { sessionKey: scope.sessionKey, entry: receipt.value.deletedEntry },
+                    { sessionKey, entry: receipt.value.deletedEntry },
                   ]);
                   return companions.settlement.beforeCommit();
                 }
@@ -189,7 +189,7 @@ export function deleteMemorySessionEntryLifecycle(
             generations: [
               {
                 agentId: memory.agentId,
-                sessionKey: scope.sessionKey,
+                sessionKey,
                 sessionId: entry.sessionId,
                 lifecycleRevision: entry.lifecycleRevision ?? null,
               },

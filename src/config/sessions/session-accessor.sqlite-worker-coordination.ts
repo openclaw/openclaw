@@ -1,7 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { assertStateDatabaseAccessAllowed } from "../../infra/gateway-state-owner.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { withSqliteDatabaseAdmissionExchange } from "../../infra/sqlite-database-admission.js";
 import { retainSqliteWriteAdmissionService } from "../../infra/sqlite-transaction.js";
 import { exchangeSqliteDatabaseAdmissions } from "../../infra/sqlite-worker-database-admission-relay.js";
@@ -28,7 +28,6 @@ export type SqliteMutationWorkerCoordination = {
   reconciliation?: { identity: string };
 };
 
-/** The request owns its native worker until a result or confirmed exit settles. */
 export async function withSqliteMutationWorkerCoordination<T>(
   context: OpenClawStateWorkerContext,
   transport: SqliteMutationWorkerTransport,
@@ -58,7 +57,6 @@ export async function withSqliteMutationWorkerCoordination<T>(
   }
 }
 
-/** Join uncertain native work before the transport can release its owned resources. */
 export async function withSqliteWorkerLifecycleCoordination<T>(
   context: OpenClawStateWorkerContext,
   actorId: string,
@@ -79,7 +77,6 @@ export async function withSqliteWorkerLifecycleCoordination<T>(
       })
     : mode === "reconciliation"
       ? createSqliteDatabaseAdmissionRelay(() => {
-          // Accepted lease cleanup remains valid after new read admission closes.
           if (!active) {
             throw new Error("SQLite reconciliation metadata outlived its operation");
           }
@@ -91,7 +88,6 @@ export async function withSqliteWorkerLifecycleCoordination<T>(
       assertRequest: assertRequestCurrent,
       assertAccess() {
         context.admission.assertCurrent();
-        // First creation stays path-bound until the native lease publishes its file identity.
         const current = context.admission.identity;
         if (current.key.startsWith("file:")) {
           assertExistingDatabaseIdentity(
@@ -103,7 +99,6 @@ export async function withSqliteWorkerLifecycleCoordination<T>(
         context.maintenanceScope?.assertAdmission();
       },
       assertCreate(location) {
-        // Raw agent admission may create shared state and its first integrity receipt.
         if (
           location !== resolveIdentityPathViaExistingAncestorSync(context.admission.databasePath) &&
           location !==
@@ -144,7 +139,6 @@ export async function withSqliteWorkerLifecycleCoordination<T>(
             { cause: exitError },
           );
         }
-        // A refused grant retires the worker; confirmed exit must not hide the owner's refusal.
         throw admission?.failure ?? error;
       }
     })(),
@@ -185,7 +179,6 @@ export async function runWithSqliteMutationWorkerCoordination<
           throw new Error("SQLite mutation file admission outlived its request");
         }
         if (create) {
-          // First-open creation can run inside this worker's live schema lease.
           assertStateDatabaseAccessAllowed(coordination.databasePath);
         }
         return exchangeSqliteDatabaseAdmissions(

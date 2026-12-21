@@ -10,7 +10,7 @@ import type { ThinkingCatalogEntry } from "../auto-reply/thinking.js";
 import { resolveFreshSessionTotalTokens, type SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SessionTranscriptUsageSnapshot } from "../gateway/session-transcript-derived-readers.js";
-import { formatTokenCount } from "../utils/usage-format.js";
+import { formatTokenCount, resolvePromptCacheStats } from "../utils/token-format.js";
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 
 export type StatusMessageUsageArgs = {
@@ -35,26 +35,27 @@ export const formatCacheHitValue = (
   input?: number | null,
   cacheRead?: number | null,
   cacheWrite?: number | null,
+  cacheUnmeasuredInput?: number,
 ) => {
-  if ((cacheRead == null || cacheRead < 0) && (cacheWrite == null || cacheWrite < 0)) {
+  const stats = resolvePromptCacheStats({
+    inputTokens: input,
+    cacheRead,
+    cacheWrite,
+    cacheUnmeasuredInput,
+  });
+  if (!stats) {
     return null;
   }
-
-  const cachedLabel = formatTokenCount(cacheRead ?? 0);
-  const newLabel = formatTokenCount(cacheWrite ?? 0);
-
-  const totalInput = (cacheRead ?? 0) + (cacheWrite ?? 0) + (input ?? 0);
-  const hitRate = totalInput > 0 ? Math.round(((cacheRead ?? 0) / totalInput) * 100) : 0;
-
-  return `${hitRate}% hit · ${cachedLabel} cached, ${newLabel} new`;
+  const cachedLabel = formatTokenCount(stats.cacheRead);
+  const newLabel = formatTokenCount(stats.cacheWrite);
+  return `${stats.hitRate}% hit · ${cachedLabel} cached, ${newLabel} new`;
 };
 
 const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
   const input = snapshot.inputTokens ?? 0;
   const output = snapshot.outputTokens ?? 0;
-  const cacheRead = snapshot.cacheRead;
-  const cacheWrite = snapshot.cacheWrite;
-  const promptTokens = snapshot.totalTokens ?? input + (cacheRead ?? 0) + (cacheWrite ?? 0);
+  const promptTokens =
+    snapshot.totalTokens ?? input + (snapshot.cacheRead ?? 0) + (snapshot.cacheWrite ?? 0);
   const total = promptTokens + output;
   if (promptTokens === 0 && total === 0 && !snapshot.usageReport) {
     return undefined;
@@ -69,8 +70,6 @@ const formatTranscriptUsage = (snapshot: SessionTranscriptUsageSnapshot) => {
     usageReport: snapshot.usageReport,
     input,
     output,
-    cacheRead,
-    cacheWrite,
     promptTokens,
     total,
     totalTokensFresh: snapshot.totalTokensFresh === true,
@@ -108,8 +107,6 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     const runtimeMatchesSelectedModel =
       normalizeLowercaseStringOrEmpty(runtimeModelRaw) ===
       normalizeLowercaseStringOrEmpty(modelRefs.selected.label || "unknown");
-    // A slash can be part of a provider-local model ID. Prefer its current
-    // catalog identity before interpreting a legacy provider-qualified ID.
     if (findModelInCatalog(args.thinkingCatalog ?? [], activeProvider, runtimeModelRaw)) {
       contextLookupModel = runtimeModelRaw;
     } else if (
@@ -123,16 +120,13 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
 
   let inputTokens = entry?.inputTokens;
   let outputTokens = entry?.outputTokens;
-  let cacheRead = entry?.cacheRead;
-  let cacheWrite = entry?.cacheWrite;
+  let cacheUsage: SessionTranscriptUsageSnapshot | undefined = entry;
   let usageReport = entry?.usageReport;
   const freshTotalTokens = resolveFreshSessionTotalTokens(entry);
   const allowTranscriptContextUsage =
     entry?.totalTokensFresh !== false && freshTotalTokens === undefined;
   let totalTokens = freshTotalTokens;
 
-  // Explicitly stale session/cache usage can still hydrate Tokens/Cache lines
-  // but must not become Context.
   if (args.transcriptUsage) {
     const logUsage = formatTranscriptUsage(args.transcriptUsage);
     if (logUsage) {
@@ -161,13 +155,11 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
             const catalogEntry = findModelInCatalog(args.thinkingCatalog ?? [], provider, model);
             activeProvider = provider;
             activeModel = model;
-            // Bind exact catalog identities; keep cross-route namespaced ids raw.
             contextLookupProvider = catalogEntry ? provider : undefined;
             contextLookupModel = catalogEntry ? model : logUsage.model;
           }
         } else {
           activeModel = logUsage.model;
-          // Bare IDs and catalog-owned slash IDs retain the known provider.
           contextLookupProvider = activeProvider;
           contextLookupModel = logUsage.model;
         }
@@ -179,18 +171,18 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
         if (!outputTokens) {
           outputTokens = logUsage.output;
         }
-        if (cacheRead === undefined || cacheRead <= 0) {
-          cacheRead = logUsage.cacheRead ?? cacheRead;
-        }
-        if (cacheWrite === undefined || cacheWrite <= 0) {
-          cacheWrite = logUsage.cacheWrite ?? cacheWrite;
+        // Reads, writes and measured input form one sample. A committed zero
+        // must not be replaced with a positive count from an older transcript.
+        if (entry?.cacheRead === undefined && entry?.cacheWrite === undefined) {
+          cacheUsage = args.transcriptUsage;
         }
       }
     }
   }
 
   if (usageReport?.state === "unavailable") {
-    inputTokens = outputTokens = cacheRead = cacheWrite = undefined;
+    inputTokens = outputTokens = undefined;
+    cacheUsage = undefined;
   }
 
   return {
@@ -203,8 +195,10 @@ export function resolveStatusMessageUsage(args: StatusMessageUsageArgs) {
     contextLookupModel,
     inputTokens,
     outputTokens,
-    cacheRead,
-    cacheWrite,
+    cacheRead: cacheUsage?.cacheRead,
+    cacheWrite: cacheUsage?.cacheWrite,
+    cacheInput: cacheUsage?.inputTokens,
+    cacheUnmeasuredInput: cacheUsage?.cacheUnmeasuredInput,
     usageReport,
     totalTokens,
     estimatedCostUsd:

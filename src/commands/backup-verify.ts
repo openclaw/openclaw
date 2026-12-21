@@ -18,7 +18,6 @@ import { readEngineAnchorIdentity } from "../infra/database-engine/physical-stor
 import { loadSqliteVecExtension } from "../infra/database-engine/sqlite-vec.js";
 import { sha256File } from "../infra/directory-durability.js";
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
-import { expandHomePrefix } from "../infra/home-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
@@ -150,7 +149,6 @@ function readArchivedAgentDatabaseOwners(
   stateDir: string,
 ): SqliteSnapshotOwner[] {
   const rows = readOpenClawAgentDatabaseRegistryRows(database, stateDir);
-  // Resolve the producer's paths, not the verifier host's filesystem paths.
   const sourcePath = manifest.platform === "win32" ? path.win32 : path.posix;
   return rows.map((row) => ({
     archivePath: buildBackupArchivePath(
@@ -234,7 +232,6 @@ async function verifyLocalCompanionAnchors(
   if (manifest.profile !== "local-companion") {
     return [];
   }
-  // A companion must not silently preserve undeclared exports that look recoverable.
   if (
     entries.some((entry) =>
       entry.normalized.split("/").some((part) => part.toLowerCase().endsWith(".postgres")),
@@ -431,8 +428,6 @@ async function verifySqliteSnapshots(params: {
           if (agentEntries.length > 0) {
             batches.push(agentEntries);
           }
-          // The verified registry completes selection, even with a manifest inventory.
-          // Keep unvisited initial entries and later batches while releasing opaque candidates.
           await params.spool.discardExcept(batches.flat());
         }
       } catch (err) {
@@ -501,7 +496,6 @@ async function verifyResolvedBackupArchive(
     .map((entry) => ({ entryPath: entry.raw, linkpath: entry.linkpath }));
   const entriesByPath = new Map<string, NormalizedArchiveEntry>();
   let duplicateEntryPath: string | undefined;
-  // Keep the first duplicate for validation below; manifest-count errors still win.
   for (const entry of entries) {
     if (entriesByPath.has(entry.normalized)) {
       duplicateEntryPath ??= entry.normalized;
@@ -523,11 +517,11 @@ async function verifyResolvedBackupArchive(
       `Archive contains a portable path collision: ${portablePathCollision.first} and ${portablePathCollision.second}`,
     );
   }
-  if (!listing.manifestContent) {
+  if (listing.manifestContent === undefined) {
     throw new Error("Backup archive manifest entry could not be resolved.");
   }
 
-  const manifestRaw = await listing.manifestContent;
+  const manifestRaw = listing.manifestContent;
   if (manifestRaw instanceof Error) {
     throw manifestRaw;
   }
@@ -541,15 +535,11 @@ async function verifyResolvedBackupArchive(
         entry.linkpath ?? "",
         `Archive hardlink target for ${entry.raw}`,
       );
-      // Older backups omit the archive root. Resolve once, retaining the actual
-      // entry spelling: normalization is a lookup key, not a filename rewrite.
       const resolved = isArchivePathWithin(target, archiveRoot)
         ? target
         : path.posix.join(archiveRoot, target);
       let rawTarget = entriesByPath.get(resolved)?.raw;
       if (!rawTarget && !isArchivePathWithin(target, archiveRoot)) {
-        // Historical writers remapped member names but retained cwd-relative link targets.
-        // Only an exact, unambiguous regular-file match can recover that lost prefix.
         const candidates = new Set<string>();
         for (
           let parent = path.posix.dirname(entry.normalized);
@@ -684,20 +674,12 @@ async function verifyResolvedBackupArchive(
   };
 }
 
-/** Verify an archive and prepare the exact hardlink targets needed by extraction. */
 export async function prepareBackupArchive(
   archive: string,
   requiredSnapshots: readonly BackupSqliteSnapshotFact[] = [],
   onProgress?: ReportBackupProgress,
 ) {
-  let archivePath = resolveBackupArchivePath(archive, "<archive>");
-  if (process.platform !== "win32") {
-    const input = expandHomePrefix(archive);
-    if (input.split("/").includes("..")) {
-      // POSIX resolves ".." after following symlinks in the archive path.
-      archivePath = path.isAbsolute(input) ? input : `${process.cwd()}/${input}`;
-    }
-  }
+  const archivePath = resolveBackupArchivePath(archive, "<archive>");
   return await verifyResolvedBackupArchive(archivePath, requiredSnapshots, onProgress).catch(
     (error: unknown) => {
       const detail = error instanceof Error ? error.message : formatErrorMessage(error);
@@ -706,7 +688,6 @@ export async function prepareBackupArchive(
   );
 }
 
-/** Verify a backup archive without exposing extraction metadata in CLI output. */
 export async function verifyBackupArchive(
   archive: string,
   requiredSnapshots: readonly BackupSqliteSnapshotFact[] = [],
@@ -715,7 +696,6 @@ export async function verifyBackupArchive(
   return (await prepareBackupArchive(archive, requiredSnapshots, onProgress)).result;
 }
 
-/** Verify a backup archive, including snapshot shape and canonical SQLite integrity checks. */
 export async function backupVerifyCommand(
   runtime: RuntimeEnv,
   opts: { archive: string; json?: boolean },

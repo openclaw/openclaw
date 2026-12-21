@@ -102,7 +102,6 @@ it.skipIf(process.platform === "win32")("rejects a FIFO people file without a wr
       process.stdout.write(error.message);
     }
   `;
-  // A regressed blocking open must be killed outside the test worker's thread pool.
   const result = spawnSync(
     resolveTestNodeExecPath(),
     ["--import", "./scripts/tsx.mjs", "--input-type=module", "--eval", script],

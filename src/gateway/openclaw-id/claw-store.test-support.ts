@@ -1,4 +1,3 @@
-// Protocol-capacity fixture, shared by serialized-size and real-persistence regression tests.
 import {
   MAX_INVITES,
   MAX_MEMBER_PEER_KEYS,
@@ -21,7 +20,6 @@ export const id = (n: number) => n.toString(16).padStart(32, "0");
 const sig = "A".repeat(86);
 const caps = [...OWNER_CAPABILITIES];
 
-/** A conservative full-capacity claw with a token binding for every peer key. */
 export function fullClaw(text = TEXT): StoredClaw {
   const authority: AuthorityState = {
     claw_id: id(1),
@@ -117,6 +115,23 @@ export function fullClaw(text = TEXT): StoredClaw {
     invite_reports: reports,
     member_approved_at: Object.fromEntries(
       Object.keys(authority.members).map((accountId) => [accountId, NOW]),
+    ),
+    member_browser_requests: Object.fromEntries(
+      Object.keys(authority.members).map((accountId) => [
+        accountId,
+        {
+          notice: {
+            requestId: id(1),
+            label: text,
+            location: text,
+            requestedAt: NOW,
+            expiresAt: NOW + 1800,
+          },
+          recent: [1, 2, 3].map((n) => ({ requestId: id(n), until: NOW + 1800 })),
+          terminal: [4, 5, 6].map((n) => ({ requestId: id(n), until: NOW + 1800 })),
+          blockedUntil: NOW + 1800,
+        },
+      ]),
     ),
     owner_profile: { sub: text, email: text, name: text },
     binding: {

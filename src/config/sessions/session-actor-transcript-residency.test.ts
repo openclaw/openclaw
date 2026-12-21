@@ -31,10 +31,8 @@ import {
 import { summaryFacts, transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
-import {
-  mutateSessionColdTranscriptInWorker,
-  prepareSessionColdRestoreInWorker,
-} from "./session-cold-storage-worker.js";
+import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
+import { mutateSessionColdTranscriptInWorker } from "./session-cold-storage-worker.js";
 import { readRetainedSessionEntryFacts } from "./session-entry-read-facts.js";
 import type { PreparedSessionTranscriptHydration } from "./session-history-read.types.js";
 import { readSessionTranscriptAnchorFactsInDatabase } from "./session-transcript-anchor-read.kernel.js";
@@ -225,6 +223,11 @@ it("keeps settled append bodies in receipts and storage without evicting navigat
         "slow SQLite transaction hold",
         expect.objectContaining({
           operation: "session.actor.appendTranscriptEvent",
+          statementTiming: expect.objectContaining({
+            statements: expect.arrayContaining([
+              expect.objectContaining({ id: expect.stringMatching(/^[0-9a-f]{16}$/) }),
+            ]),
+          }),
           context: {
             payloadBytes: Buffer.byteLength(JSON.stringify(event)),
             actorResident: index > 0,
@@ -455,7 +458,7 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
       }
     });
     try {
-      context.seed();
+      const before = context.seed();
       const row = readTranscriptEventRows(f.database, f.scope.sessionId)[1]!;
       const rewritten = correlation("next-run");
       const rewrite = (event = rewritten, expectedEventJson = row.eventJson) =>
@@ -470,13 +473,11 @@ it("settles a resident correlation rewrite once and leaves rollback payloads unc
         }),
       ).toThrow("Synthetic rewrite rollback");
       expect(publications).toEqual([]);
-      expectInvalidated(context);
+      expect(context.read()?.snapshot.events).toEqual(transcript(f));
+      expectProjections(context);
       expect(readSessionTranscriptBoundedActiveContextCore(f.scope, limits).events).toEqual(
         transcript(f),
       );
-      const before = context.seed();
-      expect(context.read()?.snapshot.events).toEqual(transcript(f));
-
       runSqliteImmediateTransactionSync(f.database.db, () => rewrite());
       expect(publications).toHaveLength(1);
       expect(context.read()?.snapshot.events).toEqual([transcript(f)[0], rewritten, answer]);
@@ -590,8 +591,6 @@ it("invalidates retained context for nonactor content and topology writer classe
       } else if (change === "replacement" || change === "suffix-trim") {
         expect(readTranscriptEventRows(f.database, f.scope.sessionId)).toHaveLength(2);
       } else if (change === "rewind") {
-        // An in-place cut keeps the transcript identity and rotates the incarnation;
-        // retained context is invalidated by the assertions around this branch.
         expect(after.entry?.sessionId).toBe(before.entry?.sessionId);
         expect(after.entry?.lifecycleRevision).not.toBe(before.entry?.lifecycleRevision);
       } else if (change === "delete") {
@@ -664,8 +663,13 @@ it("drops retained context on cold archival and leaves restoration to a fresh bo
       sessionId: f.scope.sessionId,
       archive: prepared.prepared[0]!.archive,
     };
-    const records = await prepareSessionColdRestoreInWorker(plan);
-    expect(mutateSessionColdTranscriptInWorker(plan, records, () => {})).toMatchObject({
+    expect(
+      await restoreSessionColdTranscriptInWorker(
+        plan,
+        async (run) => run(),
+        () => {},
+      ),
+    ).toMatchObject({
       restored: true,
     });
     expectInvalidated(context);

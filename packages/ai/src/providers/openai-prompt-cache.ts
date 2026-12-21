@@ -17,15 +17,36 @@ const EXTENDED_RETENTION_MODELS = new Set([
   "gpt-4.1",
 ]);
 
-/** Selects documented lifetime fields shared by Responses and Chat Completions. */
 export function resolveOpenAIPromptCacheParams(
   model: Pick<Model, "id" | "provider" | "baseUrl">,
   cacheRetention: CacheRetention,
   compat: Required<
     Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
   >,
-  // Only Responses callers supply this; Chat Completions keeps its existing behavior.
   promptCacheTtl?: StreamOptions["promptCacheTtl"],
+  cachePrewarm?: StreamOptions["cachePrewarm"],
+): {
+  prompt_cache_retention?: "24h";
+  prompt_cache_options?: { ttl?: "30m" | "12h"; prewarm?: boolean };
+} {
+  const lifetime = resolveOpenAIPromptCacheLifetimeParams(
+    model,
+    cacheRetention,
+    compat,
+    promptCacheTtl,
+  );
+  return cachePrewarm
+    ? { ...lifetime, prompt_cache_options: { ...lifetime.prompt_cache_options, prewarm: true } }
+    : lifetime;
+}
+
+function resolveOpenAIPromptCacheLifetimeParams(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  cacheRetention: CacheRetention,
+  compat: Required<
+    Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
+  >,
+  promptCacheTtl: StreamOptions["promptCacheTtl"],
 ): { prompt_cache_retention?: "24h"; prompt_cache_options?: { ttl: "30m" | "12h" } } {
   if (
     cacheRetention === "none" ||
@@ -34,13 +55,7 @@ export function resolveOpenAIPromptCacheParams(
   ) {
     return {};
   }
-  // GPT-5.6 and later replace legacy retention on both APIs.
-  // https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime
-  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
-  if (
-    version &&
-    (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6))
-  ) {
+  if (isOpenAIPromptCacheOptionsModel(model)) {
     return promptCacheTtl || cacheRetention === "long"
       ? { prompt_cache_options: { ttl: promptCacheTtl ?? "30m" } }
       : {};
@@ -54,10 +69,36 @@ export function resolveOpenAIPromptCacheParams(
     : {};
 }
 
-/** Maximum prompt cache key length accepted by OpenAI-compatible request metadata. */
+function isOpenAIPromptCacheOptionsModel(model: Pick<Model, "id">): boolean {
+  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model.id);
+  return Boolean(
+    version && (Number(version[1]) > 5 || (Number(version[1]) === 5 && Number(version[2]) >= 6)),
+  );
+}
+
+export function resolveOpenAIPromptCacheLifetimeMs(
+  model: Pick<Model, "id" | "provider" | "baseUrl">,
+  cacheRetention: CacheRetention,
+  compat: Required<
+    Pick<OpenAICompletionsCompat, "supportsPromptCacheKey" | "supportsLongCacheRetention">
+  >,
+  promptCacheTtl?: StreamOptions["promptCacheTtl"],
+): number | undefined {
+  const ttl = resolveOpenAIPromptCacheLifetimeParams(model, cacheRetention, compat, promptCacheTtl)
+    .prompt_cache_options?.ttl;
+  if (ttl) {
+    return ttl === "12h" ? 12 * 60 * 60_000 : 30 * 60_000;
+  }
+  return cacheRetention !== "none" &&
+    compat.supportsPromptCacheKey &&
+    isNativeOpenAIEndpoint(model) &&
+    isOpenAIPromptCacheOptionsModel(model)
+    ? 30 * 60_000
+    : undefined;
+}
+
 export const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64;
 
-/** Truncates a prompt cache key by Unicode code point count. */
 export function clampOpenAIPromptCacheKey(key: string | undefined): string | undefined {
   if (key === undefined) {
     return undefined;

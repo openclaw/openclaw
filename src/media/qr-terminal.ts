@@ -16,14 +16,12 @@ function readModule(modules: QrTerminalModules, x: number, y: number): boolean {
   return Boolean(modules.data[y * modules.size + x]);
 }
 
-/** Renders QR text for terminal display, with an optional compact half-block mode. */
 export async function renderQrTerminal(
   input: string,
   opts: { small?: boolean } = {},
 ): Promise<string> {
   const qrCode = await loadQrCodeRuntime();
   if (opts.small === true) {
-    // Avoid qrcode's small terminal mode so we control quiet-zone size and ANSI reset placement.
     const modules = qrCode.create(input).modules;
     const lines: string[] = [];
     for (let y = -COMPACT_MARGIN_MODULES; y < modules.size + COMPACT_MARGIN_MODULES; y += 2) {

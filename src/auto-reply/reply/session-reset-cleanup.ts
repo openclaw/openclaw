@@ -3,6 +3,7 @@ import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
+import { stopRetainedSessionSends } from "../../agents/tools/sessions-send-self-hold.js";
 import { retainPreparedSessionGenerationFacts } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { projectSessionSharingEntry } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import { withSessionEntriesFromStoreInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -38,7 +39,6 @@ export class SessionResetCleanupConflictError extends SessionResetCleanupError {
   }
 }
 
-/** Prepare parent facts once; cleanup observes the entry writer's in-process receipts. */
 export async function prepareSessionResetCleanupGuard(params: {
   agentId: string;
   storePath: string;
@@ -97,7 +97,6 @@ export async function prepareSessionResetCleanupGuard(params: {
   );
 }
 
-/** Reset must report unfinished child cleanup before committing a fresh conversation. */
 export async function stopSessionResetSubagents(
   params: Parameters<typeof killSessionSubagentRuns>[0] & {
     assertCurrent: () => void;
@@ -105,8 +104,6 @@ export async function stopSessionResetSubagents(
   },
 ): Promise<{ stopped: number; failed: number }> {
   try {
-    // Hooks and child finalizers can yield after reset accepted its parent. Fence
-    // that incarnation before selection and at every child cancellation boundary.
     params.assertCurrent();
     const result = await killSessionSubagentRuns(params);
     params.assertCurrent();
@@ -125,12 +122,6 @@ export async function stopSessionResetSubagents(
   }
 }
 
-/**
- * Every reset path (chat `/new` and `/reset`, Gateway reset and delete) stops the
- * session's exec processes here, before the replacement conversation is committed:
- * in-flight commands, `background: true` services and adopted survivors. After a
- * reset nothing would manage them. Durable processes are kept.
- */
 export async function stopSessionResetProcesses(params: {
   scopeKeys: Array<string | undefined>;
   assertCurrent: () => void;
@@ -152,7 +143,6 @@ export async function stopSessionResetProcesses(params: {
   }
 }
 
-/** Chat reset: stop the session's subagents, then (with the parent stopped) its processes. */
 export async function stopSessionResetWork(
   params: Parameters<typeof stopSessionResetSubagents>[0],
 ): Promise<{ stopped: number; failed: number }> {
@@ -177,6 +167,7 @@ export function clearCommittedSessionResetRuntimeState(params: {
   }
   try {
     clearSessionResetRuntimeState([params.sessionKey, params.previousSessionEntry.sessionId], {
+      cause: "reset",
       activeReplySessionId: params.previousSessionEntry.sessionId,
       controllerTarget: captureSessionTarget({
         storeScope: params.storePath,
@@ -193,10 +184,10 @@ export function clearCommittedSessionResetRuntimeState(params: {
   }
 }
 
-/** Clears queued follow-ups and pending system events visible to the resetting agent. */
 export function clearSessionResetRuntimeState(
   keys: Array<string | undefined>,
   opts: {
+    cause: "reset" | "deleted";
     agentId: string;
     controllerTarget?: SessionTarget;
     sessionKey: string;
@@ -210,7 +201,14 @@ export function clearSessionResetRuntimeState(
   if (opts.activeReplySessionId) {
     clearPromptCacheObservations(opts.activeReplySessionId);
   }
-  const cleared = clearSessionQueues(keys, opts.controllerTarget, undefined, opts.assertCurrent);
+  const cleared = clearSessionQueues(
+    keys,
+    opts.cause === "deleted" ? "delete" : "reset",
+    opts.controllerTarget,
+    undefined,
+    opts.assertCurrent,
+  );
+  stopRetainedSessionSends({ agentId: opts.agentId, sessionKeys: cleared }, opts.cause);
   for (const key of cleared) {
     opts.assertCurrent();
     const owner = parseAgentSessionKey(key)?.agentId;

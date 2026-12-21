@@ -5,6 +5,7 @@ import type {
   ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
 import { evaluateDecisionHttp } from "openclaw/plugin-sdk/decisions-http-runtime";
+import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { decodeParallelDecisionResult, encodeParallelDecisionRequest } from "./decision-codec.js";
 
 export async function evaluateParallelDecision(
@@ -12,7 +13,7 @@ export async function evaluateParallelDecision(
   context: DecisionProviderContextV2,
 ): Promise<ProviderDecisionOutcomeV2> {
   context.signal.throwIfAborted();
-  const providerConfig = context.config.models?.providers?.parallel;
+  const providerConfig = resolveMergedModelProviderConfig(context.config, "parallel");
   const agent = context.agentId ? resolveAgentConfig(context.config, context.agentId) : undefined;
   const modelRef = "parallel/" + context.model.id;
   const hasParams = [
@@ -24,8 +25,6 @@ export async function evaluateParallelDecision(
     agent?.params,
   ].some((params) => Object.values(params ?? {}).some((value) => value !== undefined));
   const body = encodeParallelDecisionRequest(batch);
-  // The native endpoint has no generation controls. Preserve authored limits/privacy
-  // settings by refusing unsupported controls rather than silently dropping them.
   if (
     context.model.id !== "decisions-fast" ||
     (context.reasoning !== undefined && context.reasoning !== "auto") ||

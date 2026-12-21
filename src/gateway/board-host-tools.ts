@@ -50,7 +50,6 @@ export type BoardRequestAuthority = {
 export type BoardCapabilityAuthority = BoardRequestAuthority & {
   boardSession: Required<BoardSessionTarget>;
   query?: BoardWidgetDataQuery;
-  /** Validate the stored grant and start work together; assertActive only checks request liveness. */
   useCurrent: <T>(start: () => T) => Promise<Awaited<T>>;
 };
 
@@ -75,7 +74,6 @@ export function boardDataBindingCapability(
     : bindingId;
 }
 
-/** Retained reads/actions own the exact live widget grant, not just its Gateway. */
 export function captureBoardCapabilityAuthority(
   store: BoardStore,
   ticket: string,
@@ -167,7 +165,6 @@ export function captureBoardRequestAuthority(
     ],
     (assertSources) => {
       try {
-        // Retained board work also belongs to the requesting caller and session authorization.
         invocation.signal?.throwIfAborted();
         assertSources();
         if (
@@ -202,11 +199,24 @@ export function captureBoardRequestAuthority(
 }
 
 export function respondBoardError(
+  method: string,
   error: unknown,
   respond: GatewayHandlerInvocation["respond"],
 ): void {
   if (error instanceof BoardGatewayUnavailableError) {
     respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, error.message));
+    return;
+  }
+  if (
+    method === "board.get" &&
+    error instanceof BoardValidationError &&
+    error.code === "conflict"
+  ) {
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.UNAVAILABLE, error.message, { retryable: true }),
+    );
     return;
   }
   if (error instanceof BoardValidationError || error instanceof BoardEventPayloadError) {
@@ -254,7 +264,7 @@ async function invokeGatewayHandler(
         errorShape(ErrorCodes.INVALID_REQUEST, `${method} did not return a result`),
       );
     } else if (outcome.kind === "thrown") {
-      respondBoardError(outcome.error, publish);
+      respondBoardError(method, outcome.error, publish);
     } else if (!outcome.ok) {
       publish(
         false,
@@ -284,7 +294,6 @@ export async function readBoardDataBinding(
       handler,
       bindingId,
       params,
-      // Board reads are one-shot and cannot converge an incomplete marker.
       bindingId === "usage.status" ? { ...invocation, client: null } : invocation,
       authority,
       publish,

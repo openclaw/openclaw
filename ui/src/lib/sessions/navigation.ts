@@ -6,13 +6,16 @@ import {
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import {
   isCronSessionDisplayKey,
+  isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { parseCatalogSessionKey } from "./catalog-key.ts";
 import {
+  createUiSessionRowMatcher,
   isUiGlobalSessionKey,
+  isDashboardSessionKey,
   isSessionKeyTiedToAgent,
   isSubagentSessionKey,
   normalizeAgentId,
@@ -23,9 +26,18 @@ import {
   resolveUiKnownSelectedGlobalAgentId,
   resolveUiSelectedGlobalAgentId,
   uiConversationMatches,
-  uiSessionRowMatchesSelectedChat,
+  storedUiConversationMatches,
+  type UiSessionDefaultsHost,
 } from "./session-key.ts";
 export type SessionArchivedFilter = "active" | "snoozed" | "archived" | "all";
+
+export function rosterReply(row: GatewaySessionRow) {
+  return row.lastAssistantMessage &&
+    !isSubagentSessionRow(row.key, row) &&
+    !isSystemCreatedSessionRow(row)
+    ? row.lastAssistantMessage
+    : undefined;
+}
 
 type SessionNavigationInput = {
   result: SessionsListResult | null;
@@ -38,6 +50,10 @@ type SessionNavigationInput = {
   showSystem?: boolean;
   archivedFilter?: SessionArchivedFilter;
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
+  projectRows?: (
+    rows: readonly GatewaySessionRow[],
+    options: VisibleSessionRowOptions,
+  ) => GatewaySessionRow[];
 };
 
 export type SessionScopeHost = {
@@ -54,6 +70,8 @@ export type SessionScopeHost = {
 export type SessionScopeHostWithKey = SessionScopeHost & {
   sessionKey: string;
 };
+
+export type SessionSelectionHost = UiSessionDefaultsHost & { sessionKey: string };
 
 export type SessionRefreshTarget = { sessionKey: string; agentId?: string };
 
@@ -123,11 +141,36 @@ export function scopedAgentListParamsForRefreshTarget(
 }
 
 export function visibleSessionMatches(
-  host: SessionScopeHostWithKey,
+  host: SessionSelectionHost,
   sessionKey: string,
   agentId: string | undefined,
 ): boolean {
   return uiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+export function visibleStoredSessionMatches(
+  host: SessionSelectionHost,
+  sessionKey: string,
+  agentId: string | undefined,
+): boolean {
+  return storedUiConversationMatches(host, host.sessionKey, sessionKey, agentId);
+}
+
+// A legacy stored address may match several live routes; a captured UI hint
+// fences presentation only and never supplies a new wire destination.
+export function visibleDeliverySessionMatches(
+  host: SessionSelectionHost,
+  scope: SessionRefreshTarget,
+  routingSessionKey?: string,
+  requestingSessionKey?: string,
+): boolean {
+  const matches =
+    routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  return (
+    matches(host, routingSessionKey ?? scope.sessionKey, scope.agentId) &&
+    (requestingSessionKey === undefined ||
+      visibleSessionMatches(host, requestingSessionKey, scope.agentId))
+  );
 }
 
 export function filterSessionRows(
@@ -199,7 +242,7 @@ export function filterVisibleSessionRows(
     ) {
       return true;
     }
-    return sessionMatchesVisibleSessionScope(row, options) && !isSubagentSessionKey(row.key);
+    return !isSubagentSessionKey(row.key) && sessionMatchesVisibleSessionScope(row, options);
   });
 }
 
@@ -209,12 +252,9 @@ function compareSessionRowsByTimestamp(
   timestamp: (row: GatewaySessionRow) => number,
 ): number {
   const timeDiff = timestamp(b) - timestamp(a);
-  // Stable key tie-break mirrors the gateway comparator (session-list-order.ts)
-  // so tied rows don't swap when the canonical refresh replaces an event merge.
   return timeDiff !== 0 ? timeDiff : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-/** Gateway list order: metadata writes (rename, pin, settings) also advance updatedAt. */
 export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySessionRow): number {
   const pinnedStateDiff = Number(b.pinned === true) - Number(a.pinned === true);
   if (pinnedStateDiff !== 0) {
@@ -227,11 +267,6 @@ export function compareSessionRowsByUpdatedAt(a: GatewaySessionRow, b: GatewaySe
   return compareSessionRowsByTimestamp(a, b, (row) => row.updatedAt ?? 0);
 }
 
-/**
- * Sidebar "Last updated": conversation activity (messages and run results), falling back to
- * updatedAt for sessions recorded before the activity clocks existed. Personal pins have
- * their own saved order; shared stored pin metadata must not prioritize ordinary rows.
- */
 export function compareSessionRowsByActivity(a: GatewaySessionRow, b: GatewaySessionRow): number {
   return compareSessionRowsByTimestamp(a, b, sessionActivityTimestamp);
 }
@@ -244,27 +279,33 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
   });
   const selectedAgentId = parseAgentSessionKey(currentSessionKey)?.agentId ?? defaultAgentId;
   const shouldFilterByAgent = currentSessionKey.toLowerCase() !== "unknown";
-  const matchesCurrentSession = (row: GatewaySessionRow) =>
-    uiSessionRowMatchesSelectedChat(
-      input,
+  let matches: ReturnType<typeof createUiSessionRowMatcher> | undefined;
+  const matchesCurrentSession = (row: GatewaySessionRow) => {
+    matches ??= createUiSessionRowMatcher(input, currentSessionKey);
+    return matches(
       row.key,
-      currentSessionKey,
       row.agentId ?? (isUiGlobalSessionKey(row.key) ? input.resultAgentId : undefined),
     );
+  };
   const selectedSession =
     input.result?.sessions.find(matchesCurrentSession) ??
     (input.activeSession && matchesCurrentSession(input.activeSession)
       ? input.activeSession
       : undefined);
-  // Catalog sessions select their own sidebar rows; synthesizing a session row
-  // here would surface the raw catalog key as a phantom chat entry.
   const activeSession =
     currentSessionKey &&
     currentSessionKey.toLowerCase() !== "unknown" &&
     !parseCatalogSessionKey(currentSessionKey)
-      ? { ...(selectedSession ?? { kind: "direct", updatedAt: null }), key: currentSessionKey }
+      ? {
+          ...(selectedSession ?? {
+            kind: "direct",
+            updatedAt: null,
+            titlePending: isDashboardSessionKey(currentSessionKey),
+          }),
+          key: currentSessionKey,
+        }
       : undefined;
-  const sortedSessions = filterVisibleSessionRows(input.result?.sessions ?? [], {
+  const visibilityOptions: VisibleSessionRowOptions = {
     currentSessionKey: currentSessionKey || undefined,
     agentId: selectedAgentId,
     defaultAgentId,
@@ -272,10 +313,18 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     showCron: input.showCron,
     showSystem: input.showSystem,
     archivedFilter: input.archivedFilter,
-  }).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
-  // The sidebar is the session list, not a recent-session preview. Keep every
-  // active row in its sorted slot so selecting a session never reshuffles or
-  // hides another one behind a separate route.
+  };
+  if (
+    selectedSession?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
+  ) {
+    visibilityOptions.currentSessionKey = undefined;
+  }
+  const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
+    input.result?.sessions ?? [],
+    visibilityOptions,
+  ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   let visibleSessions = sortedSessions;
   let activeRow = visibleSessions.find(matchesCurrentSession);
   if (
@@ -284,7 +333,6 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     activeSession.isDock !== true &&
     input.archivedFilter !== "archived"
   ) {
-    // Deep-linked and archived sessions still need a visible selected row.
     activeRow = activeSession;
     visibleSessions = [activeRow, ...visibleSessions];
   }
@@ -293,6 +341,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     selectedAgentId,
     defaultAgentId,
     selectedSession: activeSession,
+    routeOnlyRow: selectedSession ? undefined : activeSession,
     visibleSessions,
     activeRowKey: activeRow?.key ?? null,
   };

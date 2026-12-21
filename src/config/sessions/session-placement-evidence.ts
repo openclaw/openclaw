@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { resolveIdentityPathViaExistingAncestor } from "../../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { matchesAgentDatabaseReadCandidatePath } from "../../state/openclaw-agent-db-resources.js";
@@ -29,7 +29,6 @@ export type PlacementSessionIdentityProbe = {
   sessionKey: string;
 };
 
-/** Memory evidence is read once after durable discovery, without opening or acquiring an owner. */
 export async function readPlacementSessionIdentityEvidence(
   cfg: OpenClawConfig,
   probes: readonly PlacementSessionIdentityProbe[],

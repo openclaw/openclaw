@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gzipSync, zstdCompressSync } from "node:zlib";
-import { c as createTar } from "tar";
+import { createSync as createTar } from "tar/raw";
 import { afterEach, expect, test } from "vitest";
 import { assertNoIncognitoArtifacts } from "../../scripts/e2e/lib/upgrade-survivor/incognito-artifacts.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -25,9 +25,7 @@ test.each(["plain", "gzip", "zstd", "sqlite", "archive", "database-name"])(
       db.prepare("INSERT INTO transcript_events VALUES (?)").run(zstdCompressSync(payload));
       db.close();
       if (kind === "archive") {
-        createTar({ cwd: root, file: path.join(root, "backup.tar.gz"), gzip: true, sync: true }, [
-          "snapshot",
-        ]);
+        createTar({ cwd: root, file: path.join(root, "backup.tar.gz"), gzip: true }, ["snapshot"]);
         fs.unlinkSync(file);
       }
     } else {
@@ -56,9 +54,7 @@ test("accepts durable backups and inspects their compressed SQLite content", () 
     zstdCompressSync(Buffer.from("durable")),
   );
   db.close();
-  createTar({ cwd: root, file: path.join(root, "backup.tar.gz"), gzip: true, sync: true }, [
-    "snapshot",
-  ]);
+  createTar({ cwd: root, file: path.join(root, "backup.tar.gz"), gzip: true }, ["snapshot"]);
   fs.unlinkSync(path.join(root, "snapshot"));
   expect(assertNoIncognitoArtifacts([root], marker)).toMatchObject({ archives: 1, databases: 1 });
 });

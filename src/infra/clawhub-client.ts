@@ -1,4 +1,3 @@
-// Shared ClawHub URL, authentication, and bounded HTTP client.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +8,7 @@ import {
 import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { sleepWithAbort } from "./backoff.js";
 import { retryClawHubRead } from "./clawhub-retry.js";
 import { isTruthyEnvValue } from "./env.js";
@@ -76,7 +76,6 @@ export class ClawHubRequestError extends Error {
   }
 }
 
-/** Resolves the configured ClawHub base URL, falling back to the default public host. */
 export function resolveClawHubBaseUrl(
   baseUrl?: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -139,7 +138,7 @@ function resolveClawHubConfigPathsIn(configHome: string): string[] {
 function resolveClawHubConfigPaths(): string[] {
   const explicit =
     normalizeOptionalString(process.env.CLAWHUB_CONFIG_PATH) ||
-    normalizeOptionalString(process.env.CLAWDHUB_CONFIG_PATH); // legacy misspelling from older clawhub CLI builds; keep for back-compat
+    normalizeOptionalString(process.env.CLAWDHUB_CONFIG_PATH);
   if (explicit) {
     return [explicit];
   }
@@ -163,7 +162,14 @@ function resolveClawHubConfigPaths(): string[] {
   return configPaths;
 }
 
-export async function resolveClawHubAuthToken(): Promise<string | undefined> {
+export async function resolveClawHubAuthToken(
+  destination: URL | string,
+): Promise<string | undefined> {
+  const target = URL.parse(destination.toString());
+  const configured = URL.parse(resolveClawHubBaseUrl());
+  if (!target || !configured || target.origin !== configured.origin) {
+    return undefined;
+  }
   const envToken =
     normalizeOptionalString(process.env.CLAWHUB_TOKEN) ||
     normalizeOptionalString(process.env.CLAWHUB_AUTH_TOKEN);
@@ -177,7 +183,6 @@ export async function resolveClawHubAuthToken(): Promise<string | undefined> {
       return extractTokenFromClawHubConfig(JSON.parse(raw));
     } catch (error) {
       if (!isErrno(error) || error.code !== "ENOENT") {
-        // Parser errors can include token bytes; keep this warning content-free.
         console.warn(
           "ClawHub sign-in configuration could not be loaded; repair it or sign in again. Continuing without a saved token.",
         );
@@ -191,7 +196,8 @@ export async function resolveClawHubAuthToken(): Promise<string | undefined> {
 type ClawHubResponse = Awaited<ReturnType<typeof requestClawHub>>;
 
 async function requestClawHub(params: ClawHubRequestParams) {
-  params.signal?.throwIfAborted();
+  const signal = params.signal ?? (params.method === "POST" ? undefined : getAsyncWorkSignal());
+  signal?.throwIfAborted();
   if (params.json !== undefined && params.form !== undefined) {
     throw new Error("ClawHub requests cannot contain both JSON and multipart bodies");
   }
@@ -216,7 +222,7 @@ async function requestClawHub(params: ClawHubRequestParams) {
   }
   const token = params.skipAuth
     ? undefined
-    : normalizeOptionalString(params.token) || (await resolveClawHubAuthToken());
+    : normalizeOptionalString(params.token) || (await resolveClawHubAuthToken(url));
   if (token) {
     registerSecretValueForRedaction(token);
   }
@@ -239,9 +245,8 @@ async function requestClawHub(params: ClawHubRequestParams) {
     init.body = params.form;
   }
   const request = async () => {
-    params.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const controller = new AbortController();
-    // Fetch rejects with the abort reason; preserve timeout classification for read retries.
     const timeoutError = Object.assign(
       new Error(`ClawHub request timed out after ${timeoutMs}ms`),
       { code: "ETIMEDOUT" },
@@ -250,21 +255,16 @@ async function requestClawHub(params: ClawHubRequestParams) {
       () => controller.abort(timeoutError),
       timeoutMs,
     );
-    // Successful archives keep only their chunk-idle timeout while streaming.
     const releaseDeadline = () => {
       clearTimeout(timeout);
       timeout = undefined;
     };
     try {
-      // Only the operator-configured base origin may be private (self-hosted registries).
-      // Resolver URLs and every redirect hop elsewhere must reach public addresses.
       const { response, release } = await fetchWithSsrFGuard(
         withTrustedEnvProxyGuardedFetchMode({
           url: url.toString(),
           init,
-          signal: params.signal
-            ? AbortSignal.any([controller.signal, params.signal])
-            : controller.signal,
+          signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
           policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(baseUrl),
           auditContext: "clawhub",
         }),
@@ -276,13 +276,11 @@ async function requestClawHub(params: ClawHubRequestParams) {
     }
   };
 
-  // A write may have committed before its response failed, so only replay
-  // idempotent reads across transient ClawHub transport failures.
   if ((params.method ?? "GET") !== "GET" || params.retryTransientReads === false) {
     return await request();
   }
   return await retryClawHubRead(request, {
-    sleep: params.signal ? (ms) => sleepWithAbort(ms, params.signal) : undefined,
+    sleep: signal ? (ms) => sleepWithAbort(ms, signal) : undefined,
     disposeRetry: async ({ response, releaseDeadline, release }) => {
       releaseDeadline();
       await cancelUnreadResponseBody(response);
@@ -297,11 +295,9 @@ export async function withClawHubResponse<T>(
 ): Promise<T> {
   const result = await requestClawHub(params);
   try {
-    // Body failures must not replay a request that already returned headers.
     return await consume(result);
   } finally {
     result.releaseDeadline();
-    // Cancel before release: the guard's release aborts, which would error the unread body.
     await cancelUnreadResponseBody(result.response);
     await result.release();
   }
@@ -359,8 +355,6 @@ function parseRateLimitDeltaSeconds(value: string | null): number | undefined {
   return parseStrictNonNegativeInteger(normalized);
 }
 
-// Successful ClawHub payloads must reject malformed UTF-8 so replacement
-// characters never pass validation or enter persistent caches.
 export function decodeClawHubResponseBody(buffer: Uint8Array): string {
   return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
 }
@@ -412,8 +406,6 @@ export async function readClawHubBytes(params: {
       ? parseStrictNonNegativeInteger(params.response.headers.get("content-length"))
       : undefined;
   if (declaredSize !== undefined && declaredSize > maxBytes) {
-    // Fetch may decode encoded bodies while retaining their wire length, so
-    // only identity lengths can safely short-circuit the decoded stream cap.
     await params.response.body?.cancel().catch(() => undefined);
     throw createClawHubBodyLimitError(params.resourceLabel, declaredSize, maxBytes, "declared");
   }
@@ -449,7 +441,6 @@ export function readClawHubStringField(
   throw new Error(`Malformed ClawHub ${context}: expected ${field} to be a string or null.`);
 }
 
-/** Validate optional strings, omitting absent, null, and empty values. */
 export function readClawHubNonEmptyStringFields<T extends string>(
   source: Record<string, unknown>,
   fields: readonly T[],

@@ -1,6 +1,5 @@
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
-import { captureGatewayToolCallerAssertion } from "../../tools/gateway-caller-context.js";
 import { prepareRequesterCronAuthority } from "../requester-cron-authority.js";
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
@@ -30,6 +29,7 @@ import {
 } from "./subagent-registry-state.js";
 import type { SubagentRunRecord, SwarmStructuredOutputState } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
+import { isSubagentRunQueued } from "./subagent-run-liveness.js";
 
 export function createSubagentRegistryPublicApi(config: {
   runs: Map<string, SubagentRunRecord>;
@@ -49,7 +49,6 @@ export function createSubagentRegistryPublicApi(config: {
   async function prepareSubagentRunsByRunIds(
     runIds: readonly string[],
   ): Promise<PreparedSubagentRunsRead> {
-    // Waiters need only their targets; retained results must not expand every wake's maps.
     const prepared = await prepareSubagentRunsSnapshotForRunIds(runs, runIds);
     return {
       consume(consume) {
@@ -174,12 +173,9 @@ export function createSubagentRegistryPublicApi(config: {
     );
   }
 
-  /** Read current direct-child custody with an exact parent incarnation fence. */
-  async function listCollectorRunsForRequesterIncarnation(params: {
+  async function listCollectorRunsForRequester(params: {
     sessionKey: string;
     agentId: string;
-    sessionId: string;
-    lifecycleRevision?: string;
   }): Promise<SubagentRunRecord[]> {
     return withSubagentRunReadSnapshot(
       runs,
@@ -200,23 +196,21 @@ export function createSubagentRegistryPublicApi(config: {
       (_selection, selected) =>
         listRunsForRequesterFromRuns(new Map(selected), params.sessionKey, {
           requesterAgentId: params.agentId,
-          requesterSessionId: params.sessionId,
-          requesterLifecycleRevision: params.lifecycleRevision,
         }),
       "all",
     );
   }
 
-  /** Resolve a collector reserved by a replay-safe host bridge request. */
-  async function getSwarmRunByLaunchReplayKey(
+  async function resolveSwarmLaunchReplay(
     replayKey: string,
+    requestFingerprint: string,
     requesterSessionKey?: string,
     requesterAgentId?: string,
-  ): Promise<SubagentRunRecord | undefined> {
+  ) {
     const key = replayKey.trim();
     const requesterKey = requesterSessionKey?.trim();
     if (!key) {
-      return undefined;
+      return { status: "missing" } as const;
     }
     return withSubagentRunReadSnapshot(
       runs,
@@ -233,20 +227,35 @@ export function createSubagentRegistryPublicApi(config: {
           .map((entry) => entry.runId),
         sessionKeys: [],
       }),
-      (_selection, selected) => selected.values().next().value,
+      (_selection, selected) => {
+        const entry = selected.values().next().value;
+        if (!entry) {
+          return { status: "missing" } as const;
+        }
+        if (entry.swarmLaunchRequestFingerprint !== requestFingerprint) {
+          return { status: "mismatch" } as const;
+        }
+        if (entry.swarmLaunchPending && !isSubagentRunQueued(entry)) {
+          return { status: "inactive" } as const;
+        }
+        return {
+          status: "accepted" as const,
+          runId: entry.swarmRunId ?? entry.runId,
+          currentRunId: entry.runId,
+          childSessionKey: entry.childSessionKey,
+          ...(entry.label ? { label: entry.label } : {}),
+        };
+      },
       "all",
     );
   }
 
-  /** Records sessions_yield before the active requester run is aborted. */
   async function markRequesterTurnYielded(
     params: Parameters<SubagentLifecycleController["markRequesterTurnYielded"]>[0],
   ): Promise<number> {
     const stateContext = params.stateContext ?? captureOpenClawStateWorkerContext();
-    const assertCallerCurrent = captureGatewayToolCallerAssertion();
     const assertCurrent = () => {
       assertSubagentRegistryWriteSourceCurrent(stateContext);
-      assertCallerCurrent?.();
       params.assertCurrent?.();
     };
     assertCurrent();
@@ -285,15 +294,12 @@ export function createSubagentRegistryPublicApi(config: {
     return result;
   }
 
-  /** Lists announcing children whose completion this requester session still awaits. */
   async function listUnsettledRequesterChildren(params: {
     requesterSessionKey: string;
     requesterAgentId?: string;
     excludeRequesterTurnRunId?: string;
   }) {
     await restoreOnce();
-    // Same live-map view as the yield claim: rows this turn just registered
-    // count, and rows the registry already retired do not.
     return listUnsettledRequesterChildrenInRuns({ ...params, runs });
   }
 
@@ -307,15 +313,18 @@ export function createSubagentRegistryPublicApi(config: {
       acknowledgment?: string;
     }) => {
       const stateContext = captureOpenClawStateWorkerContext();
-      const assertCallerCurrent = captureGatewayToolCallerAssertion();
-      const assertCurrent = () => {
-        assertSubagentRegistryWriteSourceCurrent(stateContext);
-        assertCallerCurrent?.();
-      };
+      const assertCurrent = () => assertSubagentRegistryWriteSourceCurrent(stateContext);
       assertCurrent();
       await restoreOnce(stateContext);
       return await claimSubagentYieldInRuns({
         ...params,
+        hasArmedEarlierChildren: () =>
+          listUnsettledRequesterChildrenInRuns({
+            requesterSessionKey: params.sessionKey,
+            requesterAgentId: params.agentId,
+            excludeRequesterTurnRunId: params.runId,
+            runs,
+          }).some((child) => child.wakeArmed && child.state !== "paused"),
         runs,
         context: stateContext,
         assertCurrent,
@@ -326,8 +335,8 @@ export function createSubagentRegistryPublicApi(config: {
     completeCollectorLaunchCleanup,
     recordSwarmStructuredOutput,
     listSwarmRunsForGroup,
-    getSwarmRunByLaunchReplayKey,
-    listCollectorRunsForRequesterIncarnation,
+    resolveSwarmLaunchReplay,
+    listCollectorRunsForRequester,
     countActiveRunsForSession: countActiveSubagentRunsForSession.bind(null, runs),
     settleRequesterAfterSessionSpawns: settleRequesterTurn,
     markRequesterTurnYielded,

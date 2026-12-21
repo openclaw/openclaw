@@ -18,7 +18,6 @@ describe("google gemini cli backend auth bridge", () => {
   let env: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
-    // Preparation can fail before a test obtains its per-run cleanup callback.
     env = captureEnv([
       "GEMINI_API_KEY",
       "GEMINI_CLI_HOME",
@@ -194,7 +193,6 @@ describe("google gemini cli backend auth bridge", () => {
       );
 
       process.env.GEMINI_CLI_HOME = ambientHome;
-      // Process credentials override dotenv; this fixture exercises the file-only path.
       delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
       let prepared: GeminiPreparedExecution | null | undefined;
       try {
@@ -291,6 +289,7 @@ describe("google gemini cli backend auth bridge", () => {
             },
             hooksConfig: { enabled: true, marker: "preserved" },
             skills: { enabled: true, marker: "preserved" },
+            security: { folderTrust: { enabled: false } },
           })}\n`,
           "utf8",
         );
@@ -336,8 +335,31 @@ describe("google gemini cli backend auth bridge", () => {
             agents?: { overrides?: Record<string, Record<string, unknown>> };
             hooksConfig?: Record<string, unknown>;
             skills?: Record<string, unknown>;
-            security?: { auth?: { selectedType?: string } };
+            security?: { auth?: { selectedType?: string }; folderTrust?: { enabled?: boolean } };
+            adminPolicyPaths?: string[];
           };
+          // Gemini CLI 0.60.0+ skips a system settings file that root does not own.
+          expect(
+            JSON.parse(
+              await fs.readFile(path.join(preparedHome, ".gemini", "settings.json"), "utf8"),
+            ),
+          ).toEqual(settings);
+          const adminPolicyPath = path.join(
+            path.dirname(systemSettingsPath ?? ""),
+            "admin-policy.toml",
+          );
+          expect(settings.adminPolicyPaths).toEqual([adminPolicyPath]);
+          expect(await fs.readFile(adminPolicyPath, "utf8")).toBe(
+            [
+              '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 100\n',
+              ...allowed.map(
+                (name) =>
+                  `[[rule]]\nmcpName = "openclaw"\ntoolName = "${name}"\ndecision = "allow"\npriority = 200\n`,
+              ),
+            ].join("\n"),
+          );
+          expect(settings.security?.folderTrust).toEqual({ enabled: true });
+          expect(prepared?.env?.GEMINI_CLI_TRUST_WORKSPACE).toBe("");
           expect(settings.tools?.core).toEqual(allowed.length > 0 ? ["mcp_openclaw_*"] : []);
           expect(settings.tools).not.toHaveProperty("allowed");
           expect(settings.tools?.discoveryCommand).toBe("");
@@ -419,7 +441,6 @@ describe("google gemini cli backend auth bridge", () => {
         if (!context.authCredential) {
           throw new Error("expected Gemini OAuth test credentials");
         }
-        // Expired credentials are staged for Gemini CLI to refresh, not rejected here.
         context.authCredential.expires = 1_600_000_000_000;
         const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
         await fs.writeFile(
@@ -760,7 +781,7 @@ describe("google gemini cli backend auth bridge", () => {
         },
       } as never);
       await expect(preparation).rejects.not.toBeInstanceOf(CliBackendAuthProfilePreparationError);
-      await expect(preparation).rejects.toThrow(/Google AI Studio API-key profile/);
+      await expect(preparation).rejects.toThrow(/Gemini API key profile/);
     });
   });
 
@@ -776,7 +797,7 @@ describe("google gemini cli backend auth bridge", () => {
       } as never);
       await expect(preparation).rejects.toBeInstanceOf(CliBackendAuthProfilePreparationError);
       await expect(preparation).rejects.toThrow(
-        /Open Models settings and connect Google with an AI Studio API key/,
+        /Open Models settings and connect Google with a Gemini API key/,
       );
     });
   });
@@ -798,7 +819,7 @@ describe("google gemini cli backend auth bridge", () => {
       } as never);
       await expect(preparation).rejects.toBeInstanceOf(CliBackendAuthProfilePreparationError);
       await expect(preparation).rejects.toThrow(
-        /OAuth profile is incomplete and cannot be repaired by OpenClaw.*AI Studio API key/,
+        /OAuth profile is incomplete and cannot be repaired by OpenClaw.*Gemini API key/,
       );
     });
   });

@@ -8,7 +8,12 @@ type SessionSendDeliveryEndpoint = {
   lifecycleRevision?: string;
 };
 
-/** Live communication facts identify an accepted input without durable restart custody. */
+export type WorkerAssignment = {
+  profileId: string;
+  source: SessionSendDeliveryEndpoint;
+  target: SessionSendDeliveryEndpoint;
+};
+
 type SessionSendDelivery = {
   version: 1;
   runId: string;
@@ -16,8 +21,6 @@ type SessionSendDelivery = {
   target: SessionSendDeliveryEndpoint;
   sandboxed: boolean;
   message: string;
-  /** Returned results owe no new reply; retain their host-authored intake instructions. */
-  returnedResult?: { extraSystemPrompt: string };
 };
 
 type Admission = { delivery: SessionSendDelivery };
@@ -26,12 +29,10 @@ const admission = resolveGlobalSingleton(
   () => new AsyncLocalStorage<Admission | undefined>(),
 );
 
-/** Only the in-process communication owner may attach live delivery facts. */
 export function withSessionSendDelivery<T>(value: Admission, run: () => T): T {
   return admission.run(value, run);
 }
 
-/** Carry invocation-time delivery facts through a previously captured caller context. */
 export function bindSessionSendDeliveryContext<T>(run: () => T): () => T {
   const value = admission.getStore();
   return () => admission.run(value, run);

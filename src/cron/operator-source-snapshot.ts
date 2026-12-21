@@ -1,19 +1,47 @@
+import {
+  assertAdmittedRunOperatorAuthority,
+  type AdmittedRunOperatorAuthority,
+} from "../agents/admitted-run-context.js";
+import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isSameOpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
+import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
-import { CronOperatorSourceError } from "./operator-source-error.js";
 import type { CronStoredJob } from "./types.js";
 
-/** Decode stored custody before inspecting policy; this is not executable authority. */
 export function readCronOperatorSnapshot(job: Pick<CronStoredJob, "operatorSource">) {
   return job.operatorSource
     ? decodeGatewayOperatorRecoverySource(job.operatorSource.source).snapshot
     : undefined;
 }
 
-/** A refused stored source is permanent, even before an isolated run creates its session. */
-export function readCronOperatorSnapshotForRun(job: Pick<CronStoredJob, "operatorSource">) {
-  try {
-    return readCronOperatorSnapshot(job);
-  } catch (error) {
-    throw new CronOperatorSourceError(error);
+export function resolveCronCreatorSandbox(
+  cfg: OpenClawConfig,
+  params: {
+    actor?: SessionCreatedActor;
+    snapshot: ReturnType<typeof readCronOperatorSnapshot>;
+    operatorAuthority?: AdmittedRunOperatorAuthority;
+  },
+): "required" | undefined {
+  const { actor, snapshot, operatorAuthority } = params;
+  const principal = snapshot?.openclawIdPrincipal;
+  if (
+    principal?.kind === "member" &&
+    principal.authority &&
+    "v" in principal.authority &&
+    operatorAuthority?.originStartGrant === "operator.cron" &&
+    operatorAuthority.profileId === snapshot?.profileId &&
+    isSameOpenClawIdTunnelPrincipal(principal, operatorAuthority.openclawIdPrincipal)
+  ) {
+    assertAdmittedRunOperatorAuthority(operatorAuthority);
+    if (operatorAuthority.rolePolicy?.sandboxRequired) {
+      return "required";
+    }
+    return actor?.type === "human" &&
+      actor.source === "profile" &&
+      actor.id === operatorAuthority.profileId
+      ? undefined
+      : resolveCreatorSandbox(cfg, { actor });
   }
+  return resolveCreatorSandbox(cfg, { actor, openclawIdPrincipal: principal });
 }

@@ -85,7 +85,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
 
 jobs:
   validate_selected_ref:
@@ -145,7 +145,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       # actionlint 1.7.11 lacks GitHub's current job.workflow_* fields. Serialize the non-secret
@@ -660,13 +660,10 @@ jobs:
           node --import tsx --input-type=module <<'NODE'
           import { readValidatedQaMaturityScoreSources } from "./extensions/qa-lab/src/scorecard-taxonomy.ts";
 
-          const { warnings } = readValidatedQaMaturityScoreSources({
+          readValidatedQaMaturityScoreSources({
             scoresPath: "qa/maturity-scores.yaml",
             taxonomyPath: "taxonomy.yaml",
           });
-          for (const warning of warnings) {
-            console.error(`warning: ${warning}`);
-          }
           NODE
 
       - name: Render artifact docs

@@ -38,7 +38,6 @@ function seedState(sessions: number, events: number, cronJobs: number, pluginRoo
   const plugins = Array.from({ length: pluginRoots }, (_, index) => ({
     rootDir: path.join(root, "plugins", String(index)),
     enabled: true,
-    // Real catalogues can exceed the reader cap without large required fields.
     description: "x".repeat(160_000),
   }));
   writePluginInstallIndexForE2E(
@@ -87,7 +86,6 @@ assert_volume_idempotence
     TMPDIR: artifacts,
     GITHUB_ACTIONS: "false",
     OPENCLAW_STATE_DIR: testCase.large ? largeState : emptyState,
-    // These deliberately disagree with persisted state and must not select the budget.
     OPENCLAW_UPGRADE_SURVIVOR_VOLUME_SESSIONS: "1",
     OPENCLAW_UPGRADE_SURVIVOR_VOLUME_EVENTS_PER_SESSION: "1",
     OPENCLAW_UPGRADE_SURVIVOR_VOLUME_CRON_JOBS: "1",

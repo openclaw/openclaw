@@ -11,8 +11,6 @@ import sys
 import uuid
 
 
-# Local Swift inputs consumed by macOS builds, including real shared-source paths.
-# Never follow source links or replay paths supplied by a cache.
 INPUT_TREES = (
     "apps/macos/Sources", "apps/macos/Tests", "apps/shared/OpenClawKit/Sources",
     "apps/shared/OpenClawMLXTTSProtocol/Sources",
@@ -23,6 +21,7 @@ INPUT_FILES = (
     "apps/shared/OpenClawKit/Package.swift", "apps/swabble/Package.swift",
     "apps/shared/OpenClawMLXTTSProtocol/Package.swift",
     "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift",
+    "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
 )
 CACHE_DIRECTORY = "apps/macos/.build"
 IOS_INPUT_TREES = (
@@ -137,8 +136,6 @@ def run(mode, profile="macos"):
                 if mode == "restore" and not valid_entry(expected):
                     continue
                 before = os.fstat(fd)
-                # A hardlink's timestamp is shared with its other names, which
-                # may lie outside this checkout. Such files invalidate normally.
                 if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                     continue
                 digest = hashlib.sha256()
@@ -153,8 +150,6 @@ def run(mode, profile="macos"):
                     files[relative] = entry
                 else:
                     if expected["sha256"] == entry["sha256"] and expected["mode"] == entry["mode"]:
-                        # Use the verified open file, not a path that could have
-                        # become a symlink between hashing and timestamp replay.
                         os.utime(fd, ns=(after.st_atime_ns, expected["mtime_ns"]))
                         restored += 1
             if mode == "record":

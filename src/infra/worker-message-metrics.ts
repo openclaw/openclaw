@@ -28,6 +28,7 @@ type AuthorityComponent =
   | "admission_other"
   | "receipt_entry"
   | "receipt_events"
+  | "receipt_value"
   | "receipt_other";
 type ComponentSample = { bytes: number; samples: number; unmeasured: number };
 
@@ -41,7 +42,6 @@ export type WorkerMessageMetric = {
   payloadComponents?: Record<string, Partial<Record<AuthorityComponent, ComponentSample>>>;
 };
 
-/** Whole-operation Bernoulli samples avoid aliasing alternating user/assistant appends. */
 function sampleWorkerAuthorityOperation(requestClass: string | undefined): boolean {
   return (
     isMainThread &&
@@ -50,7 +50,6 @@ function sampleWorkerAuthorityOperation(requestClass: string | undefined): boole
   );
 }
 
-/** The admission owner retains this sampling decision for all frames in one operation. */
 export function recordWorkerAuthorityMessage(
   message: Record<string, unknown> | undefined,
   requestClass: string | undefined,
@@ -89,21 +88,19 @@ function recordAuthorityPayload(
       ? message.settlement.committed
       : message.committed;
   const receipt = isRecord(committed);
-  // Empty settlement frames carry no facts; do not count a second receipt sample.
   if (!receipt && !Object.hasOwn(message, "facts")) {
     return;
   }
   const components: AuthorityComponent[] = receipt
-    ? ["receipt_entry", "receipt_events", "receipt_other"]
+    ? ["receipt_entry", "receipt_events", "receipt_value", "receipt_other"]
     : ["admission_entry", "admission_other"];
   const totals = ((counter.payloadComponents ??= {})[label] ??= {});
   let bytes: number[] | undefined;
+  let total =
+    receipt && typeof message.payloadBytes === "number" ? message.payloadBytes : undefined;
   try {
     const facts = receipt ? committed.facts : message.facts;
-    const total =
-      receipt && typeof message.payloadBytes === "number"
-        ? message.payloadBytes
-        : serialize(facts).byteLength;
+    total ??= serialize(facts).byteLength;
     if (receipt && isRecord(facts) && isRecord(facts.receipt)) {
       const strippedReceipt: Record<string, unknown> = {
         ...facts.receipt,
@@ -114,8 +111,8 @@ function recordAuthorityPayload(
         ...facts,
         receipt: strippedReceipt,
       };
-      const afterEntries = serialize(noEntries).byteLength;
-      const other = serialize({
+      const afterEntries = Math.min(total, serialize(noEntries).byteLength);
+      const noEvents = {
         ...noEntries,
         receipt: {
           ...noEntries.receipt,
@@ -124,8 +121,20 @@ function recordAuthorityPayload(
             "authorityReceipts",
           ),
         },
-      }).byteLength;
-      bytes = [total - afterEntries, afterEntries - other, other];
+      };
+      const afterEvents = Math.min(afterEntries, serialize(noEvents).byteLength);
+      const other = Math.min(
+        afterEvents,
+        serialize({
+          ...noEvents,
+          value: undefined,
+          receipt: {
+            ...noEvents.receipt,
+            transcript: withoutField(noEvents.receipt.transcript, "append"),
+          },
+        }).byteLength,
+      );
+      bytes = [total - afterEntries, afterEntries - afterEvents, afterEvents - other, other];
     } else if (
       !receipt &&
       isRecord(facts) &&
@@ -137,19 +146,19 @@ function recordAuthorityPayload(
         publication: {
           ...facts.publication,
           snapshot: withoutField(facts.publication.snapshot, "entry"),
+          ...(Object.hasOwn(facts.publication, "preimage")
+            ? { preimage: withoutField(facts.publication.preimage, "entry") }
+            : {}),
         },
       }).byteLength;
       bytes = [total - other, other];
     } else {
-      bytes = receipt ? [0, 0, total] : [0, total];
+      bytes = receipt ? [0, 0, 0, total] : [0, total];
     }
-    // Marginal V8 sizes preserve shared references. Unsupported graphs remain explicitly unmeasured.
     if (bytes.some((value) => value < 0)) {
       bytes = undefined;
     }
-  } catch {
-    // Telemetry must not refuse authority (e.g. transferable or shared-buffer facts).
-  }
+  } catch {}
   for (const [index, component] of components.entries()) {
     const sample = (totals[component] ??= { bytes: 0, samples: 0, unmeasured: 0 });
     if (bytes) {
@@ -157,6 +166,9 @@ function recordAuthorityPayload(
       sample.samples++;
     } else {
       sample.unmeasured++;
+      if (component === "receipt_other" && total !== undefined) {
+        sample.bytes += total;
+      }
     }
   }
 }
@@ -166,7 +178,6 @@ const counters = resolveGlobalSingleton(
   () => new Map<WorkerMessageKind, Partial<Record<WorkerMessageDirection, WorkerMessageMetric>>>(),
 );
 
-/** The main endpoint counts each crossing once, using byte lengths already known by its owner. */
 export function recordWorkerMessage(
   kind: WorkerMessageKind,
   direction: WorkerMessageDirection,
@@ -205,7 +216,14 @@ export function recordWorkerMessage(
   }
 }
 
-/** Process-lifetime totals survive worker retirement and Gateway restarts in the same process. */
+export function getReceivedWorkerMessageCount(): number {
+  let messages = 0;
+  for (const directions of counters.values()) {
+    messages += directions.from_worker?.messages ?? 0;
+  }
+  return messages;
+}
+
 export function getWorkerMessageMetrics(): WorkerMessageMetric[] {
   return [...counters.values()].flatMap((directions) =>
     Object.values(directions).map((counter) =>
@@ -234,11 +252,9 @@ function dataProperty(message: Record<string, unknown>, key: string): unknown {
 function messageBody(message: unknown): unknown {
   const data = messageData(message);
   const type = data && dataProperty(data, "type");
-  // Retained workers relay these envelopes through the native lifetime owner.
   return data && (type === "post" || type === "message") ? dataProperty(data, "value") : message;
 }
 
-/** Known payload bytes only: no serialization, graph traversal, or envelope estimate. */
 export function workerMessagePayloadBytes(message: unknown): number | undefined {
   if (!isMainThread) {
     return undefined;
@@ -261,7 +277,6 @@ export function workerMessagePayloadBytes(message: unknown): number | undefined 
       data && dataProperty(data, "type") === "open" ? dataProperty(data, "preparation") : undefined;
     return value.byteLength + (ArrayBuffer.isView(preparation) ? preparation.byteLength : 0);
   }
-  // UTF-16 storage is an O(1) approximation; UTF-8 byteLength would scan the string.
   if (typeof value === "string") {
     return value.length * 2;
   }
@@ -347,7 +362,6 @@ function messageKind(message: unknown, fallback: WorkerMessageKind): WorkerMessa
   return dataProperty(body, "closeResource") === true ? "resource" : fallback;
 }
 
-/** Observe each native boundary once; null preserves a prepared unknown byte count. */
 export function observeWorkerMessage(
   message: unknown,
   direction: "to_worker" | "from_worker",
@@ -365,7 +379,6 @@ export function observeWorkerMessage(
   }
 }
 
-/** Inspect instrumentation safety without invoking foreign worker accessors. */
 export function canObserveWorkerMessages(worker: Worker): boolean {
   if (!Object.isExtensible(worker)) {
     return false;

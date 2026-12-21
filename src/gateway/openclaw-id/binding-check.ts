@@ -1,4 +1,3 @@
-// The ServerBinding check of the link ceremony.
 import {
   parseStatement,
   verifyOwnerStatement,
@@ -9,20 +8,14 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
 
-/** A refused binding, in the shape the authority returns to its caller. */
 export type BindingRefusal = { ok: false; code: string; detail: string };
 
-/** Expected binding fields: the claw's keys and the binding seq to sign for. */
 export type ExpectedBinding = {
   kSrv: IrohEndpointKey;
   kGw: Ed25519PublicKey;
   bindingSeq: number;
 };
 
-/**
- * Verifies a binding under the anchor (signed by R) and that it names exactly this
- * claw, at the expected binding seq.
- */
 export async function verifyBinding(
   state: AuthorityState,
   input: unknown,

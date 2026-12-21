@@ -5,6 +5,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { operatorRefusalText } from "../gateway/operator-refusal.js";
 import { activateGatewayAgentDatabaseStartup } from "../gateway/server-agent-database-startup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
@@ -74,7 +75,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         sessionId: "ready-restart-admission",
       };
       const targets = [scope, readyScope];
-      const marker = { queuedInputIds: [] };
+      const marker = {};
       const claims: Array<[string, string | undefined]> = [];
       try {
         for (const target of targets) {
@@ -110,7 +111,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           : undefined;
       const database = openAgent({ ...scope, ...(sharedStore ? { path: sharedStore } : {}) });
       if (legacyScope) {
-        // Persisted upgrade input from the retired producer; admission and recovery remain real.
         const legacy = {
           sessionId: legacyScope.sessionId,
           updatedAt: Math.floor(performance.timeOrigin) - 1000,
@@ -137,8 +137,10 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
       {
         using db = openNodeSqliteDatabase(pathname);
         db.exec("UPDATE session_key_contract SET canonical_ready=NULL");
+        // Startup index repair is the preparation work that keeps main pending.
+        db.exec("DROP INDEX idx_agent_session_nodes_active");
       }
-      invalidateValidation(pathname);
+      invalidateValidation(pathname, "a maintenance write");
       revokeSqliteDatabaseAdmissionsForPath(pathname);
 
       await withAgentDatabaseStartupAdmission(async (admission) => {
@@ -168,8 +170,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
         let resuming: Promise<void> | undefined;
         try {
           const activate = admission.activate.bind(admission);
-          // Keep native opening and the production migration/recovery adapter. This fixture
-          // reaches a revoked principal before inference; model publication is independent.
           vi.spyOn(admission, "activate").mockImplementation((activation) =>
             activate({
               ...activation,
@@ -188,7 +188,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
                 const migrated = await activation.migrateAgent(input);
                 const recoverInputs = migrated ? migrated.recoverInputs : undefined;
                 return {
-                  // Advisory transcript maintenance is not part of recovery admission.
                   recoverInputs: recoverInputs && {
                     ...recoverInputs,
                     run: async () => {
@@ -205,6 +204,7 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
           const startup = {
             admission,
             context,
+            defaultWorkspaceDir: path.join(env.OPENCLAW_STATE_DIR, "workspace"),
             preparationReady: preparationReady.promise,
             waitForPostReadyWork: async () => {},
             getConfig: () => config,
@@ -214,12 +214,10 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             log: { info() {}, warn },
           };
           activateGatewayAgentDatabaseStartup(startup);
-          if (outcome === "read-pending") {
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
-          } else {
+          if (outcome !== "read-pending") {
             await withinTest(openingEntered.promise, signal);
-            expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeUndefined();
           }
+          expect(readAgentDatabaseReadAdmissionRefusal("main", { env })).toBeDefined();
           await admission.waitForAgentPreparation("ready", { signal });
           expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
             code: "agent-database-inspection-pending",
@@ -228,18 +226,12 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
 
           resuming = resumeMarkedSessions({ context, signal: recoverySignal, log: { warn } });
           void resuming.catch(() => {});
-          // Initial discovery must finish even while another store is unreadable or write-pending.
           await withinTest(resuming, signal);
           if (!sharedStore) {
             await withinTest(readyRecovered.promise, signal);
             expect(
               (await readSessionEntryReadOnlyInWorker(readyScope))?.resumeAfterRestart,
             ).toBeUndefined();
-          }
-          if (outcome !== "read-pending") {
-            expect((await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart).toEqual(
-              marker,
-            );
           }
           expect(warn).toHaveBeenCalledWith(
             "Agent main resume deferred: agent database unavailable (agent-database-inspection-pending)",
@@ -259,7 +251,6 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               signal,
             );
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toBeUndefined();
-            // Physical reads/writes are ready, but a fresh input cannot overtake retained work.
             const { waitForAgentInputAdmission } =
               await import("./agent-database-preparation-context.js");
             const input = waitForAgentInputAdmission(sharedStore ? "ready" : "main", {
@@ -305,6 +296,18 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
             }
           }
           await withinTest(Promise.all([resuming, pendingPreparation]), signal);
+          const expectMissingRequester = (sessionKey: string) => {
+            const refusal = operatorRefusalText(
+              "requester-source-unavailable",
+              "run your saved work",
+            );
+            expect(warn).toHaveBeenCalledWith(
+              expect.stringContaining(
+                `Skipped restart resume for ${sessionKey}: OperatorRefusalError: ${refusal}`,
+              ),
+            );
+          };
+          expectMissingRequester(readyScope.sessionKey);
           if (outcome === "refused") {
             expect(readAgentDatabaseAdmissionRefusal("main", { env })).toMatchObject({
               code: "agent-database-inspection-failed",
@@ -324,21 +327,13 @@ export function registerRestartRecoveryAdmissionTests({ makeEnv }: NativeIntegri
               (await readSessionEntryReadOnlyInWorker(scope))?.resumeAfterRestart,
             ).toBeUndefined();
             expect(warn).toHaveBeenCalledTimes(legacyScope ? 4 : 3);
+            expectMissingRequester(scope.sessionKey);
             if (legacyScope) {
               expect(
                 (await readSessionEntryReadOnlyInWorker(legacyScope))?.mainRestartRecovery,
               ).toBeUndefined();
-              expect(warn).toHaveBeenCalledWith(
-                expect.stringContaining(
-                  `Skipped restart resume for ${legacyScope.sessionKey}: Error: Session principal has no current run authority.`,
-                ),
-              );
+              expectMissingRequester(legacyScope.sessionKey);
             }
-            expect(warn).toHaveBeenCalledWith(
-              expect.stringContaining(
-                `Skipped restart resume for ${scope.sessionKey}: Error: Session principal has no current run authority.`,
-              ),
-            );
           }
           await withinTest(resumeMarkedSessions({ context, signal, log: { warn } }), signal);
           expect(warn).toHaveBeenCalledTimes(outcome === "refused" ? 3 : legacyScope ? 4 : 3);

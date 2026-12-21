@@ -110,7 +110,6 @@ function greatestCommonDivisor(a: number, b: number): number {
   return left || 1;
 }
 
-/** Derives a reduced aspect ratio string from a WIDTHxHEIGHT size. */
 function deriveAspectRatioFromSize(size?: string): string | undefined {
   const parsed = parseSizeValue(size);
   if (!parsed) {
@@ -151,7 +150,6 @@ export function resolveClosestAspectRatio(params: {
   });
 }
 
-/** Chooses the closest supported size by aspect ratio and area. */
 export function resolveClosestSize(params: {
   requestedSize?: string;
   requestedAspectRatio?: string;
@@ -183,7 +181,6 @@ export function resolveClosestSize(params: {
   });
 }
 
-/** Chooses the closest supported resolution within the same numeric unit. */
 export function resolveClosestResolution<TResolution extends string>(params: {
   requestedResolution?: TResolution;
   supportedResolutions?: readonly TResolution[];
@@ -229,7 +226,6 @@ function parseResolutionRank(
   };
 }
 
-/** Rounds duration and clamps it to a provider maximum when supplied. */
 export function normalizeDurationToClosestMax(
   durationSeconds?: number,
   maxDurationSeconds?: number,
@@ -316,7 +312,6 @@ type IgnoredMediaGeometryOverride<TResolution extends string> =
   | { key: "size" | "aspectRatio"; value: string }
   | { key: "resolution"; value: TResolution };
 
-/** Normalizes shared image/video geometry while retaining their capability-specific contracts. */
 export function resolveMediaGeometryOverrides<TResolution extends string>(params: {
   size?: string;
   aspectRatio?: string;
@@ -350,21 +345,34 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     if (normalizedSize && normalizedSize !== size) {
       normalization.size = { requested: size, applied: normalizedSize };
     } else if (!normalizedSize && params.reportUnrecognizedOverrides) {
-      // Video-only sentinel values must remain visible when another provider rejects them.
       ignoredOverrides.push({ key: "size", value: size });
     }
     size = normalizedSize;
   }
 
+  if (aspectRatio && (caps.aspectRatios?.length ?? 0) > 0 && caps.supportsAspectRatio) {
+    const normalizedAspectRatio = resolveClosestAspectRatio({
+      requestedAspectRatio: aspectRatio,
+      requestedSize: caps.supportsSize ? size : undefined,
+      supportedAspectRatios: caps.aspectRatios,
+    });
+    if (normalizedAspectRatio && normalizedAspectRatio !== aspectRatio) {
+      normalization.aspectRatio = { requested: aspectRatio, applied: normalizedAspectRatio };
+    } else if (!normalizedAspectRatio && params.reportUnrecognizedOverrides) {
+      ignoredOverrides.push({ key: "aspectRatio", value: aspectRatio });
+    }
+    aspectRatio = normalizedAspectRatio;
+  }
+
   if (size && !caps.supportsSize) {
-    // A size-only request can still be honored by providers that accept shape.
-    const translated = caps.supportsAspectRatio
-      ? resolveClosestAspectRatio({
-          requestedAspectRatio: aspectRatio,
-          requestedSize: size,
-          supportedAspectRatios: caps.aspectRatios,
-        })
-      : undefined;
+    // An explicit ratio wins. Only a missing or unrecognized ratio can come from size.
+    const translated =
+      caps.supportsAspectRatio && !aspectRatio
+        ? resolveClosestAspectRatio({
+            requestedSize: size,
+            supportedAspectRatios: caps.aspectRatios,
+          })
+        : undefined;
     if (translated) {
       aspectRatio = translated;
       normalization.aspectRatio = { applied: translated, derivedFrom: "size" };
@@ -374,26 +382,12 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     size = undefined;
   }
 
-  if (aspectRatio && (caps.aspectRatios?.length ?? 0) > 0 && caps.supportsAspectRatio) {
-    const normalizedAspectRatio = resolveClosestAspectRatio({
-      requestedAspectRatio: aspectRatio,
-      requestedSize: size,
-      supportedAspectRatios: caps.aspectRatios,
-    });
-    if (normalizedAspectRatio && normalizedAspectRatio !== aspectRatio) {
-      normalization.aspectRatio = { requested: aspectRatio, applied: normalizedAspectRatio };
-    } else if (!normalizedAspectRatio && params.reportUnrecognizedOverrides) {
-      // Video-only sentinel values must remain visible when another provider rejects them.
-      ignoredOverrides.push({ key: "aspectRatio", value: aspectRatio });
-    }
-    aspectRatio = normalizedAspectRatio;
-  } else if (aspectRatio && !caps.supportsAspectRatio) {
+  if (aspectRatio && !caps.supportsAspectRatio) {
     const translated =
       caps.supportsSize && !size
         ? resolveClosestSize({
             requestedSize: params.size,
             requestedAspectRatio: aspectRatio,
-            // Empty model lists mean unconstrained image sizes, not no provider-wide hints.
             supportedSizes: caps.sizes?.length === 0 ? params.fallbackSizes : caps.sizes,
           })
         : undefined;

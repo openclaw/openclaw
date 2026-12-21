@@ -40,7 +40,6 @@ type GitCoauthorAttributionParams = {
   agentId: string;
   config: OpenClawConfig;
   excludeAccountId?: number;
-  /** Host-verified requester; main is a routing hub, not a task contributor set. */
   requesterProfileId?: string;
   host?: string;
   env?: NodeJS.ProcessEnv;
@@ -166,7 +165,6 @@ async function resolveAttribution(
     if (!email) {
       continue;
     }
-    // An explicit publisher replaces the configured primary; the other account may deserve credit.
     if (params.excludeAccountId === undefined && email.toLowerCase() === primaryEmail) {
       continue;
     }

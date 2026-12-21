@@ -9,7 +9,11 @@ import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx
 import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { createMcpAppCatalog } from "../../lib/mcp-app-catalog.ts";
-import { mcpAppRouteFromSearch, resolveMcpAppRouteServer } from "../../lib/mcp-app-route.ts";
+import {
+  matchesMcpAppRoute,
+  mcpAppRouteFromSearch,
+  resolveMcpAppRouteServer,
+} from "../../lib/mcp-app-route.ts";
 import { projectAgentSelection, projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -19,12 +23,11 @@ import { Apps } from "./view.tsx";
 registerEnglishCatalog(registerMcpAppEnglish);
 
 const AppsConversation = lazy(() => {
-  // Start the app view with the conversation; the panel owns failures and launch admission.
   void McpAppView.preload().catch(() => undefined);
   return import("./apps-conversation.tsx");
 });
 
-type AppLaunch = { key: string; detail?: McpAppOpenDetail };
+type AppLaunch = { key: string; detail?: McpAppOpenDetail; missingApp?: boolean };
 
 export function AppsPage(props: { appSearch?: string }) {
   const context = useApplication();
@@ -64,14 +67,23 @@ export function AppsPage(props: { appSearch?: string }) {
     const search = new URLSearchParams(appSearch());
     const settings = search.get("settings") === "1";
     const server = resolveMcpAppRouteServer(discovered.servers, route, settings);
+    if (!server) {
+      return {
+        key,
+        missingApp:
+          Boolean(target.sessionKey) &&
+          catalog.available() &&
+          !discovered.servers.some((candidate) => matchesMcpAppRoute(candidate, route)),
+      };
+    }
     const entrypoint =
-      server?.entrypoints.find(
+      server.entrypoints.find(
         (entry) =>
           entry.toolName === route.toolName &&
           (entry.entrypoint.type === "global" ||
             (settings && entry.entrypoint.type === "settings")),
       ) ??
-      (settings && server?.settings?.readTool === route.toolName
+      (settings && server.settings?.readTool === route.toolName
         ? {
             toolName: server.settings.readTool,
             title: server.label,
@@ -81,18 +93,17 @@ export function AppsPage(props: { appSearch?: string }) {
         : undefined);
     return {
       key,
-      detail:
-        server && entrypoint
-          ? {
-              ...target,
-              owner: state.snapshot.client,
-              serverName: server.serverName,
-              entrypoint,
-              deepLink: route.deepLink,
-              settings,
-              quickAction: search.get("quickAction") === "1",
-            }
-          : undefined,
+      detail: entrypoint
+        ? {
+            ...target,
+            owner: state.snapshot.client,
+            serverName: server.serverName,
+            entrypoint,
+            deepLink: route.deepLink,
+            settings,
+            quickAction: search.get("quickAction") === "1",
+          }
+        : undefined,
     };
   });
   const canPairDevice = () =>
@@ -111,7 +122,7 @@ export function AppsPage(props: { appSearch?: string }) {
         when={appRoute()}
         fallback={
           <>
-            <HubPageHeader active="apps" wide docsUrl="https://docs.openclaw.ai/platforms" />
+            <HubPageHeader active="apps" docsUrl="https://docs.openclaw.ai/platforms" />
             <SettingsWorkspace>
               <Apps
                 onNavigate={(route) => context.navigate(route)}
@@ -137,6 +148,7 @@ export function AppsPage(props: { appSearch?: string }) {
           <Loading on={appRoute()} fallback={<p role="status">{t("mcpApp.loading")}</p>}>
             <AppsConversation
               launch={launch().detail}
+              missingApp={launch().missingApp}
               connectionRevision={gateway.read().connectionRevision}
               request={catalog.request()}
             />

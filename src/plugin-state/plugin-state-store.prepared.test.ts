@@ -67,7 +67,6 @@ describe("plugin-state-store.import", () => {
       const reopened = openOpenClawStateDatabase().db;
       expect(reopened === db).toBe(false);
       const store = createPluginStateSyncKeyedStore(pluginId, options);
-      // The first bounded batch committed; the entire second batch was aborted.
       expect(store.entries()).toEqual(entries.slice(0, 500));
       importPluginStateEntriesForDoctor(pluginId, options, entries);
       expect(store.entries()).toEqual(entries);

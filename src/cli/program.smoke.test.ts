@@ -2,7 +2,6 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   programGatewayCallMock as gateway,
-  configureCommand,
   ensureConfigReadyMock,
   runtime,
   setupCommandMock,
@@ -11,19 +10,19 @@ import {
   tuiRunMock as tui,
 } from "./program.test-mocks.js";
 import { buildProgram } from "./program/build-program.js";
-
-vi.mock("./config-cli.js", () => ({
-  registerConfigCli: (program: {
-    command: (name: string) => { action: (fn: () => unknown) => void };
-  }) => {
-    program.command("config").action(() => configureCommand({}, runtime));
-  },
-  runConfigGet: vi.fn(),
-  runConfigUnset: vi.fn(),
-}));
+import { createCliTtyMock } from "./test-runtime-capture.js";
 
 let program: ReturnType<typeof buildProgram>;
 const run = (...argv: string[]) => program.parseAsync(argv, { from: "user" });
+async function runInteractive(command: "tui" | "chat", ...args: string[]) {
+  const tty = createCliTtyMock();
+  try {
+    tty.set(true);
+    await run(command, ...args);
+  } finally {
+    tty.restore();
+  }
+}
 function expectTui(options: object) {
   expect(tui).toHaveBeenNthCalledWith(1, expect.objectContaining(options));
 }
@@ -36,7 +35,7 @@ beforeEach(() => {
 });
 
 it("runs tui with explicit timeout override", async () => {
-  await run("tui", "--timeout-ms", "45000");
+  await runInteractive("tui", "--timeout-ms", "45000");
   expectTui({ timeoutMs: 45000, historyLimit: 200 });
   expect(tui.mock.calls[0]?.[0]).not.toHaveProperty("agentId");
 });
@@ -58,7 +57,7 @@ it.each([
   "resolves the tui target $target before launch",
   async ({ target, response, request, options }) => {
     gateway.mockResolvedValue(response);
-    await run("tui", target);
+    await runInteractive("tui", target);
     expect(gateway).toHaveBeenCalledWith(expect.objectContaining(request));
     expectTui(options);
   },
@@ -66,7 +65,7 @@ it.each([
 
 it("preserves the resolved global owner when launching tui from an agent key", async () => {
   gateway.mockResolvedValue({ ok: true, key: "global", agentId: "ops" });
-  await run("tui", "agent:ops:main");
+  await runInteractive("tui", "agent:ops:main");
   expectTui({ session: "global", agentId: "ops" });
 });
 
@@ -82,7 +81,7 @@ it.each([
   { args: ["--history-limit", "10x"], error: "--history-limit must be a positive integer." },
   { args: ["--history-limit", "1001"], error: "--history-limit must be at most 1000." },
 ])("rejects invalid tui arguments $args", async ({ args, error }) => {
-  await expect(run("tui", ...args)).rejects.toThrow("exit");
+  await expect(runInteractive("tui", ...args)).rejects.toThrow("exit");
   expect(runtime.error).toHaveBeenCalledWith(error);
   expect(tui).not.toHaveBeenCalled();
 });
@@ -97,13 +96,13 @@ it("runs setup one-shot requests", async () => {
 });
 
 it("warns and ignores invalid tui timeout override", async () => {
-  await run("tui", "--timeout-ms", "nope");
+  await runInteractive("tui", "--timeout-ms", "nope");
   expect(runtime.error).toHaveBeenCalledWith('warning: invalid --timeout-ms "nope"; ignoring');
   expectTui({ timeoutMs: undefined });
 });
 
 it("preserves oversized history limits for local chat", async () => {
-  await run("chat", "--history-limit", "1001");
+  await runInteractive("chat", "--history-limit", "1001");
   expectTui({ local: true, historyLimit: 1001 });
   expect(runtime.error).not.toHaveBeenCalled();
 });

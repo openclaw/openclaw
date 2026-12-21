@@ -1,20 +1,16 @@
-// Reads the claw's Discovery mailbox (store-and-forward). Member and node invite
-// redemptions become pending, never admitted; the authority verifies root statements
-// and revocations. Every other kind is explicitly refused until its handler exists.
-// Device-signed approvals arriving this way are refused (spec section 7).
 import {
   MAILBOX_MAX_WAIT_SECONDS,
+  parseStatement,
   type AuthorityEvent,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
-import type { RedemptionSender } from "./authority.js";
+import type { OpenClawIdAuthority, RedemptionSender } from "./authority.js";
 import type { DiscoveryClient } from "./discovery-client.js";
 
 const BACKOFF_INITIAL_MS = 5_000;
 const BACKOFF_MAX_MS = 60_000;
 
-/** Where accepted mailbox writes go. */
 export type MailboxSink = {
   submit: (statement: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
   redeem: (
@@ -22,20 +18,25 @@ export type MailboxSink = {
     sender: RedemptionSender,
   ) => Promise<AuthorityAccepted | AuthorityRefusal>;
   redeemNode: (redemption: unknown) => Promise<AuthorityAccepted | AuthorityRefusal>;
+  memberBrowserRequest?: (message: MailboxMessage) => Promise<AuthorityAccepted | AuthorityRefusal>;
   saveCursor: (cursor: string) => Promise<void>;
 };
 
 type ReaderLogger = { info: (message: string) => void; warn: (message: string) => void };
 
-/**
- * Applies one message; returns the authority results for its statements. `settle`
- * runs for each result before the next statement is applied, so a committed change
- * gets its effects even when a later statement in the same message fails. Once
- * `signal` is aborted no further statement is submitted.
- */
+export function createMailboxSink(owner: OpenClawIdAuthority, clawId: string): MailboxSink {
+  return {
+    submit: (statement) => owner.submit(statement, "mailbox"),
+    redeem: (redemption, sender) => owner.redeem(redemption, sender),
+    redeemNode: (redemption) => owner.redeemNode(redemption),
+    memberBrowserRequest: (message) => owner.memberBrowserRequest(message),
+    saveCursor: (cursor) => owner.recordDiscovery({ mailbox_cursor: cursor }, clawId),
+  };
+}
+
 export async function applyMailboxMessage(
   message: MailboxMessage,
-  sink: Pick<MailboxSink, "submit" | "redeem" | "redeemNode">,
+  sink: Pick<MailboxSink, "submit" | "redeem" | "redeemNode" | "memberBrowserRequest">,
   settle: (result: AuthorityAccepted | AuthorityRefusal) => Promise<void> = async () => {},
   signal?: AbortSignal,
 ): Promise<Array<AuthorityAccepted | AuthorityRefusal>> {
@@ -62,8 +63,21 @@ export async function applyMailboxMessage(
         location_hint: message.location_hint,
       }),
     );
+  } else if (payload.kind === "member_browser_request" && sink.memberBrowserRequest) {
+    await record(await sink.memberBrowserRequest(message));
   } else if (payload.kind === "node_redemption") {
     await record(await sink.redeemNode(payload.redemption));
+  } else if (payload.kind === "member_recovery") {
+    const parsed = parseStatement(payload.statement, "MembershipChange");
+    if (!parsed.ok || parsed.statement.body.target.op !== "add_member_device") {
+      await record({
+        ok: false,
+        code: "unsupported",
+        detail: "member recovery adds only a member browser",
+      });
+    } else {
+      await record(await sink.submit(parsed.statement));
+    }
   } else if (payload.kind === "revocation") {
     await record(await sink.submit(payload.revocation));
   } else if (payload.kind === "root_statement") {
@@ -74,8 +88,6 @@ export async function applyMailboxMessage(
       await record(await sink.submit(statement));
     }
   } else {
-    // An advertised protocol kind is not proof that this Gateway implements it.
-    // Refuse unhandled mail through settlement before the reader acknowledges it.
     await record({
       ok: false,
       code: "unsupported",
@@ -85,13 +97,6 @@ export async function applyMailboxMessage(
   return results;
 }
 
-/**
- * Long-polls the mailbox until stopped; acknowledges what it applied. `onEffects`
- * receives the side effects of accepted writes. `onRefused` sees each refusal with
- * its message, so the Gateway can react (a stale seq means Discovery's mirror is
- * behind). `onConnected` runs on the first successful read and after each
- * recovery from a failed read: Discovery is reachable again.
- */
 export function startMailboxReader(params: {
   clawId: string;
   client: DiscoveryClient;
@@ -115,7 +120,6 @@ export function startMailboxReader(params: {
           MAILBOX_MAX_WAIT_SECONDS,
           controller.signal,
         );
-        // A stopped reader applies nothing, even from a response already in flight.
         if (controller.signal.aborted) {
           return;
         }
@@ -147,7 +151,6 @@ export function startMailboxReader(params: {
                     ),
                   );
               }
-              // A committed change always gets its local effects (closing sessions, revoking tokens).
               if (result.ok) {
                 await params.onEffects(result.events);
               }

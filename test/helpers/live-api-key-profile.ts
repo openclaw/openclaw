@@ -1,7 +1,6 @@
-import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import type { OpenClawTestInstance } from "./openclaw-test-instance.js";
 
-/** Persist through the same Gateway owner as `models auth`, without keys in CLI arguments. */
 export async function storeLiveApiKeyProfile(
   instance: Pick<OpenClawTestInstance, "url" | "gatewayToken">,
   params: { provider: string; apiKey: string | undefined; agentId: string },

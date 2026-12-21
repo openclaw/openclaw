@@ -140,4 +140,22 @@ suite.define(() => {
       },
     );
   });
+
+  it("keeps Search in view after a long query finds no memories on mobile", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const noMatches = { agentId: "main", provider: "local", searchMode: "hybrid", results: [] };
+      await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "memory.search"],
+        methodResponses: { "memory.search": noMatches },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/memory/memories`);
+      const query = "deadbeef".repeat(8);
+      const memories = page.locator(".memory-memories");
+      await memories.getByRole("searchbox", { name: "Search memories" }).fill(query);
+      const search = memories.getByRole("button", { name: "Search", exact: true });
+      await search.click();
+      await memories.getByText(`No memories matched “${query}”.`, { exact: true }).waitFor();
+      await expect(search).toBeInViewport({ ratio: 1 });
+    });
+  });
 });

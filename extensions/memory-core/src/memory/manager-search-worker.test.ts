@@ -82,6 +82,38 @@ async function expectReaders(manager: Manager, word: string) {
   expect((await manager.listTriggerCandidates())[0]?.snippet).toContain(word);
 }
 
+it("skips keyword work for untagged memory until a trigger is published", async () => {
+  const filename = path.join(fixture.paths.workspace, "MEMORY.md");
+  await fs.writeFile(filename, "- Remember violetcompass.\n" + "Other note.\n".repeat(1_200));
+  const manager = await fixture.getFreshManager(createConfig());
+  const triggerSearch = () =>
+    manager.search("violetcompass", {
+      sources: ["memory"],
+      lexicalOnly: true,
+      purpose: "trigger-recall",
+      minScore: 0,
+    });
+  const keyword = vi.spyOn(cpuRuntime, "runMemoryKeywordSearch");
+  try {
+    await expect(triggerSearch()).resolves.toEqual([]);
+    expect(keyword).not.toHaveBeenCalled();
+    expect((await manager.statusAsync()).chunks).toBe(0);
+    await fs.writeFile(filename, "- Remember violetcompass. <!-- project: alpha -->");
+    await expect(triggerSearch()).resolves.toEqual([]);
+    const scoped = await manager.listCuratedProjectCandidates({ activeProjectKeys: ["alpha"] });
+    expect(scoped).toMatchObject([{ projectKey: "alpha" }]);
+    expect(await manager.search("violetcompass", { lexicalOnly: true })).toHaveLength(1);
+    keyword.mockClear();
+    await expect(triggerSearch()).resolves.toEqual([]);
+    expect(keyword).not.toHaveBeenCalled();
+    await fs.writeFile(filename, "- Remember violetcompass. <!-- trigger: compass -->");
+    await manager.sync({ reason: "test", force: true });
+    expect(await triggerSearch()).toMatchObject([{ triggers: "compass" }]);
+  } finally {
+    keyword.mockRestore();
+  }
+});
+
 it("sees published replacements through reused search and curated readers", async () => {
   const filename = path.join(fixture.paths.workspace, "MEMORY.md");
   await fs.writeFile(filename, "- Remember violetcompass. <!-- trigger: compass -->");
@@ -228,8 +260,6 @@ it("keeps the owner's SQLite writer lock across worker reads and reader close", 
     expect(await tryIndependentWriter(databasePath)).toBe("busy");
     const results = await manager.search("axolotl", { lexicalOnly: true });
     expect(results.some((result) => result.path === "memory/worker-lock.md")).toBe(true);
-    // POSIX locks belong to the process: an unsafe descriptor close in another
-    // thread could silently release this owner's lock even though its transaction remains open.
     expect(await tryIndependentWriter(databasePath)).toBe("busy");
   } finally {
     db.exec("ROLLBACK");

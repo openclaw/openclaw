@@ -10,47 +10,41 @@ import {
   type MenuEntry,
   type MenuItem,
 } from "../../components/solid/menu.tsx";
+import {
+  clearCompositionEnd,
+  isComposingKeyboardEvent,
+  recordCompositionEnd,
+} from "../../lib/ime.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { nativeListener } from "../../lib/solid-native-listener.ts";
 
 export type UsageValueOption = {
   value: string;
   label: string;
-  /** Sessions in range that carry this value; absent when the Gateway doesn't report it. */
   count?: number;
-  /** Pinned above the ranked list whether or not it is selected, like "You". */
   pinned?: boolean;
   leading?: JSX.Element;
   secondary?: string;
 };
 
 export type UsageValuePickerConfig = {
-  /** Unique within one menu tree; prefixes every row id. */
   id: string;
   options: () => readonly UsageValueOption[];
-  /** Async inventories can withhold empty claims while keeping selected rows usable. */
   optionsReady?: () => boolean;
   isSelected: (value: string) => boolean;
   multiple: boolean;
   searchLabel: () => string;
   onToggle: (value: string) => void;
   onClear: () => void;
-  /** Multi-value fields keep "Select all"; it selects every row the search shows. */
   onSelectAll?: (values: string[]) => void;
   controls?: MenuControls;
 };
 
 const normalize = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
-/**
- * One searchable value list: search on top, pinned and selected values first, the rest by
- * session count. The rows are plain menu rows, so arrows, Enter and Escape behave like every
- * other menu; Enter in the search toggles the first match.
- */
 export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu?: () => void) {
   const controls = config.controls ?? createMenuControls();
   const [query, setQuery] = createSignal("");
-  // Pinned rows are fixed when the list opens, so checking a value never moves rows under the pointer.
   const [pinnedAtOpen, setPinnedAtOpen] = createSignal<ReadonlySet<string>>(new Set());
   const reset = () => {
     setQuery("");
@@ -87,7 +81,14 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
   const selectedCount = () =>
     config.options().filter((option) => config.isSelected(option.value)).length;
   const searchKeydown = nativeListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing || !query().trim()) {
+    if (event.key !== "Enter") {
+      return;
+    }
+    if (isComposingKeyboardEvent(event)) {
+      event.stopPropagation();
+      return;
+    }
+    if (!query().trim()) {
       return;
     }
     const first = rows().all[0];
@@ -119,6 +120,9 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
           placeholder={config.searchLabel()}
           value={query()}
           onInput={(event) => setQuery(event.currentTarget.value)}
+          onBlur={clearCompositionEnd}
+          onCompositionEnd={recordCompositionEnd}
+          onKeyUp={clearCompositionEnd}
         />
         <Show
           when={selectedCount() > 0}
@@ -203,7 +207,6 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
       { kind: "group", id: `${config.id}:list`, class: "usage-value-picker__list", items: list },
     ];
   });
-  /** Handles a selected row from this picker; returns false for rows it doesn't own. */
   const select = (selected: MenuItem) => {
     const prefix = `${config.id}:value:`;
     if (!selected.id.startsWith(prefix)) {
@@ -215,7 +218,6 @@ export function createUsageValuePicker(config: UsageValuePickerConfig, closeMenu
   return { entries, select, reset, controls };
 }
 
-/** A field's own picker menu, opened from a trigger that stays where the field lives. */
 export function UsageValuePicker(
   props: Omit<UsageValuePickerConfig, "controls"> & {
     label: string;

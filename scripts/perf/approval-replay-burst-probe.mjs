@@ -1,4 +1,3 @@
-// Diagnostic preload for approval-replay-burst-measure.ts; only owned child processes load it.
 import { channel } from "node:diagnostics_channel";
 import { Session } from "node:inspector/promises";
 import { performance } from "node:perf_hooks";

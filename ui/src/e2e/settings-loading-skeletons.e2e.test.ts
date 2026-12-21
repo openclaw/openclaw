@@ -190,17 +190,26 @@ suite.define(() => {
     });
   });
 
-  it("renders the MCP server load as a skeleton", async () => {
-    await withPage(async (page) => {
-      await installMockGateway(page, { heldMethods: ["config.get"] });
-      await page.goto(`${suite.server.baseUrl}settings/mcp`);
-      await waitForControlUiRoute(page, {
-        pathname: "/settings/mcp",
-        routeId: "mcp",
+  it.each(["config.get", "config.schema"])(
+    "keeps MCP loading inside its sections while %s is pending",
+    async (method) => {
+      await withPage(async (page) => {
+        const gateway = await installMockGateway(page, { heldMethods: [method] });
+        await page.goto(suite.server.baseUrl + "settings/mcp");
+        await waitForControlUiRoute(page, { pathname: "/settings/mcp", routeId: "mcp" });
+        await gateway.waitForRequest(method);
+        if (method === "config.get") {
+          await expectLoadingState(page.locator(".mcp-server-list"));
+        }
+        await expectLoadingState(page.locator("#config-section-panel"));
+        await gateway.resolveDeferred(method);
+        await expect
+          .poll(() => page.locator("#config-section-panel .settings-loading-skeleton").count())
+          .toBe(0);
+        expect(await page.locator(".mcp-server-list").isVisible()).toBe(true);
       });
-      await expectLoadingState(page.locator(".mcp-server-list"));
-    });
-  });
+    },
+  );
 
   it("renders the Plugins catalog load as a skeleton", async () => {
     await withPage(async (page) => {
@@ -295,42 +304,62 @@ suite.define(() => {
     });
   });
 
-  it("uses a compact spinner when Custodian refreshes existing history", async () => {
-    await withPage(async (page) => {
-      const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "openclaw.changes.list"],
-        methodResponses: {
-          "openclaw.changes.list": {
-            entries: [
-              {
-                at: Date.now() - 5_000,
-                id: "system-agent-audit:3",
-                kind: "operation",
-                source: "system-agent",
-                summary: "Set config gateway.port",
-              },
-            ],
-          },
-        },
+  it.for([false, true])(
+    "keeps accepted Custodian history steady on reopen (empty: %s)",
+    async (empty) => {
+      await withPage(async (page) => {
+        const method = "openclaw.changes.list";
+        const result = {
+          entries: empty
+            ? []
+            : [
+                {
+                  at: Date.now() - 5_000,
+                  id: "system-agent-audit:3",
+                  kind: "operation",
+                  source: "system-agent",
+                  summary: "Set config gateway.port",
+                  changedPaths: ["gateway.port"],
+                },
+              ],
+        };
+        const gateway = await installMockGateway(page, {
+          featureMethods: [...defaultControlUiFeatureMethods, method],
+          methodResponses: { [method]: result },
+        });
+        await page.goto(`${suite.server.baseUrl}custodian`);
+        await waitForControlUiRoute(page, { pathname: "/custodian", routeId: "custodian" });
+        const toggle = page.getByRole("button", { name: "History", exact: true });
+        const history = page.locator(".custodian__history");
+        const target = empty
+          ? history.getByText("No recorded changes yet.")
+          : history.locator("summary");
+        await toggle.click();
+        await target.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const accepted = await target.boundingBox();
+        await toggle.click();
+        await history.waitFor({ state: "detached" });
+        const after = await gateway.deferNext(method);
+        await toggle.click();
+        await gateway.waitForRequest(method, { after });
+        expect(await target.isVisible()).toBe(true);
+        expect(await target.boundingBox()).toEqual(accepted);
+        expect(await history.getAttribute("aria-busy")).toBe("true");
+        if (!empty) {
+          await target.click();
+        }
+        await gateway.resolveDeferred(method, result);
+        await expect.poll(() => history.getAttribute("aria-busy")).toBe("false");
+        if (!empty) {
+          expect(await history.getByText("gateway.port", { exact: true }).isVisible()).toBe(true);
+          expect(await target.evaluate((node) => node === document.activeElement)).toBe(true);
+        } else {
+          expect(await target.boundingBox()).toEqual(accepted);
+        }
       });
-      await page.goto(`${suite.server.baseUrl}custodian`);
-      await waitForControlUiRoute(page, { pathname: "/custodian", routeId: "custodian" });
-      const historyToggle = page.getByRole("button", { name: "History", exact: true });
-      await historyToggle.click();
-      await gateway.waitForRequest("openclaw.changes.list");
-      await page.locator(".custodian__change-card").waitFor();
-      const requestCount = (await gateway.getRequests("openclaw.changes.list")).length;
-      await gateway.deferNext("openclaw.changes.list");
-      await historyToggle.click();
-      await historyToggle.click();
-      await gateway.waitForRequest("openclaw.changes.list", { after: requestCount });
-
-      const history = page.locator(".custodian__history");
-      const spinner = history.locator(".custodian__history-spinner");
-      await spinner.waitFor({ state: "visible" });
-      expect(await history.locator(".settings-loading-skeleton").count()).toBe(0);
-    });
-  });
+    },
+  );
 
   it("renders the Channels config schema load as a skeleton", async () => {
     await withPage(async (page) => {

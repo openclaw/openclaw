@@ -2,9 +2,11 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type {
   SystemAgentSetupAuthStartParams,
   WizardNextResult,
+  WizardStatusResult,
   WizardStep,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
+import { formatCliCommand } from "../../cli/command-format.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import {
   createInvalidConfigError,
@@ -13,8 +15,15 @@ import {
 import type { GatewayRequestFunction } from "../../gateway/call.js";
 import { resolveManifestDeclaredProviderAuthChoices } from "../../plugins/provider-auth-choices.js";
 import {
+  isProviderAuthFailureReason,
+  resolveProviderAuthRecovery,
+  type ProviderAuthFailureReason,
+} from "../../plugins/provider-auth-failure.js";
+import {
+  sortProviderLoginChoices,
   formatProviderLoginChoiceRef,
   isProviderCliLoginChoiceStartable,
+  matchesProviderLoginMethod,
 } from "../../plugins/provider-login-options.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import { sleep } from "../../utils/sleep.js";
@@ -48,7 +57,7 @@ export async function readGatewayLoginParams(
     (choice) =>
       isProviderCliLoginChoiceStartable(choice) &&
       (provider === undefined || choice.providerId === provider) &&
-      (!method || normalizeLowercaseStringOrEmpty(choice.methodId) === method),
+      (!method || matchesProviderLoginMethod(choice, method)),
   );
   if (!choices.length) {
     throw new Error(
@@ -62,11 +71,20 @@ export async function readGatewayLoginParams(
     : await prompter
         .select({
           message: "Choose a provider sign-in method",
-          options: choices.map((entry) => ({
-            value: formatProviderLoginChoiceRef(entry),
-            label: entry.choiceLabel,
-            hint: `${entry.providerId} / ${entry.methodId}`,
-          })),
+          searchable: true,
+          options: sortProviderLoginChoices(choices).map((entry) => {
+            const group = entry.groupLabel;
+            return {
+              value: formatProviderLoginChoiceRef(entry),
+              label:
+                group && !entry.choiceLabel.startsWith(group)
+                  ? `${group} · ${entry.choiceLabel}`
+                  : entry.choiceLabel,
+              hint: [entry.choiceHint, `${entry.providerId} / ${entry.methodId}`]
+                .filter(Boolean)
+                .join(" · "),
+            };
+          }),
         })
         .catch((error: unknown) => {
           if (error instanceof WizardCancelledError) {
@@ -78,12 +96,33 @@ export async function readGatewayLoginParams(
   return { sessionId, authChoice, agentId: opts.agent };
 }
 
+export function formatProviderAuthFailureForCli(
+  reason: ProviderAuthFailureReason,
+  message: string,
+  provider?: string,
+): string {
+  const command = formatCliCommand(
+    `openclaw models auth login${provider ? ` --provider ${provider}` : ""}`,
+  );
+  const recovery = resolveProviderAuthRecovery(reason);
+  const next =
+    recovery === "admin"
+      ? "Ask your administrator to allow this sign-in."
+      : recovery === "wait"
+        ? `Wait a few minutes, then run ${command}.`
+        : `Run ${command} to start again.`;
+  return `${message}\n${next}`;
+}
+
 async function answerLoginStep(
   step: WizardStep,
   prompter: WizardPrompter,
   signal: AbortSignal,
 ): Promise<unknown> {
-  const message = sanitizeTerminalText(step.message ?? step.title ?? "Continue");
+  const message = (step.message ?? step.title ?? "Continue")
+    .split(/\r?\n/)
+    .map(sanitizeTerminalText)
+    .join("\n");
   if (step.externalUrl) {
     await prompter.note(sanitizeTerminalText(step.externalUrl), "Open this URL to continue");
   }
@@ -196,8 +235,6 @@ export async function runGatewayLoginWizard(
         if (step?.type !== "text" || !step.externalUrl) {
           throw error;
         }
-        // A browser callback can finish between the terminal answer and its RPC.
-        // Reconcile that session's terminal result, without replaying the answer.
         const current = await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
         if (!current.done) {
           throw error;
@@ -210,12 +247,24 @@ export async function runGatewayLoginWizard(
       throw new WizardCancelledError(result.error);
     }
     if (result.status === "error") {
-      throw new Error(result.error ?? "Gateway provider login failed.");
+      const message = result.error ?? "Gateway provider login failed.";
+      throw new Error(
+        isProviderAuthFailureReason(result.reason)
+          ? formatProviderAuthFailureForCli(result.reason, message)
+          : message,
+      );
     }
     runtime.log("Provider sign-in saved and connection update confirmed by the Gateway.");
   } catch (error) {
     if (!done && !signal.aborted) {
-      await request("wizard.cancel", { sessionId, closeInput: true });
+      const closure = await request<WizardStatusResult>("wizard.cancel", {
+        sessionId,
+        closeInput: true,
+      });
+      if (closure.status === "done") {
+        runtime.log("Provider sign-in saved by the Gateway. The remaining input was skipped.");
+        return;
+      }
     }
     if (error instanceof WizardCancelledError) {
       runtime.log("Login session closed. Credentials already saved were not undone.");

@@ -24,8 +24,8 @@ cloud routing separate from the local `ollama` provider.
 Do not use the `/v1` OpenAI-compatible URL (`http://host:11434/v1`). It breaks tool calling and models can emit raw tool-call JSON as plain text. Use the native URL: `baseUrl: "http://host:11434"` (no `/v1`).
 </Warning>
 
-The current config key is `baseUrl`. `baseURL` is also accepted for
-OpenAI-SDK-style examples, but new config should use `baseUrl`.
+In `openclaw.json`, use `baseUrl` for `models.providers.ollama`. The `baseURL`
+spelling is rejected by config validation.
 
 This page is an index. Ollama is documented on nine pages, one per reader
 job. Open the page that matches your task.
@@ -41,6 +41,10 @@ job. Open the page that matches your task.
 | [Ollama Web Search](/providers/ollama/web-search)                     | You are using Ollama as the `web_search` provider: host, auth, and requirement rules.                                       |
 | [Ollama advanced configuration](/providers/ollama/advanced)           | You are tuning behavior: context windows, thinking control, reasoning, costs, embeddings, and streaming.                    |
 | [Ollama troubleshooting](/providers/ollama/troubleshooting)           | Something is broken: detection, connection, tool-JSON, garbled output, timeouts, and WSL2 crash loops.                      |
+
+## Pull a model from the Control UI
+
+**Settings > Models** has a **Pull a model** section that asks your Ollama server (or llmman) to download a model onto that server. Pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. The configured provider is preselected (llmman when both or neither are configured), and nothing downloads until you press the button. It follows `models.providers.ollama.baseUrl` when set, shows live progress with Cancel, and ends with a success, failure or cancelled message. With Ollama, Cancel, closing the browser and losing the Gateway connection all stop the download with the request. llmman differs: its button is **Stop watching**, and its server may keep downloading. With llmman selected, you can also search for a model first and pick a result to fill the field. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui) for the full behavior.
 
 ## Where each section moved
 

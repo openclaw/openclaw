@@ -123,7 +123,6 @@ function savedInlinePane() {
     updatedAt: 1,
   };
   const mounted = createMountedPanes([row]);
-  // The legacy host constructor also creates an unused context; bind writes to this pane.
   onTestFinished(
     bindUiPreferences({
       gatewayUrl: () => mounted.context.gateway.connection.gatewayUrl,
@@ -163,16 +162,31 @@ it("withholds saved-enabled startup subscriptions until the real renderer is rea
 it.each([false, true])(
   "recovers a mounted startup failure without clearing newer errors (%s)",
   async (newerError) => {
-    vi.spyOn(presentation, "inlineCommandPresentation")
-      .mockRejectedValueOnce(new Error("Synthetic startup presentation unavailable"))
-      .mockImplementation(loadPresentation);
+    const startupDiagnostic = "Synthetic startup presentation unavailable";
+    const retryDiagnostic = "Synthetic retry presentation unavailable";
+    const loading = vi
+      .spyOn(presentation, "inlineCommandPresentation")
+      .mockRejectedValue(new Error(startupDiagnostic));
     const { pane } = savedInlinePane();
+    const diagnostic = () =>
+      pane.querySelector(".chat-error .lazy-view-error__detail")?.textContent;
     await waitForSolid(() => {
       expect(pane.querySelector("textarea")).not.toBeNull();
       expect(pane.querySelector(".chat-error")?.textContent).toContain(
         "Grouped commands remain available",
       );
-      expect(pane.state.lastErrorDetail).toContain("Synthetic startup presentation unavailable");
+      expect(diagnostic()).toContain(startupDiagnostic);
+    });
+    loading.mockRejectedValue(new Error(retryDiagnostic));
+    const chatShowThinking = !pane.state.settings.chatShowThinking;
+    patchSettings({ chatShowThinking });
+    await waitForSolid(() => {
+      expect(pane.state.settings.chatShowThinking).toBe(chatShowThinking);
+      expect(pane.querySelector("textarea")).not.toBeNull();
+      expect(pane.querySelector(".chat-error")?.textContent).toContain(
+        "Grouped commands remain available",
+      );
+      expect(diagnostic()).toContain(retryDiagnostic);
       expect(pane.state.inlineCommandPresentation).toBeUndefined();
       expect(pane.state.chatSessionMessageSubscription?.key).toBe("agent:main:inline-readiness");
       expect(pane.state.chatSessionMessageSubscription?.includeLiveToolOutput).not.toBe(true);
@@ -182,6 +196,7 @@ it.each([false, true])(
       pane.state.setRecoverableChatError("Newer operation failed");
     }
     pane.state.applySettings({ chatInlineCommands: false });
+    loading.mockImplementation(loadPresentation);
     pane.state.applySettings({ chatInlineCommands: true });
     await waitForSolid(() => {
       expect(pane.state.inlineCommandPresentation).toBeDefined();

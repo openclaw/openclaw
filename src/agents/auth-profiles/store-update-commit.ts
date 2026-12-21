@@ -1,4 +1,4 @@
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
@@ -13,7 +13,6 @@ type PendingPublication = {
   preparing?: Set<string>;
 };
 
-// Retain only live publications, never credential bodies or dormant database revisions.
 const pending = resolveGlobalSingleton(
   Symbol.for("openclaw.authProfilePendingCommits"),
   () => new Set<PendingPublication>(),
@@ -39,7 +38,6 @@ export function watchAuthProfileNativeCommits(
   };
   let ready: Promise<void> | undefined;
   if (identity instanceof Promise) {
-    // Keep actual commit receipts until the locator is qualified; unrelated writes do not fence it.
     watch.preparing = new Set();
     ready = identity.then(qualify).finally(() => {
       watch.preparing = undefined;
@@ -61,7 +59,6 @@ export function watchAuthProfileNativeCommits(
   };
 }
 
-/** Native COMMIT can overtake a worker result before its host publication runs. */
 export function recordAuthProfileNativeCommit(database: EngineConnection): void {
   if (pending.size === 0) {
     return;

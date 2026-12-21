@@ -14,7 +14,6 @@ import type {
 import type { PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryVersion } from "./runtime-state.js";
 
-// Copy only host IDs, never request objects or arbitrary caller properties.
 function copyOwner(owner: PluginRetentionOwner | undefined): PluginRetentionOwner | undefined {
   if (!owner) {
     return undefined;
@@ -28,7 +27,6 @@ function copyOwner(owner: PluginRetentionOwner | undefined): PluginRetentionOwne
   return Object.values(result).some(Boolean) ? Object.freeze(result) : undefined;
 }
 
-/** Bind scalar acquisition facts through the existing execution frame. */
 export function withPluginRetentionOwner<T>(owner: PluginRetentionOwner, run: () => T): T {
   const current = getPluginExecutionFrame();
   return runWithPluginExecutionFrame(
@@ -37,13 +35,11 @@ export function withPluginRetentionOwner<T>(owner: PluginRetentionOwner, run: ()
   );
 }
 
-/** Observations never own tokens; the instance's live sets determine retention. */
 export class PluginReferenceDiagnostics {
   private readonly instanceId = randomUUID();
   private sequence = 0;
   private readonly references = new WeakMap<object, PluginRetainedReference>();
 
-  /** Capture acquisition facts without retaining its parent token. */
   record(
     token: object,
     parentToken: object | undefined,
@@ -57,7 +53,6 @@ export class PluginReferenceDiagnostics {
       kind,
       reason,
       acquiredAtMs: Date.now(),
-      // Frame owners were already bounded and frozen at scope entry.
       owner:
         (owner ? copyOwner(owner) : getPluginExecutionFrame()?.retentionOwner) ??
         parent?.owner ??
@@ -69,7 +64,6 @@ export class PluginReferenceDiagnostics {
     return reference;
   }
 
-  /** Decorate the owner's existing release without changing settlement. */
   workRelease(
     token: object,
     parentToken: object | undefined,
@@ -84,7 +78,6 @@ export class PluginReferenceDiagnostics {
     });
   }
 
-  /** Copy bounded live facts, including calls whose physical settlement timed out. */
   snapshot(
     instance: Pick<
       PluginRetentionSnapshot,
@@ -101,7 +94,6 @@ export class PluginReferenceDiagnostics {
       : 64;
     const now = Date.now();
     let total = 0;
-    // The instance owns disjoint work, consumer, and call sets; inspect them in place.
     for (const tokens of tokenSets) {
       for (const token of tokens) {
         const reference = this.references.get(token);

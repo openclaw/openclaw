@@ -83,7 +83,6 @@ export async function runApprovalProof(
     onTestFinished(() => disconnectGatewayClient(client));
     return { client, identity };
   };
-  // Keep each proof's connection order: plugin delivery needs a reviewer first.
   const first = await connect(plugin ? "reviewer" : "requester");
   const second = await connect(plugin ? "requester" : "reviewer");
   const reviewer = plugin ? first : second;

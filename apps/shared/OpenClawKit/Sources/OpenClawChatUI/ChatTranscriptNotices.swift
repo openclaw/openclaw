@@ -46,38 +46,86 @@ struct ChatAssistantIntroCard: View {
     }
 }
 
-struct ChatLoadingBubble: View {
+#if os(macOS)
+/// macOS chat windows: opening a chat shows nothing at first, because most loads finish within the
+/// delay; a slower load then shows a plain centered spinner. iOS draws `ChatTranscriptSkeleton`.
+struct ChatDelayedLoadingIndicator: View {
+    static let delay: Duration = .milliseconds(1500)
+    @State private var isVisible = false
+
     var body: some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.small)
-            Text("Loading chat")
-                .font(OpenClawChatTypography.captionSemiBold)
-                .foregroundStyle(.secondary)
+        ZStack {
+            if self.isVisible {
+                // Neutral ink: the app tint is the accent red, reserved for the primary action.
+                ProgressView()
+                    .tint(.secondary)
+                    .transition(.opacity)
+            }
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 12)
-        .background(
-            Capsule()
-                .fill(OpenClawChatTheme.subtleCard))
-        .padding(.leading, 10)
+        .task {
+            do {
+                try await Task.sleep(for: Self.delay)
+            } catch {
+                return
+            }
+            withAnimation(.easeIn(duration: 0.2)) { self.isVisible = true }
+        }
     }
 }
+#endif
 
+/// An empty chat's notice. On iPhone it is the app's empty state (`OpenClawEmptyState`, as on the app's other empty
+/// pages), with the chat's type and a larger touch area around its capsule.
 struct ChatNoticeCard: View {
     let systemImage: String
     let title: String
-    let message: String
+    let message: String?
     let actionTitle: String?
     let action: (() -> Void)?
 
+    #if os(iOS)
+    /// The capsule keeps the app's size, and its touch area reaches this far around it, at least as large as the
+    /// large button it replaced.
+    private static let touchOutset: CGFloat = 10
+    private static let touchSideOutset: CGFloat = 8
+
+    var body: some View {
+        OpenClawEmptyState(
+            systemImage: self.systemImage,
+            title: self.title,
+            message: self.message,
+            typography: .chat,
+            actionsInset: Self.touchOutset)
+        {
+            if let actionTitle, let action {
+                ZStack {
+                    // The touch area around the capsule, for the same action; VoiceOver reads the capsule only.
+                    Button(action: action) {
+                        Color.clear.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHidden(true)
+                    Button(action: action) {
+                        OpenClawEmptyStateActionTitle(actionTitle, typography: .chat)
+                    }
+                    .openClawEmptyStateCapsule()
+                    .padding(.vertical, Self.touchOutset)
+                    .padding(.horizontal, Self.touchSideOutset)
+                }
+                .fixedSize()
+            }
+        }
+    }
+    #else
     var body: some View {
         ContentUnavailableView {
             Label(self.title, systemImage: self.systemImage)
                 .font(OpenClawChatTypography.headline)
         } description: {
-            Text(self.message)
-                .font(OpenClawChatTypography.body)
+            if let message {
+                Text(message)
+                    .font(OpenClawChatTypography.body)
+            }
         } actions: {
             if let actionTitle, let action {
                 Button(action: action) {
@@ -90,6 +138,7 @@ struct ChatNoticeCard: View {
             }
         }
     }
+    #endif
 }
 
 struct ChatNoticeBanner: View {

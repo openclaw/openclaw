@@ -48,7 +48,6 @@ export async function readLegacySessionIndex(
     if (!isRecord(value)) {
       return { failure: `session index ${storePath} has invalid entries` };
     }
-    // Only file-era indexes retain these ownership facts; runtime session readers use SQLite.
     if (value.sessionId === undefined) {
       continue;
     }
@@ -87,8 +86,6 @@ function isSafeLegacySessionId(value: unknown): value is string {
   );
 }
 
-// Doctor-only locator for retired file-backed session indexes. Active runtime
-// never resolves these paths; migration needs them only to find old sidecars.
 export async function resolveLegacySessionFileLocator(
   sessionsDir: string,
   entry: { sessionFile?: string },

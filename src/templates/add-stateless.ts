@@ -7,21 +7,14 @@ import { listAgentEntries } from "../agents/agent-scope.js";
 import { deferWorkspaceBootstrap } from "../agents/workspace-preparation.js";
 import { pruneAgentConfig } from "../commands/agents.config.js";
 import { readConfigFileSnapshotForWrite, transformConfigFileWithRetry } from "../config/config.js";
-import type { ConfigWriteOptions } from "../config/io.js";
 import { applyConfigOverrides } from "../config/runtime-overrides.js";
 import { copyRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
-import type { PluginInstallBatchReload } from "../plugins/install-runtime-batch.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import type { RuntimeEnv } from "../runtime.js";
-import type {
-  TemplateInstallEvent,
-  TemplateInstallOutcome,
-} from "../shared/template-install-notice.js";
+import type { TemplateInstallOutcome } from "../shared/template-install-notice.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { resolveUserPath } from "../utils.js";
 import { addTemplateAgentToConfig } from "./add-agent-config.js";
@@ -30,13 +23,17 @@ import {
   configuredSourceIntegrity,
   workspaceIdentity,
 } from "./add-checkpoint.js";
-import {
-  prepareTemplateInitializationIntent,
-  type TemplateInitializationIntent,
-} from "./add-initialization-intent.js";
+import { prepareTemplateInitializationIntent } from "./add-initialization-intent.js";
+import { createTemplateInstallReceipts } from "./add-install-receipts.js";
 import { TemplateAddMutationError } from "./add-mutation-error.js";
 import { sameCommittedAgent } from "./add-plan-helpers.js";
 import { rollbackWorkspaceBootstrapSeedForAdd } from "./add-state-write.js";
+import type {
+  ConfigCommit,
+  StatelessTemplateAddOptions,
+  StatelessTemplateAddResult,
+  TemplateConfiguredAgentCheckpoint,
+} from "./add-stateless-contract.js";
 import { TEMPLATE_ADD_RESULT_SCHEMA_VERSION } from "./add.js";
 import { seedTemplatePackageBootstrap } from "./bootstrap.js";
 import {
@@ -44,7 +41,6 @@ import {
   templateCronGatewayJobConfigRevision,
   templateCronGatewayJobMatchesRef,
   installTemplateCronJobsStateless,
-  type TemplateCronGateway,
   type PersistedTemplateCronRef,
 } from "./cron.js";
 import {
@@ -57,88 +53,16 @@ import {
   TemplatePackageInstallError,
   installTemplatePackages,
   rollbackStatelessTemplatePackages,
-  type TemplatePluginInstallConsent,
-  type TemplateSkillInstallConsent,
 } from "./packages.js";
-import type { TemplatePluginRuntimeOptions } from "./plugin-runtime.js";
-import type { TemplateMutationStateOptions } from "./state-mutation-options.js";
+import { rememberTemplateScripts } from "./script-review.js";
+import { measureTemplateAddStage } from "./timings.js";
 import { TEMPLATE_OUTPUT_STABILITY, type TemplateAddPlan } from "./types.js";
 import { createTemplateWorkspaceFiles, type PersistedTemplateWorkspaceFile } from "./workspace.js";
 
-type ConfigCommit = (
-  transform: (config: OpenClawConfig, runtimeConfig?: OpenClawConfig) => OpenClawConfig,
-) => Promise<void>;
-
-type TemplateConfiguredAgentCheckpoint = {
-  config: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
-  workspaceIdentity: string;
-  /** Plan content normalized across verified source extraction roots. */
-  planDigest: string;
-  /** Manifest, profile, bootstrap and declared workspace source bytes. */
-  sourceIntegrity: string;
-};
-
-export type StatelessTemplateAddOptions = TemplateMutationStateOptions & {
-  /** Exact in-flight ordinary admission, not permission to merge an existing agent. */
-  admittedAgent?: {
-    config: NonNullable<NonNullable<OpenClawConfig["agents"]>["entries"]>[string];
-    workspaceIdentity: string;
-    phase?: "admitted" | "configured";
-    preparing?: TemplateInitializationIntent;
-    planDigest?: string;
-    sourceIntegrity?: string;
-    assertCurrent: () => Promise<void>;
-  };
-  assertForwardCurrent?: () => void;
-  assertReviewedConfig?: (config: OpenClawConfig, phase?: "after-agent-commit") => void;
-  getCurrentConfig?: () => OpenClawConfig;
-  config?: OpenClawConfig;
-  runtime?: RuntimeEnv;
-  consentPlanIntegrity?: string;
-  pluginConsent?: TemplatePluginInstallConsent;
-  skillConsent?: TemplateSkillInstallConsent;
-  reloadPlugins?: PluginInstallBatchReload;
-  runtimeBatch?: TemplatePluginRuntimeOptions["runtimeBatch"];
-  cronGateway?: Pick<TemplateCronGateway, "add" | "list" | "writeScratch" | "enable"> &
-    Partial<Pick<TemplateCronGateway, "get" | "remove">>;
-  commitConfig?: ConfigCommit;
-  /** Save ordinary session state before publishing its new agent; returns exact owned cleanup. */
-  prepareAgentSession?: (config: OpenClawConfig) => Promise<() => Promise<void>>;
-  /** Write-ahead ownership through the canonical pending session. */
-  onAgentConfiguring?: (intent: TemplateInitializationIntent) => Promise<void>;
-  /** Persist verified configuration before runtime wait. Uncertain acknowledgement retains custody. */
-  onAgentConfigured?: (checkpoint: TemplateConfiguredAgentCheckpoint) => Promise<void>;
-  /** Confirm active runtime publication before transferring rollback custody. */
-  waitForAgentRuntime?: (retainedAgent?: {
-    agentId: string;
-    config: TemplateConfiguredAgentCheckpoint["config"];
-  }) => Promise<"applied" | "applied-restart-required">;
-  /** Instructions, canonical chat, and active runtime are ready; setup continues here. */
-  onAgentReady?: (agent: { agentId: string; sessionKey: string }) => Promise<void>;
-  /** Publish each actual installation outcome without a model recap. */
-  onSetupEvent?: (event: TemplateInstallEvent) => Promise<void>;
-  configWriteOptions?: ConfigWriteOptions;
-  rollbackNewAgent?: (plan: TemplateAddPlan, cronJobs: PersistedTemplateCronRef[]) => Promise<void>;
-};
-
-export type StatelessTemplateAddResult = {
-  schemaVersion: typeof TEMPLATE_ADD_RESULT_SCHEMA_VERSION;
-  stability: typeof TEMPLATE_OUTPUT_STABILITY;
-  dryRun: false;
-  mutationAllowed: true;
-  planIntegrity: string;
-  status: "complete" | "partial";
-  agentRetained?: true;
-  template: TemplateAddPlan["template"];
-  agent: TemplateAddPlan["agent"];
-  workspaceCreated: boolean;
-  configCommitted: boolean;
-  workspaceFiles: PersistedTemplateWorkspaceFile[];
-  packages: TemplatePackageReceipt[];
-  mcpServers: PersistedTemplateMcpServerRef[];
-  cronJobs: PersistedTemplateCronRef[];
-  error?: { code: string; message: string };
-};
+export type {
+  StatelessTemplateAddOptions,
+  StatelessTemplateAddResult,
+} from "./add-stateless-contract.js";
 
 function assertWorkspacePathUnchanged(workspace: string): void {
   const current = resolvePathViaExistingAncestorSync(workspace);
@@ -155,6 +79,7 @@ function assertWorkspacePathUnchanged(workspace: string): void {
 async function commitConfig(
   transform: Parameters<ConfigCommit>[0],
   options: StatelessTemplateAddOptions,
+  allowedAgentRosterRemovals?: readonly string[],
 ): Promise<void> {
   if (options.commitConfig) {
     await options.prepareEffect?.();
@@ -166,6 +91,7 @@ async function commitConfig(
     afterWrite: { mode: "auto" },
     writeOptions: copyRuntimeConfigWriteApplication(options.configWriteOptions, {
       assertCurrent: options.assertCurrent,
+      ...(allowedAgentRosterRemovals ? { allowedAgentRosterRemovals } : {}),
       beforeCommit: async () => {
         await options.configWriteOptions?.beforeCommit?.();
         await options.prepareEffect?.();
@@ -273,6 +199,7 @@ export async function applyTemplateAddPlanStateless(
     await options.admittedAgent?.assertCurrent();
     assertForwardCurrent("after-agent-commit");
   };
+  const receipts = createTemplateInstallReceipts(plan.agent.finalId, options, () => retained);
   let assertPluginRequirementsCurrent: (() => Promise<void>) | undefined;
   const stageOptions = (phase?: "after-agent-commit") => ({
     ...options,
@@ -283,14 +210,7 @@ export async function applyTemplateAddPlanStateless(
     },
     onSetupOutcome: async (outcome: TemplateInstallOutcome) => {
       assertForwardCurrent(phase);
-      await options.onSetupEvent?.({
-        ...outcome,
-        agentId: plan.agent.finalId,
-        sessionKey: resolveAgentMainSessionKey({
-          cfg: options.getCurrentConfig?.() ?? options.config,
-          agentId: plan.agent.finalId,
-        }),
-      });
+      await receipts.publish(outcome);
       assertForwardCurrent(phase);
     },
     onPluginRuntimeReady: (assertCurrent: () => Promise<void>) => {
@@ -341,15 +261,19 @@ export async function applyTemplateAddPlanStateless(
               expectedConfigRevision: revision,
             });
           }
-          await commitConfig((config) => {
-            const existing = listAgentEntries(config).find(
-              (entry) => normalizeAgentId(entry.id) === normalizeAgentId(plan.agent.finalId),
-            );
-            if (!existing || !sameCommittedAgent(existing, plan)) {
-              throw new Error("The new agent changed after Add; automatic rollback stopped.");
-            }
-            return pruneAgentConfig(config, plan.agent.finalId).config;
-          }, options);
+          await commitConfig(
+            (config) => {
+              const existing = listAgentEntries(config).find(
+                (entry) => normalizeAgentId(entry.id) === normalizeAgentId(plan.agent.finalId),
+              );
+              if (!existing || !sameCommittedAgent(existing, plan)) {
+                throw new Error("The new agent changed after Add; automatic rollback stopped.");
+              }
+              return pruneAgentConfig(config, plan.agent.finalId).config;
+            },
+            options,
+            [plan.agent.finalId],
+          );
         }
         configCommitted = false;
       } catch (error) {
@@ -381,7 +305,6 @@ export async function applyTemplateAddPlanStateless(
         await rm(workspace, { recursive: true, force: false });
         workspaceCreated = false;
         if (bootstrapSeededAt) {
-          // A retry must not mistake this rolled-back seed for a consumed bootstrap.
           await rollbackWorkspaceBootstrapSeedForAdd(workspace, bootstrapSeededAt, options);
         }
       } catch (error) {
@@ -391,8 +314,6 @@ export async function applyTemplateAddPlanStateless(
     return errors;
   };
   const fail = async (error: unknown, code: string): Promise<StatelessTemplateAddResult> => {
-    // Exposure is a one-way custody transfer, not a reason to delete a usable agent.
-    // Keep its workspace, chat, requirements and actual routine outcomes on later failure.
     if (retained) {
       if (!configCommitted && rollbackWorkspaceFiles) {
         try {
@@ -404,6 +325,10 @@ export async function applyTemplateAddPlanStateless(
             message: `${coerceErrorMessage(error)} Owned instruction cleanup failed: ${coerceErrorMessage(cleanupError)}. The agent and chat were kept.`,
           });
         }
+      }
+      if (!configCommitted && options.admittedAgent?.discardOnFailure) {
+        await releaseBootstrapDeferral?.();
+        throw error;
       }
       return result("partial", {
         code,
@@ -477,7 +402,7 @@ export async function applyTemplateAddPlanStateless(
       if (options.onAgentConfigured) {
         initialSourceIntegrity = await configuredSourceIntegrity(plan);
       }
-      const preparing = options.admittedAgent?.preparing;
+      let preparing = options.admittedAgent?.preparing;
       if (preparing) {
         if (
           preparing.planDigest !== checkpointPlanDigest ||
@@ -486,7 +411,11 @@ export async function applyTemplateAddPlanStateless(
           throw new Error("The interrupted Template plan or source changed");
         }
       } else if (options.onAgentConfiguring) {
-        const intent = await prepareTemplateInitializationIntent(plan);
+        const previous = options.admittedAgent?.previousAdditions;
+        const intent = await prepareTemplateInitializationIntent(plan, previous);
+        if (previous) {
+          preparing = intent;
+        }
         await options.onAgentConfiguring(intent);
         await options.admittedAgent?.assertCurrent();
       }
@@ -500,10 +429,14 @@ export async function applyTemplateAddPlanStateless(
         await mkdir(workspace);
         workspaceCreated = true;
       }
-      const instructions = await createTemplateWorkspaceFiles(plan, {
-        ...stageOptions(),
-        resume: preparing?.workspaceAdditions,
-      });
+      const instructions = await measureTemplateAddStage(
+        "workspace.write",
+        async () =>
+          await createTemplateWorkspaceFiles(plan, {
+            ...stageOptions(),
+            resume: preparing?.workspaceAdditions,
+          }),
+      );
       workspaceFiles = instructions.files;
       rollbackWorkspaceFiles = instructions.rollback;
       workspaceBeforeExposure = await workspaceIdentity(workspace);
@@ -582,8 +515,6 @@ export async function applyTemplateAddPlanStateless(
         const agent = listAgentEntries(current).find(
           (entry) => normalizeAgentId(entry.id) === normalizeAgentId(plan.agent.finalId),
         );
-        // A refused write leaves the original admitted agent in place. It is
-        // not a configured checkpoint, so only this attempt's instructions roll back.
         const admissionUnchanged =
           options.admittedAgent &&
           isDeepStrictEqual(
@@ -616,18 +547,21 @@ export async function applyTemplateAddPlanStateless(
         sourceIntegrity: initialSourceIntegrity!,
       };
       await assertConfigured(configuredCheckpoint);
-      // The canonical pending session now owns this configured incarnation, even
-      // if persistence acknowledgement is lost. Only its owner may reconcile it.
       retained = true;
       rollbackAgentSession = undefined;
       await options.onAgentConfigured(configuredCheckpoint);
       await assertConfigured(configuredCheckpoint);
     }
-    if (options.waitForAgentRuntime) {
-      const outcome = await options.waitForAgentRuntime(
-        configuredRetry
-          ? { agentId: plan.agent.finalId, config: options.admittedAgent!.config }
-          : undefined,
+    const waitForAgentRuntime = options.waitForAgentRuntime;
+    if (waitForAgentRuntime) {
+      const outcome = await measureTemplateAddStage(
+        "runtime.activate",
+        async () =>
+          await waitForAgentRuntime(
+            configuredRetry
+              ? { agentId: plan.agent.finalId, config: options.admittedAgent!.config }
+              : undefined,
+          ),
       );
       retained = true;
       rollbackAgentSession = undefined;
@@ -662,6 +596,17 @@ export async function applyTemplateAddPlanStateless(
     if (plan.actions.some((action) => action.kind === "package")) {
       packages = await installTemplatePackages(plan, stageOptions("after-agent-commit"));
     }
+    if (plan.template.scripts?.length) {
+      await rememberTemplateScripts(
+        plan.agent.finalId,
+        plan.agent.workspace,
+        {
+          integrity: plan.template.integrity,
+          files: plan.template.scripts,
+        },
+        () => assertForwardCurrent("after-agent-commit"),
+      );
+    }
     await installTemplateMcpServersStateless(plan, {
       ...stageOptions("after-agent-commit"),
       refs: mcpServers,
@@ -671,14 +616,18 @@ export async function applyTemplateAddPlanStateless(
       gateway: options.cronGateway,
     });
     const bootstrapNow = Date.now();
-    const bootstrap = await seedTemplatePackageBootstrap(plan, {
-      ...stageOptions("after-agent-commit"),
-      nowMs: bootstrapNow,
-    });
+    const bootstrap = await measureTemplateAddStage(
+      "workspace.bootstrap",
+      async () =>
+        await seedTemplatePackageBootstrap(plan, {
+          ...stageOptions("after-agent-commit"),
+          nowMs: bootstrapNow,
+        }),
+    );
     if (bootstrap === "seeded") {
       bootstrapSeededAt = new Date(bootstrapNow).toISOString();
     }
-    return result("complete");
+    return await receipts.settle(result("complete"));
   } catch (error) {
     if (error instanceof TemplatePackageInstallError) {
       packages = error.installedPackages;
@@ -686,13 +635,16 @@ export async function applyTemplateAddPlanStateless(
     if (error instanceof TemplateCronInstallError) {
       cronJobs = error.cronJobs;
       if (error.code === "cron_scratch_import_incomplete") {
-        // A scratch conflict or lost write acknowledgement may contain user edits.
-        return result("partial", {
-          code: error.code,
-          message: `${error.message} The new agent and its automations were kept. Inspect their scratch and enabled state before retrying.`,
-        });
+        return await receipts.settle(
+          result("partial", {
+            code: error.code,
+            message: `${error.message} The new agent and its automations were kept. Inspect their scratch and enabled state before retrying.`,
+          }),
+        );
       }
     }
-    return await fail(error, error instanceof TemplateAddMutationError ? error.code : "add_failed");
+    return await receipts.settle(
+      await fail(error, error instanceof TemplateAddMutationError ? error.code : "add_failed"),
+    );
   }
 }

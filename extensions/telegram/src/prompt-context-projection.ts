@@ -32,7 +32,6 @@ function isTelegramTextOnlyChannelData(
     return false;
   }
   const source = telegram.promptContextSource;
-  // Preparation may stale the correlation signature; it still has no transport effects.
   return (
     Object.keys(source).length === 2 &&
     typeof source.transcriptMessageId === "string" &&
@@ -200,10 +199,6 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
   return complete;
 }
 
-/** Final-text replay policy for Telegram's durable message adapter. */
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
-  // The Bot API has no idempotency key, so a lost response cannot be reconciled;
-  // one resend after an ambiguous failure is preferred over a lost reply.
-  replayAmbiguousFinalText: true,
 };

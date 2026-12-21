@@ -1,11 +1,23 @@
-import type { StreamEvent } from "./mock-openai-contracts.js";
+import type { MockToolCallItem, ResponsesInputItem, StreamEvent } from "./mock-openai-contracts.js";
+import { hasToolErrorOutput } from "./mock-openai-directives.js";
 import { buildAssistantEvents } from "./mock-openai-events.js";
+import {
+  countCurrentToolOutputs,
+  extractToolOutput,
+  extractToolOutputStructuredError,
+  parseToolOutputJson,
+} from "./mock-openai-input.js";
+import { MockResponseStream } from "./mock-openai-stream.js";
+import {
+  buildScenarioToolCallEvents,
+  resolveCodeModeExecSurface,
+} from "./mock-openai-tool-routing.js";
 
-// Paced markdown reply for client UX harnesses (iOS `ios:behavior`). The prompt picks the
-// shape: `UXSTREAM chunks=400 interval=50` streams 400 deltas, 50 ms apart. The token is one
-// capitalized word because phone keyboards autocorrect lowercase phrases typed by UI drivers.
+const QA_UX_AGENT_TOOL_FAILED = "UX-AGENT-TOOL-FAILED";
 const QA_UX_STREAM_PROMPT_RE = /\bUXSTREAM\b/;
+const QA_UX_AGENT_PROMPT_RE = /\bUXAGENT\b/;
 const QA_UX_STREAM_END_MARKER = "UX-STREAM-END";
+const MAX_AGENT_STEPS = 8;
 
 const DEFAULT_CHUNKS = 200;
 const MAX_CHUNKS = 2_000;
@@ -37,8 +49,13 @@ export type QaUxStream = {
   deltaIntervalMs: number;
 };
 
-export function resolveQaUxStream(prompt: string): QaUxStream | undefined {
-  if (!QA_UX_STREAM_PROMPT_RE.test(prompt)) {
+export function resolveQaUxStream(
+  prompt: string,
+  input: ResponsesInputItem[],
+  toolBody: Record<string, unknown>,
+): QaUxStream | undefined {
+  const agent = QA_UX_AGENT_PROMPT_RE.test(prompt);
+  if (!agent && !QA_UX_STREAM_PROMPT_RE.test(prompt)) {
     return undefined;
   }
   const chunkCount = readIntOption(prompt, "chunks", DEFAULT_CHUNKS, 1, MAX_CHUNKS);
@@ -49,6 +66,21 @@ export function resolveQaUxStream(prompt: string): QaUxStream | undefined {
     0,
     MAX_INTERVAL_MS,
   );
+  const steps = agent ? readIntOption(prompt, "steps", 4, 1, MAX_AGENT_STEPS) : 0;
+  const completed = agent ? countCurrentToolOutputs(input) : 0;
+  if (completed > 0) {
+    const output = extractToolOutput(input);
+    const failed =
+      extractToolOutputStructuredError(input) ??
+      hasToolErrorOutput(parseToolOutputJson(output), output);
+    if (failed) {
+      return { events: buildAssistantEvents(QA_UX_AGENT_TOOL_FAILED), deltaIntervalMs: 0 };
+    }
+  }
+  if (completed < steps) {
+    const label = /\blabel=([A-Za-z]+)/.exec(prompt)?.[1] ?? "Check";
+    return { events: buildAgentStepEvents(completed, steps, label, toolBody), deltaIntervalMs: 0 };
+  }
   const text = buildUxStreamText(chunkCount * CHARS_PER_CHUNK);
   return {
     events: buildAssistantEvents([
@@ -63,14 +95,54 @@ export function resolveQaUxStream(prompt: string): QaUxStream | undefined {
   };
 }
 
+function buildAgentStepEvents(
+  step: number,
+  steps: number,
+  label: string,
+  toolBody: Record<string, unknown>,
+) {
+  const commentary = {
+    id: `msg_mock_ux_agent_${step}`,
+    phase: "commentary" as const,
+    text: `Step ${step + 1} of ${steps}: checking the ${WORDS[step % WORDS.length]} before the next ${WORDS[(step + 5) % WORDS.length]}.`,
+  };
+  const last = step === steps - 1;
+  const plan = Array.from({ length: steps }, (_, index) => ({
+    step: `${label} ${WORDS[index % WORDS.length]} ${index + 1}`,
+    status: last || index < step ? "completed" : index === step ? "in_progress" : "pending",
+  }));
+  const marker = `ux-agent-step-${step + 1}`;
+  const surface = resolveCodeModeExecSurface(toolBody);
+  const execArgs =
+    surface === "native"
+      ? { input: `text(${JSON.stringify(marker)});` }
+      : surface === "guest"
+        ? { code: `return ${JSON.stringify(marker)};` }
+        : { command: `echo ${marker}` };
+  const toolEvents =
+    step % 2 === 1 && !last
+      ? buildScenarioToolCallEvents(toolBody, "exec", execArgs)
+      : buildScenarioToolCallEvents(toolBody, "progress_card", { plan });
+  const stream = new MockResponseStream(`resp_mock_ux_agent_${step}`);
+  stream.message(commentary);
+  for (const event of toolEvents) {
+    if (
+      event.type === "response.output_item.done" &&
+      (event.item.type === "function_call" || event.item.type === "custom_tool_call")
+    ) {
+      // SAFETY: The routing adapter emits these items through MockResponseStream.tool(MockToolCallItem).
+      stream.tool(event.item as MockToolCallItem);
+    }
+  }
+  return stream.complete(32);
+}
+
 function readIntOption(prompt: string, name: string, fallback: number, min: number, max: number) {
   const raw = new RegExp(`\\b${name}=(\\d+)`, "i").exec(prompt)?.[1];
   const value = raw === undefined ? fallback : Number.parseInt(raw, 10);
   return Math.min(max, Math.max(min, value));
 }
 
-// Mixed markdown (headings, paragraphs, lists, fenced code) so streaming exercises the block
-// shapes that change height when they close.
 function buildUxStreamText(targetLength: number) {
   const blocks: string[] = [];
   let length = 0;

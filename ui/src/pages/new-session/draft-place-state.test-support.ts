@@ -17,7 +17,6 @@ export function createRepositoryFixture(
   } = {},
 ) {
   if (typeof HTMLDialogElement !== "undefined" && !HTMLDialogElement.prototype.show) {
-    // JSDOM lacks show(); keep this nonmodal-dialog shim local to picker tests.
     onTestFinished(() => {
       Reflect.deleteProperty(HTMLDialogElement.prototype, "show");
     });
@@ -30,6 +29,7 @@ export function createRepositoryFixture(
   }
   const changed = vi.fn();
   const persistPreference = vi.fn();
+  const persistModelPreference = vi.fn();
   const readPreference = vi.fn<() => NewSessionPreference>(() => ({ worktree: true }));
   const request = vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>(
     async (method) =>
@@ -72,6 +72,7 @@ export function createRepositoryFixture(
   const gateway = {
     cloudProfiles: options.cloudProfiles ?? [{ id: "aws", providerId: "crabbox" }],
     cloudProfilesReady: true,
+    inventory: { ready: true, read: undefined },
     environments: [
       {
         id: "node:desktop",
@@ -82,6 +83,7 @@ export function createRepositoryFixture(
       },
     ],
     persistPreference,
+    persistModelPreference,
     readPreference,
   } as unknown as DraftGatewayState;
   const browser = new DraftPlaceBrowser(gateway, () => ({ context, isAdmin: true }), {
@@ -104,6 +106,7 @@ export function createRepositoryFixture(
     context,
     gateway,
     persistPreference,
+    persistModelPreference,
     readPreference,
     request,
     changed,

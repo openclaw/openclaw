@@ -91,7 +91,6 @@ export async function persistBindingMutation(params: {
   return false;
 }
 
-/** Native compatibility for the published synchronous SDK, retained during stable deprecation. */
 export function updateStoredBindingSync(params: {
   runtime: TelegramRuntime;
   binding: TelegramThreadBindingRecord;
@@ -115,7 +114,6 @@ export function updateStoredBindingSync(params: {
     let next: TelegramThreadBindingRecord | null = null;
     store.update(resolveStoredBindingKey(params.binding), (current) => {
       const canonical = current ? sanitizeStoredBinding(params.binding.accountId, current) : null;
-      // Only this owner's in-flight value can supersede newer memory-only facts here.
       observed =
         params.pendingValueJson === null && !canonical
           ? null
@@ -137,7 +135,6 @@ export function updateStoredBindingSync(params: {
     if (observed !== undefined) {
       return observed ? (params.update(observed) ?? observed) : null;
     }
-    // Without a canonical read, do not pin old routing over an unacknowledged commit.
     return params.pendingValueJson === undefined ? fallback() : undefined;
   }
 }

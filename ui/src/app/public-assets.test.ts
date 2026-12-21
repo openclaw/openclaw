@@ -1,4 +1,3 @@
-// Control UI tests cover public assets behavior.
 import { afterEach, describe, expect, it } from "vitest";
 import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.ts";
 import { controlUiPublicAssetPath, inferControlUiPublicAssetPath } from "./public-assets.ts";
@@ -25,6 +24,7 @@ describe("controlUiPublicAssetPath", () => {
     document.documentElement.setAttribute(attribute, `build-a-${firstHash}`);
     try {
       for (const asset of [
+        "favicon-still.svg",
         "favicon.svg",
         "apple-touch-icon.png",
         "manifest.webmanifest",

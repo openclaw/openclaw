@@ -6,6 +6,7 @@ import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/s
 import { readFileDescriptorBounded } from "../../infra/boundary-file-read.js";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { isMissingPathError } from "../../infra/errors.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
@@ -16,7 +17,11 @@ import {
   PINNED_MUTATION_ACTION_LABELS,
   type SandboxFsCommandPlan,
 } from "./fs-bridge-mutation-helper.js";
-import { SandboxFsPathGuard, type PinnedSandboxEntry } from "./fs-bridge-path-safety.js";
+import {
+  closeSandboxFileDescriptor,
+  SandboxFsPathGuard,
+  type PinnedSandboxEntry,
+} from "./fs-bridge-path-safety.js";
 import { parseSandboxStatMtimeMs, parseSandboxStatSize } from "./fs-bridge-stat-parse.js";
 import type { SandboxFsBridge, SandboxFsStat, SandboxResolvedPath } from "./fs-bridge.types.js";
 import {
@@ -43,7 +48,6 @@ export function createSandboxFsBridge(params: {
   return new SandboxFsBridgeImpl(params.sandbox, params.containerOnlyMounts);
 }
 
-/** Reference preparation uses the mounted bridge owner without expanding the SDK contract. */
 export async function resolveSandboxReferencePath(
   bridge: SandboxFsBridge,
   params: Parameters<SandboxFsBridge["resolvePath"]>[0],
@@ -68,8 +72,6 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     const mountsByContainer = this.mounts.toSorted(
       (a, b) => b.containerRoot.length - a.containerRoot.length,
     );
-    // Longest mount first keeps nested agent/skill mounts from being claimed by
-    // the broader workspace root during symlink and mutation safety checks.
     this.pathGuard = new SandboxFsPathGuard({
       mountsByContainer,
       containerOnlyMounts: this.containerOnlyMounts,
@@ -119,12 +121,10 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["resolvePinnedMutationTarget"]>>[0],
   ): Promise<{ policyPath: string; pinnedPath: string }> {
     const target = this.resolveResolvedPath(params);
-    // The container namespace is both the policy namespace and the runtime
-    // namespace for mounted sandboxes, so the two views agree here.
     const canonicalPath = await this.pathGuard.resolveCanonicalMutationTarget(
       target,
       PINNED_MUTATION_ACTION_LABELS[params.action],
-      { directory: params.action === "mkdir" },
+      { directory: params.action === "mkdir", signal: params.signal },
     );
     return { policyPath: canonicalPath, pinnedPath: canonicalPath };
   }
@@ -143,19 +143,23 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   async readDirectory(
     params: Parameters<NonNullable<SandboxFsBridge["readDirectory"]>>[0],
   ): Promise<DirectoryEntry[]> {
-    const target = this.resolveResolvedPath(params);
+    const { target, canonicalHostPath } = await this.pathGuard.resolveCanonicalReadTarget(
+      this.resolveResolvedPath(params),
+      "list directories",
+      params.signal,
+    );
     const result = await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind: "readdir",
         target,
-        pinned: await this.pathGuard.resolveAnchoredPinnedDirectoryEntry(
-          target,
-          "list directories",
-        ),
+        pinned: this.pathGuard.resolvePinnedDirectoryEntry(target, "list directories"),
       }),
       signal: params.signal,
     });
-    return parseDirectoryEntries(result.stdout.toString("utf8"));
+    return omitOpenClawIdKeys(
+      canonicalHostPath,
+      parseDirectoryEntries(result.stdout.toString("utf8")),
+    );
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -170,8 +174,17 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         kind: "copy",
         sourceTarget: source,
         destinationTarget: destination,
-        source: await this.pathGuard.resolveAnchoredPinnedEntry(source, "copy files"),
-        destination: await this.resolveMutationPin(destination, params.pinnedPath, "copy files"),
+        source: await this.pathGuard.resolveAnchoredPinnedEntry(
+          source,
+          "copy files",
+          params.signal,
+        ),
+        destination: await this.resolveMutationPin(
+          destination,
+          params.pinnedPath,
+          "copy files",
+          params.signal,
+        ),
         mkdir: params.mkdir !== false,
       }),
       signal: params.signal,
@@ -204,11 +217,15 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     const action = PINNED_MUTATION_ACTION_LABELS[kind];
     const target = this.resolveResolvedPath(params);
     this.ensureWriteAccess(target, action);
-    await this.pathGuard.assertPathSafety(target, { action, requireWritable: true });
+    await this.pathGuard.assertPathSafety(target, {
+      action,
+      requireWritable: true,
+      signal: params.signal,
+    });
     const buffer = Buffer.isBuffer(params.data)
       ? params.data
       : Buffer.from(params.data, params.encoding ?? "utf8");
-    const pinned = await this.resolveMutationPin(target, params.pinnedPath, action);
+    const pinned = await this.resolveMutationPin(target, params.pinnedPath, action, params.signal);
     const result = await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
         kind,
@@ -304,7 +321,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           mtimeMs: Math.trunc(opened.stat.mtimeMs),
         };
       } finally {
-        fs.closeSync(opened.fd);
+        await closeSandboxFileDescriptor(opened.fd);
       }
     }
     const resolved = await this.pathGuard.resolveCanonicalReadTarget(
@@ -312,10 +329,12 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       "stat files",
       params.signal,
     );
-    const anchoredTarget = await this.pathGuard.resolveAnchoredSandboxEntry(target, "stat files");
+    const anchoredTarget = await this.pathGuard.resolveAnchoredSandboxEntry(
+      target,
+      "stat files",
+      params.signal,
+    );
     const result = await this.runCheckedCommand({
-      // Keep stat's original parent/basename metadata semantics, while its
-      // boundary check validates the container-visible backing rather than a hidden host alias.
       checks: [{ target: resolved.target, options: { action: "stat files" } }],
       script: 'set -eu\ncd -- "$1"\nLC_ALL=C stat -c "%F|%s|%y" -- "$2"',
       args: [anchoredTarget.canonicalParentPath, anchoredTarget.basename],
@@ -347,9 +366,14 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   ): ReturnType<NonNullable<SandboxFsBridge["readFileWithSource"]>> {
     const opened = await this.pathGuard.openReadableFile(target, signal, expectedPolicyPath);
     try {
+      signal?.throwIfAborted();
       let data: Buffer;
       if (maxBytes === undefined) {
-        data = await readFileAsync(opened.fd);
+        const readOptions = {
+          signal,
+          encoding: null,
+        } satisfies fs.ReadFileOptionsWithBufferEncoding;
+        data = await readFileAsync(opened.fd, readOptions);
       } else {
         if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
           throw new RangeError("maxBytes must be a non-negative safe integer");
@@ -361,9 +385,8 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
         if (initialStat.size > maxBytes) {
           throw new RangeError(`File exceeds ${maxBytes} bytes`);
         }
-        // Read and recheck the same guarded descriptor so path swaps and file
-        // growth cannot bypass the byte limit or allocate an unbounded buffer.
         data = await readFileDescriptorBounded(opened.fd, maxBytes);
+        signal?.throwIfAborted();
         const finalStat = fs.fstatSync(opened.fd);
         if (!finalStat.isFile() || finalStat.size > maxBytes) {
           throw new RangeError(`File exceeds ${maxBytes} bytes`);
@@ -387,14 +410,14 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
           : {}),
       };
     } finally {
-      fs.closeSync(opened.fd);
+      await closeSandboxFileDescriptor(opened.fd);
     }
   }
 
   private async runCheckedCommand(
     plan: SandboxFsCommandPlan & { signal?: AbortSignal },
   ): Promise<SandboxBackendCommandResult> {
-    await this.pathGuard.assertPathChecks(plan.checks);
+    await this.pathGuard.assertPathChecks(plan.checks, plan.signal);
     return await this.sandbox.backend.runShellCommand({
       script: plan.script,
       args: plan.args,
@@ -411,7 +434,9 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
   }
 
   private resolveResolvedPath(params: { filePath: string; cwd?: string }): SandboxResolvedFsPath {
-    return resolveSandboxFsPathWithMounts(this.pathInput(params));
+    const target = resolveSandboxFsPathWithMounts(this.pathInput(params));
+    assertNotOpenClawIdKey(target.hostPath);
+    return target;
   }
 
   private pathInput(params: { filePath: string; cwd?: string }) {
@@ -425,20 +450,14 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     };
   }
 
-  /**
-   * Pins a mutation for a destination the caller already authorized via
-   * resolvePinnedMutationTarget. The canonical path is pinned lexically so no
-   * sandbox-writable path component is resolved again after authorization;
-   * the no-follow pinned walk then fails closed on any post-authorization
-   * swap instead of redirecting the mutation.
-   */
   private async resolveMutationPin(
     target: SandboxResolvedFsPath,
     pinnedPath: string | undefined,
     action: string,
+    signal?: AbortSignal,
   ): Promise<PinnedSandboxEntry> {
     if (pinnedPath === undefined) {
-      return await this.pathGuard.resolveAnchoredPinnedEntry(target, action);
+      return await this.pathGuard.resolveAnchoredPinnedEntry(target, action, signal);
     }
     return this.pathGuard.resolvePinnedEntry(
       this.authorizedPinnedTarget(target, pinnedPath, action),
@@ -453,9 +472,6 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     options?: { directory?: boolean },
   ): SandboxResolvedFsPath {
     const canonicalPath = normalizeContainerPathCore(pinnedPath);
-    // File-backed pins must preserve the requested basename so the mutation
-    // lands on the authorized entry. Directory pins authorize the full
-    // directory, which an existing alias may rename.
     if (
       !options?.directory &&
       path.posix.basename(canonicalPath) !== path.posix.basename(target.containerPath)

@@ -70,7 +70,6 @@ export async function withPublishedMemoryExecution(
     if (!source) {
       throw new Error("Memory publication requires its live file owner");
     }
-    // Retain across fallback preparation; a no-op generation never opens a native worker.
     execution = captureOpenClawAgentDatabaseExecution(options, {
       expectedIdentity: {
         kind: "file",
@@ -118,9 +117,7 @@ export async function runMemoryPublication<T>(params: {
   );
 }
 
-/** Small publications use one request; larger inputs retain their bounded transfer scope. */
 export async function publishMemorySource(params: Parameters<typeof publishMemorySourceOnce>[0]) {
-  // Preparation may splice the group, so capture its members before publishing.
   const printed = Array.isArray(params.replacement) ? [...params.replacement] : params.replacement;
   try {
     return await publishMemorySourceOnce(params);
@@ -141,7 +138,6 @@ async function publishMemorySourceOnce(params: {
   const { replacement, state, execute, run, publish, prepare, assertPublished } = params;
   if (Array.isArray(replacement)) {
     return publish(() => {
-      // Preparation may exclude files edited while their embeddings were in flight.
       const sources = memoryPublicationGroup(replacement);
       if (!sources) {
         throw new Error("Memory publication group exceeds its bounded transfer");
@@ -152,7 +148,15 @@ async function publishMemorySourceOnce(params: {
   const inline = memoryPublicationInline(replacement);
   if (inline) {
     return publish(
-      () => execute({ type: "source.replace.inline", input: { ...inline, state: state() } }),
+      () =>
+        execute({
+          type: "source.replace.inline",
+          input: {
+            header: memoryPublicationHeader(replacement),
+            fragments: inline.fragments,
+            state: state(),
+          },
+        }),
       prepare,
     );
   }
@@ -163,11 +167,14 @@ async function publishMemorySourceOnce(params: {
       await scope.execute({ type: "stage.append", input: { fragments } });
     }
     const result = await publish(
-      () => scope.execute({ type: "source.replace", input: { state: state() } }),
+      () =>
+        scope.execute({
+          type: "source.replace",
+          input: { state: state(), verifiedFile: replacement.verifiedFile },
+        }),
       prepare,
     );
     assertPublished?.();
-    // Thrown failures close through the host owner; another command could hide the write outcome.
     if (result === undefined) {
       await scope.execute({ type: "stage.discard", input: undefined });
     }
@@ -175,7 +182,6 @@ async function publishMemorySourceOnce(params: {
   });
 }
 
-/** Cache entries are content-addressed; the worker excludes forgotten sessions. */
 export async function publishMemoryEmbeddingCache(params: {
   scope: PublicationScope;
   mutation: MemoryEmbeddingCacheMutation;

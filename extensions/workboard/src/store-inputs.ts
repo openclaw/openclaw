@@ -4,7 +4,7 @@ import type {
   WorkboardDiagnostic,
   WorkboardEvent,
   WorkboardLaunchState,
-  WorkboardResultEvidence,
+  WorkboardVerification,
   WorkboardWorkspace,
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
@@ -30,7 +30,6 @@ type WorkboardCardInput = {
   idempotencyKey?: unknown;
   skills?: unknown;
   workspace?: unknown;
-  /** Trusted mutation provenance; not accepted from public tool schemas. */
   workspaceAccess?: unknown;
   maxRuntimeSeconds?: unknown;
   maxRetries?: unknown;
@@ -41,15 +40,12 @@ type WorkboardCardInput = {
 };
 
 export type WorkboardCardPatch = WorkboardCardInput;
-/** Internal builders carry launch state separately from untrusted metadata. */
 export type WorkboardOwnedCardPatch = WorkboardCardPatch & {
   ownedLaunch?: WorkboardLaunchState;
-  ownedEvidence?: WorkboardResultEvidence[];
 };
 export type WorkboardUpdateCardOptions = {
   automationLaunch?: WorkboardLaunchState;
-  /** Replaces automation.evidence; built only by Workboard's evidence writers. */
-  automationEvidence?: WorkboardResultEvidence[];
+  automationVerifications?: WorkboardVerification[];
   allowMetadataDependencyLinks?: boolean;
   enforceStatusHolds?: boolean;
   event?: Omit<WorkboardEvent, "id" | "at">;
@@ -98,7 +94,6 @@ export type WorkboardClaimInput = WorkboardMutationScope & {
 };
 export type WorkboardClaimOptions = {
   assertOwnerCurrent?: () => void;
-  /** Trusted dispatcher guard; never accepted from public tool or gateway input. */
   expectedAuthority?: {
     boardId: string;
     status: WorkboardCard["status"];
@@ -106,7 +101,6 @@ export type WorkboardClaimOptions = {
     workspace?: WorkboardWorkspace;
     workspaceAccess?: WorkboardWorkspaceAccess;
   };
-  /** Trusted legacy-card adoption; applied only while expectedAuthority still matches. */
   adoptWorkspaceAccess?: WorkboardWorkspaceAccess;
 };
 export type WorkboardHeartbeatInput = WorkboardMutationScope & {
@@ -123,13 +117,10 @@ export type WorkboardCompleteInput = WorkboardMutationScope & {
   proofId?: unknown;
   artifacts?: unknown;
   createdCardIds?: unknown;
-  /** Optional worker claims; never required and never checked before completion. */
-  claims?: unknown;
 };
 export type WorkboardVerifyInput = {
   scope?: unknown;
   outcome?: unknown;
-  claimId?: unknown;
   proofId?: unknown;
   artifactId?: unknown;
   runId?: unknown;
@@ -171,6 +162,7 @@ export type WorkboardReclaimInput = Pick<WorkboardReassignInput, "status" | "rea
 export type WorkboardBoardInput = {
   id?: unknown;
   kind?: unknown;
+  scope?: unknown;
   name?: unknown;
   description?: unknown;
   icon?: unknown;
@@ -206,7 +198,6 @@ export type WorkboardNotificationEventsInput = WorkboardNotificationListOptions 
 export type WorkboardMutationScope = {
   ownerId?: unknown;
   token?: unknown;
-  /** Host run id of the calling agent turn; refuses writes from a superseded attempt. */
   runId?: unknown;
 };
 

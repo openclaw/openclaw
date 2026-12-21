@@ -2,17 +2,23 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { resolveConfiguredGitHubHost } from "../agents/github-host.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { withProjectCheckoutLifecycle } from "./project-checkout.js";
+import { parseProjectGitUrl } from "./project-git-url.js";
 import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
-import type { ProjectRegistryIdentity, ProjectRegistryRecord } from "./project-registry.types.js";
+import type {
+  ProjectRegistryIdentity,
+  ProjectRegistryInsert,
+  ProjectRegistryRecord,
+} from "./project-registry.types.js";
 import { isWorkspaceProjectId, WORKSPACE_PROJECT_ID_PREFIX } from "./workspace-project-id.js";
 
 export {
@@ -77,6 +83,19 @@ export async function listProjectRegistry(
   return [...workspaces, ...(stored?.projects ?? [])].toSorted(compareProjects);
 }
 
+export async function findProjectsByCanonicalGitUrl(
+  cfg: OpenClawConfig,
+  canonicalUrl: string,
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+): Promise<ProjectRegistryRecord[]> {
+  const githubHost = resolveConfiguredGitHubHost(cfg);
+  return (await listProjectRegistry(cfg, options)).filter(
+    (project) =>
+      project.originUrl !== undefined &&
+      parseProjectGitUrl(project.originUrl, githubHost)?.url === canonicalUrl,
+  );
+}
+
 export function resolveWorkspaceProject(
   cfg: OpenClawConfig,
   id: string,
@@ -122,7 +141,6 @@ type ProjectRegistrySelection = {
   withRollback: <T>(run: (assertCurrent: () => void) => Promise<T>) => Promise<T>;
 };
 
-/** Retain the original database and reacquire the selected checkout for each finite operation. */
 export async function selectStoredProjectRegistry(
   id: string,
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & { signal?: AbortSignal } = {},
@@ -167,7 +185,6 @@ export async function selectStoredProjectRegistry(
             waitMs: acquisitionOptions?.waitMs,
           },
           async (lease) => {
-            // Cancellation stops new effects; checkout custody also owns their rollback.
             signal?.removeEventListener("abort", abortAcquisition);
             const operationSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
             try {
@@ -207,8 +224,6 @@ export async function selectStoredProjectRegistry(
                 },
               );
             } finally {
-              // Resume cancellation while the native owner drains retained settlement and
-              // selects unknown/lost/abort errors after this callback's cleanup has settled.
               signal?.addEventListener("abort", abortAcquisition, { once: true });
               if (signal?.aborted) {
                 abortAcquisition();
@@ -223,10 +238,12 @@ export async function selectStoredProjectRegistry(
   };
 }
 
-export async function resolveRecordedProjectRoot(
+export async function resolveRecordedProjectByRoot(
   projectPath: string,
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
-): Promise<string | undefined> {
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
+    source?: ProjectRegistryInsert["source"];
+  } = {},
+): Promise<ProjectRegistryRecord | undefined> {
   const context = captureOpenClawStateWorkerContext(options);
   const repoRoot = await fs.realpath(projectPath).catch(() => undefined);
   if (!repoRoot) {
@@ -234,8 +251,36 @@ export async function resolveRecordedProjectRoot(
   }
   const { executeOpenClawStateWorker } = await import("../state/openclaw-state-worker-store.js");
   return await executeOpenClawStateWorker(context, {
-    type: "projects.findRoot",
-    input: { repoRoot },
+    type: "projects.findByRoot",
+    input: { repoRoot, source: options.source },
+  });
+}
+
+export async function renameProjectRegistry(
+  project: ProjectRegistryRecord,
+  displayName: string,
+  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
+): Promise<ProjectRegistryRecord | undefined> {
+  const env = cloneEnvWithPlatformSemantics(options.env ?? process.env);
+  const context = captureOpenClawStateWorkerContext({ path: options.path, env });
+  return await withProjectCheckoutLifecycle(project.repoRoot, { context }, async (lease) => {
+    const { runWithOpenClawStateLeasesWorker } =
+      await import("../state/openclaw-state-lease-worker-operation.js");
+    return await runWithOpenClawStateLeasesWorker([lease], context, (scope, identities) =>
+      scope.execute({
+        type: "projects.rename",
+        input: {
+          project: {
+            id: project.id,
+            repoRoot: project.repoRoot,
+            source: project.source,
+            originUrl: project.originUrl,
+            displayName,
+          },
+          leases: identities,
+        },
+      }),
+    );
   });
 }
 

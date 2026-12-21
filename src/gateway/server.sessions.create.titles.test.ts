@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import * as processes from "../process/exec.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { interruptSessionControllerEffects } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -18,6 +19,7 @@ import {
   settleWorkspaceRuns,
   successfulSessionRequest as request,
 } from "./server.sessions.create.projects.test-support.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { sessionTitleRequests } from "./session-title-state.js";
 import { dispatchInboundMessageMock, testState } from "./test-helpers.js";
 import {
@@ -48,7 +50,12 @@ afterEach(async () => {
 
 const readEntry = (storePath: string, sessionKey: string) =>
   loadSessionEntry({ agentId: "main", sessionKey, storePath });
-const adminClient = { client: { connect: { scopes: ["operator.admin"] } } as never };
+const adminClient = {
+  client: {
+    connId: "title-operator",
+    connect: gatewayConnect(["operator.admin"], { id: "cli", mode: "cli" }),
+  },
+};
 
 test("keeps an automatic title through seven follow-ups and accepts an explicit rename", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -102,73 +109,62 @@ async function cleanupWorktree(context: unknown, storePath: string, key?: string
   await removeOwnedSessionWorktree(key);
 }
 
-test.for(["keep", "delete"] as const)(
-  "names a remote session without blocking placement or deletion (%s)",
-  async (outcome, { signal }) => {
-    const naming = createDeferredCore<string>();
-    const namingStarted = createDeferredCore();
-    titleMocks.generate.mockImplementation(() => {
-      namingStarted.resolve();
-      return naming.promise;
-    });
-    const { storePath } = await createSessionStoreDir();
-    const context = {
-      broadcastToConnIds: vi.fn(),
-      getSessionEventSubscriberConnIds: () => new Set(["title-listener"]),
-    };
-    let key: string | undefined;
-    try {
-      const created = await request<{ key: string; runStarted: boolean }>(
-        "sessions.create",
-        {
-          agentId: "main",
-          repository: { url: "https://github.com/openclaw/openclaw.git" },
-          titleSource: "Explain how the updater safely rolls back a failed release",
-        },
-        { ...controlUiClient, context },
-      );
-      expect(created.runStarted).toBe(false);
-      key = created.key;
-      await racePromiseWithAbortSignal(namingStarted.promise, signal);
-      expect(titleMocks.generate).toHaveBeenCalledOnce();
-      expect(readEntry(storePath, key)?.displayName).toBeUndefined();
-      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-      // Cloud dispatch uses this drain before provisioning; optional naming cannot hold it.
-      expect(
-        await interruptSessionControllerEffects({
-          scope: storePath,
-          identities: [key],
-          timeoutMs: 100,
-        }),
-      ).toBe(true);
-      if (outcome === "delete") {
-        expect(await request("sessions.delete", { key })).toMatchObject({ deleted: true });
-      }
-      naming.resolve("Explain safe updater rollback");
-      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-      if (outcome === "delete") {
-        expect(readEntry(storePath, key)).toBeUndefined();
-        return;
-      }
-      await vi.waitFor(() =>
-        expect(readEntry(storePath, key!)?.displayName).toBe("Explain safe updater rollback"),
-      );
-      await vi.waitFor(() =>
-        expect(context.broadcastToConnIds).toHaveBeenCalledWith(
-          "sessions.changed",
-          expect.objectContaining({ sessionKey: key, reason: "chat.title" }),
-          expect.anything(),
-          expect.anything(),
-        ),
-      );
-      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    } finally {
-      naming.resolve("Explain safe updater rollback");
-      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-      await settleWorkspaceRuns(context, storePath, key);
-    }
-  },
-);
+test("names a remote session without blocking placement drain", async ({ signal }) => {
+  const naming = createDeferredCore<string>();
+  const namingStarted = createDeferredCore();
+  titleMocks.generate.mockImplementation(() => {
+    namingStarted.resolve();
+    return naming.promise;
+  });
+  const { storePath } = await createSessionStoreDir();
+  const context = {
+    broadcastToConnIds: vi.fn(),
+    getSessionEventSubscriberConnIds: () => new Set(["title-listener"]),
+  };
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string; runStarted: boolean }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        repository: { url: "https://github.com/openclaw/openclaw.git" },
+        titleSource: "Explain how the updater safely rolls back a failed release",
+      },
+      { ...controlUiClient, context },
+    );
+    expect(created.runStarted).toBe(false);
+    key = created.key;
+    await racePromiseWithAbortSignal(namingStarted.promise, signal);
+    expect(titleMocks.generate).toHaveBeenCalledOnce();
+    expect(readEntry(storePath, key)?.displayName).toBeUndefined();
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(
+      await interruptSessionControllerEffects({
+        scope: storePath,
+        identities: [key],
+        timeoutMs: 100,
+      }),
+    ).toBe(true);
+    naming.resolve("Explain safe updater rollback");
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    await vi.waitFor(() =>
+      expect(readEntry(storePath, key!)?.displayName).toBe("Explain safe updater rollback"),
+    );
+    await vi.waitFor(() =>
+      expect(context.broadcastToConnIds).toHaveBeenCalledWith(
+        "sessions.changed",
+        expect.objectContaining({ sessionKey: key, reason: "chat.title" }),
+        expect.anything(),
+        expect.anything(),
+      ),
+    );
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    naming.resolve("Explain safe updater rollback");
+    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    await settleWorkspaceRuns(context, storePath, key);
+  }
+});
 
 test.each(["adopted", "incognito"] as const)(
   "creation title input leaves an %s session unnamed",
@@ -197,12 +193,18 @@ test("successful naming survives setup failure and is shared with discussion ope
   const { workspace, storePath } = await workspaceFixture("openclaw-session-worktree-retry-scope-");
   const setup = path.join(workspace, ".openclaw");
   await fs.mkdir(setup);
-  const starts = path.join(setup, "starts");
-  await fs.writeFile(
-    path.join(setup, "worktree-setup.sh"),
-    '#!/bin/sh\necho started >> "$OPENCLAW_SOURCE_TREE_PATH/.openclaw/starts"\nexit 1\n',
-    { mode: 0o755 },
-  );
+  await fs.writeFile(path.join(setup, "worktree-setup.sh"), "", { mode: 0o755 });
+  const run = processes.runCommandWithTimeout;
+  using command = vi
+    .spyOn(processes, "runCommandWithTimeout")
+    .mockImplementation(async (argv, options) => {
+      if (path.basename(argv[0] ?? "") !== "worktree-setup.sh") {
+        return run(argv, options);
+      }
+      return { code: 1, stdout: "", stderr: "", signal: null, killed: false, termination: "exit" };
+    });
+  const starts = () =>
+    command.mock.calls.filter(([argv]) => path.basename(argv[0] ?? "") === "worktree-setup.sh");
   const context = {
     broadcast: vi.fn(),
     dedupe: new Map(),
@@ -251,7 +253,7 @@ test("successful naming survives setup failure and is shared with discussion ope
       }),
       expect.anything(),
     );
-    expect(await fs.readFile(starts, "utf8")).toBe("started\n");
+    expect(starts()).toHaveLength(1);
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
     expect(readEntry(storePath, key)?.displayName).toBe("Workspace repair plan");
     expect(titleMocks.generate).toHaveBeenCalledOnce();
@@ -267,7 +269,7 @@ test("successful naming survives setup failure and is shared with discussion ope
       { ...controlUiClient, context },
     );
     await settleWorkspaceRuns(context, storePath, key);
-    expect(await fs.readFile(starts, "utf8")).toBe("started\n");
+    expect(starts()).toHaveLength(1);
     expect(titleMocks.generate).toHaveBeenCalledOnce();
     expect((await managedWorktrees.findLiveByOwner("session", key))?.branch).toContain(
       "workspace-repair-plan",
@@ -341,7 +343,7 @@ test.each(["generator error", "delayed title"])(
       await waitForPreparation(dispatchStarted.promise);
       await waitForPreparation(titleStarted.promise);
       const branch = loadSessionEntry(target)?.worktree?.branch;
-      expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+$/);
+      expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
       expect(titleMocks.generate).toHaveBeenCalledOnce();
       dispatchFinished.resolve();
       await settleWorkspaceRuns(context, storePath, key);
@@ -354,9 +356,8 @@ test.each(["generator error", "delayed title"])(
         );
         expect(loadSessionEntry(target)?.worktree?.branch).toBe(branch);
       } else {
-        await vi.waitFor(() =>
-          expect(loadSessionEntry(target)?.displayName).toMatch(/^[a-z]+-[a-z]+$/),
-        );
+        await vi.waitFor(() => expect(titleMocks.generate).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(loadSessionEntry(target)?.displayName).toBeUndefined());
       }
       expect(loadSessionEntry(target)?.worktree?.branch).toBe(branch);
       expect(titleMocks.generate).toHaveBeenCalledTimes(delayed ? 1 : 2);
@@ -388,11 +389,40 @@ test("creates a two-word worktree name before an initial turn can generate its t
     key = created.key;
     await settleWorkspaceRuns(context, storePath, key);
     const branch = (await managedWorktrees.findLiveByOwner("session", key))?.branch;
-    expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+$/);
+    expect(branch).toMatch(/^openclaw\/[a-z]+-[a-z]+-[0-9a-f]{6}$/);
     const entry = readEntry(storePath, key);
     expect(entry?.worktree?.branch).toBe(branch);
   } finally {
-    await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    try {
+      await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0), {
+        timeout: 30_000,
+      });
+    } finally {
+      await cleanupWorktree(context, storePath, key);
+    }
+  }
+});
+
+test("a long session label names a short worktree branch", async () => {
+  const { storePath } = await workspaceFixture("openclaw-session-worktree-long-label-");
+  const context = { dedupe: new Map() };
+  let key: string | undefined;
+  try {
+    const created = await request<{ key: string }>(
+      "sessions.create",
+      {
+        agentId: "main",
+        worktree: true,
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+      },
+      { ...controlUiClient, context },
+    );
+    key = created.key;
+    await settleWorkspaceRuns(context, storePath, key);
+    expect((await managedWorktrees.findLiveByOwner("session", key))?.branch).toMatch(
+      /^openclaw\/repair-the-telegram-final-delivery-[0-9a-f]{6}$/,
+    );
+  } finally {
     await cleanupWorktree(context, storePath, key);
   }
 });

@@ -17,21 +17,26 @@ export type HandleDirectiveOnlyParams = {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
   sessionKey: string;
+  runtimePolicySessionKey: string;
   storePath?: string;
   elevatedEnabled: boolean;
   elevatedAllowed: boolean;
   elevatedFailures?: Array<{ gate: string; key: string }>;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   allowedModelCatalog: ModelCatalogEntry[];
+  resolveThinkingCatalog?: (selection: {
+    provider: string;
+    model: string;
+  }) => Promise<ModelCatalogEntry[] | undefined>;
   thinkingCatalog?: ModelCatalogEntry[];
   resetModelOverride: boolean;
   provider: string;
-  model: string;
+  model: string | undefined;
   initialModelLabel: string;
   formatModelSwitchEvent: (label: string, alias?: string) => string;
   canPersistStickyModelSelection?: boolean;
@@ -49,13 +54,12 @@ export type HandleDirectiveOnlyParams = {
   gatewayClientScopes?: string[];
   commandAuthorized?: boolean;
   senderIsOwner?: boolean;
-  /** Mixed messages consume the transaction outcome without repeating persistence. */
   persistenceState?: {
     outcome:
       | {
           kind: "pending" | "applied";
           provider: string;
-          model: string;
+          model: string | undefined;
           modelCatalog?: ModelCatalogEntry[];
         }
       | { kind: "rejected"; errorText: string };

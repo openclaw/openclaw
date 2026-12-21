@@ -1,4 +1,3 @@
-// Redirect header helpers retain only cross-origin-safe request headers.
 import { normalizeHeadersInitForFetch } from "../fetch-headers.js";
 
 const CROSS_ORIGIN_REDIRECT_SAFE_HEADERS = new Set([
@@ -17,10 +16,6 @@ const CROSS_ORIGIN_REDIRECT_SAFE_HEADERS = new Set([
   "user-agent",
 ]);
 
-/**
- * Keeps only headers that are safe to replay after a redirect crosses origins.
- * Authorization/cookie-like metadata must be dropped before the follow-up fetch.
- */
 export function retainSafeHeadersForCrossOriginRedirect(
   headers?: HeadersInit | Record<string, string>,
 ): Record<string, string> | undefined {

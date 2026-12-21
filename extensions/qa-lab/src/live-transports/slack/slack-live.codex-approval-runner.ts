@@ -47,8 +47,6 @@ export async function runSlackCodexApprovalScenario(params: {
     (result) => ({ kind: "success", result }) as const,
     (error: unknown) => ({ error, kind: "failure" }) as const,
   );
-  // Kill the gateway process tree before deleting the probe. Agent completion
-  // does not prove the native Codex turn has stopped writing after an interrupt.
   const cleanupErrors: unknown[] = [];
   try {
     await quiesceCodexApprovalAgentRun({

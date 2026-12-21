@@ -42,7 +42,7 @@ afterEach(() => {
 const createService = createMockGatewayService;
 const startArgs = { env: {}, stdout: process.stdout };
 const gatewayCommand = { programArguments: ["openclaw", "gateway", "run"] };
-function startableService(overrides: Partial<GatewayService> = {}) {
+function startableService(overrides: Partial<GatewayService>) {
   return createService({
     readCommand: vi.fn(async () => gatewayCommand),
     isLoaded: vi.fn(async () => true),
@@ -235,7 +235,6 @@ describe("readGatewayServiceState", () => {
           errorCode: "ENOENT",
         });
         if (node) {
-          // Only the fixture HOME contains definitions; no native manager is contacted.
           const access = fs.access;
           vi.spyOn(fs, "access").mockImplementation(async (target, mode) => {
             if (!String(target).startsWith(`${home}${path.sep}`)) {
@@ -256,14 +255,11 @@ describe("readGatewayServiceState", () => {
             throw Object.assign(new Error("permission denied"), { code: "EACCES" });
           }
           if (name === "/run/systemd/system") {
-            // Absence/listener cases have no host manager; uninspectable units
-            // keep a booted host so unavailable tools cannot certify absence.
             if (condition === "absent" || portUsage) {
               throw Object.assign(new Error("missing"), { code: "ENOENT" });
             }
             return directory;
           }
-          // The host may run systemd; this fixture models a separate managerless namespace.
           if (name === "/run/systemd" || /^\/run\/user\/\d+\/systemd$/.test(name)) {
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
           }

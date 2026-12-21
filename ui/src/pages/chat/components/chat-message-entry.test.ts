@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -10,10 +10,9 @@ import { createChatThreadHarness } from "./chat-message-native.test-support.tsx"
 import { toggleTranscriptSearch } from "./chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement as required,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function pendingSend(id: string): ChatQueueItem {
@@ -99,8 +98,7 @@ function bubbles(container: HTMLElement) {
 }
 
 describe("chat transcript entry lifecycle", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",
@@ -148,12 +146,253 @@ describe("chat transcript entry lifecycle", () => {
     },
   );
 
+  it("keeps the next turn bright as a previous run finishes and the send gets its own run", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("previous", "Finishing up.");
+    const next = { ...pendingSend("Next turn"), queueMode: "steer" as const };
+    view.set({ stream: null, runActive: false, runWorking: true, runId: null, queue: [next] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+    view.set({ runId: next.sendRunId, runActive: true });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
+  it("keeps an unacknowledged opener bright when it replays during a later run", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Original turn"), sendAttempts: 1 };
+    view.set({ queue: [opener] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("another-client", "A later turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+  });
+
+  it.each([
+    { target: null, mode: "steer" as const, busy: false },
+    { target: "working", mode: undefined, busy: true },
+    { target: "earlier", mode: "steer" as const, busy: true },
+    { target: "earlier", mode: undefined, busy: true },
+    { target: null, mode: undefined, busy: false },
+  ])(
+    "restores the original target on a cold replay ($target, $mode)",
+    async ({ target, mode, busy }) => {
+      const view = await setupEntryTranscript();
+      view.startReply("working", "Continuing.");
+      const restored = {
+        ...pendingSend("Restored"),
+        sendAttempts: 2,
+        queueMode: mode,
+        displayTargetRunId: target,
+      };
+      view.set({ queue: [restored] });
+      expect(
+        required(view.container, ".chat-group.user .chat-bubble").hasAttribute("aria-busy"),
+      ).toBe(busy);
+      expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(
+        Number(busy),
+      );
+    },
+  );
+
+  it("dims a session-level correction before dispatch and after reload with no unique run ID", async () => {
+    const view = await setupEntryTranscript();
+    const pending = {
+      ...pendingSend("Session correction"),
+      queueMode: "steer" as const,
+      sendState: "submitting" as const,
+      sendAttempts: 0,
+    };
+    view.set({ runActive: true, runWorking: true, runId: null, queue: [pending] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    const announcement = required(live, "span");
+    view.set({ queue: [{ ...pending }] });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+    const restored = {
+      ...pending,
+      sendState: "sending" as const,
+      displayTargetRunId: null,
+      waitingForInjection: true as const,
+      sendAttempts: 2,
+    };
+    view.set({ runActive: false, queue: [restored] });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+  });
+
+  it("does not retarget a turn-opening steer to a later run during replay", async () => {
+    const view = await setupEntryTranscript();
+    const opener = { ...pendingSend("Start a turn"), queueMode: "steer" as const, sendAttempts: 1 };
+    view.set({ queue: [opener], runId: opener.sendRunId, runActive: true });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    view.set({ queue: [{ ...opener, sendState: "waiting-reconnect" }] });
+    view.startReply("later", "Someone else started another turn.");
+    view.set({ queue: [{ ...opener, sendAttempts: 2 }] });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+  });
+
+  it("keeps a retried explicit correction dimmed while the original run is active", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Waiting for a tool.");
+    const correction = {
+      ...pendingSend("Correction"),
+      queueMode: "steer" as const,
+      displayTargetRunId: "working",
+    };
+    view.set({ queue: [{ ...correction, sendAttempts: 2 }] });
+    expect(
+      required(view.container, ".chat-group.user .chat-bubble").getAttribute("aria-busy"),
+    ).toBe("true");
+  });
+
+  it.each(["steer", undefined] as const)(
+    "does not infer a new target for legacy %s replays",
+    async (queueMode) => {
+      const view = await setupEntryTranscript();
+      view.startReply("later", "Another prompt.");
+      const legacy = { ...pendingSend("Legacy"), queueMode, sendAttempts: 1 };
+      view.set({ queue: [{ ...legacy, sendState: "waiting-reconnect" }] });
+      view.set({ queue: [{ ...legacy, sendAttempts: 2 }] });
+      expect(
+        required(view.container, ".chat-group.user .chat-bubble").hasAttribute("aria-busy"),
+      ).toBe(false);
+      expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(0);
+    },
+  );
+
+  it("keeps one waiting announcement through disconnect and replay, then clears it on failure", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Checking.");
+    const correction = {
+      ...pendingSend("Keep waiting"),
+      displayTargetRunId: "working",
+      sendAttempts: 1,
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    const announcement = required(live, "span");
+    view.set({ queue: [{ ...correction, sendState: "waiting-reconnect" }], connected: false });
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.firstElementChild).toBe(announcement);
+    expect(required(view.container, ".chat-send-status").textContent).toContain(
+      "Waiting for reconnect",
+    );
+    view.set({ queue: [{ ...correction, sendAttempts: 2 }], connected: true });
+    expect(live.firstElementChild).toBe(announcement);
+    view.set({
+      queue: [{ ...correction, sendAttempts: 2, sendState: "failed", sendError: "Rejected" }],
+    });
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+    expect(required(view.container, ".chat-send-status").textContent).toContain("Not sent");
+  });
+
+  it("dims an inherited steer only while a different run is active", async () => {
+    const view = await setupEntryTranscript();
+    const correction = pendingSend("Correction");
+    view.startReply("working", "One moment.");
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    view.set({ runFinalizing: true, runFinishing: true });
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+  });
+
+  it("dims a correction from the first frame while streamed text replaces the working indicator", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "The update includes changes to ");
+    const correction = { ...pendingSend("Focus on search."), queueMode: "steer" as const };
+    view.set({ runWorking: false, runFinalizing: true, queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(required(view.container, ".chat-delivery-announcement").childElementCount).toBe(1);
+    view.set({ stream: "The update includes changes to search." });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("keeps a submitted correction and its announcement pending through finishing until receipt", async () => {
+    const view = await setupEntryTranscript();
+    view.startReply("working", "Finishing the first step.");
+    const correction = {
+      ...pendingSend("Correction"),
+      queueMode: "steer" as const,
+      sendAttempts: 1,
+      displayTargetRunId: "working",
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    const announcement = required(live, "span");
+    for (const patch of [
+      { runFinalizing: true, runFinishing: true },
+      { runActive: false, runId: null, stream: null },
+      { runActive: true, runId: "later", runFinishing: false },
+    ]) {
+      view.set(patch);
+      expect(bubble.getAttribute("aria-busy")).toBe("true");
+      expect(live.firstElementChild).toBe(announcement);
+    }
+    view.set({
+      queue: [],
+      messages: [
+        saved("user", correction.text, correction.createdAt, {
+          seq: 3,
+          idempotencyKey: correction.sendRunId,
+          steerTargetRunId: "working",
+        }),
+      ],
+    });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
+  it("waits for the receipt after a correction is replayed without its original run", async () => {
+    const view = await setupEntryTranscript();
+    const correction = {
+      ...pendingSend("Still waiting"),
+      sendAttempts: 2,
+      displayTargetRunId: "finished",
+    };
+    view.set({ queue: [correction] });
+    const bubble = required(view.container, ".chat-group.user .chat-bubble");
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(bubble.getAttribute("aria-busy")).toBe("true");
+    expect(live.childElementCount).toBe(1);
+    view.set({
+      queue: [],
+      messages: [
+        saved("user", correction.text, correction.createdAt, {
+          seq: 4,
+          idempotencyKey: correction.sendRunId,
+          steerTargetRunId: "finished",
+        }),
+      ],
+    });
+    expect(required(view.container, ".chat-group.user .chat-bubble")).toBe(bubble);
+    expect(bubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(0);
+  });
+
   it("keeps consecutive pending steers in place through their history handoff", async () => {
     const view = await setupEntryTranscript();
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
     const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
-    view.set({ queue: [first] });
-    // Join the first row's commit before delivering the mocked native end offset.
+    view.set({ queue: [first], runId: "working", runActive: true, runWorking: true });
     await flushDeferredRowPrune();
     const thread = required(view.container, ".chat-thread");
     thread.dispatchEvent(new Event("scroll"));
@@ -166,6 +405,13 @@ describe("chat transcript entry lifecycle", () => {
       "Second input",
     ]);
     expect(pendingBubbles[0]).toBe(firstBubble);
+    const live = required(view.container, ".chat-delivery-announcement");
+    expect(live.childElementCount).toBe(2);
+    const secondAnnouncement = live.lastElementChild;
+    expect(pendingBubbles.map((bubble) => bubble.getAttribute("aria-busy"))).toEqual([
+      "true",
+      "true",
+    ]);
 
     view.props.messages = [first, second].map((input, index) => ({
       role: "user",
@@ -173,9 +419,17 @@ describe("chat transcript entry lifecycle", () => {
       timestamp: input.createdAt,
       __openclaw: { id: input.id, seq: index + 1, idempotencyKey: input.sendRunId },
     }));
-    view.set({ queue: [] });
+    const [confirmedFirst, confirmedSecond] = view.props.messages;
+    view.set({ messages: [confirmedFirst], queue: [second] });
+    expect(firstBubble.hasAttribute("aria-busy")).toBe(false);
+    expect(live.childElementCount).toBe(1);
+    expect(live.firstElementChild).toBe(secondAnnouncement);
+    expect(pendingBubbles[1]?.getAttribute("aria-busy")).toBe("true");
+    view.set({ messages: [confirmedFirst, confirmedSecond], queue: [] });
     const settledBubbles = bubbles(view.container).filter((bubble) => bubble.dataset.messageText);
     expect(settledBubbles).toHaveLength(2);
+    expect(live.childElementCount).toBe(0);
+    expect(settledBubbles.every((bubble) => !bubble.hasAttribute("aria-busy"))).toBe(true);
     settledBubbles.forEach((bubble, index) => expect(bubble).toBe(pendingBubbles[index]));
   });
 
@@ -218,6 +472,18 @@ describe("chat transcript entry lifecycle", () => {
       }),
     ];
     const view = await setupEntryTranscript(history);
+    if (!view.transcript.isPositionSettled) {
+      const settledPosition = Promise.withResolvers<void>();
+      const unsubscribe = view.transcript.subscribe(() => {
+        if (view.transcript.isPositionSettled) {
+          unsubscribe();
+          settledPosition.resolve();
+        }
+      });
+      onTestFinished(unsubscribe);
+      await settledPosition.promise;
+      flush();
+    }
     const earlierReply = required(view.container, '[data-entry-id="earlier-answer"]');
     view.startReply(runId, "");
     expect(entering(view.container)).toHaveLength(0);
@@ -244,7 +510,6 @@ describe("chat transcript entry lifecycle", () => {
       runActive: false,
       runId: null,
     });
-    // Real terminal publication replaces the stream atomically, before its receipt.
     for (const [stage, message] of [
       ["live terminal", rememberLiveTerminalRun(terminal, runId)],
       ["canonical history", { ...terminal, __openclaw: { id: "answer", runId, seq: 4 } }],
@@ -341,7 +606,6 @@ describe("chat transcript entry lifecycle", () => {
     expect(entering(view.container)).toHaveLength(0);
     view.set({ sessionKey: "agent:main:other", queue: [pendingSend("restored-prompt")] });
     expect(entering(view.container)).toHaveLength(0);
-    // The retired pending-only animation must not bypass session initialization.
     expect(view.container.querySelector(".chat-bubble--user-turn-enter")).toBeNull();
   });
 });

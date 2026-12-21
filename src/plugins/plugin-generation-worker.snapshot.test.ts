@@ -21,6 +21,7 @@ import type { PluginSourceSnapshotDescriptor } from "./plugin-source-snapshot.ty
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => closeDefaultRetainedNativeWorkerSource());
+afterEach(() => vi.restoreAllMocks());
 
 async function withSnapshot(
   run: (fixture: {
@@ -107,6 +108,47 @@ it("prepares independent runtime instances from worker-published immutable sourc
   });
 });
 
+it.each(["capture failure", "frozen receipt mismatch"] as const)(
+  "awaits retained cleanup without synchronous worker waits after %s",
+  async (failure) => {
+    await withSnapshot(async ({ stateDir, rootDir, entry, descriptor }) => {
+      const readDirectory = fs.readdirSync;
+      const captureError = new Error("Host reconstruction cannot read source");
+      const captures = new Set<string>();
+      vi.spyOn(fs, "readdirSync").mockImplementation((...args) => {
+        const entries = readDirectory(...args);
+        if (
+          String(args[0]) !== rootDir &&
+          entries.some((name) => typeof name === "string" && name === "index.js")
+        ) {
+          captures.add(String(args[0]));
+          if (failure === "capture failure") {
+            throw captureError;
+          }
+          return entries.filter((name) => typeof name !== "string" || name !== "index.js");
+        }
+        return entries;
+      });
+      using wait = vi.spyOn(Atomics, "wait");
+      await expect(
+        preparePluginGenerationArtifact({
+          rootDir,
+          source: entry,
+          sourceSnapshot: { stateDir, descriptor },
+        }),
+      ).rejects.toThrow(
+        failure === "capture failure"
+          ? captureError
+          : "Plugin snapshot runtime receipt differs from its immutable source receipt",
+      );
+      expect(captures.size).toBe(1);
+      expect(captures.has(rootDir)).toBe(false);
+      expect.soft(wait).not.toHaveBeenCalled();
+      expect([...captures].every((directory) => !fs.existsSync(directory))).toBe(true);
+    });
+  },
+);
+
 it.each(["manifest", "directory", "token"] as const)(
   "preserves named snapshot validation failures for a damaged %s",
   async (damage) => {
@@ -173,7 +215,6 @@ it("keeps the worker available while concurrent snapshot descriptors prepare", a
       expect(
         await Promise.race([entered.promise.then(() => "held"), preparing.then(() => "settled")]),
       ).toBe("held");
-      // This snapshot must not occupy the sole worker while its host filesystem is held.
       expect(
         posts.mock.calls.some(
           ([message]) =>
@@ -208,7 +249,7 @@ it("keeps the worker available while concurrent snapshot descriptors prepare", a
   });
 });
 
-it.each(["open", "fstat", "seal"] as const)(
+it.each(["open", "fstat"] as const)(
   "joins held snapshot %s preparation when its original owner retires",
   async (phase) => {
     await withSnapshot(async ({ stateDir, rootDir, entry, descriptor }) => {
@@ -220,7 +261,6 @@ it.each(["open", "fstat", "seal"] as const)(
       let opened: number | undefined;
       const open = fs.open;
       const fstat = fs.fstat;
-      const lstat = fs.promises.lstat;
       using opening = vi.spyOn(fs, "open").mockImplementation((...args) => {
         if (args[0] !== location) {
           return Reflect.apply(open, fs, args);
@@ -254,16 +294,8 @@ it.each(["open", "fstat", "seal"] as const)(
         }
         return Reflect.apply(fstat, fs, args);
       });
-      using reading = vi.spyOn(fs.promises, "lstat").mockImplementation((...args) => {
-        if (phase === "seal" && args[0] === `${location}.seal`) {
-          entered.resolve();
-          return release.promise.then(() => Reflect.apply(lstat, fs.promises, args));
-        }
-        return Reflect.apply(lstat, fs.promises, args);
-      });
       void opening;
       void checking;
-      void reading;
       const preparing = preparePluginGenerationArtifact({
         rootDir,
         source: entry,

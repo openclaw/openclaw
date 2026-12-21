@@ -1,5 +1,5 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
+import { clearRetiredMcpOAuth } from "../agents/mcp-config-mutation.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import { publishSystemEventStoreConfig } from "../config/sessions/session-store-path.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,7 +9,6 @@ import {
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
-import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { resetSkillSnapshotConfigFingerprintCache } from "../skills/runtime/snapshot-config-fingerprint.js";
 import { invalidateConfigGetResponseCache } from "./config-get-response.js";
 import {
@@ -47,9 +46,6 @@ import {
 export function startManagedGatewayConfigReloader(
   params: ManagedGatewayConfigReloaderParams,
 ): ManagedGatewayConfigReloaderHandle {
-  // Keep this Gateway's owners across deferred writes. A module snapshot would
-  // retain the first Gateway's closed SDK host after an in-process restart.
-  const runInGatewayReloadContext = AsyncLocalStorage.snapshot();
   const lifecycle = new AbortController();
   if (params.minimalTestGateway) {
     return {
@@ -105,7 +101,6 @@ export function startManagedGatewayConfigReloader(
         ? { snapshot, expectedRevision }
         : null;
     } catch (error) {
-      // Shutdown still joins admitted work; keep its failure instead of replacing it with cancellation.
       if (lifecycle.signal.aborted) {
         throw error;
       }
@@ -132,7 +127,6 @@ export function startManagedGatewayConfigReloader(
     activeGmailRestartAbortController = abortController;
     return abortController;
   };
-  // Keep accepted restart requirements visible until a replacement Gateway starts.
   let acceptedRestart: { plan: GatewayReloadPlan; sourceConfig: OpenClawConfig } | undefined;
   const {
     applyHotReload,
@@ -251,8 +245,6 @@ export function startManagedGatewayConfigReloader(
       await beforeRestartRequest?.();
       await transactionOwnership.checkpoint();
       assertCurrent();
-      // Claim the shared-session requirement before creating any async restart
-      // emission. A rejected generation owner must never leave a live deferral.
       requiredOwnership = params.sharedGatewaySessionGenerationState.setRequired(
         preparationOwnership,
         previousSharedGatewaySessionGeneration !== nextSharedGatewaySessionGeneration
@@ -262,8 +254,6 @@ export function startManagedGatewayConfigReloader(
       if (!requiredOwnership) {
         throw new GatewayHotReloadStaleSecretsError();
       }
-      // Restart successors inherit process.env. Publish the prepared layer at
-      // the admission edge, then roll it back if this restart is rejected.
       transactionOwnership.publishRuntimeEnv();
       restartTransaction = requestGatewayRestart(plan, preparedRuntimeConfig, {
         prepareRuntimeConfig: () =>
@@ -308,6 +298,7 @@ export function startManagedGatewayConfigReloader(
     });
 
   let committedRuntimeConfig = params.initialConfig;
+  let acceptedMcpServers = (params.initialCompareConfig ?? params.initialConfig).mcp?.servers;
   let configCandidatePending = false;
   const configReloader = startGatewayConfigReloader({
     scheduler: params.scheduler,
@@ -320,15 +311,13 @@ export function startManagedGatewayConfigReloader(
     initialSnapshotValid: params.initialSnapshotValid,
     initialSnapshotIssues: params.initialSnapshotIssues,
     initialPluginInstallRecords: params.initialPluginInstallRecords,
-    // Single notification point for every persisted config change — gateway
-    // RPC writes, agent/CLI config_set, doctor, and hand edits all land here
-    // once the candidate is accepted. Hash-only; clients refresh via config.get.
     onConfigCandidateCommitted: (info) => {
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       params.broadcast(
         "config.changed",
         {
           path: info.path,
+          changedPaths: info.changedPaths,
           hash: info.persistedHash
             ? params.configRevisionProjector.projectRawHash(info.persistedHash)
             : null,
@@ -343,7 +332,6 @@ export function startManagedGatewayConfigReloader(
         plan.changedPaths.some((path) => path === "env" || path.startsWith("env."));
       committedRuntimeConfig = nextCommittedRuntimeConfig;
       publishOperatorRoleConfigChange(params.resolveGatewayContext?.());
-      // Store retirement follows locator changes, not unrelated presentation commits.
       if (sessionStoresChanged) {
         publishSystemEventStoreConfig(nextCommittedRuntimeConfig);
       }
@@ -353,25 +341,18 @@ export function startManagedGatewayConfigReloader(
       ? { prepareConfigCandidate: params.prepareConfigCandidate }
       : {}),
     runTransaction: (run) =>
-      runInGatewayReloadContext(() =>
-        runOutsideAsyncWorkScope(() =>
-          runOutsideGatewayRootWorkAdmission(() =>
-            runWithGatewayIndependentRootWorkAdmission(
-              run,
-              "reload:config",
-              lifecycle.signal,
-            ).catch((error: unknown) => {
-              // Only the admission wait wraps this stop reason; retain admitted work failures.
-              if (
-                lifecycle.signal.reason instanceof GatewayConfigReloadSupersededError &&
-                error instanceof Error &&
-                error.cause === lifecycle.signal.reason
-              ) {
-                throw lifecycle.signal.reason;
-              }
-              throw error;
-            }),
-          ),
+      runOutsideGatewayRootWorkAdmission(() =>
+        runWithGatewayIndependentRootWorkAdmission(run, "reload:config", lifecycle.signal).catch(
+          (error: unknown) => {
+            if (
+              lifecycle.signal.reason instanceof GatewayConfigReloadSupersededError &&
+              error instanceof Error &&
+              error.cause === lifecycle.signal.reason
+            ) {
+              throw lifecycle.signal.reason;
+            }
+            throw error;
+          },
         ),
       ),
     readSnapshot: params.readSnapshot,
@@ -379,10 +360,11 @@ export function startManagedGatewayConfigReloader(
     subscribeToWrites: params.subscribeToWrites,
     onConfigCandidateObserved: () => {
       configCandidatePending = true;
-      // Every writer must expose persisted revisions before runtime acceptance.
-      invalidateConfigGetResponseCache();
+      invalidateConfigGetResponseCache(params.configRevisionProjector);
       pauseGatewayRestartForConfigCandidate();
     },
+    onConfigCandidateFailed: (hash) =>
+      invalidateConfigGetResponseCache(params.configRevisionProjector, hash),
     onConfigChange: (plan, nextConfig) => {
       assertIrreversibleReloadPlanHasRecoveryOwner(plan, restartRecoveryAvailable);
       params.prepareTerminalConfig(plan, applyRuntimeConfigOverrides(nextConfig));
@@ -411,6 +393,8 @@ export function startManagedGatewayConfigReloader(
       } else {
         await acceptance.publishSource?.();
       }
+      await clearRetiredMcpOAuth(acceptedMcpServers, sourceConfig.mcp?.servers);
+      acceptedMcpServers = sourceConfig.mcp?.servers;
       await transactionOwnership.checkpoint();
       assertReloadPublicationCurrent(transactionOwnership.isCurrent(), false);
       if (acceptedRestart && !sameRestart && acceptance.runtimeApplied) {
@@ -426,8 +410,6 @@ export function startManagedGatewayConfigReloader(
       publishDeferredAppliedConfigHash();
     },
     onConfigApplied: (plan, nextConfig) => {
-      // Applied runtime identity owns config-derived process memos; accepted
-      // source-only changes must not evict caches for the still-active config.
       if (plan.changedPaths.some((path) => path === "logging" || path.startsWith("logging."))) {
         applyLoggingConfig(nextConfig.logging);
       }
@@ -449,7 +431,6 @@ export function startManagedGatewayConfigReloader(
       lifecycle.abort(new GatewayConfigReloadSupersededError());
       stopRestartRetries();
       acceptedRestart = undefined;
-      // Release managed waiters before the base reloader joins every active transaction.
       abortPendingChannelReloads();
       abortActiveGmailRestart();
       await configReloader.stop();
@@ -457,7 +438,6 @@ export function startManagedGatewayConfigReloader(
     hotReloadStatus: configReloader.hotReloadStatus,
     getDeferredChannelReloads,
     applyPluginLifecycleChange: configReloader.applyPluginLifecycleChange,
-    // Equal config revisions can still owe a plugin/runtime restart.
     isConfigReloadSettled: () =>
       configReloader.isReady() &&
       !lifecycle.signal.aborted &&

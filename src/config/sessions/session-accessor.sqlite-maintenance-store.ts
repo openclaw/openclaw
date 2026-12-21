@@ -70,7 +70,6 @@ export function readSessionTranscriptJsonlBytesInDatabase(
 
 export function refreshSessionPlannerStatisticsInDatabase(database: OpenClawAgentDatabase): void {
   if (isPostgresSqlConnection(database.db)) {
-    // PostgreSQL's server owns planner statistics and native page maintenance.
     return;
   }
   // SAFETY: SQLite returns this fixed numeric column for PRAGMA analysis_limit.
@@ -79,8 +78,12 @@ export function refreshSessionPlannerStatisticsInDatabase(database: OpenClawAgen
     | undefined;
   const previousLimit = Number(row?.analysis_limit ?? 0);
   try {
-    // SQLite 3.44 optimize reacts to growth; known deletions require direct analysis.
-    database.db.exec("PRAGMA analysis_limit = 1000; ANALYZE main;");
+    // Scope statistics refresh to the session tables mutated by maintenance so a
+    // BEGIN IMMEDIATE maintenance transaction does not ANALYZE multi-gigabyte
+    // transcript, trajectory, or FTS5 shadow tables across the entire database.
+    database.db.exec(
+      "PRAGMA analysis_limit = 1000; ANALYZE main.session_nodes; ANALYZE main.session_windows;",
+    );
   } finally {
     database.db.exec(`PRAGMA analysis_limit = ${previousLimit};`);
   }
@@ -99,7 +102,6 @@ export function emptySessionEntryMaintenancePlan(): SessionEntryMaintenancePlan 
   };
 }
 
-/** Inline callers already hold their transaction; workers prepare before the write transaction. */
 export function applySessionEntryMaintenanceInDatabase(
   database: OpenClawAgentDatabase,
   params: Omit<SessionEntryMaintenanceInput, "preservation">,
@@ -124,7 +126,6 @@ type SessionEntryMaintenanceApply = (
   postimages?: SessionEntryWritePostimages,
 ) => SessionEntryMaintenancePlan;
 
-/** Prepare before the write transaction; compare selected rows and protection dependencies inside it. */
 export function prepareSessionEntryMaintenanceInDatabase(
   reader: Pick<OpenClawAgentDatabase, "db">,
   params: Omit<SessionEntryMaintenanceInput, "preservation">,
@@ -136,8 +137,6 @@ export function prepareSessionEntryMaintenanceInDatabase(
     return { requiresWrite: false, apply: emptySessionEntryMaintenancePlan };
   }
 
-  // Key projections and indexed age candidates keep unrelated entry payloads out
-  // of automatic maintenance. Exact full entries load only for rows selected to change.
   const entryCount = readSessionEntryCount(reader, { includeArchived: false });
   const retainedAgeFact = readSessionEntryMaintenanceAgeFact(reader.db, maintenance);
   if (
@@ -223,7 +222,6 @@ export function prepareSessionEntryMaintenanceInDatabase(
         return candidates.store;
       },
       readCapCandidates: (remainingEntryCount) => {
-        // Exhaust age policy first: capping between pages can evict a different set.
         if (ageContinuation) {
           return undefined;
         }
@@ -239,6 +237,7 @@ export function prepareSessionEntryMaintenanceInDatabase(
             readPreserveKeys,
             preserveRecentMs: maintenance.preserveRecentMs,
             nowMs: plannedAt,
+            deferArchiving: readPreservation().archivingDeferred === true,
             excludedKeys: new Set([...removalReasons.keys(), ...archivedKeys]),
           });
           durableNoCandidates = candidates.durableNoCandidates;
@@ -250,7 +249,6 @@ export function prepareSessionEntryMaintenanceInDatabase(
       onRemoved: ({ key }, reason) => removalReasons.set(key, reason),
       onArchived: ({ key }) => archivedKeys.add(key),
     });
-  // Intermediate pages are already due; scan future activity only after exhausting them.
   const ageFact = ageContinuation
     ? {
         maintenance,
@@ -276,7 +274,6 @@ export function prepareSessionEntryMaintenanceInDatabase(
       },
     };
   }
-  // Selected victims have not changed yet; their future age hint is not committed.
   invalidateSessionEntryMaintenanceAgeFact(reader.db);
   const readInputs = (database: Pick<OpenClawAgentDatabase, "db">) => {
     const db = getSessionKysely(database.db);
@@ -335,8 +332,6 @@ export function prepareSessionEntryMaintenanceInDatabase(
       }
     }
     if (selectedKeys.length > 0) {
-      // Admission refreshes live protection after planning. Reread only its active
-      // ancestry under the writer lock; unrelated activity cannot invalidate victims.
       const currentBaseKeys = collectSqliteSessionMaintenanceBaseKeys(
         (keys) => readSessionMaintenanceKeyProjection(database, keys),
         [params.activeSessionKey ?? "", ...(params.activeSessionKeys ?? [])],
@@ -374,7 +369,11 @@ export function prepareSessionEntryMaintenanceInDatabase(
       };
       delete entry.archivedBy;
       archiveWrites.push({ sessionKey: key, entry, previous: selectedRows.get(key)! });
-      archivedEntries.push({ sessionKey: key, sessionId: entry.sessionId });
+      archivedEntries.push({
+        sessionKey: key,
+        sessionId: entry.sessionId,
+        ...(entry.worktree && { hasWorktree: true }),
+      });
     }
     const written = writeArchivedSessionEntries(database, archiveWrites, postimages);
     archiveWrites.forEach((write, index) =>
@@ -420,6 +419,7 @@ export function prepareSessionEntryMaintenanceInDatabase(
     for (const sessionId of removedSessionIds) {
       const plan = planSessionStateDeleteIfUnreferenced({
         archiveTranscript: true,
+        reclaimCold: true,
         archiveDirectory: params.archiveDirectory,
         database,
         referencedSessionIds,

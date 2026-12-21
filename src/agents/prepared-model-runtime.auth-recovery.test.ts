@@ -1,9 +1,10 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   getPreparedModelRuntimeMocks,
+  getPreparedModelRuntimeTestApi,
   usePreparedModelRuntimeHarness,
 } from "./prepared-model-runtime.test-harness.js";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -33,10 +34,8 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { AsyncWorkScope, isAsyncWorkScopeActiveHere } from "../shared/async-work-scope.js";
 import { forceFullGc } from "../test-utils/retention.js";
@@ -53,6 +52,7 @@ import {
 } from "./prepared-model-runtime-generation-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import {
+  acquireAgentRunPreparedModelRuntime,
   advancePreparedModelRuntimeConfig,
   beginPreparedModelRuntimePluginDrain,
   loadPublishedGatewayReplyDispatchRuntime as loadPublishedDispatch,
@@ -67,9 +67,9 @@ import {
   ownerKey,
   resolvePreparedModelRuntimeOwnerBySnapshot,
 } from "./prepared-model-runtime.owner.js";
-import { retainPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
 import * as pluginLifetime from "./prepared-model-runtime.plugin-lifetime.js";
 import { updateOwnersForScopedRefresh } from "./prepared-model-runtime.refresh-scope.js";
+import { observeSettlement } from "./promise-settlement.test-support.js";
 
 vi.mock("../logging/subsystem.js", async (importOriginal) => {
   const { createMockSubsystemLogger } = await import("../../test/helpers/mock-subsystem-logger.js");
@@ -112,9 +112,9 @@ async function publishOwner(
 async function retiredGenerationFailure(snapshot: PreparedModelRuntimeSnapshot) {
   const generation = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!.pluginGeneration!;
   const retired = { ...generation, pluginRegistry: undefined, inboundPluginRegistry: undefined };
-  await retainPreparedPluginGeneration(retired)();
+  await pluginLifetime.retainPreparedPluginGeneration(retired)();
   try {
-    await retainPreparedPluginGeneration(retired)();
+    await pluginLifetime.retainPreparedPluginGeneration(retired)();
   } catch (error) {
     expect(error).toMatchObject({ message: "Prepared plugin generation has retired" });
     return error;
@@ -141,7 +141,6 @@ describe("configured plugin generation recovery", () => {
       source: "test",
       provider: instance.wrap(policy("Captured policy", "low")),
     });
-    // An activated Gateway registry has no prepared-owned disposal lifetime.
     const gateway = createPluginRegistryOwner(registry);
     markPluginRegistryActive(registry);
     const { snapshot } = await publishOwner(
@@ -153,7 +152,7 @@ describe("configured plugin generation recovery", () => {
       }),
     );
     const generation = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!.pluginGeneration!;
-    const release = retainPreparedPluginGeneration(generation);
+    const release = pluginLifetime.retainPreparedPluginGeneration(generation);
     const ambient = createEmptyPluginRegistry();
     ambient.providers.push({
       pluginId: "ambient-policy",
@@ -177,7 +176,6 @@ describe("configured plugin generation recovery", () => {
       expect(snapshot.isCurrent()).toBe(false);
       expect(isPluginRegistryRetired(registry)).toBe(false);
       expect(readThinking()?.defaultLevel).toBe("low");
-      // Committing the Gateway successor, not staling the catalog, closes the lender.
       gateway.publish(ambient);
       expect(isPluginRegistryRetired(registry)).toBe(true);
       expect(readThinking).toThrow(PluginInstanceUnavailableError);
@@ -198,7 +196,6 @@ describe("configured plugin generation recovery", () => {
       bindPluginMetadataSnapshotCache(mocks.pluginMetadataSnapshot, cache);
       const { registry, instance } = registeredInstance("owned-retirement");
       if (source === "admitted registry") {
-        // An admitting Gateway link does not make this prepared instance its loan.
         const gatewayRegistry = createEmptyPluginRegistry();
         bindPluginRegistryGatewayOwner(registry, { current: () => gatewayRegistry });
       }
@@ -365,7 +362,6 @@ describe("auth publication generation recovery", () => {
               }),
           { code: "PLUGIN_REFRESH_FAILED", build },
         );
-        // Plugin JavaScript can attach objects even to the standard diagnostic fields.
         Object.defineProperties(failure, {
           name: { value: { build, toString: () => "RefreshFailure" } },
           message: { value: { build, toString: () => "refresh failed" } },
@@ -405,7 +401,6 @@ describe("auth publication generation recovery", () => {
         completed.push(await failPublication());
       }
       const control = new WeakRef({});
-      // JSC's conservative scanning may pin one build even after this timer hop.
       await new Promise<void>((resolve) => {
         setTimeout(() => {
           forceFullGc();
@@ -523,6 +518,59 @@ describe("auth publication generation recovery", () => {
       await retirement;
     }
   });
+
+  it.for(["before", "after", "worker-only"] as const)(
+    "keeps workspace plugins and publishes current credentials across overlapping updates (%s)",
+    async (phase, { signal }) => {
+      const agents =
+        phase === "worker-only" ? ["default", "middle", "worker"] : ["default", "worker"];
+      const config = {};
+      mocks.configuredAgentIds = agents;
+      await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+      const inputs = agents.map((id) => fixture.agentInput(id, config));
+      const before = await Promise.all(inputs.map((input) => prepare(input)));
+      const capture = createEnteredGate();
+      expect(before[0]?.pluginRegistry).not.toBe(before[1]?.pluginRegistry);
+      mocks.resolveAmbientCredentials.mockClear();
+      if (phase === "after") {
+        mocks.resolveAmbientCredentials.mockImplementationOnce(() => ({}));
+      }
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await capture.wait();
+        return {};
+      });
+      const mutate = () => mocks.mutationListener?.({ affectsInheritedStores: true });
+      mutate();
+      const waiting = Promise.all(inputs.map((input) => prepare(input)));
+      const latest = { custom: { type: "api_key" as const, key: "latest" } };
+      try {
+        await withinTest(capture.entered, signal);
+        mocks.authStorage.getAll.mockReturnValue(latest);
+        if (phase === "worker-only") {
+          mocks.mutationListener?.({
+            agentDir: fixture.state.agentDir("worker"),
+            affectsInheritedStores: false,
+          });
+        } else {
+          mutate();
+        }
+      } finally {
+        capture.release();
+      }
+      const current = await waiting;
+      if (phase === "worker-only") {
+        expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(agents.length + 1);
+      }
+      for (const [i, snapshot] of current.entries()) {
+        expect(snapshot.isCurrent()).toBe(true);
+        expect(before[i]?.isCurrent()).toBe(false);
+        expect(snapshot.pluginRegistry).toBe(before[i]?.pluginRegistry);
+        expect(
+          getPreparedModelRuntimeAuthStore(snapshot)?.profiles["custom:default"],
+        ).toMatchObject(latest.custom);
+      }
+    },
+  );
 
   it("refreshes owners merged into an already queued recovery component", async () => {
     const { config, registry } = await publishOwner(["default", "worker"]);
@@ -677,6 +725,48 @@ describe("auth publication generation recovery", () => {
     },
   );
 
+  it.for(["default", "worker"] as const)(
+    "recovers a %s owner stranded by an exhausted auth refresh at run admission",
+    async (agentId) => {
+      const { config, snapshot } = await publishOwner(["default", "worker"]);
+      const owner = resolvePreparedModelRuntimeOwnerBySnapshot(snapshot)!;
+      mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+        (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+      );
+      const failed = createDeferred<Error>();
+      using _ = {
+        [Symbol.dispose]: registerPreparedModelRuntimePublicationListener((event) => {
+          if (event.phase === "failed") {
+            failed.resolve(event.error);
+          }
+        }),
+      };
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => {
+        throw new PreparedModelRuntimePublicationSupersededError("synthetic superseded");
+      });
+      mocks.mutationListener?.({ agentDir: owner.input.agentDir, affectsInheritedStores: false });
+      await expect(failed.promise).resolves.toMatchObject({
+        message: expect.stringContaining("after 2 fresh-generation retries"),
+      });
+      mocks.resolveAmbientCredentials.mockClear().mockImplementation(() => ({}));
+      const acquire = () =>
+        acquireAgentRunPreparedModelRuntime(fixture.agentInput(agentId, config), {
+          catalogMode: "static",
+        });
+      const first = await acquire();
+      try {
+        expect(first.snapshot.isCurrent()).toBe(true);
+        expect(first.snapshot.agentId).toBe(agentId);
+      } finally {
+        await first[Symbol.asyncDispose]();
+      }
+      const recoveryBuilds = mocks.resolveAmbientCredentials.mock.calls.length;
+      expect(recoveryBuilds).toBeGreaterThan(0);
+      await (await acquire())[Symbol.asyncDispose]();
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(recoveryBuilds);
+    },
+  );
+
   it.for([false, true])(
     "joins a publication superseding the fresh auth retry (fails: %s)",
     async (fails, { signal }) => {
@@ -821,6 +911,80 @@ describe("prepared model auth publication", () => {
       unregisterAuth();
       unregisterEvents();
       snapshots.clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+    }
+  });
+});
+
+describe("startup auth admission publication", () => {
+  function barrier() {
+    const entered = createDeferred();
+    const finish = createDeferred();
+    return {
+      entered: entered.promise,
+      ...finish,
+      wait: async () => {
+        entered.resolve();
+        await finish.promise;
+      },
+    };
+  }
+  it("keeps auth admission pending when startup degrades during an adopted refresh", async () => {
+    mocks.configuredAgentIds = ["first", "last"];
+    const firstAuth = barrier();
+    const secondAuth = barrier();
+    const mutateAuth = () =>
+      mocks.mutationListener?.({
+        agentDir: fixture.state.agentDir("first"),
+        affectsInheritedStores: false,
+      });
+    let initial = true;
+    mocks.prepareStaticCatalog.mockImplementation(async (options) => {
+      if (initial && (options as { workspaceDir: string }).workspaceDir === "/tmp/workspace-last") {
+        initial = false;
+        mutateAuth();
+      }
+      return { entries: [] };
+    });
+    mocks.resolveAmbientCredentials
+      .mockImplementationOnce(() => ({}))
+      .mockImplementationOnce(() => ({}))
+      .mockImplementationOnce(async () => {
+        await firstAuth.wait();
+        return {};
+      })
+      .mockImplementationOnce(async () => {
+        await secondAuth.wait();
+        return {};
+      });
+    mocks.warn.mockImplementation((message: string) => {
+      if (message.includes("startup degraded")) {
+        mutateAuth();
+      }
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const publication = refresh(
+      {},
+      { gatewayLifecycle: true, catalogMode: "static", startup: true },
+    );
+    let admission: ReturnType<typeof loadPublishedDispatch> | undefined;
+    try {
+      await firstAuth.entered;
+      admission = loadPublishedDispatch({ agentId: "first" });
+      const settled = observeSettlement(admission);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await publication;
+      firstAuth.resolve();
+      await secondAuth.entered;
+      await nextTurn();
+      expect(settled()).toBe(false);
+      secondAuth.resolve();
+      await expect(admission).resolves.toMatchObject({ agentId: "first" });
+    } finally {
+      firstAuth.resolve();
+      secondAuth.resolve();
+      await Promise.allSettled([publication, admission]);
+      await getPreparedModelRuntimeTestApi().resetPreparedModelRuntimeSnapshotsForTest();
+      vi.useRealTimers();
     }
   });
 });

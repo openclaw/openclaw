@@ -46,6 +46,7 @@ import {
 import {
   captureSessionStoreTargetInventory,
   type CapturedSessionStoreTargetInventory,
+  type SessionStoreInventoryExclusions,
   type SessionStoreTargetInventoryRequest,
 } from "./session-store-target-routing.js";
 import {
@@ -69,8 +70,8 @@ import {
 
 export type SessionStoreTargetPreparationRequest =
   | { storePath: string; captureIdentity?: false }
-  | { config: OpenClawConfig; agentIds: string[]; env: NodeJS.ProcessEnv }
-  | ({ inventory: true } & CapturedSessionStoreTargetInventory)
+  | { config: OpenClawConfig; agentIds: string[]; env: NodeJS.ProcessEnv; captureIdentity?: false }
+  | ({ inventory: true; captureIdentity?: false } & CapturedSessionStoreTargetInventory)
   | {
       observePaths: {
         inventory?: CapturedSessionStoreTargetInventory;
@@ -94,7 +95,6 @@ export type SessionStoreTargetPreparationRequest =
       };
     };
 
-/** Only filesystem qualification runs before FIFO; content discovery remains ordered. */
 export function prepareSessionStoreTargetCandidates(request: SessionStoreTargetPreparationRequest) {
   if ("observePaths" in request) {
     const input = request.observePaths;
@@ -180,7 +180,7 @@ export function prepareSessionStoreTargetCandidates(request: SessionStoreTargetP
     physicalPath,
     scope,
     identity:
-      scope || ("storePath" in request && request.captureIdentity === false)
+      scope || ("captureIdentity" in request && request.captureIdentity === false)
         ? identity
         : readDatabasePathIdentitySync(pathname),
   }));
@@ -221,7 +221,6 @@ class SessionStoreTargetDataReadError extends Error {
   }
 }
 
-/** Preserve positive locator failures without catching native close or candidate revocation. */
 export function readSessionStoreTargetResult(
   request: SessionStoreTargetReadRequest,
 ): Result<SessionStoreTargetReadResult, unknown> {
@@ -290,9 +289,7 @@ function captureSessionStoreCandidateInventory(storePath: string) {
       }
     }
     familyListingComplete = true;
-  } catch {
-    // The worker refuses an unreadable or changed target outside this captured family.
-  }
+  } catch {}
   return { candidates, familyListingComplete };
 }
 
@@ -300,7 +297,6 @@ export function captureSessionStoreReadCandidates(storePath: string): SessionSto
   return captureSessionStoreCandidateInventory(storePath).candidates;
 }
 
-/** A complete initial listing proves absence for a later-selected sibling without predicting ownership. */
 function captureSessionStoreWriteCandidates(storePath: string) {
   const captured = captureSessionStoreCandidateInventory(storePath);
   return {
@@ -325,7 +321,6 @@ export type SessionStoreTargetInventoryResult =
       }>;
     };
 
-/** Scope registry publications to the paths that can change the original selection. */
 export function createSessionStoreRegistryMutationFilter(params: {
   captured: readonly {
     candidate: SessionStoreReadCandidate;
@@ -369,7 +364,6 @@ export function createSessionStoreRegistryMutationFilter(params: {
             (prepared) =>
               prepared.agentId === source.agentId &&
               (prepared.identity === source.identity ||
-                // A creator's COMMIT promotes its captured absent locator to this file.
                 params.captured.some(
                   ({ candidate, identity, birthtime }) =>
                     birthtime === undefined &&
@@ -402,7 +396,6 @@ export function createSessionStoreRegistryMutationFilter(params: {
     });
 }
 
-/** Physical selection consumes the original routing and refusal snapshot. */
 function qualifySessionStoreTargetInventory(
   captured: CapturedSessionStoreTargetInventory,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
@@ -433,7 +426,6 @@ function qualifySessionStoreTargetInventory(
   const candidates = new Map<string, SessionStoreReadCandidate>();
   for (const storePath of logicalPaths) {
     const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath);
-    // Locator-only inventories keep incognito reads with their process-held owner.
     if (
       selection === undefined &&
       agentIds.some((agentId) => isIncognitoOpenClawAgentSqlitePath(target.path, { agentId, env }))
@@ -452,7 +444,6 @@ function qualifySessionStoreTargetInventory(
       continue;
     }
     for (const candidate of availableCandidates) {
-      // Family custody would still join the refused sibling's native admission.
       if (hasExcludedCandidate && candidate.scope === "sibling-family") {
         continue;
       }
@@ -481,20 +472,26 @@ function qualifySessionStoreTargetInventory(
   };
 }
 
-/** Synchronous maintenance callers retain the same logical and physical selection owner. */
 export function prepareSessionStoreTargetInventory(
   cfg: OpenClawConfig,
   inputAgentIds: readonly string[],
   inputEnv?: NodeJS.ProcessEnv,
   selection?: SessionStoreTargetInventoryRequest["selection"],
   admission: "read" | "write" = "write",
+  exclusions?: SessionStoreInventoryExclusions,
 ): Omit<SessionStoreTargetInventoryRequest, "registeredDatabases"> {
   return qualifySessionStoreTargetInventory(
-    captureSessionStoreTargetInventory(cfg, inputAgentIds, inputEnv, selection, admission),
+    captureSessionStoreTargetInventory(
+      cfg,
+      inputAgentIds,
+      inputEnv,
+      selection,
+      admission,
+      exclusions,
+    ),
   );
 }
 
-/** Future retired directories follow the same root and directory-name rules as discovery. */
 function isSessionStoreRegistryDiscoveryPath(
   scope: SessionStoreTargetInventoryRequest["registryDiscovery"],
   source: { path: string; physicalPath: string },
@@ -525,7 +522,6 @@ function isSessionStoreRegistryDiscoveryPath(
   );
 }
 
-/** Worker-only native discovery; registry facts come from the canonical host memo. */
 export function readSessionStoreTargetInventory(
   request: SessionStoreTargetInventoryRequest,
 ): SessionStoreTargetInventoryResult {
@@ -579,7 +575,6 @@ export function readSessionStoreTargetInventory(
           request.recoveryExclusions?.agentIds.includes(target.agentId) === true ||
           request.recoveryExclusions?.storePaths.includes(target.storePath) === true,
         onResolvedTarget(target: SessionStoreTarget, physical: SessionStoreTarget) {
-          // Partial recovery has no rows to recover from uncreated stores.
           if (
             request.selection === "recovery" &&
             request.recoveryExclusions &&
@@ -615,7 +610,6 @@ export function readSessionStoreTargetInventory(
         },
       };
       if (request.selection === "recovery") {
-        // Maintenance must retain retired and held stores in its discovered roster.
         resolveAllAgentSessionStoreTargetsSync(config, {
           ...options,
           fixedStoreAgentIds: new Set(request.agentIds),
@@ -623,7 +617,7 @@ export function readSessionStoreTargetInventory(
       } else {
         dedupeSessionStoreTargetsBySqliteTarget(
           resolveConfiguredSessionStoreTargets(config, env, request.paths).filter(
-            (target) => !options.excludeTarget(target),
+            (target) => request.agentIds.includes(target.agentId) && !options.excludeTarget(target),
           ),
           options,
         );

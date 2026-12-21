@@ -72,6 +72,49 @@ function tsv(value) {
   return String(value).replaceAll("\\", "\\\\").replaceAll("\t", "\\t").replaceAll("\n", "\\n");
 }
 
+function simulateMerge(baseline, head, cwd, parent) {
+  const merge = git(
+    [
+      "merge-tree",
+      "--write-tree",
+      ...(parent ? [`--merge-base=${parent}`] : []),
+      "--name-only",
+      "--no-messages",
+      "-z",
+      baseline,
+      head,
+    ],
+    { accept: [0, 1], cwd },
+  );
+  const [tree, ...paths] = nulPaths(merge.stdout);
+  if (!tree || !/^[0-9a-f]{40}$/u.test(tree)) {
+    throw new Error(`git merge-tree returned no result tree for ${head}`);
+  }
+  return { tree, conflicts: new Set(paths), conflicted: merge.status === 1 };
+}
+
+function previewMerge(baseline, head, cwd = process.cwd()) {
+  const destination = resolveCommit(baseline, "baseline", cwd);
+  const source = resolveCommit(head, "preview head", cwd);
+  const { tree, conflicts, conflicted } = simulateMerge(destination, source, cwd);
+  const commits = git(["rev-list", "--reverse", "--topo-order", `${destination}..${source}`], {
+    cwd,
+  });
+  const files = git(
+    ["diff-tree", "--no-commit-id", "--no-renames", "--name-only", "-r", "-z", destination, tree],
+    { cwd },
+  );
+  return {
+    qualification: "preview-only",
+    baseline: destination,
+    head: source,
+    sourceCommits: commits.stdout.trim().split("\n").filter(Boolean),
+    changedFiles: nulPaths(files.stdout),
+    conflicted,
+    conflicts: [...conflicts],
+  };
+}
+
 export function probeBackport({ baseline, candidate, scanEnd, cwd = process.cwd() }) {
   const resolvedBaseline = resolveCommit(baseline, "baseline", cwd);
   const resolvedCandidate = resolveCommit(candidate, "candidate", cwd);
@@ -84,29 +127,18 @@ export function probeBackport({ baseline, candidate, scanEnd, cwd = process.cwd(
       encoding: null,
     }).stdout,
   ).toSorted();
-  const merge = git(
-    [
-      "-c",
-      "core.quotePath=false",
-      "merge-tree",
-      "--write-tree",
-      `--merge-base=${parent}`,
-      "--name-only",
-      "--no-messages",
-      resolvedBaseline,
-      resolvedCandidate,
-    ],
-    { accept: [0, 1], cwd },
+  const { tree, conflicts, conflicted } = simulateMerge(
+    resolvedBaseline,
+    resolvedCandidate,
+    cwd,
+    parent,
   );
-  const lines = merge.stdout.trim().split("\n").filter(Boolean);
-  const tree = lines.shift();
-  if (!tree || !/^[0-9a-f]{40}$/u.test(tree)) {
-    throw new Error(`git merge-tree returned no result tree for ${resolvedCandidate}`);
-  }
-  const conflicts = new Set(lines);
   const baselineTree = git(["rev-parse", `${resolvedBaseline}^{tree}`], { cwd }).stdout.trim();
-  const patchStatus =
-    merge.status === 1 ? "conflicted" : tree === baselineTree ? "already-covered" : "clean";
+  const patchStatus = conflicted
+    ? "conflicted"
+    : tree === baselineTree
+      ? "already-covered"
+      : "clean";
   const paths = [...new Set([...touched, ...conflicts])].toSorted((left, right) =>
     left.localeCompare(right),
   );
@@ -151,11 +183,26 @@ export function runBackportProbe(args = process.argv.slice(2)) {
     args: stripLeadingPackageManagerSeparator(args),
     options: {
       baseline: { type: "string" },
+      "preview-head": { type: "string" },
       "scan-end": { type: "string" },
       candidate: { type: "string", multiple: true },
     },
     strict: true,
   });
+  if (values["preview-head"] !== undefined) {
+    if (
+      !values.baseline ||
+      !values["preview-head"] ||
+      values.candidate ||
+      values["scan-end"] !== undefined
+    ) {
+      throw new Error("Preview requires only --baseline <destination> --preview-head <commit>");
+    }
+    process.stdout.write(
+      `${JSON.stringify(previewMerge(values.baseline, values["preview-head"]), null, 2)}\n`,
+    );
+    return;
+  }
   if (!values.baseline || !values["scan-end"] || !values.candidate?.length) {
     throw new Error(
       "Usage: pnpm release:backport-probe -- --baseline <commit> --scan-end <commit> --candidate <commit> [--candidate <commit> ...]",

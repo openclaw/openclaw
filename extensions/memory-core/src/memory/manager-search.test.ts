@@ -35,6 +35,22 @@ function supportsFts(ftsTokenizer: "unicode61" | "trigram" = "unicode61"): boole
 
 const itWithTrigramFts = supportsFts("trigram") ? it : it.skip;
 
+itWithTrigramFts("ranks short trigram hits before limiting candidates", async () => {
+  const { db, search } = createKeywordSearch("trigram");
+  insertKeywordFixture(db, { id: "mail", path: "MEMORY.md", text: "İşlem: Email follow-up" });
+  insertKeywordFixture(db, {
+    id: "project",
+    path: "MEMORY.md",
+    text: "İş: ✈️AI for Ukraine users",
+  });
+  insertKeywordFixture(db, { id: "region", path: "MEMORY.md", text: "UK US email" });
+
+  const options = { limit: 1, boostFallbackRanking: true };
+  expect((await search("AI", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("İş", options)).map((hit) => hit.id)).toEqual(["project"]);
+  expect((await search("AI ai Ai UK US", options)).map((hit) => hit.id)).toEqual(["region"]);
+});
+
 itWithTrigramFts("applies fallback lexical boosts without exceeding bounded scores", async () => {
   const { db, search } = createKeywordSearch("trigram");
   const rows = [
@@ -172,7 +188,6 @@ it("keeps the answer inside a bounded unicode61 candidate pool", async () => {
   expect(results).toHaveLength(200);
   expect(results[0]?.id).toBe("note-0");
   expect(results[0]?.textScore).toBeGreaterThan(results[1]?.textScore ?? 0);
-  // Expansion lowercases terms; it must not add a second BM25 vote.
   await expect(search(query.toUpperCase(), options)).resolves.toEqual(results);
 });
 it.each(["unicode61", "trigram"] as const)(
@@ -236,22 +251,20 @@ describe("searchKeywordWithFallback statement reuse", () => {
           results.push(await search(db, query));
         }
         const repeated = await search(db, queries[0]);
-        // Searches await between their body and path statements, so these interleave.
         const concurrent = await Promise.all(queries.map((query) => search(db, query)));
 
-        // Replacing a function expires every statement on the connection.
         expect
           .soft(registerFunction.mock.calls.map(([name]) => name).toSorted())
           .toEqual([
             "openclaw_memory_exact_path_specificity",
             "openclaw_memory_normalized_contains",
+            "openclaw_memory_whole_words",
           ]);
         const searchSql = prepare.mock.calls
           .map(([sql]) => sql)
           .filter((sql) => /\bmemory_index_(?:chunks|paths)_fts\b/.test(sql));
         expect(searchSql.some((sql) => sql.includes("exact_paths AS"))).toBe(true);
         expect(searchSql.some((sql) => sql.includes("retained_paths AS"))).toBe(true);
-        // A bare bound LIMIT or LIKE pattern recompiles the statement on every run.
         expect
           .soft(searchSql.flatMap((sql) => sql.match(/\b(?:LIMIT|LIKE) \?/g) ?? []))
           .toEqual([]);
@@ -273,4 +286,132 @@ describe("searchKeywordWithFallback statement reuse", () => {
       }
     },
   );
+});
+
+it("shows a later passage with more distinct query terms in a long body match", async () => {
+  const { db, search } = createKeywordSearch();
+  const first = "inventory " + "notes ".repeat(16);
+  const evidence = "Verified inventory repair with journal drained.";
+  insertKeywordFixture(db, {
+    id: "two-lines",
+    path: "memory/log.md",
+    text: first + "\n" + evidence,
+  });
+
+  const [hit] = await search("inventory repair journal drained", { snippetMaxChars: 60 });
+  expect(hit).toMatchObject({ snippet: evidence, path: "memory/log.md", startLine: 1, endLine: 2 });
+  const [tied] = await search("inventory", { snippetMaxChars: 60 });
+  expect(tied).toMatchObject({ snippet: first.slice(0, 60) });
+});
+
+it("does not credit a query term manufactured by the snippet limit", async () => {
+  const { db, search } = createKeywordSearch();
+  insertKeywordFixture(db, {
+    id: "different-prefix",
+    path: "memory/other.md",
+    text: "a repairable component\nrepair ok",
+  });
+  const rows = await search("repair", { snippetMaxChars: 8 });
+  expect(rows.find((row) => row.id === "different-prefix")?.snippet).toBe("repair o");
+});
+
+it("uses unicode61 term folding when selecting a later excerpt", async () => {
+  const { db, search } = createKeywordSearch();
+  insertKeywordFixture(db, {
+    id: "accent",
+    path: "memory/log.md",
+    text: "repair " + "parts ".repeat(12) + "\nCafé repair complete.",
+  });
+  const [hit] = await search("cafe repair", { snippetMaxChars: 30 });
+  expect(hit).toMatchObject({ snippet: "Café repair complete." });
+});
+
+it.each([
+  ["한국어 수리", "한국어 수리 완료".normalize("NFD"), "한국어 pending"],
+  ["한국어 수리".normalize("NFD"), "한국어 수리 완료", "한국어 pending".normalize("NFD")],
+  ["α", "α\u0301 repair", "α pending"],
+  ["ά", "α repair", "ά pending"],
+])(
+  "keeps an equally or more relevant prefix across Unicode spellings: %s",
+  async (query, first, later) => {
+    const { db, search } = createKeywordSearch();
+    const text = [first, "x".repeat(840), later].join("\n");
+    insertKeywordFixture(db, { id: "canonical", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({ snippet: text.slice(0, 700) });
+  },
+);
+
+it.each([
+  ["_repair complete_", "repair complete"],
+  ["repair_complete", "repair_complete"],
+])("keeps stronger prefix matches separated by underscores: %s", async (prefix, query) => {
+  const { db, search } = createKeywordSearch();
+  const text = [prefix, "x".repeat(840), "repair pending"].join("\n");
+  insertKeywordFixture(db, { id: "delimiters", path: "memory/log.md", text });
+  const [hit] = await search(query, { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: text.slice(0, 700) });
+});
+
+it("prefers the ordered phrase matched by a quoted identifier query", async () => {
+  const { db, search } = createKeywordSearch();
+  const evidence = "Finished repair_complete.";
+  const text = ["complete before repair", "x".repeat(840), evidence].join("\n");
+  insertKeywordFixture(db, { id: "phrase", path: "memory/log.md", text });
+  const [hit] = await search("repair_complete", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: evidence });
+});
+
+it.each([
+  ["repair_complete", "complete before repair", "repair_complete"],
+  ["한국어 수리", "한국어 pending", "한국어 수리".normalize("NFD")],
+])(
+  "locates the stronger %s phrase within its original physical line",
+  async (query, first, match) => {
+    const { db, search } = createKeywordSearch();
+    const text = `${first} ${"notes ".repeat(140)}${match}: verified.\nUnrelated next line.`;
+    insertKeywordFixture(db, { id: "deep", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({
+      snippet: text.slice(0, 700),
+      displaySnippet: expect.stringContaining(`${match}: verified.`),
+    });
+    expect(hit?.displaySnippet).not.toContain("\n");
+    const [tied] = await search(first.split(" ")[0]!, { snippetMaxChars: 700 });
+    expect(tied).not.toHaveProperty("displaySnippet");
+  },
+);
+
+it("keeps both UTF-16 window boundaries intact for a buried single-line match", async () => {
+  const { db, search } = createKeywordSearch();
+  const text = "x".repeat(720) + "😀" + " ".repeat(79) + "repair " + ".".repeat(612) + "😺tail";
+  insertKeywordFixture(db, { id: "astral", path: "memory/log.md", text });
+  const [hit] = await search("repair", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: "x".repeat(700), displaySnippet: text.slice(722, 1420) });
+});
+
+it.each([
+  ["kir", "kır", ""],
+  ["kır", "kir", "notes ".repeat(125)],
+])(
+  "shows the actual %s match when an earlier %s is a different FTS token",
+  async (query, decoy, lead) => {
+    const { db, search } = createKeywordSearch();
+    const text = `${lead}${decoy} pending ${"notes ".repeat(140)}${query} verified`;
+    insertKeywordFixture(db, { id: "dotless", path: "memory/log.md", text });
+    const [hit] = await search(query, { snippetMaxChars: 700 });
+    expect(hit).toMatchObject({
+      snippet: text.slice(0, 700),
+      displaySnippet: expect.stringContaining(`${query} verified`),
+    });
+    expect(hit?.displaySnippet).not.toContain(`${decoy} pending`);
+  },
+);
+
+it("keeps a complete short line ahead of a partial long-line window after a dotless decoy", async () => {
+  const { db, search } = createKeywordSearch();
+  const text = `kır sır pending ${"notes ".repeat(135)}kir partial\nkir sir verified`;
+  insertKeywordFixture(db, { id: "mixed", path: "memory/log.md", text });
+  const [hit] = await search("kir sir", { snippetMaxChars: 700 });
+  expect(hit).toMatchObject({ snippet: text.slice(0, 700), displaySnippet: "kir sir verified" });
 });

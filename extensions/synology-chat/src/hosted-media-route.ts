@@ -3,7 +3,11 @@ export const SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX = "__openclaw_synology_med
 function normalizeExactPath(path: string): string {
   const trimmed = path.trim();
   const withLeadingSlash = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  return withLeadingSlash.length > 1 ? withLeadingSlash.replace(/\/+$/u, "") : "/";
+  let end = withLeadingSlash.length;
+  while (end > 1 && withLeadingSlash[end - 1] === "/") {
+    end -= 1;
+  }
+  return withLeadingSlash.slice(0, end);
 }
 
 export function resolveSynologyPublicWebhookRouteKey(webhookUrlValue: string): string | undefined {
@@ -63,8 +67,6 @@ export function resolveSynologyHostedMediaRoute(params: {
   return {
     localRoutePath: toSynologyHostedMediaStoreRoutePath(params.webhookPath),
     publicBaseUrl: webhookUrl.origin,
-    // webhookUrl is the operator's exact proxy contract; trailing slashes and
-    // encoded path segments can be route-significant and must not be rewritten.
     publicRoutePath: webhookUrl.pathname,
     publicSearch: webhookUrl.search,
   };

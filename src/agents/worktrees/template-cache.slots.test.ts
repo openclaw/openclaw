@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import { collectWorktreeTemplates, prepareWorktreeTemplate } from "./template-cache.js";
 import {
@@ -17,6 +17,7 @@ let env: NodeJS.ProcessEnv;
 let root: string;
 let now: number;
 let installs: string[];
+let backend: string;
 
 beforeEach(() => {
   root = directories.make("sandbox-template-slots-");
@@ -24,6 +25,7 @@ beforeEach(() => {
   env = { ...process.env };
   now = Date.now();
   installs = [];
+  backend = "sandbox-test";
 });
 
 async function prepare(
@@ -46,7 +48,7 @@ async function prepare(
     commonDir: path.join(root, "repo", ".git"),
     worktreeRoot: path.join(root, "templates"),
     sourceCommit: commit,
-    backend: "sandbox-test",
+    backend,
     requireSpace: async () => {},
     validate: async (record) =>
       (await fs.readFile(path.join(record.path, "dependency"), "utf8")) === record.sourceCommit,
@@ -63,24 +65,20 @@ const collect = () => collectWorktreeTemplates(env, 0, guard);
 
 it("does not hold template publication while maintenance waits for IO capacity", async () => {
   await (await prepare("a")).release();
-  const entered = createDeferred();
-  const resume = createDeferred();
+  const gate = createEnteredGate();
   const cleanup = collectWorktreeTemplates(env, Date.now() + 60_000, {
     ...guard,
-    beforeRemoval: async () => {
-      entered.resolve();
-      await resume.promise;
-    },
+    beforeRemoval: gate.wait,
   });
-  await entered.promise;
+  await gate.entered;
   try {
     const reader = await prepare("a", "runtime-one", { remainingMs: 0 });
-    resume.resolve();
+    gate.release();
     await cleanup;
     expect(await fs.readFile(path.join(reader.path, "dependency"), "utf8")).toBe("a");
     await reader.release();
   } finally {
-    resume.resolve();
+    gate.release();
     await cleanup;
   }
 });
@@ -118,9 +116,11 @@ it("reuses three alternating commits for interleaved waiters without reinstallin
   ).toHaveLength(3);
 });
 
-it.each([false, true])(
-  "bounds idle slots without retiring live readers (recent reuse: %s)",
-  async (reuse) => {
+it.each(["sandbox-test", "btrfs"])(
+  "bounds %s idle slots without retiring live readers",
+  async (kind) => {
+    backend = kind;
+    const reuse = kind === "btrfs";
     const pinned = await prepare("a");
     for (const commit of ["b", "c", "d"]) {
       await (await prepare(commit)).release();
@@ -148,7 +148,6 @@ it.each([false, true])(
 
 it("retains the newest four generations when background builds share foreground recency", async () => {
   for (const [index, commit] of ["a", "b", "c", "d", "e"].entries()) {
-    // Reverse UUID order so recency ties cannot accidentally select the newest build.
     const id = `00000000-0000-4000-8000-00000000000${5 - index}`;
     const templatePath = path.join(root, "templates", ".templates", id);
     await fs.mkdir(templatePath, { recursive: true });

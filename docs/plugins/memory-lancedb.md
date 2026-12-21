@@ -264,6 +264,9 @@ phrases (`remember`, `prefer`, `记住`, `覚えて`, `기억해`, and similar).
 Auto-capture also rejects text that looks like envelope/transport metadata,
 prompt-injection payloads, or already-injected `<relevant-memories>` context,
 and caps at 3 captured memories per agent turn.
+It requires `memory_store` to be allowed for that turn. Denied messages stay
+skipped on later turns while they remain in the conversation's capture history.
+Runs that don't report their allowed tools also skip auto-capture.
 
 Completed message occurrences are not processed again while they remain in the
 conversation transcript, including after compaction. The last 60 completed text
@@ -325,6 +328,9 @@ Optimization requires exclusive offline custody. It refuses while the active
 state directory has a Gateway owner or another plugin handle has the local table
 open, including handles from other profiles. Normal shared readers and writers
 remain supported outside maintenance. Restart the Gateways after it completes.
+Read-only commands (`ltm stats`, memory health in Doctor, and Doctor detection,
+including `openclaw doctor --lint`) read the table without taking custody, so
+they never write into the database directory.
 
 Local filesystem paths and `file:` URLs share the same custody lock. Remote URI
 tables require distributed custody and are refused. Older plugin versions and

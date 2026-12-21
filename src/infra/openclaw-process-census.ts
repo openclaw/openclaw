@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readProcessAncestry } from "@openclaw/proc-safe/identity";
@@ -60,10 +61,6 @@ function isStandardSystemdLoginProcess(
   ) {
     return false;
   }
-  // The manager changes to / before serving, including on reexec. A census
-  // during early initialization can miss its inherited cwd, which it does not
-  // use for OpenClaw artifacts. PAM's child only settles that login session;
-  // require its same-account manager parent, never its process name alone.
   return (
     isStandardSystemdUserManager(command) ||
     (command.argv.length === 1 &&
@@ -75,15 +72,9 @@ function isStandardSystemdLoginProcess(
 
 type ArtifactCustody =
   | { kind: "not-holder" }
-  /** gateway: no artifact evidence, and positively a Gateway process (never an updater). */
-  | { kind: "holder"; paths?: string[]; gateway?: true }
+  | { kind: "holder"; paths?: string[]; nonUpdater?: true }
   | { kind: "unknown"; reason: string };
 
-// Without an artifact reference, an OpenClaw process can hold a runtime only as
-// the updater that created it, and `update`, its wizard, Doctor's git update,
-// and update workers all run it in-process. Only the Gateway, its spawn broker,
-// the directory watch helper, and the Windows job anchor that supervises its
-// child never do; the Gateway's process title erases its script path.
 const gatewayWorkerEntrypoints = [
   runtimeProcessEntrypoints.spawnBroker,
   runtimeProcessEntrypoints.directoryWatchHost,
@@ -92,15 +83,38 @@ const gatewayWorkerEntrypoints = [
   path.posix.normalize(`src/infra/${entry.sourceWorkerName}.ts`),
   `dist/${entry.distWorkerPath}`,
 ]);
+const nonUpdaterCommands = new Set(["gateway", "node"]);
 
-function isGatewayProcess(
+function readCliCommand(
   argv: readonly string[],
   identity: ReturnType<typeof classifyOpenClawArgv>,
+): string | undefined {
+  return identity.kind === "openclaw" && identity.entryIndex !== undefined
+    ? getRootOptionAwareCommandPath(
+        rewriteUpdateFlagArgv(["node", ...argv.slice(identity.entryIndex)]),
+        1,
+      )[0]
+    : undefined;
+}
+
+function isNonUpdaterProcess(
+  argv: readonly string[],
+  identity: ReturnType<typeof classifyOpenClawArgv>,
+  executable: string | undefined,
 ): boolean {
-  const executable = path
+  const title = path
     .basename((argv[0] ?? "").replaceAll("\\", "/"))
     .replace(/\.(exe|cmd|bat)$/iu, "");
-  if (executable === "openclaw-gateway") {
+  if (title === "openclaw-gateway" || title === "openclaw-node-worker") {
+    return true;
+  }
+  if (
+    process.platform === "darwin" &&
+    executable &&
+    /\.app\/Contents\/MacOS\/[^/]+$/u.test(executable) &&
+    !isNodeRuntime(executable) &&
+    !isBunRuntime(executable)
+  ) {
     return true;
   }
   if (identity.kind !== "openclaw" || identity.entryIndex === undefined) {
@@ -109,17 +123,58 @@ function isGatewayProcess(
   const entry = (argv[identity.entryIndex] ?? "").replaceAll("\\", "/");
   return (
     gatewayWorkerEntrypoints.some((worker) => entry.endsWith(`/${worker}`)) ||
-    getRootOptionAwareCommandPath(
-      rewriteUpdateFlagArgv(["node", ...argv.slice(identity.entryIndex)]),
-      1,
-    )[0] === "gateway"
+    nonUpdaterCommands.has(readCliCommand(argv, identity) ?? "")
   );
+}
+
+function readLaunchedCliCommand(
+  argv: readonly string[],
+  parent: { pid: number; command?: ProcessCommand; cwd?: string } | undefined,
+): string | undefined {
+  if (
+    argv[0] !== "openclaw" ||
+    argv.slice(1).some(Boolean) ||
+    !parent?.command ||
+    !("argv" in parent.command)
+  ) {
+    return undefined;
+  }
+  const { argv: parentArgv, serviceMarker, serviceMarkerUnavailable } = parent.command;
+  return readCliCommand(
+    parentArgv,
+    classifyOpenClawArgv(parentArgv, {
+      pid: parent.pid,
+      cwd: parent.cwd ?? "",
+      serviceMarker,
+      serviceMarkerUnavailable,
+      additionalEntrypoints: workerEntrypoints,
+    }),
+  );
+}
+
+function resolveBarePreload(specifier: string, cwd: string): string | undefined {
+  const name = specifier
+    .split("/")
+    .slice(0, specifier.startsWith("@") ? 2 : 1)
+    .join("/");
+  for (let directory = cwd; ; directory = path.dirname(directory)) {
+    for (const extension of ["", ".js", ".json", ".node"]) {
+      try {
+        return fs.realpathSync(path.join(directory, "node_modules", name + extension));
+      } catch {}
+    }
+    if (path.dirname(directory) === directory) {
+      return undefined;
+    }
+  }
 }
 
 function classifyProcessArtifactCustody(
   command: ProcessCommand | undefined,
   pid: number,
   cwd: string | undefined,
+  parent?: { pid: number; command?: ProcessCommand; cwd?: string },
+  creatorExited = false,
 ): ArtifactCustody {
   if (!command) {
     return { kind: "unknown", reason: "process command is unavailable" };
@@ -155,18 +210,28 @@ function classifyProcessArtifactCustody(
     return unknown ? { kind: "unknown", reason: unknown } : { kind: "holder", paths };
   }
   const identity = classifyOpenClawArgv(argv, options);
-  const gateway = isGatewayProcess(argv, identity);
-  // Artifact evidence, including a resolved alias, keeps an unscoped holder conservative.
+  const inspectorUid = process.getuid?.();
+  const opaqueForeignIdentity =
+    process.platform === "linux" &&
+    identity.kind === "unclassified" &&
+    identity.cause === "service-marker" &&
+    command.uid !== undefined &&
+    inspectorUid !== undefined &&
+    command.uid !== inspectorUid;
+  const nonUpdater =
+    creatorExited ||
+    isNonUpdaterProcess(argv, identity, command.executable) ||
+    nonUpdaterCommands.has(readLaunchedCliCommand(argv, parent) ?? "");
   let artifactEvidence = references.length > 0 || paths.length > 0;
   const unscoped = (): Extract<ArtifactCustody, { kind: "holder" }> =>
-    artifactEvidence || !gateway ? { kind: "holder" } : { kind: "holder", gateway: true };
+    artifactEvidence || !nonUpdater ? { kind: "holder" } : { kind: "holder", nonUpdater: true };
   if (identity.kind === "openclaw") {
-    if (!identity.artifactPath) {
-      // Preload operands resolve only below; one may still point into a runtime.
+    if (identity.artifactPath) {
+      paths.push(identity.artifactPath);
+      artifactEvidence = true;
+    } else if (!creatorExited) {
       return operands.some(({ module }) => module) ? { kind: "holder" } : unscoped();
     }
-    paths.push(identity.artifactPath);
-    artifactEvidence = true;
   }
   let holder: Extract<ArtifactCustody, { kind: "holder" }> | undefined = paths.length
     ? { kind: "holder", paths }
@@ -176,8 +241,6 @@ function classifyProcessArtifactCustody(
       ? identity.reason
       : undefined;
   if (!cwd || !path.isAbsolute(cwd)) {
-    // Unrelated commands do not own runtimes merely because cwd is unreadable.
-    // Explicit artifact references above still preserve their custody.
     if (
       identity.kind === "other" &&
       typeof position !== "number" &&
@@ -186,10 +249,12 @@ function classifyProcessArtifactCustody(
     ) {
       return { kind: "not-holder" };
     }
-    return { kind: "unknown", reason: unknown ?? "working directory is unavailable" };
+    if (!opaqueForeignIdentity) {
+      return { kind: "unknown", reason: unknown ?? "working directory is unavailable" };
+    }
   }
   const pkg =
-    typeof position !== "number" && position.kind !== "not-runtime"
+    cwd && path.isAbsolute(cwd) && typeof position !== "number" && position.kind !== "not-runtime"
       ? readProcessPackageIdentity(cwd, true)
       : undefined;
   if (pkg?.kind === "package" && pkg.name === "openclaw") {
@@ -210,7 +275,16 @@ function classifyProcessArtifactCustody(
           continue;
         }
       } else if (!path.isAbsolute(value) && !value.startsWith("./") && !value.startsWith("../")) {
-        unknown ??= "runtime module package identity is unavailable";
+        const resolved = cwd && path.isAbsolute(cwd) ? resolveBarePreload(value, cwd) : undefined;
+        if (resolved && referencesRetainedArtifact(resolved)) {
+          artifactEvidence = true;
+          holder =
+            !holder || holder.paths
+              ? { kind: "holder", paths: [...(holder?.paths ?? []), resolved] }
+              : holder;
+        } else {
+          unknown ??= "runtime module package identity is unavailable";
+        }
         continue;
       }
     } else if (
@@ -233,17 +307,19 @@ function classifyProcessArtifactCustody(
           : unscoped();
     }
   }
-  return unknown ? { kind: "unknown", reason: unknown } : (holder ?? { kind: "not-holder" });
+  if (opaqueForeignIdentity && !artifactEvidence && !holder) {
+    return { kind: "not-holder" };
+  }
+  return unknown && !(creatorExited && !artifactEvidence)
+    ? { kind: "unknown", reason: unknown }
+    : (holder ?? { kind: "not-holder" });
 }
 
 export type HandoffReferences = {
   runId: string;
   artifactPaths: readonly string[];
-  /** Pre-activation disposal checks only the private stage, not other serving installations. */
   artifactPathsOnly?: true;
-  /** Installation and service roots that processes outside the handoff also run from. */
   sharedRoots?: readonly string[];
-  /** Epoch ms after which the recorded family starts no work: last activity plus grace. */
   familyDeadline?: number;
   windowsUserSid?: string;
   drivers?: readonly { pid: number; startIdentity: string }[];
@@ -264,9 +340,11 @@ type CensusProcess = {
 
 type WindowsCensusRow = ReturnType<typeof readWindowsProcessCensus>[number];
 
-/** Windows hides command lines across accounts like Darwin, whose unreadable foreign
- * argv is likewise not custody evidence; only same-account doubt blocks. */
-function classifyOpaqueWindowsCustody(observation: WindowsCensusRow, pid: number): ArtifactCustody {
+function classifyOpaqueWindowsCustody(
+  observation: WindowsCensusRow,
+  pid: number,
+  creatorExited: boolean,
+): ArtifactCustody {
   const argv = observation.commandLine
     ? parseWindowsNativeCommandLine(observation.commandLine)
     : null;
@@ -275,15 +353,13 @@ function classifyOpaqueWindowsCustody(observation: WindowsCensusRow, pid: number
       { argv, ...(observation.executable ? { executable: observation.executable } : {}) },
       pid,
       observation.cwd,
+      undefined,
+      creatorExited,
     );
   }
   if ([observation.executable, observation.cwd].some((v) => v && referencesRetainedArtifact(v))) {
     return { kind: "holder" };
   }
-  // Every same-account process grants limited query at any integrity level, so a
-  // denied row belongs to another account or a protected system process, as the
-  // handoff census also assumes. Accepted edge: a same-account process with a custom
-  // DACL denying that query counts as foreign; OpenClaw never launches one.
   if (observation.foreignOwner || observation.accessDenied) {
     return { kind: "not-holder" };
   }
@@ -317,7 +393,6 @@ function classifyWindowsHandoffAncestry(
   while (child.startIdentity && !visited.has(child.pid)) {
     const childStart = child.startIdentity;
     visited.add(child.pid);
-    // Recorded parentage survives a replacement in the live PID table.
     if (
       drivers.some(
         ({ pid, startIdentity }) =>
@@ -333,7 +408,6 @@ function classifyWindowsHandoffAncestry(
       return "unrelated";
     }
     const parent = byPid.get(child.parentPid ?? 0);
-    // A missing or reused intermediate parent cannot disprove surviving descendants.
     if (!parent?.startIdentity || BigInt(parent.startIdentity) > BigInt(childStart)) {
       break;
     }
@@ -342,12 +416,15 @@ function classifyWindowsHandoffAncestry(
   return "unknown";
 }
 
-/** Default custody decisions stay conservative; reference inspection also reports partial evidence. */
 export function inspectOtherOpenClawProcesses(references: HandoffReferences): CensusResult;
 export function inspectOtherOpenClawProcesses(
   runtimeDirectory?: string,
+  options?: { creatorExited: boolean },
 ): { pids: number[]; warnings?: string[] } | { error: string };
-export function inspectOtherOpenClawProcesses(references?: HandoffReferences | string) {
+export function inspectOtherOpenClawProcesses(
+  references?: HandoffReferences | string,
+  options?: { creatorExited: boolean },
+) {
   const handoff = typeof references === "object" ? references : undefined;
   const runtimeDirectory = typeof references === "string" ? references : undefined;
   const warnings: string[] = [];
@@ -375,8 +452,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
       };
     }) ?? [
       ...readProcessGroupMembers(handoff ? 15_000 : 1_000, {
-        // Handoff matches read argv and cwd only; a launcher needs an argv entrypoint,
-        // so the service marker cannot change the outcome. Skip that environment read.
         readDarwinCommand: handoff
           ? (pid, owner) => readDarwinProcessCommand(pid, owner, { serviceMarker: false })
           : readDarwinProcessCommand,
@@ -404,8 +479,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
     while (parentPid > 0) {
       const parent = byPid.get(parentPid);
       if (!parent?.command || ancestors.has(parentPid)) {
-        // An observed process with unavailable argv remains unknown custody below.
-        // Windows never reparents: an exited ancestor cannot be a launcher.
         if (handoff || (parent ? !parent.command : windows)) {
           break;
         }
@@ -426,18 +499,9 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
           cwd: directories.get(parentPid) ?? "",
           additionalEntrypoints: workerEntrypoints,
         });
-        // Only a verified CLI launcher in this inspector's ancestry is exempt.
-        const command =
-          identity.kind === "openclaw" && identity.entryIndex !== undefined
-            ? getRootOptionAwareCommandPath(
-                rewriteUpdateFlagArgv(["node", ...argv.slice(identity.entryIndex)]),
-                1,
-              )[0]
-            : undefined;
+        const command = readCliCommand(argv, identity);
         if (
           command === (handoff ? "update" : "doctor") ||
-          // The update CLI's respawn launcher idles with its argv intact; the
-          // updater itself (this inspector) owns the runtime it creates.
           (updateInspector &&
             command === "update" &&
             parentPid === (current.command?.ppid ?? current.ppid))
@@ -475,9 +539,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
       artifactPaths.filter((value) => !sharedRoots.has(rootKey(value))),
     );
     const inspectorUid = process.getuid?.();
-    // Positive start-ordered ancestry proves work is not the handoff family's:
-    // this inspector's own descendants, or work whose whole live ancestry began
-    // after the family deadline. Missing or unreadable ancestry proves nothing.
     const outsideHandoffFamily = (pid: number, familyDeadline?: number) => {
       let ancestry: ReturnType<typeof readProcessAncestry>;
       try {
@@ -495,7 +556,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
           const command = byPid.get(member.pid)?.command;
           return (
             member.startTimeMicros > familyDeadline * 1000 ||
-            // The user manager adopts orphans like init; it is not work itself.
             (process.platform === "linux" &&
               command?.uid === inspectorUid &&
               isStandardSystemdUserManager(command))
@@ -508,7 +568,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
         return false;
       }
       const startedAt = readLinuxProcessStat(pid)?.startedAt;
-      // Protected same-user daemons can hide cwd, but cannot descend from later-born drivers.
       return (
         startedAt !== undefined &&
         handoff.drivers.every(({ startIdentity }) => BigInt(startIdentity) > BigInt(startedAt))
@@ -547,7 +606,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
           texts.some((value) => matches.test(normalize(value))) ||
           (!handoff.artifactPathsOnly && identity.kind === "openclaw")
         ) {
-          // Shared roots and OpenClaw identity also match work started outside the handoff.
           const runReference = texts.some((value) => runReferences.test(normalize(value)));
           if (!outsideHandoffFamily(pid, runReference ? undefined : handoff.familyDeadline)) {
             result.matchingPids.push(pid);
@@ -562,9 +620,6 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
           result.matchingPids.push(pid);
           continue;
         }
-        // Handoff spawn never elevates or changes accounts. A denied process
-        // cannot be its child when inspecting from the recorded launching SID.
-        // Missing intermediate parents still leave surviving work unverified.
         if (ancestry === "unrelated" || (sameWindowsUser && observation?.accessDenied)) {
           continue;
         }
@@ -594,10 +649,20 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
         continue;
       }
       const observation = nativeByPid.get(pid);
+      const parent = byPid.get(command?.ppid ?? 0);
       const custody =
         observation && !command
-          ? classifyOpaqueWindowsCustody(observation, pid)
-          : classifyProcessArtifactCustody(command, pid, directories.get(pid));
+          ? classifyOpaqueWindowsCustody(observation, pid, options?.creatorExited ?? false)
+          : classifyProcessArtifactCustody(
+              command,
+              pid,
+              directories.get(pid),
+              parent && {
+                ...parent,
+                cwd: directories.get(parent.pid),
+              },
+              options?.creatorExited,
+            );
       if (custody.kind === "not-holder") {
         continue;
       }
@@ -606,7 +671,7 @@ export function inspectOtherOpenClawProcesses(references?: HandoffReferences | s
         runtimeDirectory &&
         (custody.paths
           ? !custody.paths.some((value) => matches.test(normalize(value)))
-          : custody.gateway)
+          : custody.nonUpdater)
       ) {
         continue;
       }

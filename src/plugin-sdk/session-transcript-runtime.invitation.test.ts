@@ -52,7 +52,6 @@ it.each([
         invitation: mentionInvitation,
         assertCurrent: () => {},
       });
-      // JavaScript callers can pass private-looking fields despite the public types.
       const options = {
         message,
         idempotencyLookup: "scan" as const,
