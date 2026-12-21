@@ -1062,6 +1062,9 @@ export async function prepareSlackMessage(params: {
     (!threadScopedHistory || !shouldSeedInitialThreadContext) &&
     sessionEntry?.updatedAt !== 0
   ) {
+    if (threadTs && threadStarterBody && !shouldSeedInitialThreadContext) {
+      excludedMessageIds.add(threadTs);
+    }
     roomHistory = await resolveSlackRoomHistory({
       ctx,
       message,

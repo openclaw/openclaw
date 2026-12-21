@@ -410,10 +410,11 @@ describe("Slack platform-authoritative automatic room history", () => {
     );
   });
 
-  it("refreshes edited and deleted thread roots with room history disabled", async () => {
+  it("refreshes edited and deleted thread roots without duplicating them in history", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
     const root = { ts: "15.001", text: "original root", user: "U1" };
+    const messages = [root];
     const now = Date.now();
     await f.seed(
       { sessionId: "warm-thread", updatedAt: now, lastInteractionAt: now },
@@ -424,7 +425,7 @@ describe("Slack platform-authoritative automatic room history", () => {
       (request, response) => {
         requests.push(request.url ?? "");
         response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ ok: true, messages: [root] }));
+        response.end(JSON.stringify({ ok: true, messages }));
       },
       async (url) => {
         const app = new App({
@@ -470,6 +471,14 @@ describe("Slack platform-authoritative automatic room history", () => {
         await mention("22.001");
         await mention("23.001");
         expect(starters).toEqual(["original root", "edited root", "edited root"]);
+        expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+
+        ctx.historyLimit = 2;
+        messages.push({ ts: "22.500", user: "U1", text: "keep this reply" });
+        await mention("23.002");
+        expect
+          .soft(queued?.ctxPayload.InboundHistory?.map((entry) => entry.body))
+          .toEqual(["keep this reply"]);
         const read = queued?.readQueuedThreadStarter;
         assert(read);
         await deliver({
@@ -483,7 +492,6 @@ describe("Slack platform-authoritative automatic room history", () => {
           body: null,
           label: "Slack thread #room",
         });
-        expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
       },
     );
   });
