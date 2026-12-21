@@ -5203,6 +5203,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.2a929a01e489abf2","source":"Fork from Here"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.78287c061daf0ec9","source":"Message Actions"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.e9a811d9a9b0392b","source":"Open Full Message"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.34abfba32e487949","source":"Return to call"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.523c7af21d1f5343","source":"Rewind to Here"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.f4483cba92be9484","source":"Select Text"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatView.swift","kind":"ui-call","surface":"apple","id":"native.apple.39643c00a32a1c8e","source":"Waiting on subagents"},
