@@ -61,6 +61,7 @@ import {
   resolveSlackCommandIngress,
   resolveSlackEffectiveAllowFrom,
 } from "../auth.js";
+import { resolveSlackMessageText } from "../block-text.js";
 import { resolveSlackChannelConfig } from "../channel-config.js";
 import { stripSlackMentionsForCommandDetection } from "../commands.js";
 import {
@@ -1163,7 +1164,11 @@ export async function prepareSlackMessage(params: {
       inboundEventKind,
       body: combinedBody,
       bodyForAgent,
-      rawBody,
+      rawBody: inboundMedia?.some(
+        (fact) => fact.kind === "audio" || fact.contentType?.startsWith("audio/"),
+      )
+        ? (resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }) ?? "")
+        : rawBody,
       commandBody,
       inboundHistory,
     },

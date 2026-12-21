@@ -72,6 +72,7 @@ import {
 import {
   prunePersistedAssistantStreamSegments,
   prunePersistedToolStreamMessages,
+  reconcileNativeToolPreambles,
 } from "./stream-segment-pruning.ts";
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
@@ -543,6 +544,9 @@ export async function hydrateChatHistory(
           materializeVisibleAssistantStreamMessages(state.chatMessages, state, opts),
         );
       pruneKeyed();
+      if (retainsTranscriptIdentity && state.chatRunId) {
+        reconcileNativeToolPreambles(state, state.chatRunId);
+      }
       const parts = visibleAssistantStreamParts(state, streamReconciliation);
       const historyReplacedStream =
         !res.inFlightRun &&
