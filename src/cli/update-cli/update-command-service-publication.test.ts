@@ -260,7 +260,17 @@ export function prepareBundledPluginRuntime() {
       };
       try {
         await expect(
-          withPluginLifecycleLease({ env, waitMs: 0, leaseMs: 1_000 }, async (lease) => {
+          withPluginLifecycleLease({ env, waitMs: 0, leaseMs: 3_000 }, async (lease) => {
+            const assertRenewedWhileBlocked = () => {
+              const expiry = readExpiry();
+              const remaining = expiry - Date.now();
+              expect(remaining).toBeGreaterThan(0);
+              Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, remaining + 1);
+              expect(Date.now()).toBeGreaterThan(expiry);
+              lease.assertOwned();
+              expect(readExpiry()).toBeGreaterThan(expiry);
+              expect(lease.signal.aborted).toBe(false);
+            };
             const writeFile = fs.writeFile;
             vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
               if (args[0] === artifact && args[1] === "candidate") {
@@ -272,12 +282,7 @@ export function prepareBundledPluginRuntime() {
                     "without an active schema lease or maintenance scope",
                   );
                 });
-                const before = readExpiry();
-                // The heartbeat has its own clock; stall the parent through real expiry.
-                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
-                lease.assertOwned();
-                expect(readExpiry()).toBeGreaterThan(before);
-                expect(lease.signal.aborted).toBe(false);
+                assertRenewedWhileBlocked();
               }
               return await writeFile(...args);
             });
@@ -288,10 +293,7 @@ export function prepareBundledPluginRuntime() {
               beforePublication: park,
             });
             expect(getOpenClawDatabaseMaintenanceScope()).toBeUndefined();
-            const afterPublication = readExpiry();
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
-            lease.assertOwned();
-            expect(readExpiry()).toBeGreaterThan(afterPublication);
+            assertRenewedWhileBlocked();
             return result;
           }),
         ).resolves.toEqual({ changed: sourceRuntimePrepared !== true });
@@ -756,7 +758,6 @@ it("settles cleanup writes and releases publication custody after disposal fails
     );
     try {
       await entered.promise;
-      // Let the rejected disposal batch settle while its accepted write is still blocked.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

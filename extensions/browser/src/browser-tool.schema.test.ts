@@ -48,7 +48,6 @@ describe("browser tool schema", () => {
     });
     const { schema, violations } = projectRuntimeToolInputSchema(normalized?.parameters);
     expect(violations).toEqual([]);
-    // Codex strips parameter descriptions above 5,000 bytes after schema normalization.
     expect(Buffer.byteLength(JSON.stringify(schema))).toBeLessThanOrEqual(5_000);
     for (const scope of ["properties", "properties.request.properties"]) {
       expect(schema).toHaveProperty(

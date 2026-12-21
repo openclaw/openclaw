@@ -1,4 +1,3 @@
-// Keep the sessions protocol family's explicit public export set in one place.
 export {
   SessionsListParamsSchema,
   SessionsSubscribeParamsSchema,
@@ -92,6 +91,9 @@ export {
   SessionMemberMutationResultSchema,
   SessionMemberRemoveParamsSchema,
   SessionMemberSetAccessParamsSchema,
+  SessionMemberToolGrantRevokeParamsSchema,
+  SessionMemberToolGrantRevokeResultSchema,
+  SessionMemberToolGrantSchema,
   SessionMemberSchema,
   SessionMemberEvidenceSchema,
   SessionMemberPermissionLevelSchema,

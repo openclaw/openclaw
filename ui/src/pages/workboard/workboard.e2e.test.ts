@@ -8,7 +8,10 @@ import {
 } from "../../../../packages/workboard-contract/src/index.js";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
 import { waitForControlUiProofSurface } from "../../test-helpers/control-ui-e2e-screenshot.ts";
-import type { MockGatewayControls } from "../../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionUrl,
+  type MockGatewayControls,
+} from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
 import { openPicker } from "../../test-helpers/select-picker-e2e.ts";
@@ -121,6 +124,105 @@ async function clickCardAction(cardLocator: Locator, name: string) {
 }
 
 suite.define(() => {
+  it("skips Workboard reads in session-only chat and loads the board after access changes", async () => {
+    await withPage(async (page) => {
+      await page.clock.install();
+      const sessionKey = "agent:main:scope-reader";
+      const board = makeBoard("release", { name: "Release planning" });
+      const denial = {
+        __mockError: { code: "FORBIDDEN", message: "missing scope: operator.read" },
+      };
+      const gateway = await installWorkboard(page, [], {
+        sessionKey,
+        operatorScopes: ["operator.sessions.read"],
+        historyMessages: [
+          { role: "assistant", content: [{ type: "text", text: "Shared discussion" }] },
+        ],
+        methodResponses: {
+          "workboard.boards.list": denial,
+          "workboard.cards.list": denial,
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await page.getByText("Shared discussion", { exact: true }).waitFor();
+      await gateway.waitForRequest("plugins.controlUi.report");
+      await page.clock.runFor(60_000);
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+
+      await page.goto(suite.server.baseUrl + "workboard/release");
+      await page.locator(".workboard-empty-state [role=status]").waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBe(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBe(0);
+      await gateway.setMethodResponse("workboard.boards.list", { boards: [board] });
+      await gateway.setMethodResponse("workboard.cards.list", cardsListResponse([], [board]));
+      await gateway.setOperatorScopes(["operator.read", "operator.sessions.read"]);
+      await gateway.closeLatest();
+      await page.clock.runFor(5_000);
+      await page.getByText("Release planning", { exact: true }).first().waitFor();
+      expect(await requestCount(gateway, "workboard.boards.list")).toBeGreaterThan(0);
+      expect(await requestCount(gateway, "workboard.cards.list")).toBeGreaterThan(0);
+    });
+  });
+
+  it.each(["success", "failure"] as const)(
+    "keeps a new card draft through dispatch %s",
+    async (outcome) => {
+      const dispatch = "workboard.cards.dispatch";
+      const create = "workboard.cards.create";
+      const title = "Write the rollout checklist";
+      const status = outcome === "success" ? "todo" : "backlog";
+      const boards = [makeBoard("release", { name: "Release planning", total: 1, active: 1 })];
+      const metadata = { automation: { boardId: "release" } };
+      const cards = [card({ id: "copy", title: "Review release notes", metadata })];
+      await withPage(async (page) => {
+        const gateway = await installWorkboard(page, cards, {
+          methodResponses: {
+            "workboard.boards.list": { boards },
+            "workboard.cards.list": cardsListResponse(cards, boards),
+            [create]: { card: card({ id: "checklist", title, metadata, status }) },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "workboard/release");
+        await cardInColumn(page, "Todo", "Review release notes").waitFor();
+        await gateway.deferNext(dispatch);
+        const start = button(page, "Start agents");
+        await start.click();
+        await gateway.waitForRequest(dispatch);
+        expect(await start.isDisabled()).toBe(true);
+        await start.click({ force: true });
+        const header = button(page, "New card");
+        const column = page
+          .getByRole("button", { name: "New card in Backlog", exact: true })
+          .first();
+        expect(await header.isEnabled()).toBe(true);
+        expect(await column.isEnabled()).toBe(true);
+        await (outcome === "success" ? header : column).click();
+        const form = page.locator(".workboard-draft");
+        const input = form.getByRole("textbox", { name: "Title" });
+        const save = button(form, "Create");
+        await input.fill(title);
+        await input.press("Enter");
+        expect(await save.isDisabled()).toBe(true);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        expect(await gateway.getRequests(dispatch)).toHaveLength(1);
+        if (outcome === "success") {
+          await gateway.resolveDeferred(dispatch, { started: [] });
+        } else {
+          await gateway.rejectDeferred(dispatch, { message: "Dispatch unavailable" });
+        }
+        await expect.poll(() => save.isEnabled()).toBe(true);
+        expect(await input.inputValue()).toBe(title);
+        expect(await gateway.getRequests(create)).toHaveLength(0);
+        await save.click();
+        await cardInColumn(page, status, title).waitFor();
+        expect(await gateway.getRequests(create)).toMatchObject([
+          { params: { boardId: "release", title, status } },
+        ]);
+      });
+    },
+  );
+
   it("defers card refresh during edits while keeping catalog metadata live", async () => {
     const runningCard = card({
       id: "card-1",
@@ -142,12 +244,11 @@ suite.define(() => {
       const form = page.locator(".workboard-draft");
       await form.getByLabel("Notes").fill("Keep unfinished notes");
       const reads = await requestCount(gateway, "workboard.cards.list");
-      const boardReads = await requestCount(gateway, "workboard.boards.list");
       const response = cardsListResponse([refreshed]);
       response.boards.push(makeBoard("live", { name: "Live metadata" }));
       await gateway.setMethodResponse("workboard.cards.list", response);
       await gateway.setMethodResponse("workboard.boards.list", { boards: response.boards });
-      await gateway.deferNext("workboard.boards.list");
+      const boardReads = await gateway.deferNext("workboard.boards.list");
       await gateway.emitGatewayEvent(WORKBOARD_CHANGED_EVENT, {
         epoch: "refresh-proof",
         revision: 1,
@@ -189,9 +290,12 @@ suite.define(() => {
       await installWorkboard(page, [runningCard], {
         operatorScopes: ["operator.read"],
       });
-      await page.goto(`${suite.server.baseUrl}workboard`);
-      await cardInColumn(page, "Running", runningCard.title).waitFor();
-      await cardInColumn(page, "Running", runningCard.title).click();
+      const boardUrl = `${suite.server.baseUrl}workboard?agent=main&p.filter=mine`;
+      await page.goto(boardUrl);
+      const tile = cardInColumn(page, "Running", runningCard.title);
+      await tile.click();
+      await page.waitForURL(`${boardUrl}&p.cardId=${runningCard.id}`);
+      await page.reload();
       await page.locator(".workboard-detail").getByText(runningCard.title).waitFor();
       const readOnlyDetail = page.locator(".workboard-detail");
       for (const name of [/^Status:/u, "Edit card", "Archive card", "Delete card"]) {
@@ -199,6 +303,11 @@ suite.define(() => {
       }
       expect(await page.locator(".workboard-detail__note").count()).toBe(0);
       expect(await page.getByRole("button", { name: /Add note/u }).count()).toBe(0);
+      await button(readOnlyDetail, "Close").click();
+      await page.waitForURL(boardUrl);
+      await page.reload();
+      await tile.waitFor();
+      expect(await readOnlyDetail.count()).toBe(0);
     });
   });
 
@@ -263,7 +372,6 @@ suite.define(() => {
         .evaluateAll((titles) => titles.map((title) => title.getBoundingClientRect().height));
       expect(titleHeights).toHaveLength(crowdedCards.length);
       for (const height of titleHeights) {
-        // Squeezed implicit grid rows previously collapsed the line-clamped title to 0px.
         expect(height).toBeGreaterThan(0);
       }
 
@@ -352,7 +460,6 @@ suite.define(() => {
         .getByRole("button", { name: "All", exact: true })
         .click();
       await closeWorkboardFilters(page);
-      // Clear the single-column view's retained scroll offset so both drag endpoints are visible.
       const board = page.locator(".workboard-board--page");
       await board.evaluate((element) => element.scrollTo({ left: 0, behavior: "instant" }));
       await expect.poll(() => board.evaluate((element) => element.scrollLeft)).toBe(0);

@@ -1,4 +1,3 @@
-// Process-local node state shared by node and full-device pairing removal.
 import { randomUUID } from "node:crypto";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
 import { removeRemoteNodeInfo } from "../skills/runtime/remote.js";

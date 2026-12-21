@@ -91,7 +91,6 @@ beforeAll(async () => {
         }),
     }),
   );
-  // Production listens inside startup, then retires that scope before serving requests.
   await startup.drain();
 });
 
@@ -235,7 +234,6 @@ it.each([
     watchCancellations();
     route.mockImplementation(async (_req, res) => {
       if (ended) {
-        // Exceed TCP buffering so end() cannot finish flushing into the paused reader.
         res.end(Buffer.alloc(16 * 1024 * 1024));
       } else {
         res.write("partial");
@@ -259,7 +257,6 @@ it.each([
       requestEntryLifetime.beginClose();
       expect(response.destroyed).toBe(true);
     } else {
-      // ClientRequest.destroy() drains paused response data; reset the transport instead.
       client.socket!.resetAndDestroy();
     }
     await closed;
@@ -269,7 +266,6 @@ it.each([
   },
 );
 
-// Shared response handling covers disconnects and unexpected errors after staged headers.
 it.each([
   ["core", "disconnect"],
   ["core", "unexpected"],

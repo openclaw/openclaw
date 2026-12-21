@@ -48,8 +48,6 @@ export function prepareCronStateWorkerCommand(type: PropertyKey): Promise<void> 
       memberSources = loaded;
     });
   }
-  // Scheduled and requested runs finalize later, possibly during shutdown after an update
-  // replaced chunks, so their finalization loads with the owner that claims them.
   if (String(type).startsWith("cron.scheduler") && !schedulerActor) {
     return Promise.all([loadSchedulerActor(), loadFinalization()]).then(
       ([loaded, loadedFinalization]) => {

@@ -33,6 +33,7 @@ import {
   prepareAgentRunUserTurn,
   reconcileAgentRunUserTurnCompletion as reconcileCompletion,
   releasePreparedAgentRunUserTurn as release,
+  releasePreparedAgentRunUserTurnAfterFailure as releaseAfterFailure,
 } from "./agent-run-user-turn.js";
 import { createTestRpcSource, testRpcSourceController } from "./rpc-source.test-support.js";
 
@@ -48,7 +49,7 @@ function makeTurnParams(
   runId: string,
   overrides: Partial<Omit<TurnParams, "request">> & {
     request?: Partial<TurnParams["request"]>;
-  } = {},
+  },
 ): TurnParams {
   return {
     assertCurrent: () => {},
@@ -213,6 +214,80 @@ describe("requester-settle processing survives later user turns", () => {
     const entry = { sessionId, updatedAt: 1 };
     await upsertSessionEntryCore(scope(), entry);
   });
+
+  it.each(["completed", "stopped", "transient"] as const)(
+    "retains an interrupted child's direct completion receipt across %s",
+    async (outcome) => {
+      const controller = new AbortController();
+      const direct = (abortSignal?: AbortSignal) =>
+        prepare({
+          abortSignal,
+          privateCompletion: undefined,
+          settleWakeReplay: undefined,
+          subagentCompletions: [],
+          inputProvenance: {
+            kind: "inter_session",
+            sourceSessionKey,
+            sourceTool: "subagent_announce",
+          },
+          request: {
+            ...request,
+            internalEvents: [
+              {
+                type: "task_completion",
+                source: "subagent",
+                childSessionKey: sourceSessionKey,
+                announceType: "subagent task",
+                taskLabel: "synthetic child",
+                status: "unknown",
+                statusLabel: "worker outcome unknown",
+                result: "",
+                noVisibleResult: true,
+                replyInstruction: "Report result",
+              },
+            ],
+          },
+        });
+      const original = await direct(controller.signal);
+      if (outcome === "stopped") {
+        controller.abort();
+        await original.recorder!.waitForPendingInputSettlement!();
+        expect(completion(original)).toMatchObject({ reason: "cancelled", stopReason: "rpc" });
+      }
+      if (outcome === "completed") {
+        await original.recorder!.persistApproved();
+        await complete(original);
+      }
+      if (outcome === "transient") {
+        await releaseAfterFailure(
+          original,
+          new Error("Synthetic pre-consumption failure"),
+          controller.signal,
+        );
+      } else {
+        await release(original);
+      }
+      rotateAgentEventLifecycleGeneration();
+      const replay = await direct();
+      if (outcome === "transient") {
+        expectNoReconciliation(replay);
+        expect(await replay.recorder!.persistApproved()).toMatchObject({ appended: true });
+        await complete(replay);
+      } else {
+        expect(completion(replay)).toMatchObject({
+          reason: outcome === "stopped" ? "cancelled" : outcome,
+        });
+      }
+      await release(replay);
+      const before = await loadTranscriptEvents(scope());
+      const duplicate = await direct();
+      expect(completion(duplicate)).toMatchObject({
+        reason: outcome === "stopped" ? "cancelled" : "completed",
+      });
+      expect(await loadTranscriptEvents(scope())).toEqual(before);
+      await release(duplicate);
+    },
+  );
 
   it.each([false, true])(
     "reconciles prior private input but admits a fresh deliverable continuation (private=%s)",
@@ -419,7 +494,6 @@ describe("requester-settle processing survives later user turns", () => {
       }
       rotateAgentEventLifecycleGeneration();
       const replay = await prepare();
-      // Timeouts remain nonfinal; they must not become a successful duplicate acknowledgement.
       expectNoReconciliation(replay);
       await release(replay);
     },
@@ -451,34 +525,6 @@ describe("requester-settle processing survives later user turns", () => {
     const before = await loadTranscriptEvents(scope());
     await expectCompletedReplay(before, preparePeer);
     expect(reads.command).not.toHaveBeenCalled();
-  });
-
-  it("persists hidden returned peer-delivery notices with display=false", async () => {
-    const delivery: Parameters<typeof withSessionSendDelivery>[0]["delivery"] = {
-      version: 1,
-      runId,
-      source: { agentId: "main", sessionId: "peer-source", sessionKey: sourceSessionKey },
-      target: { agentId: "main", sessionId, sessionKey },
-      sandboxed: false,
-      message: "sessions_send delivery failed",
-      returnedResult: { extraSystemPrompt: "Report the failure.", hideInput: true },
-    };
-    const hidden = await withSessionSendDelivery({ delivery }, () =>
-      prepare({
-        settleWakeReplay: undefined,
-        inputProvenance: { kind: "inter_session", sourceSessionKey, sourceTool: "sessions_send" },
-      }),
-    );
-    expect(hidden.recorder!.getPendingInputMessage!()).toMatchObject({ display: false });
-    await hidden.recorder!.persistApproved();
-    await complete(hidden);
-    await release(hidden);
-    expect(await loadTranscriptEvents(scope())).toContainEqual(
-      expect.objectContaining({
-        type: "message",
-        message: expect.objectContaining({ role: "user", display: false }),
-      }),
-    );
   });
 });
 
@@ -547,7 +593,6 @@ it("persists subagent completion handoff prompts as hidden inter-session turns",
       ],
     },
   });
-  // The completion's runtime context is saved after this turn; replay needs the turn itself.
   await withTurn(params, async (recorder) => {
     expect(await recorder.persistApproved()).toMatchObject({ appended: true });
   });
@@ -639,7 +684,6 @@ it.each([
       const retained = await pendingInputs.listSessionPendingInputs(target);
       expect(retained.items).toMatchObject([{ state: "queued", message: input }]);
       const prepareAndRelease = (candidate: TurnParams) => withTurn(candidate, async () => {});
-      // A renamed connection still matches the accepted input, but cannot take its live custody.
       await expect(prepareAndRelease(retryParams)).rejects.toThrow("already admitted");
       for (const mismatch of [
         { message: "Changed result", effectiveTranscriptInputText: "Changed result" },

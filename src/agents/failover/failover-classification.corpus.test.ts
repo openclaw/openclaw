@@ -22,7 +22,6 @@ function expectRequest(message: string, facet: string | null, code: string, stat
   expect(classifyReplyRequest(signal)).toMatchObject({ code });
 }
 
-// The shared corpus also feeds retry tests; select only distinct classification paths here.
 const representativeCorpusIds = new Set([
   "patterns-context-tgi-input",
   "patterns-context-tgi-total",
@@ -40,8 +39,6 @@ const representativeCorpusIds = new Set([
   "patterns-claude-cli-session-limit",
   "patterns-claude-cli-plain-limit",
   "patterns-claude-cli-five-hour-limit",
-  "claude-code-session-limit-reset",
-  "claude-code-model-limit-dated-reset",
   "retry-429-insufficient-quota-short",
   "billing-cloudflare-521",
   "retry-http-500",

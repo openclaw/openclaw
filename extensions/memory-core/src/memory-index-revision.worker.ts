@@ -4,7 +4,6 @@ import {
   getNodeSqliteKysely,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 
-/** The writer advances the revision once, inside the transaction that changes the index. */
 export function advanceMemoryIndexRevision(db: EngineConnection): void {
   executeSqliteQuerySync(
     db,

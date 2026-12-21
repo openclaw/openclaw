@@ -22,11 +22,12 @@ vi.mock("node:fs/promises", () => ({
   readdir: () => ["1"],
   readFile: (path: string) => {
     if (path.endsWith("/children")) {
-      return "400 401 402";
+      return "400 401 402 403";
     }
     const pid = Number(path.split("/")[2]);
     const group = pid === 402 ? 900 : 400;
-    return `${pid} (fixture) Z ${process.pid} ${group} 0 0 0`;
+    const parent = pid === 403 ? process.pid + 1 : process.pid;
+    return `${pid} (fixture) Z ${parent} ${group} 0 0 0`;
   },
 }));
 

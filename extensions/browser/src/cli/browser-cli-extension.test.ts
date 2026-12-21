@@ -5,7 +5,6 @@ import type { installChromeExtensionBootstrap } from "../browser/extension-insta
 import { relayKeyIdFromHex } from "../browser/extension-relay/auth-v2-crypto.js";
 import { createBrowserCliCapture } from "./browser-cli-extension.test-support.js";
 
-// Metadata output must remain usable without loading browser or agent execution runtimes.
 const rejectRuntimeImport = vi.hoisted(() => () => {
   throw new Error("Browser extension metadata must not load execution runtimes");
 });

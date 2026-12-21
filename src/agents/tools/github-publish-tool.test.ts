@@ -43,16 +43,11 @@ function setup() {
   return { callGateway, tool, execute };
 }
 
-it("reserves the comment approval lifetime and completion without extending other actions", () => {
-  const tool = createGitHubPublishTool();
-  expect(tool.getExecutionTimeoutMs?.({ action: "create_comment" })).toBeGreaterThan(300_000);
-  expect(tool.getExecutionTimeoutMs?.({ action: "readiness" })).toBeUndefined();
-});
-
 it("offers issue creation without workspace publication, but not in observation-only mode", async () => {
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
   expect(Value.Check(tool.parameters, input)).toBe(true);
+  expect(tool.description).toMatch(/create_issue: .*optional body.*registered project/);
   expect(Value.Check(createGitHubPublishTool({ observationOnly: true }).parameters, input)).toBe(
     false,
   );
@@ -179,7 +174,6 @@ it.each<{
     evidence: true,
   },
   {
-    // An ordinary local Docker or Podman conversation adopts a managed workspace.
     name: "unmanaged local sandbox",
     sandbox: { workspaceSource: undefined },
     prepare: true,
@@ -278,7 +272,6 @@ it.each([
   expect(callGateway).not.toHaveBeenCalled();
 });
 
-// Unbound sandboxed conversations yield first; github-publish-tool.handoff.test.ts owns that path.
 it.each([
   {},
   { conflictsResolved: false },
@@ -310,6 +303,13 @@ it.each([
     );
   },
 );
+
+it("reports Gateway response deadlines to dynamic tool callers", () => {
+  const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
+  expect(tool.getExecutionTimeoutMs?.({})).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "prepare_pr" })).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "upload_evidence" })).toBe(180_000);
+});
 
 it("offers current-PR preparation and lists actions gated by the Gateway", () => {
   const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
@@ -385,6 +385,44 @@ it("keeps the definition short and delivers each procedure in the result that ne
     [{ action: "readiness" }, "never resubmit it"],
   ] as const) {
     expect(await next(args), args.action).toContain(guidance);
+  }
+
+  const pullRequest = {
+    url: "https://github.com/example/repository/pull/1",
+    repository: "example/repository",
+    branch: "feature",
+  };
+  const state = {
+    publishingSessionKey: caller.sessionKey,
+    state: "open",
+    headCommit: "a".repeat(40),
+    mergeCommit: null,
+    mergeable: true,
+    mergeState: "clean",
+  };
+  const publishedReceipt = {
+    ...pullRequest,
+    status: "published",
+    requestId: publication.requestId,
+    headCommit: state.headCommit,
+  };
+  for (const [selector, target, expected] of [
+    [{ pullRequestUrl: pullRequest.url }, { pullRequest }, "same pullRequestUrl without requestId"],
+    [{}, { pullRequest }, "workspace PR without requestId"],
+    [{}, { publication: publishedReceipt }, "publication.requestId as requestId"],
+  ] as const) {
+    callGateway.mockResolvedValue({ ...state, ...target });
+    for (const action of ["inspect", "edit"]) {
+      expect(await next({ action, ...selector })).toContain(expected);
+    }
+    if (!("pullRequestUrl" in selector)) {
+      const child = await next({
+        action: "inspect",
+        publishingSessionKey: "agent:main:subagent:child",
+      });
+      expect(child).toContain(expected);
+      expect(child).toContain("same publishingSessionKey");
+    }
   }
 });
 
@@ -483,7 +521,9 @@ it("retains original receipt observation without offering or invoking authentica
 });
 
 it("names placeholder fields instead of blaming the host", async () => {
-  const { callGateway, execute } = setup();
+  const { callGateway, execute, tool } = setup();
+  const readiness = tool.description.split("\n").find((line) => line.startsWith("- readiness:"));
+  expect(readiness).toMatch(/only.*publishingSessionKey.*requestId/);
   const placeholders = { title: "x", body: "", workspacePath: "/tmp" };
   await expect(execute({ action: "readiness", ...placeholders })).rejects.toThrow(
     "workspacePath is accepted only with action publish. Send only the fields readiness needs",

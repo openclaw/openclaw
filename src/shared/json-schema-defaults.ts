@@ -250,7 +250,6 @@ function visitSchemaChildren<T>(
   visit: (child: unknown, key: string, entryKey?: string | number) => T | undefined,
   invalid?: (key: string, message: string) => T,
 ): T | undefined {
-  // Materialize each map before descending; stop before reading later groups on a match.
   for (const key of schemaMapKeywords) {
     const value = schema[key];
     if (!isRecord(value)) {
@@ -383,7 +382,6 @@ function findJsonSchemaNodeError(
   );
 }
 
-/** Return the first structural JSON Schema error that would make validation/defaulting unsafe. */
 export function findJsonSchemaShapeError(
   schema: JsonSchemaValue,
   context?: JsonSchemaReferenceContext,
@@ -471,6 +469,10 @@ function inlineLocalRefsForMatch(
       return [key, value];
     }),
   ) as JsonSchemaValue;
+}
+
+export function inlineLocalSchemaRefs(schema: JsonSchemaValue): JsonSchemaValue {
+  return inlineLocalRefsForMatch(schema, schema, schema, undefined);
 }
 
 function schemaMatches(
@@ -698,7 +700,6 @@ function applySchemaDefaults(
   return nextValue;
 }
 
-/** Apply schema defaults to a config value while preserving caller-owned value shape. */
 export function applyJsonSchemaDefaults<T>(schema: JsonSchemaValue, value: T): T {
   return applySchemaDefaults(schema, value) as T;
 }

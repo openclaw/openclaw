@@ -118,8 +118,6 @@ openclaw-message-reaction-picker .back svg {
   }
 }
 
-/* Reaction tab: the bubble's own surface extended into a small tab and cut from
-   it by the page color, so it needs no border. A total appears past one. */
 .chat-message-reactions > openclaw-message-reaction-picker {
   pointer-events: auto;
 }
@@ -142,12 +140,10 @@ openclaw-message-reaction-picker .chat-reaction-tab {
   font-weight: 500;
   line-height: 1;
 }
-/* Flat assistant text has no surface to extend: a faint tint of the page instead. */
 .chat:not(.chat--bubbles) .chat-group.assistant:not(.chat-group--forwarded) .chat-reaction-tab {
   --chat-reaction-tab-surface: color-mix(in srgb, var(--text) 6%, var(--bg-content, var(--bg)));
   box-shadow: none;
 }
-/* Only flat replies use a deeper fill for your reaction; attached tabs match the bubble. */
 :is(.chat-group-footer, .chat-message-actions-row) > .chat-message-reactions--own {
   --chat-reaction-tab-tone: 10%;
 }
@@ -159,18 +155,15 @@ openclaw-message-reaction-picker .chat-reaction-tab {
   --chat-reaction-tab-tone: 16%;
   color: var(--chat-reaction-tab-ink, var(--text));
 }
-/* Color emoji sit a touch low in their line box next to the count's digits. */
 .chat-reaction-tab__emoji {
   font-size: 13px;
   line-height: 1;
   translate: 0 -0.5px;
 }
-/* Digits end tighter than an emoji's box; a hair of margin evens the two ends. */
 .chat-reaction-tab__count {
   margin-inline: 1px;
 }
 
-/* Who reacted, on hover or focus of the tab. */
 .chat-reaction-who {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -188,7 +181,6 @@ openclaw-message-reaction-picker .chat-reaction-tab {
   color: var(--muted);
 }
 
-/* Existing reactions lead the opened picker so any of them toggles in place. */
 openclaw-message-reaction-picker .current {
   display: flex;
   flex-wrap: wrap;

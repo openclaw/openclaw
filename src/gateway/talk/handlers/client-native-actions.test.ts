@@ -25,7 +25,9 @@ import {
   readSessionTranscriptMessageEvents,
 } from "../../../config/sessions/session-accessor.js";
 import { readTranscriptEventRows } from "../../../config/sessions/session-accessor.sqlite-read.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../../config/sessions/session-transcript-reconcile.js";
+import * as transcriptResources from "../../../config/sessions/session-transcript-worker-resources.js";
 import { onGatewayWorkMetricsChanged } from "../../../infra/gateway-work-metrics-events.js";
 import { getCurrentSessionControllerClaim } from "../../../sessions/session-controller.lifecycle.js";
 import {
@@ -43,6 +45,7 @@ import {
   registerClientVoiceConsultRun,
   resolveClientVoiceRunBinding,
 } from "../../../talk/client-voice-session.js";
+import { clientVoiceSessionTesting } from "../../../talk/client-voice-session.test-support.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "../../session-transcript-preview.js";
 import { closeTalkClientGatewayControlSession } from "../client-gateway-control.js";
@@ -157,7 +160,6 @@ describe("native Talk action ownership through public plugin registration", () =
   installNativePluginTestHooks();
   registerAgentSessionLoopTestLifecycle();
   beforeAll(async () => {
-    // Registration deadlines cover readiness, not loading the real stream implementation.
     await import("../../../agents/embedded-agent-runner/run/attempt-stream-prepare.js");
   });
 
@@ -258,7 +260,6 @@ describe("native Talk action ownership through public plugin registration", () =
         finish();
         await modelRun;
         await vi.waitFor(() => expect(spokenMessages(socket.sent)).toContain(answerText));
-        // Speech stays a distinct raw record; the UI discloses it without claiming replacement.
         const readback = answerText;
         const dialogue = "OpenClaw is waiting on the model.";
         for (const text of [readback, dialogue]) {
@@ -363,7 +364,6 @@ describe("native Talk action ownership through public plugin registration", () =
         { role: "user", text: "context only" },
       ]);
       expect(rawTranscriptRows()).toEqual(raw);
-      // Reset retention is intentional model context, even for a hidden/excluded user row.
       const kept = append("reset-kept", { display: false, excludeFromContext: true });
       manager.appendResetBoundary("new", kept);
       append("post-reset excluded", { display: false, excludeFromContext: true });
@@ -400,7 +400,6 @@ describe("native Talk action ownership through public plugin registration", () =
     beforeEach(async () => {
       fixture = await prepareMissingRegistrationFixture();
       readiness = fixture.start();
-      // The negative check starts after the real backend tries to publish registration.
       await awaitGateBeforeSettlement(
         fixture.registrationAttempted,
         readiness,
@@ -408,7 +407,6 @@ describe("native Talk action ownership through public plugin registration", () =
       );
     });
     afterEach(async () => {
-      // Drain the provider and SQLite owners even if Vitest aborts the assertion.
       await fixture?.close();
     });
 
@@ -439,6 +437,18 @@ describe("native Talk action ownership through public plugin registration", () =
   ] as const)(
     "checks the controlling call at real final insertion while the backend stays live (%s)",
     async ([scenario, transition], { signal }) => {
+      const retainedDigest = createDeferredCore<() => void>();
+      let digestFailureInjected = false;
+      const warn = vi.spyOn(console, "warn");
+      if (transition === "closed") {
+        const schedule = globalThis.setTimeout;
+        vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, ms, ...args) => {
+          if (ms === clientVoiceSessionTesting.digestDeliveryPolicy.failureRetentionMs) {
+            retainedDigest.resolve(() => callback(...args));
+          }
+          return schedule(callback, ms, ...args);
+        });
+      }
       const { session } = await createTestSession();
       const { response: providerStream, release: finish } = holdAssistantResponse("Task finished.");
       const answer = createAssistant(testModel, "Task finished.");
@@ -446,7 +456,15 @@ describe("native Talk action ownership through public plugin registration", () =
         .mockImplementationOnce(() => providerStream)
         .mockImplementation(() => createAssistantResultStream(answer));
       await withParkedNativeTask(
-        async ({ create, result, socket, activeRun, rpcSourceTesting, abortOwned }) => {
+        async ({
+          create,
+          result,
+          socket,
+          activeRun,
+          rpcSourceTesting,
+          abortOwned,
+          settleBackend,
+        }) => {
           let closing: Promise<boolean> | undefined;
           try {
             await vi.waitFor(() => expect(streamMocks.streamSimple).toHaveBeenCalledOnce());
@@ -470,12 +488,27 @@ describe("native Talk action ownership through public plugin registration", () =
             const delivered = createDeferredCore();
             let insertionsBeforeTransition: number | undefined;
             const steering = vi.spyOn(session, "steer").mockImplementation(async (...args) => {
-              // Enter the real transcript-preparation await before closing only the call.
-              // Awaiting close here would deadlock on this control's own FIFO drain.
               const pending = realSteer(...args);
               void pending.catch(() => {});
               insertionsBeforeTransition = inserted.mock.calls.length;
               if (transition === "closed") {
+                const prepare = transcriptResources.prepareSessionStoreCandidatesInWorker;
+                const storePath = resolveSessionStorePathForScope({ agentId: AGENT_ID });
+                vi.spyOn(
+                  transcriptResources,
+                  "prepareSessionStoreCandidatesInWorker",
+                ).mockImplementation((request, ...options) => {
+                  if (
+                    !digestFailureInjected &&
+                    "storePath" in request &&
+                    request.storePath === storePath &&
+                    Object.keys(request).length === 1
+                  ) {
+                    digestFailureInjected = true;
+                    return Promise.reject(new Error("injected digest reader failure"));
+                  }
+                  return prepare(request, ...options);
+                });
                 closing = closeVoice(voiceSessionId);
               } else if (replacementVoiceSessionId) {
                 await registerVoiceRun(replacementVoiceSessionId, activeRun.runId);
@@ -523,6 +556,15 @@ describe("native Talk action ownership through public plugin registration", () =
             expect.soft(inserted).toHaveBeenCalledTimes(transition === "open" ? 1 : 0);
             expect.soft(session.getSteeringMessages()).toEqual(transition === "open" ? [text] : []);
             expect(session.agent.hasQueuedMessages()).toBe(transition === "open");
+            if (transition === "closed") {
+              finish();
+              await settleBackend();
+              await withinTest(retainedDigest.promise, signal);
+              expect(digestFailureInjected).toBe(true);
+              expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining("injected digest reader failure"),
+              );
+            }
           } finally {
             finish();
             if (closing) {
@@ -534,6 +576,15 @@ describe("native Talk action ownership through public plugin registration", () =
         session,
         finish,
       );
+      if (transition === "closed") {
+        warn.mockClear().mockImplementation(() => {});
+        try {
+          (await retainedDigest.promise)();
+          expect(warn).not.toHaveBeenCalled();
+        } finally {
+          clientVoiceSessionTesting.reset();
+        }
+      }
     },
   );
 
@@ -563,7 +614,6 @@ describe("native Talk action ownership through public plugin registration", () =
             mode === "cancel" ? "cancel" : "use the release branch instead",
           ),
         );
-        // Same call and even the same correlation ID cannot adopt a new registration.
         rpcSourceTesting.set(activeRun.runId, { ...entry });
         await vi.waitFor(() =>
           expect(spokenMessages(socket.sent.slice(before))).toEqual([
@@ -678,7 +728,6 @@ describe("native Talk action ownership through public plugin registration", () =
     });
   });
 
-  // A same-turn test misses the state transition between a persisted transcript and its delegation.
   it("makes one current-state decision for steering delegated after original settlement", async () => {
     const text = "use the release branch instead";
     await withParkedNativeTask(async (task) => {
@@ -703,7 +752,6 @@ describe("native Talk action ownership through public plugin registration", () =
     });
   });
 
-  // The real queue yields on readiness: one synchronous burst fills it without a blocker seam.
   it("speaks a bounded refusal at control capacity and accepts a fresh cancel after draining", async () => {
     await withParkedNativeTask(async (task) => {
       const { socket, result, activeRun, queueMessage, abortOwned, rpcSourceTesting } = task;
@@ -731,7 +779,6 @@ describe("native Talk action ownership through public plugin registration", () =
       const refusals = spokenMessages(socket.sent.slice(beforeBurst)).filter(
         (message) => !message.includes(statusReply),
       );
-      // Keep going after a missing refusal so recovery independently catches a permanently sealed queue.
       expect
         .soft(refusals)
         .toEqual([
@@ -792,7 +839,6 @@ describe("native Talk scope handoff investigation", () => {
         const { socket, result } = await connectNativeSession(fixture);
         const observed: { source?: RpcSourceRef } = {};
         const stopObservingSource = onGatewayWorkMetricsChanged(() => {
-          // Capture the original published source before handoff can replace it.
           observed.source ??= fixture.rpcSourceTesting.values().next().value;
         });
         try {
@@ -821,7 +867,6 @@ describe("native Talk scope handoff investigation", () => {
             mailbox.entries.length,
             "one registered provider request must never create a second mailbox input",
           ).toBeLessThanOrEqual(1);
-          // The callback scope is not the captured Gateway owner of this fixture.
           expect(getRpcSourceForGateway(source.input.protocolRunId, callbackScope)).toBeUndefined();
           expect(getRpcSourceForGateway(source.input.protocolRunId, undefined)).toBe(source);
           expect(upstream.runEmbeddedAgent).toHaveBeenCalledOnce();

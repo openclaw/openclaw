@@ -79,8 +79,11 @@ host-neutral suspension handshake:
 A draining or prepared Gateway accepts authenticated operator WebSocket
 connections, allowing a controller to reconnect and check, renew, or release
 its own lease. New node and worker connections remain fenced. A prepared
-Gateway fences every method except `gateway.suspend.*` and one exact
-predecessor-bound restart. That exception requires a non-safe
+Gateway fences new work. During a drain lease, an operator can still look up and
+answer a pending approval or question by its exact ID. An already-connected
+node can send progress or the result for its own pending invocation. Unrelated
+requests stay fenced. The control exceptions are `gateway.suspend.*` and one
+exact predecessor-bound restart. That restart requires a non-safe
 `gateway.restart.request` whose `target` matches the live Gateway lock; safe and
 untargeted restart requests remain fenced. That restart RPC exception is not
 available while the Gateway is still draining. Controllers may reconnect after thaw and

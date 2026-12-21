@@ -3,6 +3,7 @@ import { projectSessionEntryMessage } from "../../../packages/agent-core/src/har
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../../../packages/agent-core/src/operator-messages.js";
 import { createSessionActorMemoryHistoryNavigation } from "./session-actor-memory-history-navigation.js";
@@ -15,18 +16,18 @@ import {
   type SessionTranscriptReplaySelection,
 } from "./session-transcript-replay.types.js";
 
-/** Select the full active path, then apply the actor's validated admission fence. */
 export function readSessionActorMemoryReplayGroups(
   window: SessionActorMemoryWindow,
   selection: SessionTranscriptReplaySelection,
   beforeRawSeq = Number.MAX_SAFE_INTEGER,
+  admittedEntryId?: string,
 ): SessionTranscriptReplayGroup[] {
   const maxBytes = validateSessionTranscriptReplaySelection(selection);
   const { active } = createSessionActorMemoryHistoryNavigation(window);
   const byId = new Map(active.map((row) => [row.node?.id, row]));
-  const operatorBoundary = active.findLastIndex(
-    (row) => row.rawSeq < beforeRawSeq && isSystemPromptUpdateBoundary(row.event),
-  );
+  const operatorBoundaryBefore = (bound: number) =>
+    active.findLastIndex((row) => row.rawSeq < bound && isSystemPromptUpdateBoundary(row.event));
+  const fencedOperatorBoundary = operatorBoundaryBefore(beforeRawSeq);
   let bytes = 0;
   const hydrate = (row: (typeof active)[number]) => {
     bytes += row.serializedBytes;
@@ -40,10 +41,13 @@ export function readSessionActorMemoryReplayGroups(
   };
   const groups: SessionTranscriptReplayGroup[] = [];
   for (const entryId of new Set(selection.entryIds)) {
+    const bound = entryId === admittedEntryId ? Number.MAX_SAFE_INTEGER : beforeRawSeq;
+    const operatorBoundary =
+      bound === beforeRawSeq ? fencedOperatorBoundary : operatorBoundaryBefore(bound);
     const row = byId.get(entryId);
     if (
       !row ||
-      row.rawSeq >= beforeRawSeq ||
+      row.rawSeq >= bound ||
       !isIndexedSessionEntry(row.event) ||
       row.event.type !== "message" ||
       row.event.message.role !== "user"
@@ -55,10 +59,9 @@ export function readSessionActorMemoryReplayGroups(
       continue;
     }
     const group: SessionTranscriptReplayGroup = { entryId, message, carriers: [] };
-    // Skip bookkeeping, but never cross a model message or history boundary to borrow context.
     for (let position = row.activePosition + 1; position < active.length; position++) {
       const next = active[position]!;
-      if (!isIndexedSessionEntry(next.event) || next.rawSeq >= beforeRawSeq) {
+      if (!isIndexedSessionEntry(next.event) || next.rawSeq >= bound) {
         break;
       }
       if (
@@ -82,7 +85,11 @@ export function readSessionActorMemoryReplayGroups(
       ) {
         continue;
       }
-      const carrier = hydrate(next);
+      const hydrated = hydrate(next);
+      const carrier =
+        hydrated?.role === "custom" && position < operatorBoundary
+          ? retireRuntimeContextPromptUpdate(hydrated)
+          : hydrated;
       if (carrier) {
         group.carriers.push(carrier);
       }

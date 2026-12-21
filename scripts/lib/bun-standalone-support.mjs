@@ -130,7 +130,13 @@ function stampStandaloneBuild(entries, buildInfo) {
   };
 }
 
-function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDirs }) {
+function stageSupportRuntime({
+  runtimeRoot,
+  outputRoot,
+  bunExecutable,
+  omittedDirs,
+  prunedSourceDirs,
+}) {
   const debugRoot = path.join(outputRoot, "debug");
   const runtime = path.join(debugRoot, "runtime");
   fs.cpSync(runtimeRoot, runtime, {
@@ -141,10 +147,17 @@ function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDi
       if (!fs.lstatSync(source).isSymbolicLink() || fs.existsSync(source)) {
         return true;
       }
-      // Selecting plugins removes their workspace directories; omit only those dangling aliases.
       const target = path.resolve(path.dirname(source), fs.readlinkSync(source));
       const relative = path.relative(runtimeRoot, target).split(path.sep).join("/");
       if (
+        (path.relative(runtimeRoot, source).split(path.sep).join("/").startsWith("node_modules/") &&
+          (relative.startsWith("examples/") ||
+            relative === "tools/solid-lint" ||
+            relative === "ui")) ||
+        prunedSourceDirs.some(
+          (dir) =>
+            relative === "extensions/" + dir || relative.startsWith("extensions/" + dir + "/"),
+        ) ||
         omittedDirs.some((directory) =>
           ["extensions/", "dist/extensions/"].some(
             (parent) =>
@@ -169,7 +182,7 @@ function stageSupportRuntime({ runtimeRoot, outputRoot, bunExecutable, omittedDi
  * aotCompileOptions?: import("./bun-standalone-contract.mjs").StandaloneAotCompileOptions,
  * compileRoot: string, compileCwd: string, mainEntry: string, compiledEntries: string[], compileEntries: Set<string>, external: string[],
  * bunExecutable: string, bun: BuildInfo["bun"], openclaw: BuildInfo["openclaw"], plugins: NonNullable<BuildInfo["plugins"]> & {omittedDirs: string[]},
- * nativeModules: NativeModules, sqlite: {path?: string},
+ * prunedSourceDirs?: string[], nativeModules: NativeModules, sqlite: {path?: string},
  * resourcePlan: {files: {source: string, destination: string}[], directories: Iterable<string>}, sourceGraphSha256?: string,
  * compileAot?: (options: {outfile: string, buildInfo: object}) => Promise<void>}} options
  * @returns {Promise<CompiledArtifact[]>}
@@ -192,6 +205,7 @@ export async function compileStandaloneArtifacts({
   bun,
   openclaw,
   plugins,
+  prunedSourceDirs = [],
   nativeModules,
   sqlite,
   resourcePlan,
@@ -212,7 +226,6 @@ export async function compileStandaloneArtifacts({
       sha256: await sha256File(source),
     });
   }
-  // Hash the unstamped graph once; both flavors share this immutable identity.
   const id = createHash("sha256")
     .update("openclaw-standalone-build-v1\0")
     .update(
@@ -255,6 +268,7 @@ export async function compileStandaloneArtifacts({
       outputRoot: path.join(outputRoot, "support-artifact"),
       bunExecutable,
       omittedDirs: plugins.omittedDirs,
+      prunedSourceDirs,
     });
   }
   /** @type {CompiledArtifact[]} */
@@ -281,7 +295,6 @@ export async function compileStandaloneArtifacts({
       if (artifact.mode === "aot" && compileAot) {
         await compileAot({ outfile: path.join(artifact.outputRoot, "openclaw"), buildInfo });
       } else {
-        // Keep the module inventory out of argv and native compilation in a child process.
         const driver = path.join(artifact.outputRoot, "compile-standalone.mjs");
         const options = {
           entrypoints: [
@@ -292,6 +305,7 @@ export async function compileStandaloneArtifacts({
           target: "bun",
           splitting: true,
           format: "esm",
+          packages: "external",
           external,
           ...(artifact.mode === "bytecode" ? { bytecode: true } : {}),
           compile: {
@@ -352,7 +366,6 @@ await import(entry.href);
  * manifestInputs: Omit<Parameters<typeof createStandaloneManifest>[0], "outputRoot" | "mode" | "build" | "debug">}} options
  */
 export async function publishStandaloneArtifacts({ artifacts, runtimeRoot, manifestInputs }) {
-  // Copy all sidecars before moving the standard one out of the staging directory.
   for (const artifact of artifacts) {
     if (artifact.flavor === "support") {
       fs.cpSync(runtimeRoot, path.join(artifact.outputRoot, "runtime"), {

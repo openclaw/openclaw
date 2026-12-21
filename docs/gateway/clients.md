@@ -107,7 +107,7 @@ const caps = [GATEWAY_CLIENT_CAPS.TOOL_EVENTS];
 
 The current registry contains `agent-kind`, `approvals`, `exec-approvals`,
 `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`,
-`task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
+`session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
 `usage-refreshing`.
 Advertise only capabilities the client actually implements.
 
@@ -322,10 +322,10 @@ connection and carry current row metadata, usage, and active-run state.
 Apply snapshots to existing roster members locally. Refresh `sessions.list`
 when a row is missing or the notification is a broad, keyless invalidation.
 Delete events retain the removed session ID and do not carry a replacement row.
-Notifications for aliases of the same session share publication order. Rapid
-replacement can coalesce intermediate notifications; a broad invalidation follows
-condensed updates so clients refresh the authoritative roster. The same refresh
-notification is sent when row metadata cannot be prepared.
+Notifications for aliases of the same session share publication order. Rapid replacement can coalesce intermediate notifications, delivering the
+leading update and then the latest pending update without a follow-up broad
+invalidation. A broad, keyless invalidation is still sent when row metadata
+cannot be prepared.
 Do not poll `usage.cost` or `sessions.usage` to keep a live session list current;
 reserve those methods for on-demand aggregate or detailed reports.
 

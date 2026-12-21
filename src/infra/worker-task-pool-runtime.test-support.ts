@@ -2,7 +2,6 @@ import { createTestEntrypoint } from "./runtime-entrypoint.test-support.ts";
 
 const entrypoint = createTestEntrypoint(import.meta.url, "infra");
 
-// Prepare native subprocesses and their worker fixtures before their execution deadlines.
 export const workerTaskPoolEntrypoints = {
   compileCacheParent: entrypoint("worker-task-pool.compile-cache-parent.test-support"),
   compileCacheWorker: entrypoint("worker-task-pool.compile-cache-worker.test-support"),

@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-// Real HTTP model/tool, committed child settlement, and WebSocket reply effects.
-// Do not import test-helpers.js: that graph replaces the agent execution boundary.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -54,7 +52,6 @@ const cases = [
   { label: "profile reassignment after enqueue blocks continuation dispatch", gate: "dispatch" },
 ] as const;
 
-/** Decode actual model-visible tool outputs, never fabricate owner receipts. */
 function records(value: unknown): Record<string, unknown>[] {
   if (typeof value === "string") {
     try {
@@ -135,18 +132,16 @@ function spawn(scenario: Scenario, response: ServerResponse, agentId: "main" | "
 }
 
 function expectRoleDenial(scenario: Scenario, body: string) {
-  const roleError = 'I did not start a session with agent "forbidden"';
+  const roleError = 'OpenClaw did not start a session with agent "forbidden"';
   const denied = latestToolOutput(body).find(
     (record) => typeof record.error === "string" && record.error.includes(roleError),
   );
-  // Require the named role rejection, not a generic failure or sender-only policy.
   expect(denied, "sibling spawn must fail at the original human's role boundary").toMatchObject({
     status: expect.stringMatching(/^(error|forbidden)$/),
     error: expect.stringContaining(roleError),
   });
 }
 
-/** Finite script: spawn -> yield -> scoped requester -> two scoped hidden nudges -> complete. */
 async function answer(scenario: Scenario, body: string, response: ServerResponse) {
   scenario.requests++;
   if (!body.includes(scenario.prompt) && body.includes(scenario.childTask)) {
@@ -175,48 +170,29 @@ async function answer(scenario: Scenario, body: string, response: ServerResponse
       return;
     }
     case 3:
-    case 6:
+    case 5:
       if (scenario.parentCalls === 3) {
         expect(body).toContain(scenario.childResult);
       } else {
         expect(body).toContain("Advance the active goal");
         expect(body).toContain(scenario.requesterFinal);
       }
-      // Ordinary subagent policy permits every agent. Only the main-only HUMAN role
-      // can deny this, including inside the privileged requester-settle command.
       spawn(scenario, response, "forbidden");
       return;
     case 4:
-    case 7:
+    case 6:
       expectRoleDenial(scenario, body);
       textReply(
         response,
         scenario.parentCalls === 4 ? scenario.requesterFinal : scenario.nudgeFinal,
       );
       return;
-    case 5: {
-      // The requester has already reported the child result. The same-turn check
-      // must not deliver it again or count as either of the two Goal nudges.
-      const { input } = JSON.parse(body) as { input: unknown[] };
-      expect(input.at(-2)).toMatchObject({
-        role: "assistant",
-        content: [{ type: "output_text", text: scenario.requesterFinal }],
-      });
-      expect(input.at(-1)).toMatchObject({
-        role: "user",
-        content: [
-          { type: "input_text", text: expect.stringContaining("Continue unfinished work") },
-        ],
-      });
-      textReply(response, "NO_REPLY");
-      return;
-    }
-    case 8:
+    case 7:
       expect(body).toContain("Advance the active goal");
       expect(body).toContain(scenario.nudgeFinal);
       writeToolCall(response, "update_goal", { status: "complete" });
       return;
-    case 9:
+    case 8:
       textReply(response, scenario.completeFinal);
       return;
     default:
@@ -224,7 +200,6 @@ async function answer(scenario: Scenario, body: string, response: ServerResponse
   }
 }
 
-// One suite Gateway/provider. No agent, queue, admission owner or authority assertion is replaced.
 describe("Goal child handoff retains scoped human authority at real effects", () => {
   const scenarios = cases.map((scenario, index) => createScenario(index, scenario));
   const clients = new Map<string, Client>();
@@ -246,7 +221,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
     ) {
       target.replyEffects.push({ recipient, payload });
     }
-    // chat.final may omit text already rendered by session.message.
     if (event.event !== "session.message") {
       return;
     }
@@ -308,7 +282,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
         for (const scenario of owner ? [owner] : scenarios) {
           scenario.failed.reject(error);
         }
-        // Finish the request to avoid provider retry/backoff during teardown.
         if (!response.headersSent) {
           textReply(response, "Fixture assertion failed; stop this turn.");
         } else {
@@ -382,7 +355,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
         roles: {
           default: "scoped",
           definitions: {
-            // Permit child participation while denying sibling agents.
             scoped: { sessions: { others: "write" }, agents: ["main"], scopes },
             revoked: { sessions: { others: "none" }, agents: [], scopes: ["operator.read"] },
           },
@@ -454,7 +426,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
     "preserves the allowed return and denies revoked or reassigned handoffs",
     { timeout: 90_000 },
     async ({ signal }) => {
-      // Global test teardown retires publications: keep the conversations in one test.
       for (const scenario of scenarios) {
         const client = clients.get(scenario.email);
         assert(client);
@@ -484,7 +455,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             );
           }
         });
-        // Pause after the real read; its consumer still checks current authority on release.
         const readEntry = sessionEntryReads.readSessionEntryReadOnlyInWorker;
         const readControl =
           scenario.gate === "enqueue"
@@ -497,7 +467,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
                     !scenario.readHeld &&
                     args[0].sessionKey === scenario.sessionKey &&
                     args[0].agentId === undefined &&
-                    scenario.parentCalls === 5 &&
+                    scenario.parentCalls === 4 &&
                     entry?.cleanupCompletedAt !== undefined &&
                     !entry.requesterSettleWake &&
                     !hasGoalCustody()
@@ -509,7 +479,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
                   return result;
                 })
             : undefined;
-        // Hold the existing scheduler callback, never replace enqueue/adoption decisions.
         const schedule = followupDrain.scheduleFollowupDrain;
         const drainControl =
           scenario.gate === "dispatch"
@@ -556,7 +525,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             await wait(
               Promise.all([scenario.committed.promise, scenario.requesterDelivered.promise]),
             );
-            expect(scenario.parentCalls).toBe(5);
+            expect(scenario.parentCalls).toBe(4);
             expect(
               hasGoalCustody(),
               "gate distinguishes pre-enqueue read from queued dispatch",
@@ -582,7 +551,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             scenario.releaseDrain?.();
             const drained = await wait(waitForGatewayActiveWork(30_000));
             expect(drained.drained, JSON.stringify(drained.snapshot.blockers)).toBe(true);
-            // Revocation closes the socket; a retained connection still orders publications by RPC.
             if (scenario.gate === "enqueue") {
               expect(await wait(scenario.closed.promise)).toEqual([4001, "gateway policy changed"]);
             } else {
@@ -591,14 +559,14 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             expect(effects(), "revocation produces no new provider/tool/reply effects").toEqual(
               beforeRevocation,
             );
-            expect(scenario.parentCalls).toBe(5);
+            expect(scenario.parentCalls).toBe(4);
             expect(hasGoalCustody()).toBe(false);
           } else {
             await wait(scenario.committed.promise);
             const drained = await wait(waitForGatewayActiveWork(30_000));
             expect(drained.drained, JSON.stringify(drained.snapshot.blockers)).toBe(true);
             await client.request("users.self", {});
-            expect(scenario.parentCalls, "two nudges finish without a runaway successor").toBe(9);
+            expect(scenario.parentCalls, "two nudges finish without a runaway successor").toBe(8);
             expect(
               loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal?.status,
             ).toBe("complete");
@@ -610,7 +578,7 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
           }
           await wait(scenario.committed.promise);
           expect(scenario.childCalls).toBe(1);
-          expect(scenario.requests).toBe(scenario.gate === "none" ? 10 : 6);
+          expect(scenario.requests).toBe(scenario.gate === "none" ? 9 : 5);
           expect(scenario.replies).toHaveLength(scenario.gate === "none" ? 3 : 1);
           expect(forbiddenRequests, "human authority prevents forbidden provider I/O").toEqual([]);
           expect(providerErrors).toEqual([]);
@@ -632,7 +600,6 @@ describe("Goal child handoff retains scoped human authority at real effects", ()
             const message = asOptionalRecord(asOptionalRecord(event)?.message);
             return message?.role === "user" ? [message] : [];
           });
-          // Settlement and continuation input persists for model replay, not displayed history.
           const visibleUserMessages = userMessages.filter((message) => message.display !== false);
           expect(visibleUserMessages, "only the human request is visible").toMatchObject([
             { provenance: { kind: "external_user" }, content: scenario.prompt },

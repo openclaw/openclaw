@@ -1,4 +1,3 @@
-// Shared recent-session query and presentation used by the TUI and CLI resume picker.
 import { fuzzyFilter } from "@earendil-works/pi-tui";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { formatRelativeTimestamp } from "../infra/format-time/format-relative.ts";
@@ -11,7 +10,6 @@ import {
 
 type TuiSessionEntry = TuiSessionList["sessions"][number];
 
-/** One recent session rendered consistently across interactive pickers. */
 export type SessionPickerChoice = {
   value: string;
   label: string;
@@ -20,7 +18,6 @@ export type SessionPickerChoice = {
   matchText: string;
 };
 
-/** Load the same bounded recent-session window used by the TUI Ctrl+P picker. */
 export async function loadRecentSessions(
   client: Pick<TuiBackend, "listSessions">,
   options: { agentId?: string; includeGlobal?: boolean } = {},
@@ -63,7 +60,6 @@ export function buildSessionChoices(sessions: readonly TuiSessionEntry[]): Sessi
   });
 }
 
-/** Resolve a recent session by exact key, unique substring, then TUI-style fuzzy matching. */
 export function resolveResumeSession(
   sessions: readonly TuiSessionEntry[],
   query: string,

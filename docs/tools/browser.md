@@ -14,20 +14,21 @@ OpenClaw can run a **dedicated Chrome/Brave/Edge/Chromium profile** that the age
 - The agent opens tabs, reads pages, clicks, and types in this isolated lane.
 - The built-in `user` profile attaches to your real signed-in Chrome session instead, via Chrome DevTools MCP.
 
-This page is an index. The browser documentation is split across nine pages,
-one per reader job. Open the page that matches your task.
+If you already use [OpenCode Browse with Chrome](/cli/mcp/registry#opencode-browse-with-chrome), connect it separately as an MCP server. It does not use OpenClaw's browser profiles or Browser panel.
 
-| Page                                                                         | Read it when                                                                                                                                                         |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Browser setup](/tools/browser/setup)                                        | You are turning the browser on for the first time, or the tool is missing.                                                                                           |
-| [Browser profiles](/tools/browser/profiles)                                  | You are choosing between the managed browser and a signed-in Chrome session, or using [Browser handoff](/tools/browser/profiles#browser-handoff) (**Take control**). |
-| [Browser configuration](/tools/browser/configuration)                        | You need the config block, ports, SSRF policy, or a different Chromium binary.                                                                                       |
-| [Remote and hosted browsers](/tools/browser/remote)                          | The browser lives on another machine, or you use a hosted CDP provider.                                                                                              |
-| [Browser security](/tools/browser/security)                                  | You are reviewing control-API auth or handling remote CDP tokens.                                                                                                    |
-| [Multi-profile and existing-session attach](/tools/browser/existing-session) | You want extra named profiles or the agent inside your signed-in browser.                                                                                            |
-| [Isolation and browser selection](/tools/browser/isolation)                  | You need the isolation guarantees, the binary search order, or the control API.                                                                                      |
-| [Browser troubleshooting](/tools/browser/troubleshooting)                    | The browser will not start, or a navigation is blocked.                                                                                                              |
-| [Browser agent tools](/tools/browser/agent-tools)                            | You need the browser tool actions and the arguments an agent passes.                                                                                                 |
+This page is an index. Open the page that matches your task.
+
+| Page                                                                         | Read it when                                                                                                                             |
+| ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| [Browser setup](/tools/browser/setup)                                        | You are turning the browser on for the first time, or the tool is missing.                                                               |
+| [Browser profiles](/tools/browser/profiles)                                  | You are choosing a profile, signing in to sites, or using [Browser handoff](/tools/browser/profiles#browser-handoff) (**Take control**). |
+| [Browser configuration](/tools/browser/configuration)                        | You need the config block, ports, SSRF policy, or a different Chromium binary.                                                           |
+| [Remote and hosted browsers](/tools/browser/remote)                          | The browser lives on another machine, or you use a hosted CDP provider.                                                                  |
+| [Multi-profile and existing-session attach](/tools/browser/existing-session) | You want extra named profiles or the agent inside your signed-in browser.                                                                |
+| [Browser troubleshooting](/tools/browser/troubleshooting)                    | The browser will not start, a navigation is blocked, or you run Linux or a WSL2 Gateway with Windows Chrome.                             |
+| [Browser agent tools](/tools/browser/agent-tools)                            | You need the browser tool actions and the arguments an agent passes.                                                                     |
+| [Browser control API](/tools/browser-control)                                | You are scripting the loopback HTTP API, snapshots and refs, batches, or waits.                                                          |
+| [Browser security](/gateway/security/browser-control)                        | You are reviewing browser risks, control-API auth, remote CDP tokens, or the SSRF policy.                                                |
 
 ## What you get
 
@@ -40,7 +41,7 @@ one per reader job. Open the page that matches your task.
 - A bundled `browser-automation` skill that teaches agents the snapshot,
   stable-tab, stale-ref, and manual-blocker recovery loop when the browser
   plugin is enabled.
-- Live Control UI Browser panel with [Browser handoff](/tools/browser/profiles#browser-handoff) (**Take control** / **Release control**) so you can pause agent input for sign-ins, 2FA, CAPTCHAs, or private Chrome settings and password management.
+- The [Browser panel](/tools/browser/profiles#browser-handoff) lets you sign in when the agent asks and hand the tab back when you finish. **Take control** pauses agent input for steps such as CAPTCHAs.
 - Optional multi-profile support (`openclaw`, `work`, `remote`, ...).
 
 This browser is **not** your daily driver. It is a safe, isolated surface for
@@ -67,10 +68,10 @@ still resolves. Each entry points at the page that now holds the content.
 - <a id="ports-and-reachability" />[Ports and reachability](/tools/browser/configuration#ports-and-reachability)
 - <a id="ssrf-policy" />[SSRF policy](/tools/browser/configuration#ssrf-policy)
 - <a id="profile-behavior" />[Profile behavior](/tools/browser/configuration#profile-behavior)
-- <a id="use-brave-or-another-chromium-based-browser" />[Use Brave or another Chromium-based browser](/tools/browser/configuration#use-brave-or-another-chromium-based-browser)
-- <a id="macos" />[macOS executable path tab](/tools/browser/configuration#macos)
-- <a id="windows" />[Windows executable path tab](/tools/browser/configuration#windows)
-- <a id="linux" />[Linux executable path tab](/tools/browser/configuration#linux)
+- <a id="use-brave-or-another-chromium-based-browser" />[Use Brave or another Chromium-based browser](/tools/browser/chromium-browsers#use-brave-or-another-chromium-based-browser)
+- <a id="macos" />[macOS executable path tab](/tools/browser/chromium-browsers#macos)
+- <a id="windows" />[Windows executable path tab](/tools/browser/chromium-browsers#windows)
+- <a id="linux" />[Linux executable path tab](/tools/browser/chromium-browsers#linux)
 - <a id="local-vs-remote-control" />[Local vs remote control](/tools/browser/remote#local-vs-remote-control)
 - <a id="node-browser-proxy-(zero-config-default)" /><a id="node-browser-proxy-zero-config-default" />[Node browser proxy (zero-config default)](/tools/browser/remote#node-browser-proxy-zero-config-default)
 - <a id="browserless-(hosted-remote-cdp)" /><a id="browserless-hosted-remote-cdp" />[Browserless (hosted remote CDP)](/tools/browser/remote#browserless-hosted-remote-cdp)
@@ -78,14 +79,14 @@ still resolves. Each entry points at the page that now holds the content.
 - <a id="direct-websocket-cdp-providers" />[Direct WebSocket CDP providers](/tools/browser/remote#direct-websocket-cdp-providers)
 - <a id="browserbase" />[Browserbase](/tools/browser/remote#browserbase)
 - <a id="notte" />[Notte](/tools/browser/remote#notte)
-- <a id="security" />[Security](/tools/browser/security)
+- <a id="security" />[Security](/gateway/security/browser-control)
 - <a id="profiles-(multi-browser)" /><a id="profiles-multi-browser" />[Profiles (multi-browser)](/tools/browser/existing-session#profiles-multi-browser)
 - <a id="existing-session-via-chrome-devtools-mcp" />[Existing session via Chrome DevTools MCP](/tools/browser/existing-session#existing-session-via-chrome-devtools-mcp)
 - <a id="custom-chrome-mcp-launch" />[Custom Chrome MCP launch](/tools/browser/existing-session#custom-chrome-mcp-launch)
 - <a id="existing-session-feature-limitations" />[Existing-session feature limitations](/tools/browser/existing-session#existing-session-feature-limitations)
-- <a id="isolation-guarantees" />[Isolation guarantees](/tools/browser/isolation#isolation-guarantees)
-- <a id="browser-selection" />[Browser selection](/tools/browser/isolation#browser-selection)
-- <a id="control-api-(optional)" /><a id="control-api-optional" />[Control API (optional)](/tools/browser/isolation#control-api-optional)
+- <a id="isolation-guarantees" />[Isolation guarantees](/tools/browser/profiles#isolation-guarantees)
+- <a id="browser-selection" />[Browser selection](/tools/browser/chromium-browsers#browser-selection)
+- <a id="control-api-(optional)" /><a id="control-api-optional" />[Control API (optional)](/tools/browser-control#control-api-optional)
 - <a id="troubleshooting" />[Troubleshooting](/tools/browser/troubleshooting)
 - <a id="cdp-startup-failure-vs-navigation-ssrf-block" />[CDP startup failure vs navigation SSRF block](/tools/browser/troubleshooting#cdp-startup-failure-vs-navigation-ssrf-block)
 - <a id="agent-tools-%2B-how-control-works" /><a id="agent-tools-+-how-control-works" />[Agent tools + how control works](/tools/browser/agent-tools)
@@ -97,4 +98,4 @@ still resolves. Each entry points at the page that now holds the content.
 - [Security](/gateway/security) - browser control risks and hardening
 - [Web fetch](/tools/web-fetch) - retrieve a page without driving a browser
 - [Diffs](/tools/diffs) - read-only diff viewer and file renderer for agents
-- [Browser login](/tools/browser-login) - signing a profile into a site before automating it
+- [Sign in to sites](/tools/browser/profiles#sign-in-to-sites) - signing a profile into a site before automating it

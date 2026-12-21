@@ -14,6 +14,11 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import {
+  onApprovalDecision,
+  type ApprovalDecisionEvent,
+} from "../infra/approval-decision-events.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
@@ -21,7 +26,7 @@ import {
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
-import { createDeferredCore } from "../shared/deferred.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
   createTestApprovalFixture,
   createTestApprovalManager,
@@ -44,6 +49,7 @@ import {
   setDangerousDemoCommandRegistry,
 } from "./node-invoke-plugin-policy.test-helpers.js";
 import { listPendingOperatorApprovals } from "./operator-approval-store.js";
+import { expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   createApprovalClient,
   createApprovalClientLookup,
@@ -60,7 +66,7 @@ function deliveryFixture(test: TestContext, delegated = false) {
     getApprovalClientConnIds: vi.fn(() => new Set<string>()),
     hasExecApprovalClients: vi.fn(() => false),
   });
-  const delivered = createDeferredCore();
+  const delivered = createTestCheckpoint();
   const handleRequested = vi.fn<
     NonNullable<NonNullable<typeof context.pluginApprovalIosPushDelivery>["handleRequested"]>
   >(async () => {
@@ -75,11 +81,7 @@ function deliveryFixture(test: TestContext, delegated = false) {
       const result = await expectSinglePendingApproval(fixture.manager, context, () =>
         fixture.track(start()),
       );
-      await awaitGateBeforeSettlement(
-        delivered.promise,
-        result.pending,
-        "Approval request ended before delivery",
-      );
+      await delivered.waitBefore(result.pending, "Approval request ended before delivery");
       return result;
     },
   };
@@ -104,10 +106,76 @@ describe("applyPluginNodeInvokePolicy", () => {
   });
 
   afterEach(async () => {
-    // Vitest aborts its wrapper before the fixture finishes; join before resetting policy state.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     resetPluginRuntimeStateForTest();
+  });
+
+  it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {
+    const fixture = createPolicyApprovalFixture(
+      testContext,
+      {
+        validateAgentRuntimeDelegatedAuthority: () => true,
+      },
+      { validateAgentRuntimeApprovalAuthority: () => true },
+    );
+    await fixture.run(async () => {
+      const auditEvents: ApprovalDecisionEvent[] = [];
+      testContext.onTestFinished(onApprovalDecision((event) => auditEvents.push(event)));
+      const handle = vi.fn<Parameters<typeof createDemoPolicy>[0]>(async (ctx) => {
+        const approval = await ctx.approvals?.request({
+          title: "Inspect document",
+          description: "Request access",
+          toolCallId: "plugin-correlation",
+        });
+        return { ok: true, payload: { approval, toolCallId: ctx.toolCallId, runId: ctx.runId } };
+      });
+      setDangerousDemoCommandRegistry([createDemoPolicy(handle)]);
+      const client = createRuntimeClient("run-bound");
+      client.internal!.agentRuntimeIdentity!.nodeInvokeToolCallId = "call-bound";
+      const { record, pending } = await fixture.request(client, {
+        idempotencyKey: "forged:call-id",
+        params: { toolCallId: "forged", runId: "run-forged" },
+      });
+      expect(record.request.toolCallId).toBe("plugin-correlation");
+      expect(
+        await fixture.manager.resolve(record.id, "deny", "fake display name", {
+          operatorReview: { reviewerId: "reviewer-7" },
+        }),
+      ).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        ok: true,
+        payload: {
+          toolCallId: "call-bound",
+          runId: "run-bound",
+          approval: { id: record.id, decision: "deny", reviewerId: "reviewer-7" },
+        },
+      });
+      const anonymous = await fixture.request(createOperatorClient(), {
+        idempotencyKey: "run-forged:call-forged",
+        params: { toolCallId: "forged" },
+      });
+      expect(await fixture.manager.resolve(anonymous.record.id, "deny", "fake display name")).toBe(
+        true,
+      );
+      const second = await anonymous.pending;
+      expectRpcSuccess(second, { toolCallId: undefined, runId: undefined });
+      expect(second).not.toHaveProperty("payload.approval.reviewerId");
+      expect(auditEvents).toEqual([
+        expect.objectContaining({
+          stream: "approval_audit",
+          runId: "run-bound",
+          data: expect.objectContaining({
+            kind: "plugin",
+            approvalId: record.id,
+            pluginId: DEMO_PLUGIN_ID,
+            toolCallId: "call-bound",
+            decision: "deny",
+            reviewerId: "reviewer-7",
+          }),
+        }),
+      ]);
+    });
   });
 
   it("preserves one approval and session identity through streaming readiness recovery", async (testContext) => {
@@ -172,14 +240,12 @@ describe("applyPluginNodeInvokePolicy", () => {
       expect(handle).toHaveBeenCalledOnce();
       expect(await manager.listPendingRecords()).toHaveLength(0);
       expect((await manager.getSnapshot(approval.id))?.consumedDecision).toBe("allow-once");
-      expect(invoke).toHaveBeenCalledWith(
-        expect.objectContaining({
-          expectedConnId: "conn-1",
-          expectedPairingGeneration: "paired-generation-1",
-          sessionKey: "agent:main:paired",
-          idleTimeoutMs: 5_000,
-        }),
-      );
+      expectPartialCall(invoke, {
+        expectedConnId: "conn-1",
+        expectedPairingGeneration: "paired-generation-1",
+        sessionKey: "agent:main:paired",
+        idleTimeoutMs: 5_000,
+      });
 
       runtimeCurrent = false;
       expect(invoke.mock.calls[0]?.[0]?.isDispatchAuthorized?.()).toBe(false);
@@ -304,7 +370,7 @@ describe("applyPluginNodeInvokePolicy", () => {
     expect(await invokeDemoPolicy(context, null, options)).toMatchObject({
       ok: false,
       code,
-      details: { nodeCommandDispatched: false },
+      details: { nodeCommandDispatched: false, policyDenied: false },
     });
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -381,13 +447,35 @@ describe("applyPluginNodeInvokePolicy", () => {
         ok: false,
         details: { nodeCommandDispatched: dispatched, ...(!dispatched && { source: "policy" }) },
       });
+      expect(result).toHaveProperty("details.policyDenied", !dispatched);
       expect(invoke).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
 
+  it.each([
+    { name: "dispatched the command", dispatched: true, unavailable: false },
+    { name: "was unavailable", dispatched: false, unavailable: true },
+  ])("does not let a policy that $name mark itself as a denial", async (scenario) => {
+    setDangerousDemoCommandRegistry([
+      createDemoPolicy(async (ctx) => {
+        if (scenario.dispatched) {
+          await ctx.invokeNode();
+        }
+        return {
+          ok: false,
+          message: "policy failed",
+          details: { policyDenied: true },
+          ...(scenario.unavailable && { unavailable: true }),
+        };
+      }),
+    ]);
+
+    const result = await invokeDemoPolicy(createContext().context);
+
+    expect(result).toHaveProperty("details.policyDenied", false);
+  });
+
   it("routes approvals for a synthetic requester", async (testContext) => {
-    // The carried connection is turn provenance, never this approval's
-    // presenter, so it stays eligible as a reviewer for both provenance shapes.
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
     const getApprovalClientConnIds = createApprovalClientLookup([
       createOperatorClient(),
@@ -437,9 +525,22 @@ describe("applyPluginNodeInvokePolicy", () => {
       },
     },
     {
-      name: "keeps payload fields on UTF-16 boundaries",
-      input: { title: `${"a".repeat(79)}🚀tail`, description: `${"b".repeat(255)}🚀tail` },
-      expected: { title: "a".repeat(79), description: "b".repeat(255) },
+      name: "shortens long payload fields in the middle on UTF-16 boundaries",
+      input: {
+        title: `${"a".repeat(30)}🚀${"c".repeat(53)}`,
+        description: `${"b".repeat(511)}🚀tail`,
+      },
+      expected: {
+        title: `${"a".repeat(30)}…[25 chars hidden]…${"c".repeat(30)}`,
+        description: `${"b".repeat(246)}…[25 chars hidden]…${"b".repeat(240)}🚀tail`,
+      },
+    },
+    {
+      name: "keeps the file name of a long padded path visible",
+      input: { title: `Write file: /home/u/${"./".repeat(130)}notes/report.txt` },
+      expected: {
+        title: "Write file: /home/u/./././././…[236 chars hidden]…./././././././notes/report.txt",
+      },
     },
   ])("$name", async ({ input, expected }, testContext) => {
     const fixture = createPolicyApprovalFixture(testContext);
@@ -564,18 +665,16 @@ describe("applyPluginNodeInvokePolicy", () => {
     });
 
     expect(result).toMatchObject({ ok: true, payload: { decision: null } });
-    expect(forwardPluginApprovalRequest).toHaveBeenCalledWith(
-      expect.objectContaining({
-        request: expect.objectContaining({
-          agentId: null,
-          sessionKey: null,
-          turnSourceChannel: null,
-          turnSourceTo: null,
-          turnSourceAccountId: null,
-          turnSourceThreadId: null,
-        }),
+    expectPartialCall(forwardPluginApprovalRequest, {
+      request: expect.objectContaining({
+        agentId: null,
+        sessionKey: null,
+        turnSourceChannel: null,
+        turnSourceTo: null,
+        turnSourceAccountId: null,
+        turnSourceThreadId: null,
       }),
-    );
+    });
   });
 
   it("caps plugin policy approval timeouts through the shared approval policy", async (testContext) => {

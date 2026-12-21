@@ -6,7 +6,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({
   name: "Control UI cloud workspace conflict recovery",
-  // Native clipboard contents are shared across contexts in the same browser.
   browserLaunchOptions: { headless: true },
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
@@ -147,7 +146,6 @@ suite.define(() => {
           ),
         )
         .toEqual(["nowrap", "nowrap"]);
-      // Read the card and its children in one frame while the resized composer settles.
       const { noticeBox, itemBoxes } = await notice.evaluate((node) => {
         const bounds = (element: Element) => {
           const { x, y, width, height } = element.getBoundingClientRect();
@@ -269,9 +267,7 @@ suite.define(() => {
               expect(await message.textContent()).toBe(workerFailureDiagnostic);
               expect(
                 await notice
-                  .locator(
-                    "img, details, [aria-expanded], .lazy-view-error__detail, .report-issue-link",
-                  )
+                  .locator("img, details, [aria-expanded], .lazy-view-error__detail")
                   .count(),
               ).toBe(0);
               expect(await message.evaluate((node) => getComputedStyle(node).textOverflow)).toBe(
@@ -293,7 +289,6 @@ suite.define(() => {
           for (const width of [1440, 320]) {
             await page.setViewportSize({ width, height: width === 320 ? 568 : 900 });
             if (width === 320) {
-              // Viewport changes retire the desktop sidebar asynchronously.
               await expect
                 .poll(() =>
                   page

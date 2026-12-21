@@ -1,7 +1,5 @@
 #!/usr/bin/env bun
 import { execFile } from "node:child_process";
-// Manual ACP thread smoke for plain-language routing.
-// Keep this script available for regression/debug validation. Do not delete.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -632,9 +630,7 @@ async function cleanupWebhook(webhookForCleanup: WebhookForCleanup | undefined):
     webhookId: webhookForCleanup.id,
     webhookToken: webhookForCleanup.token,
     timeoutMs: WEBHOOK_CLEANUP_TIMEOUT_MS,
-  }).catch(() => {
-    // Best-effort cleanup only.
-  });
+  }).catch(() => {});
 }
 
 function printOutput(params: { json: boolean; payload: SuccessResult | FailureResult }) {
@@ -689,7 +685,6 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
     };
   }
 
-  // Argument-only invocations need no state runtime; initialize before any live send.
   const { createPluginStateKeyedStore } =
     await import("../../src/plugin-state/plugin-state-store.ts");
   const bindingsStore = createPluginStateKeyedStore<ThreadBindingRecord>("discord", {
@@ -829,9 +824,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
         limit: 20,
         timeoutMs: remainingTimeoutMs(deadline),
       });
-    } catch {
-      // Best effort diagnostics only.
-    }
+    } catch {}
     return {
       bindingCandidates: candidates.map((entry) => ({
         threadId: entry.threadId || "",
@@ -859,9 +852,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
           targetAgent: args.targetAgent,
         });
         winningBinding = latestCandidates[0];
-      } catch {
-        // Keep polling; file may not exist yet or may be mid-write.
-      }
+      } catch {}
       if (!winningBinding) {
         await sleepUntilDeadline({ pollMs: args.pollMs, deadlineMs: deadline });
       }
@@ -896,9 +887,7 @@ async function run(argv = process.argv.slice(2)): Promise<SuccessResult | Failur
           const authorId = message.author?.id || "";
           return !senderAuthorId || authorId !== senderAuthorId;
         });
-      } catch {
-        // Keep polling; thread can appear before read permissions settle.
-      }
+      } catch {}
       if (!ackMessage) {
         await sleepUntilDeadline({ pollMs: args.pollMs, deadlineMs: deadline });
       }

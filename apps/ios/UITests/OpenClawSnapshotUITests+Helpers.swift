@@ -61,8 +61,11 @@ extension OpenClawSnapshotUITests {
         app.descendants(matching: .any).matching(identifier: "chat-agent-identity").firstMatch
     }
 
-    func readinessMarker(in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any)[Self.appReadinessAccessibilityIdentifier]
+    func readinessMarker(in app: XCUIApplication, destination: String? = nil) -> XCUIElement {
+        let markers = app.otherElements.matching(identifier: Self.appReadinessAccessibilityIdentifier)
+        guard let destination else { return markers.element }
+        // Match the value in the app's accessibility snapshot, not in a second runner-side lookup.
+        return markers.matching(NSPredicate(format: "value == %@", "ready:\(destination)")).element
     }
 
     func destinationAnchor(in app: XCUIApplication, destination: String) -> XCUIElement {
@@ -96,13 +99,10 @@ extension OpenClawSnapshotUITests {
         if screenshotMode {
             self.dismissScreenshotNotificationPrompt()
         }
-        let readiness = self.readinessMarker(in: app)
+        let readiness = self.readinessMarker(in: app, destination: screenshotMode ? target.initialDestination : nil)
         XCTAssertTrue(
             readiness.waitForExistence(timeout: 8),
-            "OpenClaw root readiness marker did not appear")
-        if screenshotMode {
-            self.waitForValue("ready:\(target.initialDestination)", of: readiness, timeout: 8)
-        }
+            "OpenClaw root did not become ready for \(target.name)")
     }
 
     func configuredApp(
@@ -288,7 +288,7 @@ extension OpenClawSnapshotUITests {
     }
 
     func selectSidebarDestination(
-        _ title: String,
+        _ name: String,
         file: StaticString = #filePath,
         line: UInt = #line) throws
     {
@@ -300,14 +300,15 @@ extension OpenClawSnapshotUITests {
         }
 
         let destination = app.buttons.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@",
-            title,
-            "\(title),")).firstMatch
+            format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+            name,
+            name,
+            "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
 
-        if title == "Settings" {
+        if name == "Settings" {
             XCTAssertTrue(
                 app.descendants(matching: .any)["SettingsHub.Native"].waitForExistence(timeout: 5),
                 file: file,
@@ -341,13 +342,15 @@ extension OpenClawSnapshotUITests {
 
     func launchPairedLiveGatewayApp(
         initialTab: String,
-        initialDestination: String) throws -> XCUIApplication
+        initialDestination: String,
+        appearance: String? = nil) throws -> XCUIApplication
     {
         let app = try self.startPairedLiveGatewayApp(
             initialTab: initialTab,
-            initialDestination: initialDestination)
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
+            initialDestination: initialDestination,
+            appearance: appearance)
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
@@ -365,12 +368,12 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         let readiness = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(readiness["ready"] as? Bool, true)
-        XCTAssertTrue(app.staticTexts["You're connected"].exists)
-        app.buttons["Go to Chat"].tap()
+        XCTAssertTrue(self.destinationAnchor(in: app, destination: initialDestination)
+            .wait(for: \.isHittable, toEqual: true, timeout: 45))
         return app
     }
 
-    func startPairedLiveGatewayApp(
+    private func startPairedLiveGatewayApp(
         initialTab: String,
         initialDestination: String,
         appearance: String? = nil) throws -> XCUIApplication
@@ -397,31 +400,15 @@ extension OpenClawSnapshotUITests {
         app.launch()
         self.app = app
 
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 8))
-        app.buttons["Continue"].tap()
-        // Continue deliberately requests Local Network access. Handle the expected
-        // system prompt directly, before the next app interaction can interrupt it.
-        // Later tests on the same simulator retain the authorization and show no prompt.
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let alert = springboard.alerts.firstMatch
-        let localNetwork = alert.staticTexts.matching(
-            NSPredicate(format: "label CONTAINS[c] %@", "local network")).firstMatch
-        if localNetwork.waitForExistence(timeout: 8) {
-            let allow = alert.buttons["Allow"]
-            XCTAssertTrue(allow.wait(for: \.isHittable, toEqual: true, timeout: 5))
-            allow.tap()
-            XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        let dismissSystemPrompt: (() -> Void)? =
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA"] == "1" ||
+            ProcessInfo.processInfo.environment["OPENCLAW_IOS_LIVE_CAMERA_LAYOUT"] == "1"
+            ? { self.acceptLiveCameraPermissionIfPresented() } : nil
+        submitGatewaySetupLink(in: app, dismissSystemPrompt: dismissSystemPrompt) { setup in
+            setup.press(forDuration: 1)
+            XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
+            app.menuItems["Paste"].tap()
         }
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 8))
-        app.buttons["Connect Manually"].tap()
-
-        let setupCodeField = app.textFields["Enter setup code"]
-        XCTAssertTrue(setupCodeField.waitForExistence(timeout: 5))
-        setupCodeField.tap()
-        setupCodeField.press(forDuration: 1)
-        XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 3))
-        app.menuItems["Paste"].tap()
-        app.buttons["Apply"].tap()
         return app
     }
 

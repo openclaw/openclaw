@@ -14,7 +14,6 @@ type PendingPluginBindingRequestEntry = {
   timeoutId: ReturnType<typeof setTimeout>;
 };
 
-// Chat approvals get the exec-style 30-minute decision window, with abandoned payloads capped.
 const PENDING_PLUGIN_BINDING_REQUEST_TTL_MS = 30 * 60_000;
 const MAX_PENDING_PLUGIN_BINDING_REQUESTS = 512;
 const pendingRequests = resolveGlobalMap<string, PendingPluginBindingRequestEntry>(
@@ -51,7 +50,6 @@ export function addPendingPluginBindingRequest(request: PendingPluginBindingRequ
   entry.timeoutId.unref?.();
   pendingRequests.set(request.id, entry);
 
-  // Oldest-first eviction keeps abandoned approval payloads bounded and fail-closed.
   while (pendingRequests.size > MAX_PENDING_PLUGIN_BINDING_REQUESTS) {
     const oldestId = pendingRequests.keys().next().value;
     if (oldestId === undefined) {

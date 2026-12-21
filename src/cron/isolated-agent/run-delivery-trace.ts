@@ -1,6 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { wrapUntrustedPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
-/** Delivery planning, prompt policy, and delivery trace construction for cron runs. */
+import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   SourceDeliveryOutcome,
@@ -8,6 +7,7 @@ import type {
   SourceDeliveryVisibleDelivery,
 } from "../../infra/outbound/source-delivery-plan.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
@@ -21,7 +21,6 @@ import type {
   CronDeliveryTrace,
   CronDeliveryTraceMessageTarget,
   CronDeliveryTraceTarget,
-  CronJob,
   CronRunDiagnostics,
   CronStoredJob,
 } from "../types.js";
@@ -62,7 +61,7 @@ function buildCronDeliveryTargetRuntimeContext(params: {
   if (targetData.length > MAX_CRON_DELIVERY_TARGET_CONTEXT_CHARS) {
     return undefined;
   }
-  const targetDataBlock = wrapUntrustedPromptDataBlock({
+  const targetDataBlock = wrapPromptDataBlock({
     label: "Message delivery destination metadata",
     text: targetData,
     maxChars: MAX_CRON_DELIVERY_TARGET_CONTEXT_CHARS,
@@ -146,8 +145,6 @@ export function buildCronDeliveryTrace(params: {
   delivered?: boolean;
   receipts?: CronDeliveryTrace["receipts"];
 }): CronDeliveryTrace {
-  // Trace both intended and resolved targets so run logs can explain fallback
-  // delivery without leaking provider-specific raw routing internals.
   const intended = normalizeCronTraceTarget({
     channel: params.deliveryPlan.channel ?? "last",
     to: params.deliveryPlan.to ?? null,
@@ -185,10 +182,9 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   agentId?: string;
   agentDir?: string;
   sessionKey?: string;
-  agentPayload: Extract<CronJob["payload"], { kind: "agentTurn" }> | null;
+  agentPayload: { toolsAllow?: ToolGrant; toolsAllowIsDefault?: boolean } | null;
 }): Promise<CronRunDiagnostics | undefined> {
   const toolsAllow = params.agentPayload?.toolsAllow;
-  // An automatic creator snapshot never asked for web_search; it only recorded it.
   if (
     params.agentPayload?.toolsAllowIsDefault === true ||
     !toolsAllowRequestsWebSearch(toolsAllow)
@@ -208,17 +204,13 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
         agentId: params.agentId,
         sessionKey: params.sessionKey,
         agentDir: params.agentDir,
-        runtimeToolAllowlist: toolsAllow,
+        runtimeToolAllowlist: toolGrantNames(toolsAllow),
       }).kind === "native"
     ) {
       return undefined;
     }
     const { resolveWebToolRuntimeContext } = await webToolRuntimeContextLoader.load();
-    const {
-      config,
-      preferRuntimeProviders,
-      runtimeMetadata: runtimeWebSearch,
-    } = resolveWebToolRuntimeContext({
+    const { config, runtimeMetadata: runtimeWebSearch } = resolveWebToolRuntimeContext({
       kind: "search",
       config: params.cfg,
       lateBindRuntimeConfig: true,
@@ -228,7 +220,6 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
       config,
       agentDir: params.agentDir,
       runtimeWebSearch,
-      preferRuntimeProviders,
     });
     return createCronRunDiagnosticsFromMissingWebSearchProvider({
       toolsAllow,
@@ -242,7 +233,6 @@ export async function createCronToolsAllowPreflightDiagnostics(params: {
   }
 }
 
-/** Resolves the delivery plan and concrete target for one isolated cron run. */
 export async function resolveCronDeliveryContext(params: {
   cfg: OpenClawConfig;
   job: CronStoredJob;
@@ -279,15 +269,12 @@ export async function resolveCronDeliveryContext(params: {
             params.job.payload.kind === "agentTurn" ? params.job.sessionTarget : undefined,
           sourceConversation:
             deliveryPlan.mode === "announce" ? params.job.sourceConversation : undefined,
-          // Match preview's sessionTarget precedence: custom jobs resolve their own
-          // delivery session rather than the creator's last conversation.
           sessionKey: resolveCronDeliverySessionKey(params.job),
         });
   const deliveryRequested = deliveryPlan.mode !== "none" && deliveryPlan.requested;
   const sourceDelivery = resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery });
   const replyRouted = deliveryRequested && resolvedDelivery.ok;
   const payload = params.job.payload.kind === "agentTurn" ? params.job.payload : undefined;
-  // Account-scoped scheduled sends go through the owner's account, as the message tool does.
   const scheduledPolicy = resolveCronScheduledToolPolicy({
     toolsAllow: payload?.toolsAllow,
     scheduledToolPolicy: params.job.scheduledToolPolicy,
@@ -306,8 +293,6 @@ export async function resolveCronDeliveryContext(params: {
           allowBootstrap: true,
         })
       : undefined,
-    // A run without a reply route still reaches a channel through the message tool;
-    // the executor adds this only when the final tool surface includes `message`.
     messageToolFormatPrompt:
       !replyRouted && payload && sourceDelivery.messageTool.enabled
         ? await resolveMessageToolDeliveryFormatPrompt({
@@ -323,9 +308,9 @@ export async function resolveCronDeliveryContext(params: {
   };
 }
 
-/** Adds delivery guidance for the run's final tool surface to the prompt. */
 export function finalizeCronPromptForResolvedTools(params: {
   prompt: string;
+  execution: "conversation" | "detached";
   messageToolAvailable: boolean;
   deliveryRequested: boolean;
   resolvedDelivery: SourceDeliveryPlan["target"] & { ok: boolean };
@@ -353,11 +338,12 @@ export function finalizeCronPromptForResolvedTools(params: {
         `${params.prompt}\n\nYour response will be delivered automatically. Write only the exact user-facing message to send; do not narrate the automatic delivery itself or say things like "Sent the user...", "I sent...", or "I asked them...". If the task explicitly calls for messaging a specific external recipient, note who/where it should go instead of sending it yourself.`.trim();
     }
   } else if (sourceDelivery.reason === "cron_none") {
-    promptWithDeliveryGuidance =
-      `${params.prompt}\n\nYour final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`.trim();
+    const guidance =
+      params.execution === "conversation"
+        ? "Your final reply appears in this conversation. No separate notification is sent."
+        : `Your final reply is not sent to anyone.${messageToolAvailable ? " Use the message tool to reach a person." : ""}`;
+    promptWithDeliveryGuidance = `${params.prompt}\n\n${guidance}`.trim();
   }
-  // The message-tool contract waits for the final tool surface: a runtime without
-  // `message` must not be told how to format sends it cannot make.
   const appended = [
     buildCronDeliveryTargetRuntimeContext({
       resolvedDeliveryOk: resolvedDelivery.ok,

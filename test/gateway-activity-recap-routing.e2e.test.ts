@@ -13,14 +13,18 @@ import { connectProofClient } from "./helpers/gateway-integration-fixtures.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 
 it(
-  "sends an automatic archive recap only to the session provider",
+  "sends automatic Side chat answers and archive recaps only to the session provider",
   { timeout: 180_000 },
   async () => {
     const marker = "The synthetic telescope inspection is complete.";
     const key = "agent:main:recap-routing";
     const roots = createSyncSuiteTempRootTracker("recap-route");
     const counts = { primary: 0, pinned: 0 };
-    const models = ["chat", "small"].map((id) => completionModelDefinition({ id }));
+    const sideRequests = { primary: 0, pinned: 0 };
+    const question = "What did the telescope inspect?";
+    const models = ["chat", "small"].map((id) =>
+      completionModelDefinition({ id, contextWindow: 32_768 }),
+    );
     const stub = (provider: keyof typeof counts) =>
       startCompletionServer((req, res) => {
         if (req.method === "GET") {
@@ -32,6 +36,9 @@ it(
           .then((body) => {
             if (body.includes("previousRecap") && body.includes(marker)) {
               counts[provider]++;
+            }
+            if (body.includes(question) && body.includes(marker)) {
+              sideRequests[provider]++;
             }
             res.writeHead(200, { "content-type": "text/event-stream" });
             res.end(completionChunk("Telescope checked.", "small"));
@@ -106,7 +113,22 @@ it(
           model: "pinned/chat",
         });
         expect(created.entry.providerOverride).toBe("pinned");
-        await client.request("chat.inject", { sessionKey: key, message: marker });
+        const run = await client.request<{ runId: string }>("chat.send", {
+          sessionKey: key,
+          message: marker,
+          idempotencyKey: "recap-routing-context",
+        });
+        expect(
+          await client.request("agent.wait", { runId: run.runId, timeoutMs: 30_000 }),
+        ).toMatchObject({ status: "ok" });
+        const state = await client.request("sessions.companion.state", { sessionKey: key });
+        const answer = await client.request("sessions.companion.ask", {
+          sessionKey: key,
+          question,
+        });
+        expect(answer).toMatchObject({ answer: "Telescope checked." });
+        expect(sideRequests).toEqual({ primary: 0, pinned: 1 });
+        expect(state).toMatchObject({ defaultModel: "pinned/chat" });
         await client.request("sessions.patch", {
           key,
           expectedSessionId: created.sessionId,

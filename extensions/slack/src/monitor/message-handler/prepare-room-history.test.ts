@@ -1,10 +1,21 @@
 import fs from "node:fs/promises";
+import type { ServerResponse } from "node:http";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { App } from "@slack/bolt";
+import { WebClient } from "@slack/web-api";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  filterAnsweredChannelHistory,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
 import { registerSlackMessageEvents } from "../events/messages.js";
 import type * as SlackMediaRuntime from "../media.runtime.js";
@@ -43,6 +54,7 @@ describe("Slack platform-authoritative automatic room history", () => {
   const mediaPaths = new Set<string>();
   beforeEach(() => mediaFetchMock.mockReset());
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
     mediaPaths.clear();
@@ -111,7 +123,18 @@ describe("Slack platform-authoritative automatic room history", () => {
       replies.mockImplementation(async ({ limit: pageLimit }: { limit: number }) => ({
         messages: pageLimit === 1 ? [root] : messages,
       }));
-    return { history, replies, createContext, ctx, account, prepare, setHistory, setThread, seed };
+    return {
+      history,
+      replies,
+      createContext,
+      ctx,
+      account,
+      prepare,
+      setHistory,
+      setThread,
+      seed,
+      storePath,
+    };
   }
 
   it("drains bounded sender lookups when room history authority is revoked", async () => {
@@ -321,6 +344,72 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(scopedHistory).toHaveBeenCalledWith(expect.objectContaining({ channel: "C1" }));
   });
 
+  it.each([
+    [0, 5],
+    [5, 0],
+  ])(
+    "keeps the bot's opener with room limit %i and initial thread limit %i",
+    async (roomLimit, initialHistoryLimit) => {
+      const f = fixture(roomLimit);
+      f.account.config.thread = { initialHistoryLimit };
+      const root = {
+        ts: "15.002",
+        user: "B1",
+        text: `${"Opening message ".repeat(8)}handover at noon`,
+      };
+      f.setThread(root, []);
+      const prepared = await f.prepare({ thread_ts: root.ts, parent_user_id: root.user });
+
+      expect(prepared?.ThreadHistoryBody ?? "").toContain(root.text);
+      expect(prepared?.ThreadHistoryBody).toContain("Bot (this assistant) (assistant)");
+      expect(prepared?.ThreadStarterBody).toBeUndefined();
+      expect(f.replies.mock.calls).toEqual([[expect.objectContaining({ limit: 1 })]]);
+    },
+  );
+
+  it("prepares a retried mention while its canceled thread root response is still open", async () => {
+    const f = fixture(0);
+    f.ctx.cfg.messages = { ackReactionScope: "off" };
+    const thread = { thread_ts: "15.003" };
+    const held = Promise.withResolvers<ServerResponse>();
+    const requests: string[] = [];
+    await withServer(
+      (request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "application/json" });
+        if (requests.length === 1) {
+          response.flushHeaders();
+          held.resolve(response);
+          return;
+        }
+        const root = { ts: thread.thread_ts, user: "U1", text: "fresh" };
+        response.end(JSON.stringify({ ok: true, messages: [root] }));
+      },
+      async (url) => {
+        const eventScope = {
+          teamId: "T1",
+          client: new WebClient("fixture", { slackApiUrl: `${url}/api/` }),
+        };
+        const controller = new AbortController();
+        const original = f
+          .prepare(thread, { eventScope, abortSignal: controller.signal })
+          .catch((error: unknown) => error);
+        const firstResponse = await held.promise;
+        try {
+          controller.abort(new Error("adoption timed out"));
+          expect(await Promise.race([original, nextTurn("still waiting for Slack")])).toBe(
+            controller.signal.reason,
+          );
+          expect((await f.prepare(thread, { eventScope }))?.ThreadStarterBody).toBe("fresh");
+          expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+        } finally {
+          firstResponse.end(JSON.stringify({ ok: true, messages: [] }));
+          await original;
+        }
+      },
+    );
+  });
+
   it("uses the edited thread root on the next mention with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
@@ -347,6 +436,7 @@ describe("Slack platform-authoritative automatic room history", () => {
           ctx,
           handleSlackMessage: async (message, opts) => {
             starters.push((await f.prepare(message, opts, ctx))?.ThreadStarterBody);
+            return false;
           },
         });
         const deliver = (event: Record<string, unknown>) =>
@@ -433,7 +523,7 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(revoked).toBeNull();
   });
 
-  it("recovers only the exact warm thread and does not add a second initial window", async () => {
+  it("recovers only the exact warm thread without replaying an answered batch", async () => {
     const f = fixture(2);
     const now = Date.now();
     await f.seed(
@@ -445,17 +535,19 @@ describe("Slack platform-authoritative automatic room history", () => {
       },
       "agent:main:slack:channel:c1:thread:10.000",
     );
+    f.ctx.resolveUserName = async (id) => ({ name: id === "U2" ? "Alice" : id });
     f.setHistory([{ ts: "19.000", user: "U1", text: "other channel discussion" }]);
+    const second = { ts: "19.000", user: "U1", text: "thread history two" };
     f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
       { ts: "11.000", user: "U1", text: "outside thread cap" },
-      { ts: "18.000", user: "U1", text: "thread history one" },
-      { ts: "19.000", user: "U1", text: "thread history two" },
+      { ts: "18.000", user: "U1", text: "ask <@U2> about Friday" },
+      second,
       { ts: "20.000", user: "U1", text: "current request" },
       { ts: "21.000", user: "U1", text: "future thread message" },
     ]);
     const prepared = await f.prepare({ thread_ts: "10.000" });
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual([
-      "thread history one",
+      "ask <@U2> (Alice) about Friday",
       "thread history two",
     ]);
     expect(prepared?.Body).toContain("thread history two");
@@ -471,40 +563,88 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(f.replies).toHaveBeenLastCalledWith(
       expect.objectContaining({ channel: "C1", ts: "10.000", latest: "20.000" }),
     );
+    second.text = "  thread history two  ";
+    setRuntimeConfigSnapshot(f.ctx.cfg);
+    const target = {
+      agentId: "main",
+      sessionId: "warm-thread",
+      sessionKey: "agent:main:slack:channel:c1:thread:10.000",
+      storePath: f.storePath,
+    };
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: "ask <@U2> (Alice) about Friday\n  thread history two",
+        timestamp: now,
+        __openclaw: {
+          transport: {
+            channel: "slack",
+            messageId: "19.000",
+            messageIds: ["18.000", "19.000"],
+          },
+        },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: { role: "assistant", content: "answered", stopReason: "stop", timestamp: now },
+    });
+    const answered = await f.prepare({ thread_ts: "10.000" });
+    assert(answered?.InboundHistory);
+    expect(
+      await filterAnsweredChannelHistory({ ...target, history: answered.InboundHistory }),
+    ).toEqual([]);
   });
 
   it("keeps initial thread context single while honoring channel history scope", async () => {
     const f = fixture(2);
     f.ctx.threadHistoryScope = "channel";
     f.setHistory([{ ts: "19.000", user: "U1", text: "channel-wide decision" }]);
-    f.setThread({ ts: "10.000", user: "U1", text: "thread root" }, [
+    const root = { ts: "10.000", user: "U1", text: "opening post ".repeat(8) + "decision" };
+    f.setThread(root, [
+      root,
       { ts: "11.000", user: "U1", text: "initial thread note one" },
       { ts: "12.000", user: "U1", text: "initial thread note two" },
     ]);
-    const prepared = await f.prepare({ thread_ts: "10.000" });
+    const prepared = await f.prepare({ thread_ts: root.ts });
+    expect(prepared?.ThreadHistoryBody).toContain(root.text);
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note one");
     expect(prepared?.ThreadHistoryBody).toContain("initial thread note two");
     expect(prepared?.InboundHistory?.map((entry) => entry.body)).toEqual(["channel-wide decision"]);
   });
 
-  it("omits an incomplete oldest-first thread prefix with a warning, preserving the addressed turn", async () => {
-    const f = fixture(5);
-    f.replies.mockImplementation(async ({ ts, limit }: { ts: string; limit: number }) => ({
-      messages: [{ ts, user: "U1", text: limit === 1 ? "explicit root" : "incomplete old prefix" }],
-      response_metadata: { next_cursor: limit === 1 ? "" : "another-page" },
-    }));
-    const warn = vi.spyOn(f.ctx.logger, "warn").mockImplementation(() => undefined);
-    const prepared = await f.prepare({ thread_ts: "10.000" });
-    expect(prepared?.InboundHistory).toEqual([]);
-    expect(prepared?.ThreadHistoryBody).toBeUndefined();
-    expect(prepared?.Body).not.toContain("incomplete old prefix");
-    expect(prepared?.RawBody).toContain("current request");
-    expect(f.replies).toHaveBeenCalledTimes(4);
-    expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: expect.stringContaining("three-page") }),
-      "Slack automatic thread history omitted",
-    );
-  });
+  it.each(["U1", "B1"])(
+    "omits an incomplete thread prefix but keeps the addressed turn and root from %s",
+    async (rootUser) => {
+      const f = fixture(5);
+      const root = "explicit thread opener ".repeat(6).trim();
+      f.replies.mockImplementation(async ({ ts, limit }: { ts: string; limit: number }) => ({
+        messages: [
+          limit === 1
+            ? { ts, user: rootUser, text: root }
+            : { ts: "11.000", user: "U1", text: "incomplete old prefix" },
+        ],
+        response_metadata: { next_cursor: limit === 1 ? "" : "another-page" },
+      }));
+      const warn = vi.spyOn(f.ctx.logger, "warn").mockImplementation(() => undefined);
+      const prepared = await f.prepare({ thread_ts: "10.000" });
+      expect(prepared?.InboundHistory).toEqual([]);
+      if (rootUser === "B1") {
+        expect(prepared?.ThreadHistoryBody ?? "").toContain(root);
+        expect(prepared?.ThreadHistoryBody).not.toContain("incomplete old prefix");
+      } else {
+        expect(prepared?.ThreadHistoryBody).toBeUndefined();
+      }
+      expect(prepared?.Body).not.toContain("incomplete old prefix");
+      expect(prepared?.RawBody).toContain("current request");
+      expect(f.replies).toHaveBeenCalledTimes(4);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: expect.stringContaining("three-page") }),
+        "Slack automatic thread history omitted",
+      );
+    },
+  );
 
   it("stops initial thread pagination when policy is revoked during a page read", async () => {
     const f = fixture(4);

@@ -21,8 +21,6 @@ const background = "agent:main:interaction-b";
 const pane = ".chat-pane-cache__pane--active";
 const composer = `${pane} .agent-chat__composer-combobox textarea`;
 
-// From the isolated Gateway's synthetic full-row/patch capture. Keep the explicit
-// null receipts: their wire cost and client handling exist even on an empty session.
 const eventLoadReceiptDefaults: Record<string, unknown> = {
   participants: [],
   participantCount: 0,
@@ -129,10 +127,7 @@ const eventLoadReferenceFields =
     " ",
   );
 
-/** Observe native wire delivery; the external producer owns rows, history and subscriptions. */
 function installEventLoadProbe() {
-  // The bridge exposes completion, not domain state. Capture the same existing
-  // host→runtime registration as the cold-load probe, then retire interception.
   const NativeWeakMap = window.WeakMap;
   const paneOwners = new NativeWeakMap<HTMLElement, ChatPaneRuntime>();
   type RunPublication = {
@@ -178,7 +173,7 @@ function installEventLoadProbe() {
         typeof owner.publish === "function"
       ) {
         // SAFETY: This is the existing state→run-publication registration. Optional
-        // task fields distinguish the older synchronous and queued prototypes.
+
         runPublications.set(host, owner as RunPublication);
       }
       return super.set(host, owner);
@@ -186,7 +181,7 @@ function installEventLoadProbe() {
   }
   function capturePane(host: HTMLElement, owner: object) {
     // SAFETY: capture checks the chat host, owner.element identity, and runtime
-    // render method at its existing host→runtime registration boundary.
+
     paneOwners.set(host, owner as ChatPaneRuntime);
   }
   window.WeakMap = RegistrationWeakMap;
@@ -307,7 +302,6 @@ function installEventLoadProbe() {
           return;
         }
         delivered++;
-        // Fixtures are ASCII, so UTF-16 length equals their UTF-8 wire bytes.
         bytes += event.data.length;
         if (event.data.includes('"sessionKey":"agent:main:interaction-a"')) {
           foregroundEvents++;
@@ -428,15 +422,11 @@ function installEventLoadProbe() {
               foregroundLastSequence = seq;
             }
           }
-          // Native delivery already owns this task. The production client and receipt
-          // probes use EventTarget listeners; avoid the mock probe's timer queue.
           EventTarget.prototype.dispatchEvent.call(
             currentSocket,
             new MessageEvent("message", { data: event.data }),
           );
           if (active && emittedAt && seq) {
-            // Synchronous listeners only: Solid's later microtasks are deliberately
-            // excluded. Long Tasks and frame gaps include their blocking work.
             dispatchSpans.push({
               offsetMs: receivedAt - started,
               durationMs: performance.now() - receivedAt,
@@ -499,15 +489,11 @@ function installEventLoadProbe() {
       if (!client) {
         throw new Error("Event-load application client is unavailable");
       }
-      // App-level and existing protocol subscribers run first. Observe the
-      // applied entry before the owner's bounded live-tool window evicts it.
       stopResultObserver = client.addEventListener((event) => {
         if (active && event.seq !== undefined) {
           const emission = emissionsBySequence.get(event.seq);
           if (emission) {
             const appliedAt = performance.now();
-            // This subscriber follows application dispatch, including any socket
-            // queue; Solid's later DOM settlement has its separate drain metric.
             applicationAges.push({
               offsetMs: appliedAt - started,
               ageMs: performance.timeOrigin + appliedAt - emission.emittedAt,
@@ -708,8 +694,6 @@ function installEventLoadProbe() {
         foregroundFirstDeliveredAt !== 0 &&
         entry.offsetMs < last &&
         entry.offsetMs + entry.durationMs > first;
-      // The RAF timestamp bounds frame intervals; callback execution time could
-      // otherwise admit the following idle frame into the completed turn.
       const turnGaps = frameGaps.filter(
         (entry) => inTurn(entry) && entry.offsetMs < applicationSettledFrameAt - started,
       );
@@ -804,7 +788,7 @@ export function createEngineEventLoadScenarios(
   inventory = 1_000,
   interactionsOnly = false,
 ): EngineScenario[] {
-  return ([-1, 0, 5, 20, 100, "pageup", "end"] as const).map((entry) => {
+  return ([-1, 0, 2, 3, 5, 20, 100, "pageup", "end"] as const).map((entry) => {
     const pageUpProof = entry === "pageup";
     const endProof = entry === "end";
     const count = pageUpProof || endProof ? 0 : entry;
@@ -914,7 +898,6 @@ export function createEngineEventLoadScenarios(
         await page.evaluate(async (url) => {
           await Reflect.get(window, "__eventLoad").connect(url);
           const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
-          // The external source owns this stream's sequence; retire the mock tick timer.
           gateway.suspendLatest();
           for (const method of [
             "chat.history",
@@ -959,7 +942,6 @@ export function createEngineEventLoadScenarios(
             .filter({ hasText: "verify-event-load-1" });
           await summary.waitFor({ state: "visible" });
           if ((await summary.getAttribute("aria-expanded")) === "false") {
-            // This is fixture setup; keep the composer's native typing focus.
             await summary.evaluate((element: HTMLElement) => element.click());
           }
           const tool = page
@@ -1042,7 +1024,6 @@ export function createEngineEventLoadScenarios(
             throw new Error("Event load lost native input");
           }
           const scrolling = await phase(page, "scroll", async () => {
-            // Reader input retires queued follow/reveal work before the synthetic sweep.
             await page.locator(`${pane} .chat-thread`).press("ArrowUp");
             const scroll = await page.locator(`${pane} .chat-thread`).evaluate(
               async (thread) => {
@@ -1125,8 +1106,6 @@ export function createEngineEventLoadScenarios(
                         };
                       };
                       const before = capture();
-                      // Keep the target fixed while the current render opportunity finishes.
-                      // This diagnostic runs only in an observation already marked as failed.
                       await new Promise<void>((resolve) => {
                         setTimeout(resolve, 0);
                       });
@@ -1200,7 +1179,6 @@ export function createEngineEventLoadScenarios(
           );
           evidence.appliedResultCount = appliedResults.count;
           evidence.orderedAppliedResults = appliedResults.ordered;
-          // These are user-idle intervals under event load, not no-work CPU claims.
           const engine = page.context().browser()!.browserType().name();
           if (engine !== "chromium" && engine !== "webkit" && engine !== "firefox") {
             throw new Error(`Unsupported idle engine: ${engine}`);
@@ -1218,8 +1196,6 @@ export function createEngineEventLoadScenarios(
           });
           const idleMetrics = (await idle.stop()).metrics;
           const afterIdle = await page.evaluate(() => Reflect.get(window, "__eventLoad").ready());
-          // Collector calls bracket the phase; retain their uncertainty instead of
-          // attributing their CPU to only the frames received inside the phase.
           evidence.idleMinimumWindowMs = idlePhase.actionWallMs;
           evidence.idleMaximumWindowMs = afterIdle.elapsed - beforeIdle.elapsed;
           evidence.idleMinimumBackgroundFrames = idlePhase.backgroundReceived;
@@ -1441,7 +1417,6 @@ export function createEngineEventLoadScenarios(
   });
 }
 
-/** Run on a fresh, prepared event-load-0 fixture instead of its timed run. */
 async function verifyEventLoadEnd(page: Page, toolCount: number) {
   await page.evaluate((expected) => {
     const load = Reflect.get(window, "__eventLoad");
@@ -1550,7 +1525,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
   if (toolCount < 4) {
     throw new Error("PageUp overlap proof needs at least four foreground tools");
   }
-  // This separate fixture does not contribute samples to the timing matrix.
   await page.evaluate((expected) => {
     const load = Reflect.get(window, "__eventLoad");
     load.start({ duration: 120_000, toolCount: expected });
@@ -1567,7 +1541,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
   };
   let proofHandle: JSHandle<false | PageUpProof> | undefined;
   try {
-    // Native typing releases the first half through the same producer gate.
     await page.locator(composer).press("x");
     await page.waitForFunction(
       (firstHalf) => {
@@ -1607,8 +1580,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
       top: -1,
       stable: 0,
     };
-    // Install the in-page observer before the native key releases the stream.
-    // Protocol latency must not defer anchor capture until the stream drains.
     const [captured] = await Promise.all([
       page.waitForFunction(
         ({ expected, position }) => {
@@ -1633,8 +1604,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
               return false;
             }
             const viewport = thread.getBoundingClientRect();
-            // Durable fixture messages survive the bounded live-tool window. Do not
-            // capture a transient tool-result body or rely on a retained DOM identity.
             const anchor = [...thread.querySelectorAll<HTMLElement>(".chat-text")].find(
               (element) => {
                 const entryId = element
@@ -1728,7 +1697,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
   }
 }
 
-/** Correctness runs after the profiler stops, so it cannot inflate event CPU. */
 export async function verifyEngineEventLoad(page: Page, count: number, toolCount = 200) {
   const evidence: Record<string, boolean> = {};
   await page.evaluate(() => Reflect.get(window, "__eventLoad").settle());
@@ -1825,8 +1793,6 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
       );
     }, foreground);
     await frames(page);
-    // Exercise an actual Latest command, rather than skipping an affordance
-    // whose reactive visibility may still be settling after the retained-pane switch.
     let latestStage = "page-up";
     try {
       const scrollable = await page
@@ -1846,8 +1812,6 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
         .locator(`${pane} .chat-text`)
         .getByText("Event load foreground completed.", { exact: true })
         .waitFor();
-      // Mounted final text can precede a completed Latest journey. Require both
-      // visible content and the physical end to remain stable across three frames.
       latestStage = "settle-end";
       await page.waitForFunction(
         ({ position }) => {
@@ -1859,11 +1823,18 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
           );
           const viewport = thread?.getBoundingClientRect();
           const bounds = final?.getBoundingClientRect();
+          const finalRow = final?.closest(".chat-virtual-row")?.getBoundingClientRect();
           const atEnd = Boolean(
             thread &&
             final?.checkVisibility({ checkOpacity: true, visibilityProperty: true }) &&
             viewport &&
             bounds &&
+            finalRow &&
+            Math.abs(
+              viewport.bottom -
+                finalRow.bottom -
+                Number.parseFloat(getComputedStyle(thread).paddingBottom),
+            ) <= 8 &&
             bounds.bottom > viewport.top &&
             bounds.top < viewport.bottom &&
             bounds.right > viewport.left &&
@@ -1876,6 +1847,7 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
             thread?.clientHeight,
             bounds?.top,
             bounds?.bottom,
+            finalRow?.bottom,
           ]);
           position.stable = atEnd && geometry === position.geometry ? position.stable + 1 : 0;
           position.geometry = geometry;
@@ -1901,6 +1873,8 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
           endDistance: thread ? thread.scrollHeight - thread.clientHeight - thread.scrollTop : null,
           viewport: thread?.getBoundingClientRect().toJSON(),
           final: bounds?.toJSON(),
+          finalRowBottom: final?.closest(".chat-virtual-row")?.getBoundingClientRect().bottom,
+          bottomPadding: thread && getComputedStyle(thread).paddingBottom,
           finalRowKey: final
             ?.closest("[data-virtual-row-key]")
             ?.getAttribute("data-virtual-row-key"),

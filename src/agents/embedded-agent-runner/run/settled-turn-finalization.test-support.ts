@@ -118,7 +118,7 @@ export function createSettledFinalizationTestInput(
       resolvedToolResultFormat: "markdown",
     },
     finalization: {
-      preparedAttempt: { ...runParams },
+      preparedAttempt: { ...runParams, thinkLevel: "off" },
       harness: {
         id: "test-harness",
         label: "Test harness",
@@ -149,7 +149,6 @@ export function projectSettledProviderFailureAttempt(
     currentAttemptCompletedAssistant: assistant,
   });
   const prompt: Parameters<typeof completeEmbeddedAttemptResult>[2] = {
-    preflightRecovery: undefined,
     contextBudgetStatus: undefined,
     yieldAborted: false,
     ...transcript,
@@ -177,7 +176,6 @@ export function projectSettledProviderFailureAttempt(
     getMessagingToolSourceReplyPayloads: () => [],
     getSourceReplyDelivered: () => undefined,
     getSourceReplyDeliveryState: () => undefined,
-    endsWithSourceProgress: () => false,
     getPendingToolMediaReply: () => undefined,
     getToolAutoDeliveryMediaUrls: () => [],
     getReplayState: () => ({ replayInvalid: false, hadPotentialSideEffects: true }),

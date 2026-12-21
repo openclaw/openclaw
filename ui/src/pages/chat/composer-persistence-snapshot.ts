@@ -1,10 +1,14 @@
 import type { DurableComposerDraftScope } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readHumanMentions } from "../../lib/chat/human-mentions.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentDraftSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentDraftSignature,
+  goalEditDrafts,
+  normalizeChatComposerDraft,
+} from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -16,6 +20,7 @@ import {
   captureDurableChatAttachments,
   durableComposerScopeIdentity,
 } from "./durable-composer-persistence.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 
 export function captureChatComposerDraftSnapshot(
   state: DurableChatComposerPersistenceState,
@@ -25,8 +30,6 @@ export function captureChatComposerDraftSnapshot(
   previous?: ChatComposerDraftSnapshot | null,
   restoredAttachmentVersion?: string,
 ): ChatComposerDraftSnapshot {
-  // The client is mutable across hello: capture retained presentation provenance
-  // before an old pane can stamp its input with the replacement account.
   const replaced =
     previous?.owner.recoveryScope &&
     !isChatComposerOwnerCurrent(
@@ -34,12 +37,16 @@ export function captureChatComposerDraftSnapshot(
       previous.owner,
     );
   const durableScope = replaced ? (previous.durable?.scope ?? null) : candidateDurableScope;
-  const scope = resolveUiConversationIdentity(state, state.sessionKey);
-  const text = normalizeChatComposerDraft(state.chatMessage);
-  const goalMode = state.chatGoalDraftMode ?? undefined;
-  const replyTarget = state.chatReplyTarget ?? undefined;
-  const mentions = readHumanMentions(state.chatMessage, state.chatMentions);
+  const scope = resolveStoredUiConversationIdentity(state, state.sessionKey);
+  const draft = chatDraftForPersistence(state);
+  const text = normalizeChatComposerDraft(draft.chatMessage);
+  const input = {
+    mentions: readHumanMentions(draft.chatMessage, draft.chatMentions),
+    goalMode: state.chatGoalDraftMode ?? undefined,
+    replyTarget: state.chatReplyTarget ?? undefined,
+  };
   const attachments = state.chatAttachments ?? [];
+  const goalAttachments = input.goalMode && goalEditDrafts.get(input.goalMode)?.chatAttachments;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -56,10 +63,11 @@ export function captureChatComposerDraftSnapshot(
             ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
             : writeId),
         text,
-        ...(mentions ? { mentions } : {}),
-        ...(goalMode ? { goalMode } : {}),
-        ...(replyTarget ? { replyTarget } : {}),
+        ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
+        ...(goalAttachments?.length
+          ? { storedGoalAttachments: captureDurableChatAttachments(goalAttachments) }
+          : {}),
         writeId,
       }
     : undefined;
@@ -70,9 +78,7 @@ export function captureChatComposerDraftSnapshot(
     awaitingDefaults: !hasUiSessionDefaults(state),
     sessionKey: state.sessionKey,
     chatMessage: text,
-    ...(mentions ? { mentions } : {}),
-    ...(goalMode ? { goalMode } : {}),
-    ...(replyTarget ? { replyTarget } : {}),
+    ...input,
     expectedDraftRevision,
     draftRevision,
     attachments,

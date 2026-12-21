@@ -1,16 +1,24 @@
-// Prints a Gateway agent reply. A turn that yields to its subagents ends before its
-// answer exists, so the CLI keeps the agent connection open for the session's follow-up.
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { readAcceptedRunWarning } from "../../packages/gateway-client/src/agent-run-warning.js";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   hasCompletionMessageSessionSpawn,
   type AcceptedSessionSpawn,
 } from "../agents/accepted-session-spawn.js";
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
+import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+
+type AgentReplyPayloads = Array<{
+  text?: string;
+  mediaUrl?: string | null;
+  mediaUrls?: string[];
+  presentation?: unknown;
+}>;
 
 export type GatewayAgentResponse = {
   runId?: string;
@@ -19,7 +27,7 @@ export type GatewayAgentResponse = {
   reason?: string;
   pendingInputId?: string;
   result?: {
-    payloads?: Array<{ text?: string; mediaUrl?: string | null; mediaUrls?: string[] }>;
+    payloads?: AgentReplyPayloads;
     deliveryStatus?: unknown;
     meta?: EmbeddedAgentRunMeta;
     acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
@@ -45,14 +53,18 @@ export function readAcceptedRunContext(payload: unknown) {
   };
 }
 
-async function printGatewayAgentReply(
+export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): object {
+  const deliveryStatus = reply.result?.deliveryStatus;
+  return deliveryStatus === undefined ? reply : { ...reply, deliveryStatus };
+}
+
+export async function printGatewayAgentReply(
   reply: GatewayAgentResponse,
   opts: { json?: boolean },
   runtime: RuntimeEnv,
 ): Promise<void> {
   if (opts.json) {
-    const deliveryStatus = reply.result?.deliveryStatus;
-    writeRuntimeJson(runtime, deliveryStatus === undefined ? reply : { ...reply, deliveryStatus });
+    writeRuntimeJson(runtime, formatGatewayAgentJsonEnvelope(reply));
     return;
   }
   const payloads = reply.result?.payloads ?? [];
@@ -68,7 +80,6 @@ async function printGatewayAgentReply(
     return;
   }
   if (payloads.length === 0) {
-    // A yielded turn's own acknowledgment is its reply until the follow-up answers.
     const acknowledgment = reply.result?.meta?.yieldAcknowledgment?.trim();
     if (reply.status !== "ok") {
       runtime.log(reply.summary ? reply.summary : "No reply from agent.");
@@ -77,16 +88,23 @@ async function printGatewayAgentReply(
     }
     return;
   }
+  await printAgentReplyPayloads(payloads, runtime);
+}
+
+export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {
   for (const payload of payloads) {
-    // Lazy: plain CLI startup must not load outbound formatting.
     const { resolveSendableOutboundReplyParts } = await import("openclaw/plugin-sdk/reply-payload");
     const { formatOutboundPayloadLog } = await import("../infra/outbound/payloads.js");
+    const { normalizeMessagePresentation } = await import("../interactive/payload.js");
     const parts = resolveSendableOutboundReplyParts({
       text: payload.text,
       mediaUrls: payload.mediaUrls,
       mediaUrl: typeof payload.mediaUrl === "string" ? payload.mediaUrl : undefined,
     });
-    const out = formatOutboundPayloadLog(parts).trimEnd();
+    const out = formatOutboundPayloadLog({
+      ...parts,
+      presentation: normalizeMessagePresentation(payload.presentation),
+    }).trimEnd();
     if (out) {
       runtime.log(out);
     }
@@ -94,8 +112,9 @@ async function printGatewayAgentReply(
 }
 
 type YieldFollowUp =
-  | { kind: "reply"; text?: string }
+  | { kind: "reply"; payloads?: AgentReplyPayloads }
   | { kind: "failed"; reason: string }
+  | { kind: "stopped" }
   | { kind: "timeout" }
   | { kind: "disconnected" };
 
@@ -108,114 +127,172 @@ function messageText(message: unknown): string | undefined {
   );
 }
 
-/**
- * The agent connection is an unscoped session-event audience (no `session-scoped-events`
- * cap; see server-broadcast.transport.test.ts "visits only the session audience"), so it
- * already receives `agent` lifecycle and `chat` events for the session and its children.
- * They are observed from the first frame: no subscription, no gap before the yield.
- * A session runs one turn at a time, so the follow-up is the run that starts in the session
- * after one of the turn's children ends, and its terminal `chat` event is the next one there.
- * Accepted edge: another turn (heartbeat, inbound message) starting in that idle window, or
- * after a follow-up that yields again, is taken for the follow-up. Exact matching needs the
- * settle run's identity, which the `agent` response does not carry.
- */
 export function createYieldFollower(params: {
   json?: boolean;
-  /** Explicit --timeout only; without it the wait ends with the follow-up, Ctrl-C or disconnect. */
   timeoutSeconds?: number;
   runtime: RuntimeEnv;
 }) {
   const { json, timeoutSeconds, runtime } = params;
-  const buffered: EventFrame[] = [];
-  let observe: ((event: EventFrame) => void) | undefined;
-  let printed = false;
+  const buffered: Record<string, unknown>[] = [];
+  const chatFinals = new Map<string, string>();
+  let observe: ((event: Record<string, unknown>) => void) | undefined;
   let outcome: YieldFollowUp | undefined;
-  let following: GatewayAgentResponse | undefined;
-  const follower = {
-    /** The yielded turn whose follow-up the connection is waiting for. */
+  let settledRunId: string | undefined;
+  let envelope: object | undefined;
+  let gatewayRunId: string | undefined;
+  return {
     get following() {
-      return following;
+      return envelope !== undefined;
     },
-    onEvent(event: EventFrame) {
+    get stoppedEarly() {
+      return outcome !== undefined && outcome.kind !== "reply";
+    },
+    onEvent(event: EventFrame, acceptedRunId?: string) {
+      const warning = readAcceptedRunWarning(event, acceptedRunId);
+      if (warning !== undefined) {
+        runtime.error(sanitizeTerminalText(warning));
+        return;
+      }
       const payload = asOptionalRecord(event.payload);
-      const relevant =
-        (event.event === "agent" && payload?.stream === "lifecycle") ||
-        (event.event === "chat" && payload?.state !== "delta");
-      if (json || !relevant) {
+      if (!payload) {
+        return;
+      }
+      if (event.event === "chat") {
+        const text = !json && payload.state === "final" ? messageText(payload.message) : undefined;
+        if (text) {
+          chatFinals.set(String(payload.runId), text);
+        }
+        if (payload.state !== "aborted") {
+          return;
+        }
+      } else if (event.event !== "agent" || payload.stream !== "lifecycle") {
         return;
       }
       if (observe) {
-        observe(event);
+        observe(payload);
       } else {
-        buffered.push(event);
+        buffered.push(payload);
       }
     },
-    /** Resolves once the follow-up replies, fails, times out or the connection closes. */
     async follow(input: {
-      response: GatewayAgentResponse;
+      turn: {
+        meta?: { yielded?: boolean };
+        acceptedSessionSpawns?: readonly AcceptedSessionSpawn[];
+      };
+      envelope: object;
+      gatewayRunId?: string;
       sessionKey: string | undefined;
       connection: AbortSignal;
-      progress: ProgressReporter;
-    }): Promise<void> {
-      const { response } = input;
-      const spawns = response.result?.acceptedSessionSpawns;
+      readRun: (params: { runId: string; timeoutMs?: 0 }) => Promise<unknown>;
+      printTurnReply?: () => Promise<void>;
+      progress?: ProgressReporter;
+      outstandingChildRunIds?: readonly string[];
+    }): Promise<boolean> {
+      const spawns = input.turn.acceptedSessionSpawns;
       if (
-        json ||
         !input.sessionKey ||
-        response.result?.meta?.yielded !== true ||
-        !hasCompletionMessageSessionSpawn(spawns)
+        ((input.turn.meta?.yielded !== true || !hasCompletionMessageSessionSpawn(spawns)) &&
+          !input.outstandingChildRunIds?.length)
       ) {
         buffered.length = 0;
-        return;
+        return false;
       }
-      const children = new Set(
-        spawns?.filter((spawn) => spawn.expectsCompletionMessage).map((spawn) => spawn.runId),
-      );
-      following = response;
-      // A live spinner redraws over lines printed beneath it; stop it before the reply.
-      input.progress.done();
-      printed = true;
-      await printGatewayAgentReply(response, {}, runtime);
+      const children = new Set([
+        ...(spawns ?? []).filter((spawn) => spawn.expectsCompletionMessage).map((s) => s.runId),
+        ...(input.outstandingChildRunIds ?? []),
+      ]);
+      envelope = input.envelope;
+      gatewayRunId = input.gatewayRunId;
+      input.progress?.done();
+      if (!json) {
+        await input.printTurnReply?.();
+      }
       const waiting = createCliProgress({
         label: `Waiting on ${children.size === 1 ? "1 subagent" : `${children.size} subagents`}…`,
         indeterminate: true,
+        enabled: !json,
       });
       const done = Promise.withResolvers<YieldFollowUp>();
-      let childEnded = false;
-      let followUpStarted = false;
-      observe = (event) => {
-        const payload = asOptionalRecord(event.payload);
-        const phase = asOptionalRecord(payload?.data)?.phase;
-        if (event.event === "agent") {
-          if (children.has(String(payload?.runId)) && (phase === "end" || phase === "error")) {
-            childEnded = true;
-          } else if (phase === "start" && childEnded && payload?.sessionKey === input.sessionKey) {
-            followUpStarted = true;
-          }
+      let yieldedRunId = gatewayRunId;
+      const resolve = (result: YieldFollowUp) => {
+        outcome = !outcome || outcome.kind === "reply" ? result : outcome;
+        done.resolve(result);
+      };
+      const settle = async (runId: string, phase: unknown) => {
+        const run = asOptionalRecord(await input.readRun({ runId }).catch(() => undefined));
+        const status = run?.status;
+        if (status === "ok" && run?.yielded === true) {
           return;
         }
-        if (!followUpStarted || !payload || payload.sessionKey !== input.sessionKey) {
+        settledRunId = runId;
+        if (status === "ok") {
+          resolve({
+            kind: "reply",
+            payloads: Array.isArray(run?.payloads) ? run.payloads : undefined,
+          });
           return;
         }
-        if (payload.state === "final") {
-          if (payload.yielded === true) {
-            followUpStarted = false;
-          } else {
-            done.resolve({ kind: "reply", text: messageText(payload.message) });
-          }
-        } else if (payload.state === "error" || payload.state === "aborted") {
-          const reason = payload.errorMessage;
-          done.resolve({
+        if (status === "error" || (status === "timeout" && run?.endedAt !== undefined)) {
+          const reason = run?.error;
+          resolve({
             kind: "failed",
             reason:
-              typeof reason === "string" && reason ? reason : `the follow-up was ${payload.state}`,
+              typeof reason === "string" && reason
+                ? reason
+                : `the follow-up ${status === "error" ? "failed" : "was aborted or timed out"}`,
           });
+          return;
+        }
+        resolve(
+          phase === "error"
+            ? { kind: "failed", reason: "the follow-up failed" }
+            : { kind: "reply" },
+        );
+      };
+      let childEnded = false;
+      const followUp = new Set<string>();
+      observe = (event) => {
+        const runId = String(event.runId);
+        if (event.state === "aborted") {
+          if (event.sessionKey === input.sessionKey && yieldedRunId) {
+            void input
+              .readRun({ runId: yieldedRunId, timeoutMs: 0 })
+              .catch(() => undefined)
+              .then((result) => {
+                const job = asOptionalRecord(result);
+                if (
+                  job?.status === "error" &&
+                  job.stopReason === "rpc" &&
+                  job.endedAt !== undefined
+                ) {
+                  done.resolve({ kind: "stopped" });
+                }
+              });
+          }
+          return;
+        }
+        const data = asOptionalRecord(event.data);
+        const phase = data?.phase;
+        const ended = phase === "end" || phase === "error";
+        if (children.has(runId) && ended) {
+          childEnded = true;
+        } else if (
+          phase === "start" &&
+          childEnded &&
+          followUp.size === 0 &&
+          event.sessionKey === input.sessionKey
+        ) {
+          followUp.add(runId);
+        } else if (ended && followUp.delete(runId)) {
+          if (data?.yielded === true) {
+            yieldedRunId = runId;
+          }
+          void settle(runId, phase);
         }
       };
       for (const event of buffered.splice(0)) {
         observe(event);
       }
-      // Only an explicit --timeout bounds the wait; omitted or `0` leaves it to the follow-up.
       if (timeoutSeconds !== undefined && timeoutSeconds > 0) {
         const deadline = AbortSignal.timeout(timeoutSeconds * 1000);
         deadline.addEventListener("abort", () => done.resolve({ kind: "timeout" }), { once: true });
@@ -223,7 +300,6 @@ export function createYieldFollower(params: {
       input.connection.addEventListener("abort", () => done.resolve({ kind: "disconnected" }), {
         once: true,
       });
-      // The connection can close while the turn's own reply prints.
       if (input.connection.aborted) {
         done.resolve({ kind: "disconnected" });
       }
@@ -232,31 +308,52 @@ export function createYieldFollower(params: {
       } finally {
         waiting.done();
       }
+      return true;
     },
-    /** Prints the turn's reply, then the follow-up; a wait that ends early says where the result goes. */
-    async finish(response: GatewayAgentResponse, sessionKey: string | undefined): Promise<void> {
-      if (!printed) {
-        await printGatewayAgentReply(response, { json }, runtime);
-      }
-      if (!outcome) {
-        return;
-      }
-      if (outcome.kind === "reply") {
-        if (outcome.text) {
-          runtime.log(outcome.text);
-        }
-        return;
-      }
+    finish(sessionKey: string | undefined, cancelledChildren?: readonly string[]) {
       const where = sessionKey ? `session ${sessionKey}` : "the session";
-      runtime.error?.(
-        outcome.kind === "failed"
-          ? `The follow-up reply failed: ${outcome.reason}`
-          : outcome.kind === "timeout"
-            ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
-            : `Stopped waiting for the subagents. Their result will still be added to ${where}.`,
-      );
-      process.exitCode = 1;
+      if ((!outcome || outcome.kind === "reply") && !cancelledChildren?.length) {
+        if (!json) {
+          const text = settledRunId ? chatFinals.get(settledRunId) : undefined;
+          if (!text) {
+            return outcome?.payloads;
+          }
+          runtime.log(text);
+          return undefined;
+        }
+        const payloads = outcome?.payloads;
+        writeRuntimeJson(
+          runtime,
+          payloads ? { ...envelope, followUpPayloads: payloads } : (envelope ?? {}),
+        );
+        if (!payloads) {
+          runtime.error?.(
+            `The follow-up finished, but its reply could not be read. It is in ${where}.`,
+          );
+        }
+        return undefined;
+      }
+      const message =
+        outcome?.kind === "stopped"
+          ? `The run in ${where} was stopped. No follow-up reply will arrive.`
+          : outcome?.kind === "failed"
+            ? `The follow-up reply failed: ${outcome.reason}`
+            : cancelledChildren
+              ? "The run stopped before its subagents finished."
+              : outcome?.kind === "timeout"
+                ? `Stopped waiting after ${timeoutSeconds}s. The subagents' result will be added to ${where}.`
+                : `Stopped waiting for the subagents. Their result will still be added to ${where}.`;
+      if (json) {
+        const failure = new Error(message);
+        recordCliGatewayRunFailure(failure, gatewayRunId);
+        writeRuntimeJson(runtime, formatCliJsonFailure(failure));
+      }
+      runtime.error?.(message);
+      process.exitCode =
+        !cancelledChildren && (outcome?.kind === "timeout" || outcome?.kind === "disconnected")
+          ? 75
+          : 1;
+      return undefined;
     },
   };
-  return follower;
 }

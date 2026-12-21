@@ -4,6 +4,10 @@ import { MessageChannel } from "node:worker_threads";
 import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import {
+  type LentSqliteSnapshot,
+  withLentSqliteSnapshot,
+} from "../../infra/sqlite-snapshot-reuse.js";
 import { openSqliteReadOnlyDatabase } from "../../infra/sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -42,7 +46,7 @@ import type { AuthProfileRowRead, ProfileUsageStats, UserModelAuthProfile } from
 import { recordAuthProfileUsageInDatabase } from "./usage-kernel.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 import { reduceAuthProfileFailure } from "./usage-reduction.js";
-import { resetAuthProfileFailureState } from "./usage-state.js";
+import { hasPermanentSignInFailure, resetAuthProfileFailureState } from "./usage-state.js";
 
 function readAuthProfileSource(
   source: AuthProfileReadSource,
@@ -74,7 +78,6 @@ function readAuthProfileSource(
           source.identity,
         );
       } finally {
-        // Agent deletion does not broadcast to the state actor's retained native handles.
         closeAuthProfileReadDatabase(source.databasePath);
       }
     }
@@ -184,8 +187,8 @@ export const authProfileOperations = {
   "authProfiles.personalUsage": (
     input: { profileId: string; reduction: PersonalAuthProfileUsageReduction },
     { stateOptions },
-  ): ProfileUsageStats | undefined => {
-    let result: ProfileUsageStats | undefined;
+  ) => {
+    let result: { stats: ProfileUsageStats; signInChanged: boolean } | undefined;
     updateUserModelAuthProfile(
       input.profileId,
       (profile) => {
@@ -209,7 +212,10 @@ export const authProfileOperations = {
           return false;
         }
         profile.usageStats = next;
-        result = next;
+        result = {
+          stats: next,
+          signInChanged: hasPermanentSignInFailure(previous) !== hasPermanentSignInFailure(next),
+        };
         return true;
       },
       stateOptions(),
@@ -218,7 +224,11 @@ export const authProfileOperations = {
     return result;
   },
   "authProfiles.readSources": (
-    input: { artifactPreserving: boolean; sources: AuthProfileReadSource[] },
+    input: {
+      artifactPreserving: boolean;
+      sources: AuthProfileReadSource[];
+      snapshot?: LentSqliteSnapshot;
+    },
     { stateOptions },
   ) => {
     const options = stateOptions();
@@ -229,7 +239,9 @@ export const authProfileOperations = {
           readAuthProfileSource(source, options),
         ]),
       );
-    const rows = input.artifactPreserving ? withArtifactPreservingStateReads(read) : read();
+    const rows = input.artifactPreserving
+      ? withArtifactPreservingStateReads(() => withLentSqliteSnapshot(input.snapshot, read))
+      : read();
     const { port1, port2 } = new MessageChannel();
     try {
       sendAuthProfileUpdateValue(port1, rows);

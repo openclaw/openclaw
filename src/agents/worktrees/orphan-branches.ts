@@ -6,13 +6,11 @@ import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 function branchCleanupEnvironment() {
-  // Inherited repository/config overrides must not redirect destructive cleanup.
   return Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith("GIT_")),
   );
 }
 
-/** Negative preflight only; a positive result still needs inventory under custody. */
 export async function hasUnregisteredManagedBranches(
   repoRoot: string,
   records: readonly ManagedWorktreeRecord[],
@@ -44,7 +42,6 @@ type WorktreeBranchCleanupResult = {
   }[];
 };
 
-/** Branch cleanup shares repository namespace custody with pending-name reservation. */
 export async function collectOrphanWorktreeBranches(params: {
   env: NodeJS.ProcessEnv;
   repoRoot: string;
@@ -94,7 +91,7 @@ async function collectOrphanBranches(
     return result;
   }
   const [records, pending, worktrees] = await Promise.all([
-    readRegistryWorktrees(params.env),
+    readRegistryWorktrees(params.env, { unordered: true }),
     readPendingWorktrees(params.env),
     listGitWorktrees(repoRoot, options),
   ]);
@@ -112,8 +109,6 @@ async function collectOrphanBranches(
       `refs/openclaw/restores/exact-v1/${record.id}`,
     ]),
   );
-  // An unregistered recovery ref has no trustworthy branch mapping. Preserve the
-  // repository's candidates until its recovery owner reconciles that evidence.
   const unknownRecovery = entries.find(
     ([ref]) => ref!.startsWith("refs/openclaw/") && !recoveryRefs.has(ref),
   )?.[0];
@@ -151,10 +146,6 @@ async function collectOrphanBranches(
       options,
     );
   }
-  // Native branch deletion checks linked worktrees once per command. Bound argv
-  // size without repeating that repository-wide inventory for every orphan.
-  // beforeRun revalidates this same live guard after ref-queue admission, directly
-  // before each native command; a prepared candidate list never grants authority.
   for (let offset = 0; offset < candidates.length; offset += 128) {
     const batch = candidates.slice(offset, offset + 128);
     const deleted = await runGit(repoRoot, ["branch", "-D", "--", ...batch], options);
@@ -162,8 +153,6 @@ async function collectOrphanBranches(
       result.branches.push(...batch.map((branch) => ({ branch, outcome: "deleted" as const })));
       continue;
     }
-    // Git can delete some branches and fail others. Reconcile only this partial
-    // outcome, never report a successful deletion twice or hide a failed branch.
     const remaining = new Set(
       (
         await requireGit(

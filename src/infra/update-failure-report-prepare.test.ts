@@ -13,10 +13,10 @@ import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 
 await preparePublicUpdateFailureIdentifiers();
 const context = { env: {}, stateDir: "/report-test-state" };
-function step(name: string, fields: Partial<UpdateRunStep> = {}): UpdateRunStep {
+function step(name: string, fields: Partial<UpdateRunStep>): UpdateRunStep {
   return { step: name, status: "failed", exitCode: 1, ...fields };
 }
-function report(fields: Partial<UpdateRunRecord> = {}) {
+function report(fields: Partial<UpdateRunRecord>) {
   return prepareUpdateFailureReport(failedUpdateRun(fields), context);
 }
 type ExcludedText = readonly string[] | RegExp;
@@ -32,6 +32,29 @@ function expectText(body: string, includes: readonly string[], excludes: Exclude
     }
   }
 }
+
+it.each([
+  ["No Git release is available for this channel.", /no Git release/iu],
+  ["git rev-parse failed: fatal: Needed a single revision\n", /Git.*requested version/u],
+  ["HTTP 404", /package registry.*404/u],
+  [
+    "fatal: 'https://private.example/secret-ref' does not appear to be a git repository\nfatal: Could not read from remote repository.\nprivate-text",
+    /Git could not read the repository/u,
+  ],
+  ["private-text HTTP 404 /private/path secret-ref", undefined],
+] as const)("reports only the recognized release lookup failure: %s", async (detail, expected) => {
+  const { body } = await report({
+    reason: "no-target",
+    origin: { nextAction: `No update target: ${detail}` },
+  });
+  const lookup = body.split("\n").find((line) => line.startsWith("- Release lookup:"));
+  if (expected) {
+    expect(lookup).toMatch(expected);
+  } else {
+    expect(lookup).toBeUndefined();
+  }
+  expect(body).not.toMatch(/private|secret-ref|No update target:/u);
+});
 
 type Diagnostic = {
   name: string;
@@ -176,7 +199,6 @@ const diagnostics: Diagnostic[] = [
     excludes: [name, "refs/private/tenant"],
     title: `Update failure: ${id} (`,
   })),
-  // Git prints its progress banner first; the closed cause must survive capture and export.
   ...(
     [
       [
@@ -292,7 +314,6 @@ it.each([
   {
     code: "update-executor-owned",
     sentence: "Another update executor owns this installation. Run openclaw update status",
-    // The executor admission's refusal (its producer is covered in update-repair-cancellation).
     error: () => {
       throw Object.assign(
         new UpdateCommandRecoveryPendingError(

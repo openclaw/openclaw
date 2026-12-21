@@ -153,7 +153,10 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     trigger: "chat",
     before: { version: "2026.9.4" },
     target: { version: "2026.9.5" },
-    origin: { sessionKey },
+    origin: {
+      sessionKey,
+      deliveryContext: { channel: "matrix", to: recipient, accountId: "default" },
+    },
   });
   recordUpdateRunStep(run.runId, { step: "notice:ack", status: "completed" });
   const initiallyObserved = createDeferredCore();
@@ -163,7 +166,6 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
   finishUpdateRun(run.runId, { status: "succeeded", after: { version: "2026.9.5" } });
   await advance(2_000);
   await vi.dynamicImportSettled();
-  // Import settlement does not join the watcher's reads or the notifier's durable handoff.
   await noticeStarted.promise;
   await notifyPhase.mock.results[0]?.value;
   const queueId = `update-run-finished:${run.runId}`;
@@ -177,12 +179,11 @@ it("recovers a watcher-owned update notice on its runtime state after ambient ro
     lastError: expect.stringContaining("Synthetic transport did not dispatch"),
   });
   expect(attempts).toEqual([
-    { text: expect.stringContaining("✅ OpenClaw updated"), stateDir: rootA },
+    { text: expect.stringContaining("OpenClaw updated"), stateDir: rootA },
   ]);
   const firstAttempt = expectDefined(attempts[0], "Expected failed transport attempt");
   expect(receipts).toEqual([]);
 
-  // The worker records real time; drive the joined wake from its persisted attempt.
   const retryAt =
     expectDefined(pending.lastAttemptAt, "Expected recorded attempt time") +
     computeBackoffMs(pending.retryCount);

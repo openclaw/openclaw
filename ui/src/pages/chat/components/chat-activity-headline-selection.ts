@@ -1,12 +1,10 @@
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
-import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ToolCard } from "../../../lib/chat/chat-types.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { addressedSession } from "../chat-spawned-subagent.ts";
-import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
-import { resolveToolOperationLabel } from "./chat-tool-row-presentation.ts";
+import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 
 export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
   compaction?: boolean;
@@ -15,45 +13,47 @@ export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"
   status: AgentActivityItem["status"];
 };
 
-/** Select the recorded operation; execution containers never replace a child's action. */
 export function selectActivityHeadline(
   activity: readonly AgentActivityItem[],
-  preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>,
+  raw?: {
+    preparedByCard: ReadonlyMap<ToolCard, AgentActivityItem>;
+    label: typeof resolveToolOperationLabel;
+  },
   subagentSessions?: readonly GatewaySessionRow[],
   recordedStopNames?: ReadonlyMap<string, string>,
 ): ActivityHeadline | undefined {
-  const latest = activity.at(-1);
+  const operations = activity.filter((item) => item.kind !== "status");
+  const latest = operations.at(-1);
   const urgent = latest?.status === "failed" || latest?.status === "blocked";
   const operation = urgent
     ? latest
-    : (activity.findLast((item) => item.status === "running") ?? latest);
+    : (operations.findLast((item) => item.status === "running") ?? latest);
   if (!operation) {
     return undefined;
   }
   const status = operation.status;
-  // The latest prepared outcome owns the headline even when the raw card lags.
   const callId = operation.toolCallId;
   let operationLabel: string | undefined;
   let hasRawCard = false;
-  if (callId) {
-    for (const [card, recorded] of preparedByCard) {
+  if (callId && raw) {
+    for (const [card, recorded] of raw.preparedByCard) {
       if (recorded !== operation) {
         continue;
       }
       hasRawCard = true;
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
       const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
-      const outcome = status === "completed" ? "succeeded" : (status ?? "unknown");
+      const outcome =
+        status === "completed"
+          ? "succeeded"
+          : (status ?? (operation.unpairedCall ? "unrecorded" : "unknown"));
       operationLabel =
-        (toolName === AUTOMATIONS_TOOL_NAME
-          ? catalogToolOperation(card, outcome)?.label
-          : undefined) ??
-        (addressed &&
+        addressed &&
         !addressed.name &&
         toolName !== "sessions_history" &&
         toolName !== "agents_wait"
           ? operation.title
-          : resolveToolOperationLabel(card, outcome, addressed, operation.meta));
+          : raw.label(card, outcome, addressed, operation.meta);
       if (operationLabel) {
         break;
       }

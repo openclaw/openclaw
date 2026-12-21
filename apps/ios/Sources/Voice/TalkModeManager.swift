@@ -1,11 +1,14 @@
 import AVFAudio
+import Combine
 import Foundation
 import Observation
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import os
 import OSLog
 import Speech
+@preconcurrency import WebRTC
 
 @MainActor
 private final class StreamFailureBox {
@@ -69,6 +72,7 @@ private struct ChatCompletionResult {
 private final class TranscriptStreamingOwner {
     var task: Task<Void, Never>?
     var speechGeneration: Int?
+    var replyFinished = false
     var terminalStatus: (
         text: String,
         phase: TalkPhase,
@@ -76,6 +80,7 @@ private final class TranscriptStreamingOwner {
         issue: OpenClawChatTalkIssue?)?
     /// Subscribed before chat.send so a fast terminal cannot outrun its owner.
     var completionEvents: AsyncStream<EventFrame>?
+    var liveMessageSubscription: [String: AnyCodable]?
 }
 
 private struct TalkGatewayContext: Sendable {
@@ -113,7 +118,6 @@ private final class TalkPushToTalkOnceOperation {
     }
 }
 
-// swiftlint:disable type_body_length file_length
 @MainActor
 @Observable
 final class TalkModeManager {
@@ -126,12 +130,180 @@ final class TalkModeManager {
     private static let preferredInputDeviceIDKey = "talk.preferredInputDeviceID"
     var isEnabled: Bool = false
     private(set) var isMicrophoneMuted: Bool = false
+    private(set) var isCameraSharing = false
+    private(set) var isCameraChanging = false
+    private(set) var isFrontCamera = false
+    private(set) var cameraError: String?
+    private(set) var cameraVideoTrack: RTCVideoTrack?
+    private var cameraRequestGeneration = 0
+
+    private var hasConfiguredCameraRoute: Bool {
+        self.runtimeRoute == .realtimeWebRTC && self.realtimeProvider == "openai" &&
+            self.realtimeModelId == "gpt-live-1.2"
+    }
+
+    var canShareCamera: Bool {
+        self.isEnabled && !self.isStarting && self.hasConfiguredCameraRoute && self.realtimeSession != nil
+    }
+
+    func toggleCameraSharing() async {
+        if self.isCameraSharing {
+            self.stopCameraSharing()
+            return
+        }
+        await self.startCameraSharing(front: self.isFrontCamera)
+    }
+
+    func switchCamera() async {
+        guard self.isCameraSharing, !self.isCameraChanging else { return }
+        await self.startCameraSharing(front: !self.isFrontCamera)
+    }
+
+    func stopCameraSharing() {
+        self.cameraRequestGeneration += 1
+        self.realtimeSession?.stopCamera()
+        self.cameraVideoTrack = nil
+        self.isCameraSharing = false
+        self.isCameraChanging = false
+    }
+
+    private func startCameraSharing(front: Bool) async {
+        guard self.canShareCamera, !self.isCameraChanging, let original = self.realtimeSession else { return }
+        self.cameraRequestGeneration += 1
+        let generation = self.cameraRequestGeneration
+        self.isCameraChanging = true
+        self.cameraError = nil
+        defer {
+            if self.cameraRequestGeneration == generation { self.isCameraChanging = false }
+        }
+        let permitted = await TalkRealtimeCamera.requestPermission { [weak self] in
+            guard let self else { return false }
+            return self.cameraRequestGeneration == generation && self.isEnabled && self.foregroundPushToTalkAllowed
+                && self.realtimeSession === original
+        }
+        guard self.cameraRequestGeneration == generation, self.isEnabled,
+              self.foregroundPushToTalkAllowed else { return }
+        guard permitted else {
+            self.stopCameraSharing()
+            self.cameraError = String(localized: "Camera access is required. Allow it in Settings to share video.")
+            return
+        }
+        do {
+            if !original.supportsCameraSharing {
+                try await self.prepareCameraSession()
+            }
+            guard let session = self.realtimeSession,
+                  self.cameraRequestGeneration == generation, self.isEnabled, self.foregroundPushToTalkAllowed
+            else { return }
+            try await session.startCamera(front: front) { [weak self, weak session] in
+                guard let self, let session else { return false }
+                return self.cameraRequestGeneration == generation && self.isEnabled && self.foregroundPushToTalkAllowed
+                    && self.realtimeSession === session
+            }
+            guard self.cameraRequestGeneration == generation, self.realtimeSession === session else { return }
+            self.isFrontCamera = front
+            self.cameraVideoTrack = session.cameraVideoTrack
+            self.isCameraSharing = true
+        } catch {
+            self.finishFailedCameraRequest(error, generation: generation)
+        }
+    }
+
+    func finishFailedCameraRequest(_ error: Error, generation: Int) {
+        guard self.cameraRequestGeneration == generation else { return }
+        self.realtimeSession?.stopCamera()
+        self.cameraVideoTrack = nil
+        self.isCameraSharing = false
+        if !(error is CancellationError) { self.cameraError = error.localizedDescription }
+    }
+
+    func prepareCameraSession() async throws {
+        let attemptID = self.startAttemptID
+        guard self.hasConfiguredCameraRoute,
+              self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
+              let original = self.realtimeSession, let gateway,
+              let route = await gateway.currentRoute(),
+              self.hasConfiguredCameraRoute,
+              self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed,
+              self.realtimeSession === original
+        else { throw CancellationError() }
+        guard !original.supportsCameraSharing else { return }
+        do {
+            self.isStarting = true
+            defer {
+                if self.startAttemptID == attemptID { self.isStarting = false }
+            }
+            try await self.closeRealtimeVoiceForReplacement(
+                gateway: gateway,
+                route: route,
+                sessionKey: self.mainSessionKey,
+                preservingCameraRequest: true)
+            guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed else {
+                throw CancellationError()
+            }
+            switch await self.startRealtimeIfAvailable(attemptID: attemptID, videoEnabled: true) {
+            case .started:
+                return
+            case let .unavailable(issue):
+                throw NSError(
+                    domain: "TalkCamera",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: issue.displayMessage])
+            case .ignored:
+                throw CancellationError()
+            }
+        } catch {
+            guard self.isCurrentStartAttempt(attemptID), self.foregroundPushToTalkAllowed else { throw error }
+            self.cameraError = error.localizedDescription
+            if self.realtimeSession == nil, self.realtimeRelaySession == nil {
+                self.pendingRealtimeIssue = Self.runtimeIssue(from: error)
+                await self.start()
+            }
+            throw error
+        }
+    }
+
     var isListening: Bool = false
     var isSpeaking: Bool = false
     var isUserSpeechDetected: Bool = false
     var isPushToTalkActive: Bool = false
     var hasActivePushToTalkSession: Bool {
         self.isPushToTalkActive || self.activePushToTalk != nil || self.finishingPushToTalk != nil
+    }
+
+    private var chimeLifecycle = TalkChimeLifecycle()
+    private let chimePlayer = TalkChimePlayer()
+    private let chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)?
+
+    private func playChime(
+        _ cue: TalkChimeLifecycle.Cue,
+        onPlaybackFinished: (@Sendable () -> Void)? = nil) async
+    {
+        defer { onPlaybackFinished?() }
+        if let chimePlaybackOverride {
+            await chimePlaybackOverride(cue)
+        } else if !Self.isSimulator || !self.allowSimulatorCapture {
+            // Synthetic capture tests must not open a hardware audio player.
+            await self.chimePlayer.play(cue, onPlaybackFinished: onPlaybackFinished)
+        }
+    }
+
+    private var byeChimeTask: Task<Void, Never>?
+
+    private func chimeEnabled(_ key: String) -> Bool {
+        TalkChimePlayer.isEnabled(key)
+    }
+
+    /// True while native speech recognition (not a realtime session) owns the call, including
+    /// native fallback after the configured realtime route failed to start.
+    private(set) var nativeSpeechActive = false
+
+    private var activeRouteIsRealtime: Bool {
+        self.runtimeRoute.usesRealtime && !self.nativeSpeechActive
+    }
+
+    var talkReplyChimeAvailable: Bool {
+        !self.activeRouteIsRealtime
     }
 
     private(set) var phase: TalkPhase = .idle
@@ -214,6 +386,7 @@ final class TalkModeManager {
     private let recognitionFinalizationSleep: @Sendable () async throws -> Void
     private var silenceTask: Task<Void, Never>?
     private var realtimeSession: TalkRealtimeWebRTCSession?
+    @ObservationIgnored private var realtimeInputMuteObservation: AnyCancellable?
     private var activeRealtimeVoiceSession: TalkRealtimeVoiceSessionOwner?
     private var activeRealtimeVoiceSessionId: String? {
         self.activeRealtimeVoiceSession?.voiceSessionId
@@ -246,6 +419,7 @@ final class TalkModeManager {
     private var defaultModelId: String?
     private var modelOverride: String?
     private var configuredProviderModelId: String?
+    private var configuredSpeechProvider: String?
     private var voiceOverrideActive = false
     private var defaultOutputFormat: String?
     private var runtimeRoute: TalkModeRuntimeRoute = .localElevenLabs
@@ -255,6 +429,7 @@ final class TalkModeManager {
     private var pendingRealtimeIssue: TalkRuntimeIssue?
     private var realtimeRelayStartIssue: TalkRuntimeIssue?
     private var apiKey: String?
+    private var elevenLabsBaseUrl: String?
     private var voiceAliases: [String: String] = [:]
     private var interruptOnSpeech: Bool = true
     private var gatewaySpeechLocaleID: String?
@@ -295,6 +470,8 @@ final class TalkModeManager {
     private var incrementalSpeechTasksByGeneration: [Int: Task<Void, Never>] = [:]
     private var incrementalSpeechActive = false
     private var incrementalSpeechUsed = false
+    /// Set when an incremental segment fails to play to its end; the reply chime must not follow.
+    private var incrementalSpeechIncomplete = false
     private var incrementalSpeechLanguages = TalkSpeechLanguageSelection(
         provider: nil,
         systemVoice: nil)
@@ -406,6 +583,7 @@ final class TalkModeManager {
     }
 
     private func handleRealtimeSessionFinish() {
+        self.stopObservingRealtimeInputMute()
         // Provider sessions expire or disconnect while continuous Talk remains enabled. Explicit
         // stop/background paths clear one of these guards before closing either session type.
         let shouldRestart = Self.shouldRestartRealtimeSession(
@@ -445,6 +623,7 @@ final class TalkModeManager {
         allowSimulatorCapture: Bool = false,
         gatewaySpeechSynthesizer: (any TalkGatewaySpeechSynthesizing)? = nil,
         audioSessionDeactivationAction: (@MainActor () throws -> Void)? = nil,
+        chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)? = nil,
         recognitionFinalizationSleep: @escaping @Sendable () async throws -> Void = {
             try await Task.sleep(for: .seconds(2))
         })
@@ -452,6 +631,7 @@ final class TalkModeManager {
         // The Gateway owns speech language; discard the retired app preference.
         UserDefaults.standard.removeObject(forKey: "talk.speechLocale")
         self.allowSimulatorCapture = allowSimulatorCapture
+        self.chimePlaybackOverride = chimePlaybackOverride
         self.gatewaySpeechSynthesizerOverride = gatewaySpeechSynthesizer
         self.audioSessionDeactivationAction = audioSessionDeactivationAction
         self.recognitionFinalizationSleep = recognitionFinalizationSleep
@@ -655,6 +835,13 @@ final class TalkModeManager {
     /// Mute owns input only; submitted turns, playback, and the logical call keep their owners.
     /// The choice survives Talk restarts for this manager's lifetime.
     func setMicrophoneMuted(_ muted: Bool) async {
+        if self.realtimeInputMuteObservation != nil {
+            self.setSystemInputMuted(muted)
+        }
+        await self.applyMicrophoneMute(muted)
+    }
+
+    private func applyMicrophoneMute(_ muted: Bool) async {
         guard self.isMicrophoneMuted != muted else { return }
         self.isMicrophoneMuted = muted
         #if DEBUG
@@ -697,6 +884,47 @@ final class TalkModeManager {
         }
     }
 
+    private func observeRealtimeInputMute() {
+        guard self.isEnabled, self.captureMode != .pushToTalk, self.realtimeInputMuteObservation == nil,
+              self.realtimeSession != nil || self.realtimeRelaySession != nil
+        else { return }
+
+        let audio = AVAudioApplication.shared
+        let center = NotificationCenter.default
+        let observer = center.addObserver(
+            forName: AVAudioApplication.inputMuteStateChangeNotification,
+            object: nil,
+            queue: nil)
+        { @Sendable [weak self] notification in
+            let notifiedMute = notification.userInfo?[AVAudioApplication.muteStateKey] as? Bool
+            Task { @MainActor in
+                guard let self, self.isEnabled, self.realtimeInputMuteObservation != nil,
+                      let muted = Self.isSimulator ? notifiedMute : audio.isInputMuted
+                else { return }
+                await self.applyMicrophoneMute(muted)
+            }
+        }
+        self.realtimeInputMuteObservation = AnyCancellable { center.removeObserver(observer) }
+        self.setSystemInputMuted(self.isMicrophoneMuted)
+    }
+
+    private func stopObservingRealtimeInputMute() {
+        guard self.realtimeInputMuteObservation != nil else { return }
+        self.realtimeInputMuteObservation = nil
+        self.setSystemInputMuted(false)
+    }
+
+    private func setSystemInputMuted(_ muted: Bool) {
+        guard !Self.isSimulator else { return }
+        let audio = AVAudioApplication.shared
+        guard audio.isInputMuted != muted else { return }
+        do {
+            try audio.setInputMuted(muted)
+        } catch {
+            self.logger.warning("system microphone mute update failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     func applyAudioRoutePreferenceChanged() {
         guard self.audioSessionIsActive else { return }
         do {
@@ -712,13 +940,16 @@ final class TalkModeManager {
         }
     }
 
-    func start() async {
+    func start(afterNativeReply: Bool = false) async {
         #if DEBUG
         // The fixture has no microphone or Gateway behind it; a real start would replace its state.
         if self.chatFixtureState != nil { return }
         #endif
         guard self.canBeginStart() else { return }
 
+        self.byeChimeTask?.cancel()
+        self.byeChimeTask = nil
+        self.chimePlayer.stop()
         self.isStarting = true
         self.startAttemptID += 1
         let attemptID = self.startAttemptID
@@ -765,6 +996,7 @@ final class TalkModeManager {
                 : await self.startRealtimeIfAvailable(attemptID: attemptID)
             switch realtimeStart {
             case .started, .ignored:
+                self.nativeSpeechActive = false
                 return
             case let .unavailable(issue):
                 self.pendingRealtimeIssue = issue
@@ -796,20 +1028,19 @@ final class TalkModeManager {
             try configureOwnedAudioSession(reuseActiveSession: true)
             // Set this before starting recognition so any early speech errors are classified correctly.
             self.captureMode = .continuous
-            if !self.isMicrophoneMuted {
-                try self.startRecognition()
-            }
-            self.isListening = !self.isMicrophoneMuted
-            if let issue = pendingRealtimeIssue {
-                markNativeFallbackActive(after: issue)
-            } else {
-                markNativeTalkActive()
-            }
-            if !self.isMicrophoneMuted {
-                self.startSilenceMonitor()
-            }
+            self.nativeSpeechActive = true
+            let chime = try await self.prepareRecognitionWithChime(
+                afterNativeReply: afterNativeReply,
+                attemptID: attemptID)
+            guard self.isCurrentStartAttempt(attemptID) else { return }
+            self.markNativeRecognitionReady()
             self.logger.info("listening")
+            if let (cue, gate) = chime {
+                gate.withLock { $0 = true }
+                await self.playChime(cue, onPlaybackFinished: { gate.withLock { $0 = false } })
+            }
         } catch {
+            guard self.isCurrentStartAttempt(attemptID) else { return }
             self.stopNativeCaptureAndDiscardTranscript()
             deactivateAudioSession()
             let status = String(
@@ -821,6 +1052,18 @@ final class TalkModeManager {
                 watchPresentation: .verbatim(status),
                 issue: .startFailed)
             self.logger.error("start failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func markNativeRecognitionReady() {
+        self.isListening = !self.isMicrophoneMuted
+        if let issue = pendingRealtimeIssue {
+            markNativeFallbackActive(after: issue)
+        } else {
+            markNativeTalkActive()
+        }
+        if !self.isMicrophoneMuted {
+            self.startSilenceMonitor()
         }
     }
 
@@ -880,7 +1123,73 @@ final class TalkModeManager {
             self.realtimeVoiceSelection?.isChanging == true
     }
 
+    private func prepareRecognitionWithChime(
+        afterNativeReply: Bool,
+        attemptID: Int) async throws -> (TalkChimeLifecycle.Cue, OSAllocatedUnfairLock<Bool>)?
+    {
+        var lifecycle = self.chimeLifecycle
+        if afterNativeReply {
+            lifecycle.replyFinished(isRealtime: self.activeRouteIsRealtime)
+        }
+        let replyCue = lifecycle.resumedListening(
+            isRealtime: self.activeRouteIsRealtime,
+            enabled: afterNativeReply && !self.isMicrophoneMuted &&
+                self.chimeEnabled(TalkChimePlayer.replyPreferenceKey))
+        let cue = replyCue ?? lifecycle.ready(
+            enabled: !self.isMicrophoneMuted && self.chimeEnabled(TalkChimePlayer.startPreferenceKey))
+        guard !self.isMicrophoneMuted else {
+            // Keep clean-end semantics even if the call starts muted.
+            self.chimeLifecycle = lifecycle
+            return nil
+        }
+        guard let cue else {
+            try self.startRecognition()
+            self.chimeLifecycle = lifecycle
+            return nil
+        }
+
+        let gate = OSAllocatedUnfairLock(initialState: false)
+        let appendedInput = OSAllocatedUnfairLock(initialState: false)
+        try self.startRecognition(chimeGate: gate, appendedInput: appendedInput)
+        let generation = self.recognitionGeneration
+        if !Self.isSimulator {
+            let deadline = ContinuousClock.now + .seconds(2)
+            while self.isCurrentStartAttempt(attemptID),
+                  !self.isMicrophoneMuted,
+                  self.recognitionGeneration == generation,
+                  !appendedInput.withLock({ $0 }),
+                  ContinuousClock.now < deadline
+            {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        guard self.isCurrentStartAttempt(attemptID), !self.isMicrophoneMuted else { return nil }
+        guard self.recognitionGeneration == generation else { return nil }
+        if !Self.isSimulator, !appendedInput.withLock({ $0 }) {
+            // Recognition is started; only the first-buffer confirmation is late.
+            // Keep Talk usable and fall back to the earlier cue timing instead of failing start.
+            self.logger.warning("listening cue: no microphone buffer within 2 s; playing cue anyway")
+        }
+
+        self.chimeLifecycle = lifecycle
+        return (cue, gate)
+    }
+
+    private func playWakeChime(gated: Bool) async {
+        if let cue = self.chimeLifecycle
+            .ready(enabled: gated && self.chimeEnabled(TalkChimePlayer.startPreferenceKey))
+        {
+            await self.playChime(cue)
+        }
+    }
+
     func stop() {
+        // A call ends cleanly when the user (or the output owner) stops it, whether or not
+        // recognition is capturing at that moment; push-to-talk is not a call.
+        let cue = self.chimeLifecycle.end(
+            clean: self.captureMode != .pushToTalk,
+            enabled: self.chimeEnabled(TalkChimePlayer.endPreferenceKey))
+        self.nativeSpeechActive = false
         self.isEnabled = false
         self.invalidateRealtimeVoiceSelection()
         self.cancelPendingStart()
@@ -897,8 +1206,7 @@ final class TalkModeManager {
         self.silenceTask = nil
         self.resetRealtimeRestartState()
         self.cancelRealtimePrefetch()
-        self.stopRealtimeSession()
-        self.closeLogicalRealtimeVoiceSessions()
+        self.stopRealtimeSession(endingCall: true)
         self.stopRecognition()
         self.stopSpeaking()
         self.lastInterruptedAtSeconds = nil
@@ -917,12 +1225,24 @@ final class TalkModeManager {
             self.finishActivePushToTalk(pendingCaptureId)
         }
         TalkSystemSpeechSynthesizer.shared.stop()
-        deactivateAudioSession()
+        if let cue {
+            self.byeChimeTask = Task { [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                await self.playChime(cue)
+                guard !Task.isCancelled else { return }
+                self.byeChimeTask = nil
+                self.deactivateAudioSession()
+            }
+        } else if self.byeChimeTask == nil {
+            self.chimePlayer.stop()
+            self.deactivateAudioSession()
+        }
     }
 
     /// Suspends microphone usage without disabling Talk Mode.
     /// Used when the app backgrounds (or when we need to temporarily release the mic).
     func suspendForBackground(keepActive: Bool = false) {
+        self.stopCameraSharing()
         let keepContinuousActive = keepActive && self.canKeepContinuousTalkActiveInBackground
         self.foregroundAudioCaptureAllowed = keepContinuousActive
         self.foregroundPushToTalkAllowed = false
@@ -972,7 +1292,10 @@ final class TalkModeManager {
     func resumeAfterBackground(wasKeptActive: Bool = false) {
         self.foregroundPushToTalkAllowed = true
         self.foregroundAudioCaptureAllowed = true
-        if wasKeptActive, self.hasContinuousTalkOwner {
+        if wasKeptActive, self.hasContinuousTalkOwner,
+           self.realtimeSession != nil || self.realtimeRelaySession != nil || self.nativeSpeechActive ||
+           self.continuousTranscriptProcessingGeneration == self.transcriptProcessingGeneration
+        {
             return
         }
         guard self.isEnabled else { return }
@@ -1042,6 +1365,10 @@ final class TalkModeManager {
             throw Self.pushToTalkBusyError()
         }
 
+        // Capture takes over the audio session: the end cue's delayed cleanup must not deactivate it.
+        self.byeChimeTask?.cancel()
+        self.byeChimeTask = nil
+        self.chimePlayer.stop()
         self.invalidateTranscriptProcessing()
         self.stopSpeaking(storeInterruption: false)
         self.cancelPendingStart()
@@ -1476,10 +1803,10 @@ final class TalkModeManager {
         !Task.isCancelled && self.transcriptProcessingGeneration == generation
     }
 
-    private func scheduleContinuousResume(_ shouldResume: Bool) {
+    private func scheduleContinuousResume(_ shouldResume: Bool, afterNativeReply: Bool = false) {
         guard shouldResume else { return }
         Task { @MainActor [weak self] in
-            await self?.start()
+            await self?.start(afterNativeReply: afterNativeReply)
         }
     }
 
@@ -1492,7 +1819,11 @@ final class TalkModeManager {
         #endif
     }
 
-    private func startRecognition(pttCaptureId: String? = nil) throws {
+    private func startRecognition(
+        pttCaptureId: String? = nil,
+        chimeGate: OSAllocatedUnfairLock<Bool>? = nil,
+        appendedInput: OSAllocatedUnfairLock<Bool>? = nil) throws
+    {
         self.stopRecognition()
         let recognitionGeneration = self.recognitionGeneration
         if Self.isSimulator {
@@ -1535,9 +1866,15 @@ final class TalkModeManager {
                 self?.updateMicLevel(level, recognitionGeneration: recognitionGeneration)
             }
         }
-        let tapBlock = SpeechRecognitionAudioTap.make(request: request) { buffer in
-            tapLevels.onBuffer(buffer)
-        }
+        let tapBlock = SpeechRecognitionAudioTap.make(
+            request: request,
+            acceptsInput: { !(chimeGate?.withLock { $0 } ?? false) },
+            onBuffer: { buffer in
+                if buffer.frameLength > 0 {
+                    appendedInput?.withLock { $0 = true }
+                }
+                tapLevels.onBuffer(buffer)
+            })
         input.installTap(onBus: 0, bufferSize: 2048, format: format, block: tapBlock)
         self.inputTapInstalled = true
 
@@ -1943,6 +2280,10 @@ final class TalkModeManager {
             transcriptProcessingGeneration: generation,
             streamingOwner: streamingOwner)
         streamingOwner.task?.cancel()
+        if let params = streamingOwner.liveMessageSubscription {
+            _ = try? await context.gateway.request(
+                method: "sessions.messages.unsubscribe", params: params, timeoutMs: 5000, ifCurrentRoute: context.route)
+        }
         if let streamingTask = streamingOwner.task {
             await streamingTask.value
         }
@@ -1962,7 +2303,9 @@ final class TalkModeManager {
             self.foregroundAudioCaptureAllowed &&
             self.activePushToTalk == nil &&
             self.finishingPushToTalk == nil
-        self.scheduleContinuousResume(shouldResume)
+        self.scheduleContinuousResume(
+            shouldResume,
+            afterNativeReply: streamingOwner.replyFinished && self.isCurrentTranscriptProcessing(generation))
     }
 
     private func runTranscriptProcessing(
@@ -2014,6 +2357,20 @@ final class TalkModeManager {
                 }
             }
             streamingOwner.completionEvents = completionEvents
+            if !self.runtimeRoute.usesGatewayTalkSpeak,
+               await gateway.supportsServerCapability(.sessionScopedStreamDeltas, ifCurrentRoute: context.route) == true
+            {
+                // A Watch or PTT turn can speak a session other than the visible chat. Its own wire
+                // observer preserves incremental speech without taking the chat presentation's lease.
+                let params: [String: AnyCodable] = ["key": .init(context.sessionKey), "subscriptionId": .init(runId)]
+                streamingOwner.liveMessageSubscription = params
+                // Interest is optional: if denied, the independently delivered terminal still speaks the reply.
+                _ = try? await gateway.request(
+                    method: "sessions.messages.subscribe",
+                    params: params,
+                    timeoutMs: 5000,
+                    ifCurrentRoute: context.route)
+            }
             guard self.isCurrentTranscriptProcessing(generation) else { return }
             let acknowledgement = try await sendChat(
                 prompt,
@@ -2053,6 +2410,7 @@ final class TalkModeManager {
                 streamingOwner: streamingOwner)
             else { return }
             guard self.isCurrentTranscriptProcessing(generation) else { return }
+            streamingOwner.replyFinished = completedSuccessfully
             if completedSuccessfully, !self.isEnabled {
                 streamingOwner.terminalStatus = (String(localized: "Ready"), .idle, .phase, nil)
             }
@@ -2161,10 +2519,9 @@ final class TalkModeManager {
                 text: assistantText,
                 speechGeneration: speechGeneration)
         }
-        await self.playAssistant(
+        return await self.playAssistant(
             text: assistantText,
             context: context)
-        return true
     }
 
     private func quiesceTranscriptSpeech(ownedGeneration: Int?) async {
@@ -2180,7 +2537,8 @@ final class TalkModeManager {
 
     private func startRealtimeIfAvailable(
         attemptID: Int,
-        voiceChange: TalkVoiceChangeEvent? = nil) async -> RealtimeStartResult
+        voiceChange: TalkVoiceChangeEvent? = nil,
+        videoEnabled: Bool = false) async -> RealtimeStartResult
     {
         if self.realtimeSession != nil {
             return .started
@@ -2198,7 +2556,7 @@ final class TalkModeManager {
             await prefetchTask.value
         }
         guard self.isCurrentStartAttempt(attemptID) else { return .ignored }
-        let prefetchedSession = voiceChange == nil ? self.consumePrefetchedRealtimeSession() : nil
+        let prefetchedSession = voiceChange == nil && !videoEnabled ? self.consumePrefetchedRealtimeSession() : nil
         let sessionKey = self.mainSessionKey
         let voiceSessionGeneration = self.realtimeVoiceSessionGeneration
         let session = TalkRealtimeWebRTCSession(
@@ -2209,6 +2567,8 @@ final class TalkModeManager {
             transcriptStore: self.realtimeTranscriptStore,
             delegate: self)
         session.setMicrophoneMuted(self.isMicrophoneMuted)
+        let gateChimeInput = voiceChange == nil && self.chimeEnabled(TalkChimePlayer.startPreferenceKey)
+        session.setChimeInputGated(gateChimeInput)
         self.realtimeSession = session
         // WebRTC owns the shared AVAudioSession internally; track the attempt
         // before its first suspension so every failure/teardown can deactivate it.
@@ -2220,8 +2580,9 @@ final class TalkModeManager {
                 voice: voiceChange?.voice ?? self.realtimeVoiceSelection?.selectedVoice ?? self.realtimeVoiceId,
                 supportsVoiceSelection: supportsVoiceSelection,
                 voiceChangeID: voiceChange?.changeid,
+                videoEnabled: videoEnabled,
                 prefetchedSession: prefetchedSession)
-            if voiceChange != nil {
+            if videoEnabled || voiceChange != nil || gateChimeInput {
                 try await session.waitUntilReady()
             }
             guard self.realtimeSession === session, self.isCurrentStartAttempt(attemptID) else {
@@ -2239,6 +2600,11 @@ final class TalkModeManager {
             // WebRTC configures the shared session and may force speaker + built-in mic.
             // Apply the user's input last so the explicit microphone selection wins.
             Self.applyPreferredInput(self.preferredInputDeviceID, to: AVAudioSession.sharedInstance())
+            if voiceChange == nil { await self.playWakeChime(gated: gateChimeInput) }
+            session.setChimeInputGated(false)
+            guard self.realtimeSession === session, self.isCurrentStartAttempt(attemptID) else {
+                return .ignored
+            }
             self.markRealtimeSessionReady()
             GatewayDiagnostics.log("talk realtime: started direct OpenAI WebRTC session")
             return .started
@@ -2252,7 +2618,7 @@ final class TalkModeManager {
             if let owner = session.voiceSessionOwner {
                 _ = self.adoptRealtimeVoiceSession(owner)
             }
-            self.stopRealtimeSession(preserveRuns: voiceChange != nil)
+            self.stopRealtimeSession()
             let issue = Self.runtimeIssue(from: error)
             GatewayDiagnostics
                 .log("talk realtime: unavailable; falling back to speech pipeline error=\(error.localizedDescription)")
@@ -2352,6 +2718,8 @@ final class TalkModeManager {
             supportsVoiceSelection: supportsVoiceSelection,
             voiceChange: voiceChange)
         relaySession.setMicrophoneMuted(self.isMicrophoneMuted)
+        let gateChimeInput = voiceChange == nil && self.chimeEnabled(TalkChimePlayer.startPreferenceKey)
+        relaySession.setChimeInputGated(gateChimeInput)
         self.realtimeRelaySession = relaySession
         do {
             try await relaySession.start()
@@ -2362,13 +2730,22 @@ final class TalkModeManager {
                   relaySession.isReady
             else {
                 relaySession.stop()
+                if self.realtimeRelaySession === relaySession {
+                    self.stopObservingRealtimeInputMute()
+                }
                 return .ignored
             }
             if let issue = realtimeRelayStartIssue {
                 self.realtimeRelaySession = nil
                 relaySession.stop()
+                self.stopObservingRealtimeInputMute()
                 GatewayDiagnostics.log("talk realtime relay start unavailable issue=\(issue.code.rawValue)")
                 return .unavailable(issue)
+            }
+            if voiceChange == nil { await self.playWakeChime(gated: gateChimeInput) }
+            relaySession.setChimeInputGated(false)
+            guard self.realtimeRelaySession === relaySession, self.isCurrentStartAttempt(attemptID) else {
+                return .ignored
             }
             self.markRealtimeSessionReady()
             self.realtimeRelayStartIssue = nil
@@ -2384,6 +2761,7 @@ final class TalkModeManager {
                 return .ignored
             }
             self.realtimeRelaySession = nil
+            self.stopObservingRealtimeInputMute()
             let issue = self.realtimeRelayStartIssue
                 ?? Self.runtimeIssue(from: error)
             self.realtimeRelayStartIssue = nil
@@ -2621,8 +2999,10 @@ final class TalkModeManager {
     private func closeRealtimeVoiceForReplacement(
         gateway: GatewayNodeSession,
         route: GatewayNodeSessionRoute,
-        sessionKey: String) async throws
+        sessionKey: String,
+        preservingCameraRequest: Bool = false) async throws
     {
+        if !preservingCameraRequest { self.stopCameraSharing() }
         let direct = self.realtimeSession
         let relay = self.realtimeRelaySession
         let ids = Set([
@@ -2638,7 +3018,10 @@ final class TalkModeManager {
         self.activeRealtimeVoiceSession = nil
         self.prefetchedRealtimeSession = nil
         self.realtimeVoiceSessionGeneration &+= 1
-        direct?.stop(preserveRuns: true)
+        direct?.stopMedia()
+        defer { direct?.closeTransport() }
+        relay?.stop()
+        self.stopObservingRealtimeInputMute()
         self.isListening = false
         self.isSpeaking = false
         self.isUserSpeechDetected = false
@@ -2761,7 +3144,8 @@ final class TalkModeManager {
         return session
     }
 
-    private func stopRealtimeSession(preserveRuns: Bool = false) {
+    private func stopRealtimeSession(endingCall: Bool = false) {
+        self.stopCameraSharing()
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
             // A stopped create may have returned its ID before the manager adopted it.
@@ -2771,7 +3155,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
-        realtimeSession?.stop(preserveRuns: preserveRuns)
+        realtimeSession?.stopMedia()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
         self.realtimeRelayGeneration &+= 1
@@ -2779,6 +3163,16 @@ final class TalkModeManager {
         let realtimeRelaySession = self.realtimeRelaySession
         self.realtimeRelaySession = nil
         realtimeRelaySession?.stop()
+        let close = endingCall ? self.closeLogicalRealtimeVoiceSessions() : nil
+        if let close, let realtimeSession {
+            Task {
+                await close.value
+                realtimeSession.closeTransport()
+            }
+        } else {
+            realtimeSession?.closeTransport()
+        }
+        self.stopObservingRealtimeInputMute()
         if hadRealtimeOwner {
             self.isListening = false
             self.isSpeaking = false
@@ -2853,7 +3247,9 @@ final class TalkModeManager {
     }
 
     private nonisolated static func matchesChatEvent(_ event: EventFrame, runId: String) -> Bool {
-        guard event.event == "chat", let payload = event.payload else { return false }
+        guard event.event == "chat", let payload = event.payload,
+              payload.dictionaryValue?["runId"]?.stringValue == runId
+        else { return false }
         let chatEvent = try? GatewayPayloadDecoding.decode(
             payload,
             as: OpenClawChatEventPayload.self)
@@ -2870,7 +3266,8 @@ final class TalkModeManager {
     static func chatSendRequest(
         message: String,
         sessionKey: String,
-        idempotencyKey: String) -> OpenClawChatGatewayRequest
+        idempotencyKey: String,
+        useTalkSettings: Bool = false) -> OpenClawChatGatewayRequest
     {
         OpenClawChatGatewayRequests.sendMessage(
             sessionKey: sessionKey,
@@ -2879,7 +3276,8 @@ final class TalkModeManager {
             message: message,
             thinking: nil,
             idempotencyKey: idempotencyKey,
-            attachments: [])
+            attachments: [],
+            useTalkSettings: useTalkSettings)
     }
 
     private func sendChat(
@@ -2888,10 +3286,13 @@ final class TalkModeManager {
         transcriptProcessingGeneration generation: UInt64,
         idempotencyKey: String) async throws -> OpenClawChatSendResponse
     {
+        let useTalkSettings = await context.gateway.supportsServerCapability(
+            .talkChatSettings, ifCurrentRoute: context.route) == true
         let request = Self.chatSendRequest(
             message: message,
             sessionKey: context.sessionKey,
-            idempotencyKey: idempotencyKey)
+            idempotencyKey: idempotencyKey,
+            useTalkSettings: useTalkSettings)
         let res = try await withGatewayStartupAdmission(method: request.method) {
             guard self.isCurrentTranscriptProcessing(generation) else { throw CancellationError() }
             return try await context.gateway.request(request, ifCurrentRoute: context.route)
@@ -2976,27 +3377,33 @@ final class TalkModeManager {
         guard await context.gateway.currentRoute() == context.route else { throw CancellationError() }
         guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else { return nil }
         guard let messages = json["messages"] as? [[String: Any]] else { return nil }
-        return Self.latestAssistantText(messages: messages, runId: runId, since: since)
-    }
-
-    private static func latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double?) -> String?
-    {
         for msg in messages.reversed() {
             guard (msg["role"] as? String) == "assistant" else { continue }
-            let metadata = msg["__openclaw"] as? [String: Any]
-            let idempotencyKey = (msg["idempotencyKey"] as? String) ?? (metadata?["idempotencyKey"] as? String)
-            let messageRunId = (metadata?["runId"] as? String) ?? (msg["runId"] as? String) ?? idempotencyKey
-            guard messageRunId == runId else { continue }
+            let raw = AnyCodable(msg)
+            guard Self.historyRunID(raw) == runId else { continue }
             if let since, let timestamp = msg["timestamp"] as? Double,
                TalkHistoryTimestamp.isAfter(timestamp, sinceSeconds: since) == false
             {
                 continue
             }
-            guard let content = msg["content"] as? [[String: Any]] else { continue }
-            let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            guard var message = try? GatewayPayloadDecoding.decode(raw, as: OpenClawChatMessage.self),
+                  message.isCompletedReply
+            else { continue }
+            if message.isTruncated {
+                guard let messageID = message.transcriptMessageID, !messageID.isEmpty else { return nil }
+                let request = OpenClawChatGatewayRequests.fullMessage(
+                    sessionKey: context.sessionKey, agentID: nil, messageID: messageID)
+                let data = try await context.gateway.request(request, ifCurrentRoute: context.route)
+                let result = try JSONDecoder().decode(ChatMessageGetResult.self, from: data)
+                // An unavailable full reply must not fall through to an older answer from this run.
+                guard result.ok, let encoded = result.message,
+                      Self.historyRunID(encoded) == runId,
+                      let full = try? GatewayPayloadDecoding.decode(encoded, as: OpenClawChatMessage.self),
+                      full.transcriptMessageID == messageID, !full.isTruncated, full.isCompletedReply
+                else { return nil }
+                message = full
+            }
+            let text = ChatMessageVisibleText.visibleText(in: message)
             if let trimmed = text.trimmedNonEmpty {
                 return trimmed
             }
@@ -3004,13 +3411,21 @@ final class TalkModeManager {
         return nil
     }
 
+    private static func historyRunID(_ raw: AnyCodable) -> String? {
+        guard let fields = raw.dictionaryValue else { return nil }
+        let metadata = fields["__openclaw"]?.dictionaryValue
+        let idempotencyKey = fields["idempotencyKey"]?.stringValue ?? metadata?["idempotencyKey"]?.stringValue
+        return metadata?["runId"]?.stringValue ?? fields["runId"]?.stringValue ?? idempotencyKey
+    }
+
+    @discardableResult
     private func playAssistant(
         text: String,
-        context: TalkGatewayContext? = nil) async
+        context: TalkGatewayContext? = nil) async -> Bool
     {
         let parsed = TalkDirectiveParser.parse(text)
         let directive = parsed.directive
-        guard let cleaned = parsed.stripped.trimmedNonEmpty else { return }
+        guard let cleaned = parsed.stripped.trimmedNonEmpty else { return false }
         self.applyDirective(directive)
         self.speechGeneration += 1
         let speechGeneration = self.speechGeneration
@@ -3031,22 +3446,21 @@ final class TalkModeManager {
             gatewaySelection: self.gatewaySpeechLocaleID)
         if self.runtimeRoute.usesGatewayTalkSpeak {
             do {
-                try await self.playGatewayTalkSpeak(
+                return try await self.playGatewayTalkSpeak(
                     text: cleaned,
                     directive: directive,
                     generation: speechGeneration,
                     context: context)
             } catch is CancellationError {
-                return
+                return false
             } catch {
-                guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return }
+                guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
                 let errorMessage = error.localizedDescription
                 self.logger.error("gateway TTS failed: \(errorMessage, privacy: .public); falling back to system voice")
                 GatewayDiagnostics.log("talk tts: provider=system (gateway error) msg=\(error.localizedDescription)")
-                await self.playSystemVoiceFallback(
+                return await self.playSystemVoiceFallback(
                     text: cleaned, language: languages.systemVoice, generation: speechGeneration)
             }
-            return
         }
 
         do {
@@ -3054,29 +3468,31 @@ final class TalkModeManager {
                 directive: directive,
                 language: languages.provider,
                 speechGeneration: speechGeneration)
-            guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return }
+            guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
             if speechContext.canUseElevenLabs, let apiKey = speechContext.apiKey, let voiceId = speechContext.voiceId {
                 self.startSpeechInterruptionRecognitionIfNeeded()
                 self.setStatus(String(localized: "Speaking…"), phase: .speaking)
-                let result = await self.playElevenLabsSpeech(
+                let result = try await self.playElevenLabsSpeech(
                     cleaned, context: speechContext, apiKey: apiKey, voiceId: voiceId)
-                guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return }
+                guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
                 if !result.finished, let interruptedAt = result.interruptedAt {
                     self.lastInterruptedAtSeconds = interruptedAt
                 } else if !result.finished {
                     self.logger.warning("elevenlabs playback did not finish")
                 }
+                return result.finished
             } else {
                 self.logger.warning("tts unavailable; falling back to system voice (missing key or voiceId)")
                 GatewayDiagnostics.log("talk tts: provider=system (missing key or voiceId)")
                 try await self.playSystemVoice(text: cleaned, language: languages.systemVoice)
+                return self.isCurrentSpeechGeneration(speechGeneration)
             }
         } catch {
-            guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return }
+            guard !Task.isCancelled, self.speechGeneration == speechGeneration else { return false }
             self.logger.error(
                 "tts failed: \(error.localizedDescription, privacy: .public); falling back to system voice")
             GatewayDiagnostics.log("talk tts: provider=system (error) msg=\(error.localizedDescription)")
-            await self.playSystemVoiceFallback(
+            return await self.playSystemVoiceFallback(
                 text: cleaned, language: languages.systemVoice, generation: speechGeneration)
         }
     }
@@ -3085,7 +3501,7 @@ final class TalkModeManager {
         text: String,
         directive: TalkDirective?,
         generation: Int,
-        context: TalkGatewayContext?) async throws
+        context: TalkGatewayContext?) async throws -> Bool
     {
         let synthesizer: any TalkGatewaySpeechSynthesizing
         if let gatewaySpeechSynthesizerOverride {
@@ -3110,7 +3526,7 @@ final class TalkModeManager {
         if let context {
             guard await context.gateway.currentRoute() == context.route else { throw CancellationError() }
         }
-        guard generation == self.speechGeneration, self.isSpeaking else { return }
+        guard generation == self.speechGeneration, self.isSpeaking else { return false }
 
         self.startSpeechInterruptionRecognitionIfNeeded()
         self.setStatus(String(localized: "Speaking…"), phase: .speaking)
@@ -3134,7 +3550,7 @@ final class TalkModeManager {
                 NSLocalizedDescriptionKey: "Gateway talk.speak returned unsupported raw audio codec '\(codec)'",
             ])
         }
-        guard generation == self.speechGeneration, self.isSpeaking else { return }
+        guard generation == self.speechGeneration, self.isSpeaking else { return false }
         if !result.finished, let interruptedAt = result.interruptedAt {
             self.lastInterruptedAtSeconds = interruptedAt
         } else if !result.finished {
@@ -3142,6 +3558,7 @@ final class TalkModeManager {
                 NSLocalizedDescriptionKey: "Gateway talk.speak audio playback failed",
             ])
         }
+        return result.finished
     }
 
     private func playSystemVoice(text: String, language: String?) async throws {
@@ -3150,16 +3567,18 @@ final class TalkModeManager {
         try await TalkSystemSpeechSynthesizer.shared.speak(text: text, language: language)
     }
 
-    private func playSystemVoiceFallback(text: String, language: String?, generation: Int) async {
+    private func playSystemVoiceFallback(text: String, language: String?, generation: Int) async -> Bool {
         do {
             try await self.playSystemVoice(text: text, language: language)
+            return self.isCurrentSpeechGeneration(generation)
         } catch {
-            guard self.isCurrentSpeechGeneration(generation) else { return }
+            guard self.isCurrentSpeechGeneration(generation) else { return false }
             let status = String(
                 format: String(localized: "Speak failed: %@"),
                 error.localizedDescription)
             self.setStatus(status, phase: .idle, watchPresentation: .verbatim(status), issue: .speechFailed)
             self.logger.error("system voice failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -3279,6 +3698,7 @@ final class TalkModeManager {
         self.cancelIncrementalSpeech()
         self.incrementalSpeechActive = true
         self.incrementalSpeechUsed = false
+        self.incrementalSpeechIncomplete = false
         self.incrementalSpeechLanguages = TalkSpeechLocale.resolvedLanguages(
             directiveLanguage: nil,
             gatewaySelection: self.gatewaySpeechLocaleID)
@@ -3328,19 +3748,23 @@ final class TalkModeManager {
                 self.lastSpokenText = segment
                 guard await self.updateIncrementalContextIfNeeded(speechGeneration: speechGeneration),
                       let context = self.incrementalSpeechContext
-                else { return }
+                else {
+                    if self.isCurrentSpeechGeneration(speechGeneration) { self.incrementalSpeechIncomplete = true }
+                    return
+                }
                 let prefetchedAudio = await self.consumeIncrementalPrefetchedAudioIfAvailable(
                     for: segment,
                     context: context)
                 guard self.isCurrentSpeechGeneration(speechGeneration) else { return }
                 self.incrementalSpeechPrefetchContext = context
                 self.prefetchUpcomingIncrementalSegment(context: context)
-                await self.speakIncrementalSegment(
+                let played = await self.speakIncrementalSegment(
                     segment,
                     context: context,
                     prefetchedAudio: prefetchedAudio,
                     speechGeneration: speechGeneration)
                 guard self.isCurrentSpeechGeneration(speechGeneration) else { return }
+                if !played { self.incrementalSpeechIncomplete = true }
                 self.incrementalSpeechPrefetchContext = nil
             }
         }
@@ -3383,9 +3807,10 @@ final class TalkModeManager {
             language: context.language)
         let id = UUID()
         let task = Task<[Data]?, Never> { [weak self] in
-            let stream = ElevenLabsTTSClient(apiKey: apiKey).streamSynthesize(voiceId: voiceId, request: request)
             var chunks: [Data] = []
             do {
+                let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: context.baseUrl)
+                let stream = client.streamSynthesize(voiceId: voiceId, request: request)
                 for try await chunk in stream {
                     try Task.checkCancellation()
                     chunks.append(chunk)
@@ -3464,9 +3889,11 @@ final class TalkModeManager {
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         if !self.incrementalSpeechUsed {
-            await self.playAssistant(text: text)
+            // A reply with no incremental segment (for example a single-line JSON reply) is spoken whole.
+            let played = await self.playAssistant(text: text)
+            if !played { self.incrementalSpeechIncomplete = true }
         }
-        return !Task.isCancelled
+        return !Task.isCancelled && !self.incrementalSpeechIncomplete
     }
 
     private func streamAssistant(
@@ -3543,12 +3970,15 @@ final class TalkModeManager {
         let outputFormat = self.resolvedElevenLabsOutputFormat(directive?.outputFormat)
 
         let apiKey = self.resolvedElevenLabsAPIKey()
+        let baseUrl = self.elevenLabsBaseUrl
         let voiceId = await resolveVoiceId(
             preferred: preferredVoice,
             apiKey: apiKey,
+            baseUrl: baseUrl,
             speechGeneration: speechGeneration)
         return IncrementalSpeechContext(
             apiKey: apiKey,
+            baseUrl: baseUrl,
             voiceId: voiceId,
             modelId: modelId,
             outputFormat: outputFormat,
@@ -3606,21 +4036,32 @@ final class TalkModeManager {
         _ text: String,
         context: IncrementalSpeechContext,
         prefetchedAudio: IncrementalPrefetchedAudio?,
-        speechGeneration: Int) async
+        speechGeneration: Int) async -> Bool
     {
-        guard self.isCurrentSpeechGeneration(speechGeneration) else { return }
+        guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
 
         guard context.canUseElevenLabs, let apiKey = context.apiKey, let voiceId = context.voiceId else {
-            try? await TalkSystemSpeechSynthesizer.shared.speak(
-                text: text,
-                language: self.incrementalSpeechLanguages.systemVoice)
-            return
+            do {
+                try await TalkSystemSpeechSynthesizer.shared.speak(
+                    text: text,
+                    language: self.incrementalSpeechLanguages.systemVoice)
+                return true
+            } catch {
+                return false
+            }
         }
-        let result = await self.playElevenLabsSpeech(
-            text, context: context, apiKey: apiKey, voiceId: voiceId, prefetchedAudio: prefetchedAudio)
-        guard self.isCurrentSpeechGeneration(speechGeneration) else { return }
-        if !result.finished, let interruptedAt = result.interruptedAt {
-            self.lastInterruptedAtSeconds = interruptedAt
+        do {
+            let result = try await self.playElevenLabsSpeech(
+                text, context: context, apiKey: apiKey, voiceId: voiceId, prefetchedAudio: prefetchedAudio)
+            guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+            if !result.finished, let interruptedAt = result.interruptedAt {
+                self.lastInterruptedAtSeconds = interruptedAt
+            }
+            return result.finished
+        } catch {
+            guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
+            return await self.playSystemVoiceFallback(
+                text: text, language: self.incrementalSpeechLanguages.systemVoice, generation: speechGeneration)
         }
     }
 
@@ -3629,9 +4070,9 @@ final class TalkModeManager {
         context: IncrementalSpeechContext,
         apiKey: String,
         voiceId: String,
-        prefetchedAudio: IncrementalPrefetchedAudio? = nil) async -> StreamingPlaybackResult
+        prefetchedAudio: IncrementalPrefetchedAudio? = nil) async throws -> StreamingPlaybackResult
     {
-        let client = ElevenLabsTTSClient(apiKey: apiKey)
+        let client = try ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: context.baseUrl)
         let request = ElevenLabsTTSRequest(
             text: text,
             directive: context.directive,
@@ -3690,6 +4131,7 @@ extension TalkModeManager {
     private func resolveVoiceId(
         preferred: String?,
         apiKey: String?,
+        baseUrl: String?,
         speechGeneration: Int) async -> String?
     {
         guard let apiKey, !apiKey.isEmpty else { return nil }
@@ -3710,7 +4152,7 @@ extension TalkModeManager {
         }
 
         do {
-            let voices = try await ElevenLabsTTSClient(apiKey: apiKey).listVoices()
+            let voices = try await ElevenLabsTTSClient(apiKey: apiKey, talkBaseUrl: baseUrl).listVoices()
             guard self.isCurrentSpeechGeneration(speechGeneration) else { return nil }
             guard let first = voices.first else {
                 self.logger.warning("elevenlabs voices list empty")
@@ -3842,6 +4284,7 @@ extension TalkModeManager {
     }
 
     private func updateRealtimeStatus(_ status: String, readyStatus: String) -> TalkPhase {
+        self.observeRealtimeInputMute()
         let presentation = Self.realtimePresentation(for: status)
         if status == readyStatus {
             // Ready can be followed by a buffered close before start() resumes. Commit continuous
@@ -3997,6 +4440,11 @@ extension TalkModeManager {
         _ parsed: TalkModeGatewayConfigState,
         redactedFallbackMissingScope: String?)
     {
+        if self.configuredSpeechProvider != parsed.snapshot.activeProvider {
+            self.voiceOverrideActive = false
+            self.modelOverride = nil
+        }
+        self.configuredSpeechProvider = parsed.snapshot.activeProvider
         let realtimeVoiceId = parsed.snapshot.realtime.voice
         self.realtimeSessionIdentity = parsed.realtimeSessionIdentity
         self.runtimeRoute = parsed.route
@@ -4012,7 +4460,14 @@ extension TalkModeManager {
         self.configuredProviderModelId = parsed.configuredModelId
         self.defaultOutputFormat = parsed.defaultOutputFormat
 
-        self.apiKey = parsed.route.gatewayOwnsCredentials ? nil : Self.normalizedTalkApiKey(parsed.rawConfigApiKey)
+        let apiKey = parsed.route.gatewayOwnsCredentials ? nil : Self.normalizedTalkApiKey(parsed.rawConfigApiKey)
+        let baseUrl = parsed.snapshot.providerConfig?["baseUrl"]?.stringValue
+        if self.apiKey != apiKey || self.elevenLabsBaseUrl != baseUrl {
+            self.fallbackVoiceId = nil
+            self.pcmFormatUnavailable = false
+        }
+        self.apiKey = apiKey
+        self.elevenLabsBaseUrl = baseUrl
         if parsed.route.gatewayOwnsCredentials {
             let credentialProvider = parsed.route.usesRealtime
                 ? (parsed.snapshot.realtime.provider ?? parsed.snapshot.activeProvider)
@@ -4302,6 +4757,7 @@ extension TalkModeManager: TalkRealtimeWebRTCSessionDelegate {
 
     func realtimeSessionDidFinish(_ session: TalkRealtimeWebRTCSession) {
         guard session === self.realtimeSession else { return }
+        self.stopCameraSharing()
         self.realtimeSession = nil
         self.handleRealtimeSessionFinish()
     }
@@ -4424,14 +4880,6 @@ extension TalkModeManager {
 
     static func _test_isPCMFormatRejectedByAPI(_ error: Error?) -> Bool {
         self.isPCMFormatRejectedByAPI(error)
-    }
-
-    static func _test_latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double? = nil) -> String?
-    {
-        self.latestAssistantText(messages: messages, runId: runId, since: since)
     }
 
     func _test_applyLoadedTalkConfig(_ parsed: TalkModeGatewayConfigState) {
@@ -4572,11 +5020,28 @@ extension TalkModeManager {
         self.handleRealtimeRelayTermination(termination)
     }
 
-    func _test_prepareEnabledRealtimeSessionForClose() {
+    func _test_prepareCameraSharing(track: RTCVideoTrack) -> Int {
+        self.cameraRequestGeneration += 1
+        self.cameraVideoTrack = track
+        self.isCameraSharing = true
+        return self.cameraRequestGeneration
+    }
+
+    func _test_prepareEnabledRealtimeSessionForClose(
+        direct: TalkRealtimeWebRTCSession? = nil,
+        relay: RealtimeTalkRelaySession? = nil,
+        continuous: Bool = false)
+    {
         self.isEnabled = true
         self.gatewayConnected = true
-        self.captureMode = .idle
+        self.captureMode = continuous ? .continuous : .idle
         self.realtimeSessionReadyAt = nil
+        if let direct {
+            self.realtimeSession = direct
+        }
+        if let relay {
+            self.realtimeRelaySession = relay
+        }
     }
 
     func _test_rapidRealtimeRestartCount() -> Int {
@@ -4623,6 +5088,7 @@ extension TalkModeManager {
 
 private struct IncrementalSpeechContext: Equatable {
     let apiKey: String?
+    let baseUrl: String?
     let voiceId: String?
     let modelId: String?
     let outputFormat: String?
@@ -4645,5 +5111,3 @@ private struct IncrementalPrefetchedAudio {
     let chunks: [Data]
     let outputFormat: String?
 }
-
-// swiftlint:enable type_body_length file_length

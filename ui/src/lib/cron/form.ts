@@ -27,6 +27,78 @@ function isCronFormSessionTarget(value: string): value is CronFormState["session
   );
 }
 
+export function alertChannel(job: CronJob, form?: CronFormState) {
+  const alert = job.failureAlert || undefined;
+  const nested = job.delivery?.failureDestination;
+  const channel = form?.failureAlertChannel ?? alert?.channel ?? "last";
+  if (channel !== "last" || alert?.channel) {
+    return channel;
+  }
+  return alert?.to || form?.failureAlertTo || nested?.to
+    ? "last"
+    : (nested?.channel ?? form?.deliveryChannel ?? job.delivery?.channel);
+}
+
+function changedChannel(before?: string, after?: string) {
+  return Boolean(before && after && before !== "last" && after !== "last" && before !== after);
+}
+
+export function alertChannelChanged(job: CronJob, form: CronFormState) {
+  const moved = changedChannel(alertChannel(job), alertChannel(job, form));
+  return moved && form.failureAlertDeliveryMode !== "webhook";
+}
+
+export function invalidateStaleDeliveryRoute(
+  current: CronFormState,
+  patch: Partial<CronFormState>,
+  editing?: CronJob | null,
+): Partial<CronFormState> {
+  const agentId =
+    (patch.clearAgent ?? current.clearAgent) ? "" : (patch.agentId ?? current.agentId).trim();
+  const agentChanged = agentId !== (current.clearAgent ? "" : current.agentId.trim());
+  const deliveryIdentityChanged =
+    ("deliveryMode" in patch && patch.deliveryMode !== current.deliveryMode) ||
+    ("deliveryTarget" in patch && patch.deliveryTarget !== current.deliveryTarget) ||
+    ("deliveryChannel" in patch &&
+      patch.deliveryChannel?.trim() !== current.deliveryChannel.trim()) ||
+    ("deliveryAccountId" in patch &&
+      patch.deliveryAccountId?.trim() !== current.deliveryAccountId.trim()) ||
+    ("deliveryTo" in patch && patch.deliveryTo?.trim() !== current.deliveryTo.trim()) ||
+    agentChanged;
+  const failureAlertIdentityChanged =
+    ("failureAlertMode" in patch && patch.failureAlertMode !== current.failureAlertMode) ||
+    ("failureAlertDeliveryMode" in patch &&
+      patch.failureAlertDeliveryMode !== current.failureAlertDeliveryMode) ||
+    ("failureAlertChannel" in patch &&
+      patch.failureAlertChannel?.trim() !== current.failureAlertChannel.trim()) ||
+    ("failureAlertAccountId" in patch &&
+      patch.failureAlertAccountId?.trim() !== current.failureAlertAccountId.trim()) ||
+    ("failureAlertTo" in patch && patch.failureAlertTo?.trim() !== current.failureAlertTo.trim()) ||
+    agentChanged;
+  let resolved =
+    deliveryIdentityChanged && patch.deliveryThreadId === undefined
+      ? { ...patch, deliveryThreadId: undefined }
+      : patch;
+  if (editing && (patch.deliveryChannel || patch.failureAlertChannel)) {
+    const next = { ...current, ...patch };
+    if (next.deliveryChannel !== "last" && next.deliveryChannel !== current.deliveryChannel) {
+      const saved = editing.delivery;
+      const account = changedChannel(saved?.channel, next.deliveryChannel) ? "" : saved?.accountId;
+      resolved = { ...resolved, deliveryAccountId: patch.deliveryAccountId ?? account ?? "" };
+    }
+    const channel = alertChannel(editing, next);
+    if (channel && channel !== "last" && channel !== alertChannel(editing, current)) {
+      const moved = alertChannelChanged(editing, next);
+      const account = moved || !editing.failureAlert ? "" : editing.failureAlert.accountId;
+      const failureAlertAccountId = patch.failureAlertAccountId ?? account ?? "";
+      resolved = { ...resolved, failureAlertAccountId };
+    }
+  }
+  return failureAlertIdentityChanged && patch.failureAlertThreadId === undefined
+    ? { ...resolved, failureAlertThreadId: undefined }
+    : resolved;
+}
+
 export function normalizeCronFormState(
   form: CronFormState,
   changed: Partial<CronFormState> = {},
@@ -53,7 +125,6 @@ export function normalizeCronFormState(
 
 function parsesAsCron(expr: string, timezone?: string): boolean {
   try {
-    // Croner validates the timezone lazily, on the first run lookup.
     new Cron(expr, { timezone: timezone || undefined, catch: false }).nextRun();
     return true;
   } catch {
@@ -289,8 +360,6 @@ export function jobToForm(job: CronJob, prev: CronFormState): CronFormState {
     next.cronTz = job.schedule.tz ?? "";
     Object.assign(next, parseStaggerSchedule(job.schedule.staggerMs));
   }
-  // Process-backed schedule kinds are shown read-only in the list and have no
-  // editable schedule form fields; leave the cron/at/every fields at their defaults.
 
   return normalizeCronFormState(next);
 }

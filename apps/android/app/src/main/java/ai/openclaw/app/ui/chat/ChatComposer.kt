@@ -35,14 +35,7 @@ internal data class ChatComposerDraftSnapshot(
 
 internal class ChatDraftTextGuard(
   val text: String,
-) {
-  @Volatile var edited = false
-    private set
-
-  fun observe(value: String) {
-    if (value != text) edited = true
-  }
-}
+)
 
 internal class ChatComposerTextDraftStore(
   initial: ChatComposerDraftSnapshot = ChatComposerDraftSnapshot(),
@@ -50,7 +43,7 @@ internal class ChatComposerTextDraftStore(
 ) {
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
 
-  // Only live rewind/fork requests and their pending deliveries retain a guard.
+  // Only in-flight rewind/fork requests retain a guard.
   private val restoreGuards = WeakHashMap<ChatDraftTextGuard, ChatComposerOwner>()
   private val pendingSends = LinkedHashMap<String, PendingChatComposerSend>()
 
@@ -68,13 +61,10 @@ internal class ChatComposerTextDraftStore(
       ChatDraftTextGuard(this[owner]).also { restoreGuards[it] = owner }
     }
 
+  fun takeRestoreOwner(guard: ChatDraftTextGuard): ChatComposerOwner? = synchronized(restoreGuards) { restoreGuards.remove(guard)?.takeIf { this[it] == guard.text } }
+
   private fun publishSnapshot() {
-    synchronized(restoreGuards) {
-      restoreGuards.entries.removeAll { (guard, owner) ->
-        guard.observe(this[owner])
-        guard.edited
-      }
-    }
+    synchronized(restoreGuards) { restoreGuards.entries.removeAll { (guard, owner) -> this[owner] != guard.text } }
     onSnapshotChanged(snapshot())
   }
 
@@ -127,8 +117,9 @@ internal class ChatComposerTextDraftStore(
     to: ChatComposerOwner,
     mainSessionKey: String,
   ): Set<ChatComposerOwner> {
+    val guardedOwners = synchronized(restoreGuards) { restoreGuards.values.toList() }
     val sources =
-      (drafts.map { it.first } + pendingSends.values.map(PendingChatComposerSend::owner))
+      (drafts.map { it.first } + pendingSends.values.map(PendingChatComposerSend::owner) + guardedOwners)
         .filterTo(linkedSetOf()) { source -> shouldMigrateComposerDraft(source, to, mainSessionKey) }
     sources.forEach { source -> migrate(from = source, to = to) }
     return sources
@@ -177,6 +168,7 @@ internal class ChatComposerTextDraftStore(
   fun pendingAdmission(commandId: String): PendingChatComposerSend? = pendingSends[commandId]
 
   fun removeOwners(matches: (ChatComposerOwner) -> Boolean) {
+    synchronized(restoreGuards) { restoreGuards.values.removeAll(matches) }
     val owners = drafts.map { it.first }.filterTo(linkedSetOf(), matches)
     val removedPending = pendingSends.entries.removeAll { matches(it.value.owner) }
     if (owners.isEmpty() && !removedPending) return
@@ -383,8 +375,7 @@ internal fun mergeChatDraft(
   currentOwner: ChatComposerOwner? = null,
 ): String? {
   if (draft?.owner != null && draft.owner != currentOwner) return null
-  if (draft?.expectedInput?.let { it.edited || it.text != currentInput } == true) return null
-  val text = draft?.text?.takeIf { draft.acceptsEmptyText || it.isNotBlank() } ?: return null
+  val text = draft?.text?.takeIf(String::isNotBlank) ?: return null
   return when (draft.placement) {
     ChatDraftPlacement.Replace -> text
     ChatDraftPlacement.BeforeExisting -> text + currentInput
@@ -414,10 +405,15 @@ internal const val CHAT_COMPOSER_MAX_AUDIO_DECODED_BYTES = OUTBOX_MAX_COMMAND_AT
 internal const val CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES = OUTBOX_MAX_VIDEO_COMMAND_ATTACHMENT_BYTES
 internal const val CHAT_COMPOSER_MAX_DOCUMENT_DECODED_BYTES = OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES
 internal const val CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES = CHAT_COMPOSER_MAX_VIDEO_DECODED_BYTES
-internal const val CHAT_COMPOSER_MAX_BASE64_CHARS = ((CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES + 2) / 3) * 4
+internal val CHAT_COMPOSER_MAX_BASE64_CHARS = base64Budget(CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_ATTACHMENTS)
 internal const val CHAT_COMPOSER_MAX_TOTAL_ATTACHMENTS = 24
-internal const val CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES = CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES * 3
-internal const val CHAT_COMPOSER_MAX_TOTAL_BASE64_CHARS = ((CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES + 2) / 3) * 4
+internal const val CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES = 60L * 1024L * 1024L
+internal val CHAT_COMPOSER_MAX_TOTAL_BASE64_CHARS = base64Budget(CHAT_COMPOSER_MAX_TOTAL_DECODED_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_TOTAL_ATTACHMENTS)
+
+private fun base64Budget(
+  bytes: Long,
+  count: Int,
+): Long = ((bytes + 2L * count) / 3) * 4
 
 internal data class ChatAttachmentAdmission(
   val accepted: List<PendingAttachment>,
@@ -430,7 +426,7 @@ internal fun admitChatAttachments(
   maxAttachmentCount: Int = CHAT_COMPOSER_MAX_ATTACHMENTS,
   maxBase64Chars: Long = CHAT_COMPOSER_MAX_BASE64_CHARS,
   maxDecodedBytes: Long = CHAT_COMPOSER_MAX_DECODED_ATTACHMENT_BYTES,
-  maxNonVideoBase64Chars: Long = ((OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES + 2) / 3) * 4,
+  maxNonVideoBase64Chars: Long = base64Budget(OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES, CHAT_COMPOSER_MAX_ATTACHMENTS),
   maxNonVideoDecodedBytes: Long = OUTBOX_MAX_COMMAND_ATTACHMENT_BYTES,
 ): ChatAttachmentAdmission {
   require(

@@ -15,102 +15,46 @@ families](/plugins/sdk-provider-plugins/hook-families) for the shared builders.
 
 ## Model route policy
 
-The lightweight `provider-policy-api` artifact resolves model routes through
-`resolveModelRoutes`. Its context and result types are exported by
+The `provider-policy-api` artifact resolves model routes through `resolveModelRoutes`. Its types come from
 `openclaw/plugin-sdk/provider-model-types`.
 
-`ProviderResolveModelRoutesContext.routeIntent` carries prepared, secret-free
-consumer intent: an optional `runtimeId`, an optional `authRequirement`
-(`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`).
-The host projects existing model/provider policy and inherited agent defaults;
-plugins must not reload config or credentials to reconstruct it. This fact does
-not grant credential access or change which runtimes can execute a route.
+| Field                                           | Contract                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ProviderResolveModelRoutesContext.routeIntent` | Secret-free intent: optional `runtimeId`, optional `authRequirement` (`"subscription"` or `"api-key"`), and `source` (`"explicit"` or `"inherited"`). Do not reload config or credentials to rebuild it.                                                                                                          |
+| `preferredAuthRequirement`                      | Optional on a `ProviderModelRouteResolution` with `kind: "routes"`. Breaks ties only when both auth classes have eligible profiles and selection is automatic. Required profile bindings, configured provider auth, and explicit auth order win first. It never creates a credential or makes a profile eligible. |
+| `runtimePolicy.compatibleIds`                   | Execution compatibility, separate from credential precedence.                                                                                                                                                                                                                                                     |
+| `capability: "decision"`                        | Requests the route for decision execution. Return exactly one candidate. A missing hook or null result keeps the existing provider preparation.                                                                                                                                                                   |
+| Candidate `inference`                           | Capability facts for that exact route. Replaces the previous decision claim, including when `inference.decision` is omitted. Required when the physical route changes. Do not copy chat costs or credentials into it.                                                                                             |
 
-A `ProviderModelRouteResolution` with `kind: "routes"` can set
-`preferredAuthRequirement`. Core applies that preference only when both
-authentication classes have eligible profiles and selection is automatic.
-Preparation and availability apply the same precedence: required consumer or
-provider profile bindings select the account; configured provider authentication
-constrains automatic selection to that billing route; explicit auth order ranks
-the remaining eligible profiles. Inherited `routeIntent` and
-`preferredAuthRequirement` only break ties after those choices. An environment
-credential supplies fallback material without clearing configured authentication;
-its mode is inferred only when no mode is configured. A preference does not create
-a credential or make an unavailable or cooldown-blocked profile eligible.
-Single-class selection keeps its existing behavior.
-
-Candidate order remains separate from credential precedence, and
-`runtimePolicy.compatibleIds` continues to describe execution compatibility.
-For example, OpenAI keeps both routes available for supported models using a
-legacy official Completions adapter, prefers subscription authentication when
-both kinds are eligible, and honors explicit API route intent. These are
-additive fields on the existing contract; they add no hook or user setting.
-
-For prepared Decision execution, `capability: "decision"` requests the physical
-route before auth. Return one candidate; incompatible, indeterminate, or multiple
-candidates are unsupported for this consumer. This does not change ordinary
-chat multi-route selection. A missing hook or null result retains the existing
-provider preparation path, including providers with no chat API.
-
-A candidate can supply `inference` using the canonical model capability shape.
-These facts describe that exact route. The Decision host consumes only
-`inference.decision`; a supplied inference object replaces the previous Decision
-claim, including an omitted decision capability. Without inference, the host
-retains catalog Decision facts only when the physical route is unchanged.
-A changed route needs a fresh capability claim. The host validates input against
-the selected route before selecting credentials and does not normalize that
-route a second time. Do not copy chat costs or credentials into route facts.
-
-`normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` accepts
-raw manifest data and an `ownedProviders` set. Use it once when loading static
-route metadata to validate the canonical capability shape, rather than asserting
-JSON types or maintaining a separate capability definition.
+Use `normalizeModelCatalog` from `openclaw/plugin-sdk/provider-model-metadata` once, with raw manifest data and an
+`ownedProviders` set, to validate static route metadata.
 
 ## Credential lookup cancellation
 
-`resolveApiKeyForProvider` and `getRuntimeAuthForModel` load the host's authentication
-runtime lazily. The host build selects that module, so SDK consumers do not need
-to locate JavaScript files on disk, including in standalone executables.
+Pass your request's `signal` to `resolveApiKeyForProvider` from `openclaw/plugin-sdk/provider-auth-runtime`. It ends
+your wait, not a refresh already in progress. Keep authentication errors distinct from a missing API key. Both it and
+`getRuntimeAuthForModel` load the auth runtime lazily.
 
-Credential consumers using `resolveApiKeyForProvider` from
-`openclaw/plugin-sdk/provider-auth-runtime` should pass their request's optional
-`signal`. It ends the caller's wait for queued admission, a profile lock, or
-OAuth settlement, not an already-claimed refresh's credential write. Started lock
-acquisition remains owned through cleanup. Preserve non-missing authentication
-errors rather than converting every failure into an absent API key.
-
-`buildTimeoutAbortSignal` from `openclaw/plugin-sdk/extension-shared` combines a
-caller signal with an operation timeout. Start it before credential preparation
-when authentication shares the request budget, and call its `cleanup` in
-`finally` to release the timer.
+`buildTimeoutAbortSignal` from `openclaw/plugin-sdk/extension-shared` combines a caller signal with a timeout. Start it
+before credential preparation when auth shares the request budget, and call its `cleanup` in `finally`.
 
 ## OAuth refresh configuration
 
-`refreshOAuth(credential, config)` receives the caller's effective OpenClaw config
-as an optional second argument. Use that captured config for checks such as
-regional endpoint compatibility instead of reloading global runtime config.
-Existing one-argument hooks remain compatible, and direct callers can omit config.
+`refreshOAuth(credential, config)` receives the caller's effective config as an optional second argument. Use it instead
+of reloading global config.
+
+Implement `isOAuthRefreshConfigured(profile, config)` when refresh needs profile-specific settings. Return false if the
+saved token endpoint and config rule out refresh, so status and Doctor keep the sign-in guidance. Do not refresh or probe
+the provider in it.
 
 ## Hook examples
 
-Use `prepareRuntimeAuthV2` for credential exchange. Its context includes
-`capability: "chat" | "decision"` and a transport model with required `id` and
-`provider`; `name`, `api`, `baseUrl`, and `headers` are optional. Do not require
-chat costs, context windows, or token limits to exchange credentials.
+Use `prepareRuntimeAuthV2` for credential exchange. Its context includes `capability: "chat" | "decision"` and a
+transport model with required `id` and `provider`; `name`, `api`, `baseUrl`, and `headers` are optional.
 
-The host prefers V2 when both hooks exist. The shipped `prepareRuntimeAuth`
-hook remains available for chat with its full `ProviderRuntimeModel` context.
-A decision request cannot use a legacy-only exchange and returns
-`unsupported-input`; migrate the hook to V2 before advertising decision support.
-Explicit provider `auth: "none"` skips both hooks. Existing credential ownership
-and caller cancellation checks apply before and after either exchange.
-
-Both exchange contexts accept an optional `signal`. Pass it to token-exchange
-requests and release their resources when it aborts. Embedded runs share their
-existing deadline across credential lookup and exchange, including request-time
-OAuth renewal. A timeout names the provider and auth step and fails the caller;
-it does not install late credentials or continue without authentication. Durable
-OAuth refresh settlement remains owned by the OAuth manager.
+The host prefers V2 when both hooks exist. The older `prepareRuntimeAuth` still works for chat, but a decision request
+through it returns `unsupported-input`. Provider `auth: "none"` skips both. Both contexts accept an optional `signal`:
+pass it to token requests and release resources when it aborts.
 
 <Tabs>
   <Tab title="Token exchange">
@@ -147,19 +91,12 @@ OAuth refresh settlement remains owned by the OAuth manager.
     },
     ```
 
-    Runtime model and stream-option headers accept `string | null`. Preserve
-    `null` when merging headers: it removes a default header in the OpenAI SDK
-    and is omitted when materializing headers for raw HTTP transports. Saved
-    provider configuration and catalog headers remain string-only. For direct HTTP
-    clients, use `omitNullRequestHeaders` from
-    `openclaw/plugin-sdk/provider-request-headers` after the final header merge.
+    Headers accept `string | null`. Preserve `null` when merging: it removes a default header. Saved provider config and
+    catalog headers are string-only. For direct HTTP clients, use `omitNullRequestHeaders` from
+    `openclaw/plugin-sdk/provider-request-headers` after the final merge.
 
-    Existing wrappers may still pass the deprecated `maxRetries` stream option,
-    including `0`. Built-in text transports ignore it: the embedded runner owns
-    retry budgeting, and SDK-internal retries stay disabled. New wrappers should
-    omit the option. This shipped source contract is retained until a separately
-    announced ordinary stable release and a published-plugin reader sweep confirm removal
-    is safe; it does not change image-generation or native-runtime retry policy.
+    The `maxRetries` stream option is deprecated and ignored by built-in text transports. Omit it in new wrappers. It
+    stays in the types until a separately announced stable release.
 
   </Tab>
   <Tab title="Native transport identity">
@@ -184,12 +121,9 @@ OAuth refresh settlement remains owned by the OAuth manager.
     }),
     ```
 
-    The older `resolveWebSocketSessionPolicy` hook remains supported but is
-    deprecated. Move its fields under `resolveTransportTurnState.websocket`;
-    fields from the new hook take precedence during migration. The hook carries
-    a TypeScript `@deprecated` annotation only: it has no compatibility-registry
-    record and therefore no published removal date. See the [removal
-    timeline](/plugins/sdk-migration/removal-timeline) for the surfaces that do.
+    `resolveWebSocketSessionPolicy` is deprecated but supported, with no published removal date. Move its fields under
+    `resolveTransportTurnState.websocket`, which takes precedence. See the
+    [removal timeline](/plugins/sdk-migration/removal-timeline).
 
   </Tab>
   <Tab title="Usage and billing">
@@ -209,92 +143,52 @@ OAuth refresh settlement remains owned by the OAuth manager.
     },
     ```
 
-    Both usage hooks receive an optional `ctx.signal` for collection cancellation.
-    `ctx.fetchFn` already combines it with request cancellation; custom transports
-    must forward `ctx.signal` to their I/O. Check cancellation before starting
-    additional auth work after an await. An exhausted budget invokes neither hook
-    and produces a visible `Timeout` snapshot. Core retains completed siblings and
-    tracks unfinished work through cleanup, including auth-owned credential refresh.
+    Declare the provider id in `contracts.usageProviders`. Automatic collection needs that contract and **both** hooks.
+    With only `fetchUsageSnapshot`, the provider serves explicit callers but is not auto-discovered.
 
-    `resolveUsageAuth` has three outcomes. Return
-    `{ token, accountId?, subscriptionType?, rateLimitTier? }` when the
-    provider has a usage/billing credential (the optional fields carry
-    non-secret plan metadata from the resolved profile into
-    `fetchUsageSnapshot`). Return
-    `{ handled: true }` only when the provider has definitively handled usage
-    auth but has no usable usage token, and OpenClaw must skip generic
-    API-key/OAuth fallback. Return `null` or `undefined` when the provider did
-    not handle the request and OpenClaw should continue with generic fallback.
-    `ctx.configuredCliBackends` lists the plugin's CLI backends that config routes
-    agent turns through; a configured backend also admits the hook without an
-    OpenClaw credential, so read a backend's own login only when it is listed.
+    | `resolveUsageAuth` result                                 | Meaning                                                              |
+    | --------------------------------------------------------- | -------------------------------------------------------------------- |
+    | `{ token, accountId?, subscriptionType?, rateLimitTier? }` | A usage credential with optional non-secret plan metadata.           |
+    | `{ handled: true }`                                       | Handled, but no usable token. Skip generic API-key/OAuth fallback.   |
+    | `null` or `undefined`                                     | Not handled. Continue with generic fallback.                         |
 
-    Declare the provider id in `contracts.usageProviders`. When that manifest
-    contract and **both** hooks are present, OpenClaw automatically includes
-    the provider in usage collection without loading unrelated provider
-    plugins. No core allowlist update is required.
-    `fetchUsageSnapshot` returns the shared provider-neutral shape:
+    - `ctx.signal` cancels collection. `ctx.fetchFn` already includes it; custom transports must forward it. An exhausted
+      budget produces a visible `Timeout` snapshot.
+    - Read a CLI backend's own login only when it is listed in `ctx.configuredCliBackends`.
+    - When `ctx.requiredAuthProfileId` is set, report only that saved account, or return no usage. Never substitute a
+      host-wide credential.
 
-    - `plan`: provider-reported subscription or key label
+    `fetchUsageSnapshot` returns:
+
+    - `plan`: subscription or key label
     - `windows`: resettable quota windows as used percentages
-    - `billing`: typed `balance`, `spend`, or `budget` entries; `unit` can be
-      an ISO currency or a provider unit such as `credits`
-    - `summary`: compact provider-specific context that does not fit those
-      structured fields
+    - `billing`: `balance`, `spend`, or `budget` entries; `unit` is an ISO currency or a provider unit such as `credits`
+    - `summary`: compact context that fits none of those fields
 
-    Keep currency semantics exact. A provider credit is not USD unless the
-    upstream contract says so. A plugin that implements only
-    `fetchUsageSnapshot` remains available for explicit/synthetic callers but
-    is not auto-discovered, because OpenClaw cannot resolve its usage credential.
+    A provider credit is not USD unless the upstream contract says so.
 
   </Tab>
 </Tabs>
 
-Custom `StreamFn` factories may return a producer stream or a read-only stream
-with an async iterator and `result()`, either immediately or through a Promise.
-Read-only streams are bridged into the runtime while preserving their final
-`result()` independently of terminal-event completion. Existing synchronous
-producer streams retain their completion identity and lazy result behavior.
+Custom `StreamFn` factories may return a producer stream, or a read-only stream with an async iterator and `result()`,
+directly or through a Promise.
 
-Set `supportsSystemPromptCacheBoundary: true` on a provider registration
-only when its `createStreamFn` transport understands the stable/dynamic
-system-prompt boundary. Use `splitSystemPromptCacheBoundary` from
-`openclaw/plugin-sdk/provider-transport-runtime` to checkpoint the stable
-prefix separately, and consume the marker before sending any payload.
-Use `stripSystemPromptCacheBoundary` when caching is disabled. By default,
-OpenClaw strips the marker before invoking a custom transport.
+| Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportsSystemPromptCacheBoundary: true` | Your `createStreamFn` transport handles the stable/dynamic prompt marker. Split it with `splitSystemPromptCacheBoundary` from `openclaw/plugin-sdk/provider-transport-runtime`, or `stripSystemPromptCacheBoundary` when caching is off, and never send the marker. By default OpenClaw strips it. |
+| `transportIgnoresBaseUrl: true`           | Your transport never dials `baseUrl` (native IPC or a local SDK). Cron preflight then skips its reachability probe. Leave it unset for HTTP-backed transports such as ollama or LM Studio.                                                                                                         |
 
-Google-family transports can use `buildGoogleSimpleThinking` and
-`buildGoogleGenerationConfig` from the same runtime entrypoint. They share the
-Gemini/Vertex thinking policy, including the output-token reservation; pass the
-caller's original `maxTokens` once, before serializing the request.
+Google-family transports can use `buildGoogleSimpleThinking` and `buildGoogleGenerationConfig` from
+`openclaw/plugin-sdk/provider-transport-runtime`. Pass the caller's original `maxTokens` once, before serializing.
 
-For custom `createStreamFn` transports that accumulate JSON tool arguments,
-use `createToolArgumentPreviewSchedule()` from `openclaw/plugin-sdk/llm`.
-Create one schedule per tool call and pass the accumulated raw string's
-length to it before calling `parseStreamingJson`. The returned function
-admits preview refreshes at geometric growth checkpoints, so intermediate
-`arguments` snapshots can remain unchanged while raw fragments arrive.
-Keep emitting every raw delta and validate the complete arguments at the
-transport's terminal boundary, even when the last preview was not refreshed.
+Transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
+`openclaw/plugin-sdk/llm` once per tool call, and pass the accumulated length to it before `parseStreamingJson`. Keep
+emitting every raw delta and validate the complete arguments at the end.
 
 <Accordion title="Common provider hooks">
-  OpenClaw calls hooks in roughly this order for model/provider plugins.
-  Most providers only use 2-3. This is not the full `ProviderPlugin`
-  contract - see [Internals: Provider Runtime
-  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the
-  complete, currently-accurate hook list and fallback notes.
-  Compatibility-only provider fields that OpenClaw no longer calls, such as
-  `ProviderPlugin.capabilities` and `suppressBuiltInModel`, are not listed
-  here.
-
-Keep `resolveSyntheticAuth` synchronous and bounded. External process/network login
-checks belong in `prepareSyntheticAuth`, which receives the captured config,
-environment, and cancellation signal and returns a synthetic auth result or
-no result. OpenClaw retains completed availability within that preparation
-generation. Read-only workers receive the final provider-ref outcome (including
-unavailable), preserving alias precedence without rerunning external checks.
-Cancelled preparation must reject after cleanup, not report a missing login.
+  OpenClaw calls hooks in roughly this order. Most providers use 2-3. See [Internals: Provider Runtime
+  Hooks](/plugins/architecture-internals#provider-runtime-hooks) for the complete list. `ProviderPlugin.capabilities` and
+  `suppressBuiltInModel` are no longer called.
 
 | Hook                              | When to use                                                                                 |
 | --------------------------------- | ------------------------------------------------------------------------------------------- |
@@ -326,9 +220,10 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `refreshOAuth`                    | Custom OAuth refresh                                                                        |
 | `buildAuthDoctorHint`             | Auth repair guidance                                                                        |
 | `matchesContextOverflowError`     | Provider-owned overflow detection                                                           |
-| `classifyFailoverReason`          | Provider-owned rate-limit/overload classification                                           |
+| `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                           |
 | `formatUserFacingError`           | Safe display text for a recognized provider error                                           |
 | `isCacheTtlEligible`              | Prompt cache TTL gating                                                                     |
+| `resolvePromptCacheLifetimeMs`    | Implicit prompt-cache lifetime                                                              |
 | `buildMissingAuthMessage`         | Custom missing-auth hint                                                                    |
 | `augmentModelCatalog`             | Synthetic forward-compat rows (deprecated - prefer `registerModelCatalogProvider`)          |
 | `resolveThinkingProfile`          | Model-specific `/think` option set                                                          |
@@ -347,96 +242,82 @@ Cancelled preparation must reject after cleanup, not report a missing login.
 | `validateReplayTurns`             | Strict replay-turn validation before the embedded runner                                    |
 | `onModelSelected`                 | Post-selection callback (e.g. telemetry)                                                    |
 
-Replay sanitation and validation hooks receive writable message copies. In-place
-edits remain part of replay when a hook returns `null` or `undefined`; validation
-then continues through the built-in validators. Return a replacement message
-array to replace history. These edits do not mutate the stored transcript.
+Hook contracts:
 
-`reconcileLocalService` is called only for a configured local service,
-including a healthy process reused by a restarted Gateway. Honor its
-abort signal and reject when reconciliation fails; OpenClaw blocks the
-provider request and releases the request lease.
+- `resolveSyntheticAuth` must be synchronous and bounded. Put external login checks in `prepareSyntheticAuth`, which
+  receives config, environment, and a cancellation signal. A cancelled preparation must reject, not report a missing login.
+- `classifyFailoverReason` returns a reason, or `{ reason, retryDelaysMs? }`. Each array entry is the exact wait in
+  milliseconds before the next same-model retry; its length caps the retries. Do not add your own retry loop.
+- `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
+- `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
+- Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array
+  to replace history. The stored transcript does not change.
+- `reconcileLocalService` runs only for a configured local service. Honor its abort signal, and reject on failure to block
+  the request.
+- `isCacheTtlEligible(ctx)` receives `provider`, `modelId`, optional `modelApi`, `baseUrl`, and `supportsPromptCacheKey`. It
+  controls client-side idle pruning. On OpenAI,
+  `supportsPromptCacheKey: false` disables it and custom proxy routes need explicit opt-in.
+- `resolvePromptCacheLifetimeMs(ctx)` receives `provider`, `modelId`, optional `modelApi` and `baseUrl`, and
+  `cacheRetention` (`"short"`, `"long"`, or absent). Return how long an idle entry survives when reads restart its clock.
+  Return `undefined` for routes you did not measure, when reads do not restart the clock, or when the cache outlives an idle
+  hour. It drives [keep-warm](/reference/prompt-caching#idle-keep-warm) (5 minutes to an hour) and the Control UI countdown.
+- `normalizeConfig` and `resolveConfigApiKey` run through the bundled provider's lightweight policy surface, without loading
+  provider runtime. Amazon Bedrock uses the AWS SDK default chain with `auth: "aws-sdk"`.
+- `resolveThinkingProfile(ctx)` receives `provider`, `modelId`, and optional `api`, `baseUrl`, `reasoning`, and `compat`.
+  Without it, the ladder is the base levels plus `xhigh` or `max` declared in `compat.supportedReasoningEfforts` or
+  `thinkingLevelMap`; only a `thinkingLevelMap` entry of `null` removes a base level. `catalogReasoningEfforts: true` means
+  the effort metadata came from the live catalog, not operator config.
+- `normalizeResolvedModel(ctx)` receives `ctx.phase === "configured"` after model overrides are merged; use that phase for
+  decisions on effective capabilities. Discovery omits `phase` and may cache the result, so leave out request-specific
+  choices. It can set `compactionThinkingDefault` for the preferred summary effort (default `low`).
+- `resolveSystemPromptContribution` injects cache-aware system-prompt guidance for a model family. Prefer it over
+  `before_prompt_build` for provider-specific behavior.
 
-Runtime fallback notes:
+### Request output limits
 
-- `isCacheTtlEligible(ctx)` receives `provider`, `modelId`, optional `modelApi`, and the resolved route facts `baseUrl` and `supportsPromptCacheKey`. The same bounded context is used when installing cache-TTL pruning and recording cache touches; it does not include the full model, headers, or extra request parameters. OpenAI defaults to eligible on official Platform and Codex endpoints, honors an explicit `supportsPromptCacheKey: false`, and requires explicit opt-in for custom proxy routes. This controls client-side idle pruning, not a guarantee of a provider cache hit.
-- Error classification uses the prepared provider owner or already loaded provider hooks. `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery while handling an error; provider preparation owns loading those hooks.
-- `formatUserFacingError(ctx)` runs on the prepared provider for embedded assistant errors, regardless of failover reason. Return only safe text intended for users, or return `undefined` to keep the default copy. The hook affects display copy and leaves retry and failover decisions to the classifiers.
-- Config assembly calls `normalizeConfig` only through the owning bundled provider's lightweight policy surface, without loading provider runtime or scanning other providers. Google's own hook normalizes `google` / `google-vertex` / `google-antigravity` config entries through that surface.
-- Config assembly likewise uses the lightweight policy surface for `resolveConfigApiKey`. Amazon Bedrock keeps AWS env-marker resolution in its provider plugin; runtime auth itself still uses the AWS SDK default chain when configured with `auth: "aws-sdk"`.
-- `resolveThinkingProfile(ctx)` receives the selected `provider`, `modelId`, optional catalog route facts `api` and `baseUrl`, optional merged `reasoning` catalog hint, and optional merged model `compat` facts. Use `compat` only to select the provider's thinking UI/profile. Without this hook, the ladder is the base levels plus any `xhigh` or `max` declared in catalog `compat.supportedReasoningEfforts` or `thinkingLevelMap`; `supportedReasoningEfforts` alone never removes base levels, while a `thinkingLevelMap` entry set to `null` does. To expose exactly the advertised efforts, return `resolveEffortThinkingProfile(ctx.compat?.supportedReasoningEfforts)` from `openclaw/plugin-sdk/provider-thinking-runtime` instead of a hard-coded level list.
-- `normalizeResolvedModel(ctx)` can set `compactionThinkingDefault` on the returned `ProviderRuntimeModel` when the provider has a preferred embedded-summary effort. This is prepared runtime metadata, not an operator setting or catalog field. Explicit `agents.defaults.compaction.thinkingLevel` takes precedence; otherwise the host uses this preference and then `low`. The chosen effort is still clamped to the actual compaction candidate.
-- `resolveSystemPromptContribution` lets a provider inject cache-aware system-prompt guidance for a model family. Prefer it over the legacy plugin-wide `before_prompt_build` hook when the behavior belongs to one provider/model family and should preserve the stable/dynamic cache split.
+`resolveRequestOutputTokens(model, options, transportLimit)` reports the reply limit your stream will send. Reuse the
+stream's own calculation with the current model, `maxTokens`, `reasoning`, `thinkingBudgets`, `hasTools`, and, for Chat
+Completions, `extraBody`. Do not make a provider call.
 
-Bundled HTTP adapters can preserve numeric response status with
-`createProviderHttpError` from the private-local `openclaw/plugin-sdk/provider-http`
-entrypoint. Adapters that already bound and redact their diagnostics can construct
-`ProviderHttpError(message, { status })`. Keep that error instance when adjusting
-its message so status and retry metadata survive; search tools use those fields
-for safe authentication and quota guidance without exposing response bodies.
+| Return                         | Meaning                                                                                                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Positive finite number         | The final limit after clamping.                                                                                                                                                                                      |
+| `{ maxTokens, contextWindow }` | The request has its own serving window. `maxTokens` may be `null`. Add `additionalInput` for provider-added fields such as hosted tools, and `omitsResponseFormat: true` only when the configured format is dropped. |
+| `null`                         | Unbounded output.                                                                                                                                                                                                    |
+| `undefined`                    | Unknown limit or unsupported route.                                                                                                                                                                                  |
 
-The same entrypoint exposes `runHttpTlsPreflight(url, options)` for a
-non-redirecting reachability probe. It distinguishes certificate failures from
-other network failures, accepts cancellation and a current-authority callback,
-and requests best-effort cancellation of unread response bodies. Any HTTP status
-means the endpoint is reachable; this is not a credential or account check.
+Only a known positive limit qualifies for the fixed-cost compaction exception. An external cache handle or an active
+`before_model_request` hook also prevents it. If `wrapStreamFn` replaces the stream, you own the final limit: the returned
+function can supply its own `resolveRequestOutputTokens`, which takes precedence, or return `transportLimit` unchanged if it
+preserves the limit and window.
 
-Bundled and trusted official provider policies can use
-`resolveEffortThinkingProfile(compat?.supportedReasoningEfforts)` from the
-private `openclaw/plugin-sdk/provider-thinking-runtime` helper. It accepts
-exact `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` values,
-maps `none` to `off`, and prepends `off` while preserving the first occurrence
-of each remaining level. The default preference is `medium`, `high`, `low`,
-then `off`. Missing, null, or empty metadata returns `undefined`; a nonempty
-list without supported values returns an off-only profile. Keep model-specific
-overrides and API fallbacks in the provider policy.
+### HTTP helpers
 
-Provider stream adapters can call `resolveOpenAIRequestReasoning(model, level)`
-from `openclaw/plugin-sdk/llm` to resolve declared efforts, native-label maps,
-logical Off, and scalar-effort disablement through the shared transport owner.
-Translate its `effort` and `thinkingEnabled` results into the provider's wire
-dialect instead of defining another effort ladder. Read the level from each
-stream call's options before falling back to the wrapper context.
+The private `openclaw/plugin-sdk/provider-http` entrypoint gives bundled adapters `createProviderHttpError` and
+`ProviderHttpError(message, { status })`. Keep the error instance when you change its message, so status and retry metadata
+survive. `runHttpTlsPreflight(url, options)` probes reachability without redirects and separates certificate failures. Any
+HTTP status means reachable; it does not check credentials.
 
-Bundled and trusted official plugins can also export
-`resolveToolSearchMode(ctx)` from their lightweight `provider-policy-api`
-artifact. The context contains the final `provider`, `modelId`, `api`, and
-optional `baseUrl`; its type is exported from
-`openclaw/plugin-sdk/provider-model-types`. Return `"tools"` to prefer
-structured Tool Search, `false` to veto the managed-local-service default,
-or `undefined` to leave that decision to the host. The host records the
-result on the resolved runtime model rather than writing configuration.
-Explicit `tools.toolSearch` settings take precedence. This hook changes
-schema exposure, not tool permissions or availability.
+### Thinking helpers
 
-`resolveNativeWebSearch(ctx)` can be exported from the same policy artifact
-when a provider supplies hosted search. Its `ProviderNativeWebSearchPolicyContext`
-(from `openclaw/plugin-sdk/provider-model-types`) contains `config`, `provider`,
-optional `modelId`, `api`, and `baseUrl`. Return `true` only when that route
-will inject hosted search; share this policy with payload construction. Keep
-the hook synchronous and free of runtime activation or credential checks.
-The host applies tool permissions independently and removes managed
-`web_search` before building Tool Search and Code Mode catalogs. Explicit
-managed-provider selection must remain authoritative.
+`resolveEffortThinkingProfile(compat?.supportedReasoningEfforts)` from `openclaw/plugin-sdk/provider-thinking-runtime`
+(private, for bundled and official plugins) exposes exactly the advertised efforts. It accepts `off`, `minimal`, `low`,
+`medium`, `high`, `xhigh`, and `max`, maps `none` to `off`, and prepends `off`. The default preference is `medium`, `high`,
+`low`, then `off`. Missing metadata returns `undefined`; a list with no supported values returns an off-only profile.
 
-`resolveFastModeSupport(ctx)` can be exported from the same policy artifact
-and registered on the provider. Return `false` only for a confirmed no-op
-Fast choice, `true` for an applicable local request mapping, or `undefined`
-when facts are missing. `ProviderFastModePolicyContext` carries the selected
-model, route, auth mode, runtime, request parameters and transport policy;
-credentials are not included. Share the policy with request construction.
-The host publishes only `supportsFastMode`, preserving unknown behavior
-and clearing saved preferences. This describes local applicability, not
-upstream entitlement or fulfillment, and does not reject `/fast` commands.
+`resolveOpenAIRequestReasoning(model, level)` from `openclaw/plugin-sdk/llm` returns `effort` and `thinkingEnabled` for stream
+adapters. Read the level from each call's options before the wrapper context.
 
-`resolveServiceTiers(ctx)` can publish known model/route tier restrictions through
-the same lightweight artifact and provider registration. It receives
-`ProviderFastModePolicyContext`; return `undefined` when the provider has no
-restriction to add. The API-key OpenAI Responses catalog intersects a returned
-list with account observations or its route defaults, preserving `"default"`
-as Standard processing. A `false` Fast capability together with `["default"]`
-keeps the Control UI on disabled Standard controls without confusing an explicit
-configured tier with a model limitation. Share this capability decision with the
-provider request builder; it does not itself alter configuration or grant access.
+### Policy artifact hooks
+
+Bundled and official plugins can export these from `provider-policy-api`. Context types come from
+`openclaw/plugin-sdk/provider-model-types`. Share each policy with your request builder. None of them grants access or tool permissions.
+
+| Hook                          | Return                                                                                                                                                                                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `resolveToolSearchMode(ctx)`  | `"tools"` to prefer structured Tool Search, `false` to veto the managed-local-service default, `undefined` to let the host decide. Explicit `tools.toolSearch` settings win.                                                                                |
+| `resolveNativeWebSearch(ctx)` | `true` only when the route injects hosted search. Keep it synchronous, with no credential checks. The host then removes managed `web_search`. An explicit managed-provider selection stays authoritative. Context: `ProviderNativeWebSearchPolicyContext`.  |
+| `resolveFastModeSupport(ctx)` | `false` only for a confirmed no-op Fast choice, `true` for an applicable mapping, `undefined` when facts are missing. Published as `supportsFastMode`. Does not reject `/fast`. Also register it on the provider. Context: `ProviderFastModePolicyContext`. |
+| `resolveServiceTiers(ctx)`    | Known model or route tier limits, or `undefined`. `"default"` means Standard. `["default"]` with `false` Fast support shows disabled Standard controls. Also register it on the provider. Context: `ProviderFastModePolicyContext`.                         |
 
 </Accordion>

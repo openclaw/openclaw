@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Validates runtime-pair evidence emitted by a frozen release candidate.
 import fs from "node:fs";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -27,8 +26,6 @@ const FROZEN_CORE_RUNTIME_PAIR_MANIFEST = {
     "thread-memory-isolation",
     "model-switch-tool-continuity",
     "approval-turn-tool-followthrough",
-    // Preserve the serialized reports from these fixed candidate SHAs. These
-    // are not live catalog entries or current plugin-compatibility evidence.
     "codex-plugin-pinned-new",
     "codex-plugin-pinned-old",
     "compaction-retry-mutating-tool",
@@ -113,15 +110,11 @@ function isExplicitCodexGap(cell: unknown) {
 }
 
 function projectedReportCellStatus(cell: Record<string, unknown>) {
-  // Frozen parity reports project runtime/transport health, while the raw
-  // result cell separately preserves an approved scenario-level skip.
   return cell.runtimeErrorClass || cell.transportErrorClass ? "fail" : "pass";
 }
 
 function acceptedReportCellStatuses(cell: Record<string, unknown>) {
   const health = projectedReportCellStatus(cell);
-  // Reports written since #129616 preserve an approved scenario-level skip on
-  // the cell itself; older frozen candidates still project only health.
   return cell.status === "skip" ? new Set([health, "skip"]) : new Set([health]);
 }
 
@@ -133,8 +126,6 @@ function formatRuntimePairReportValue(value: unknown) {
 }
 
 function hasPassingRuntimeCellStatus(cell: Record<string, unknown>) {
-  // Early frozen candidates did not serialize the derived cell status. Accept
-  // only that absent legacy field when the same runtime evidence projects pass.
   return (
     cell.status === "pass" ||
     (!Object.hasOwn(cell, "status") && projectedReportCellStatus(cell) === "pass")
@@ -177,8 +168,6 @@ function requireRuntimePairScenario(scenario: unknown, index: number) {
     return false;
   }
 
-  // Older candidates emitted this explicit Codex-native limitation as a skip
-  // before the trusted classifier learned to keep the paired result advisory.
   if (
     scenario.status === "skip" &&
     openclaw.status === "pass" &&
@@ -241,9 +230,6 @@ export function validateQaRuntimePairSummary(
   if (!isRecord(summary) || !isRecord(summary.run) || !Array.isArray(summary.scenarios)) {
     throw new Error("runtime-pair summary is missing run or scenario evidence");
   }
-  // Frozen compatibility profiles may admit a specifically attested legacy
-  // producer shape. The trusted workflow outcome and exact manifest prevent a
-  // partial or failed producer from masquerading as terminal evidence.
   if (summary.run.status !== "completed" && !isTrustedMissingStatusRun(summary.run, options)) {
     throw new Error("runtime-pair summary is not completed");
   }

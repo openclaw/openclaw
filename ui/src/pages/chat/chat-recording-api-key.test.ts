@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createTestTranscript, renderChatView } from "./chat-view.test-helpers.ts";
 import { installTranscriptDomMocks } from "./components/chat-transcript.test-support.ts";
 
@@ -15,18 +16,14 @@ it("shows voice guidance only on the recording with a captured key failure", asy
     const container = renderChatView({
       transcript,
       messages: [
-        {
-          role: "user",
-          content: "Earlier recording",
-          __openclaw: { media: [{ ...audio, transcribed: true }] },
-        },
-        {
-          role: "user",
-          content: "Recording with a captured failure",
-          __openclaw: { media: [audio], audioApiKeyRequired: "openai" },
-        },
+        untimedMessage("user", "Earlier recording", { media: [{ ...audio, transcribed: true }] }),
+        untimedMessage("user", "Recording with a captured failure", {
+          media: [audio],
+          audioApiKeyRequired: "openai",
+        }),
       ],
     });
+    await import("./components/chat-read-aloud-status.tsx");
     await waitForSolid(() => {
       const bubbles = [...container.querySelectorAll(".chat-bubble")];
       const earlier = bubbles.find((bubble) => bubble.textContent?.includes("Earlier recording"));
