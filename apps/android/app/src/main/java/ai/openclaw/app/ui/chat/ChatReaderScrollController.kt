@@ -202,6 +202,8 @@ internal fun rememberChatReaderAction(): ChatReaderAction {
   return action
 }
 
+private const val ChatHistoryPrefetchThresholdItems = 6
+
 @Composable
 internal fun rememberChatReaderScrollController(
   sessionKey: String,
@@ -209,12 +211,16 @@ internal fun rememberChatReaderScrollController(
   historyLoading: Boolean,
   localSendAdmission: String? = null,
   itemIndexOffset: Int = 0,
+  canAutoLoadOlderHistory: Boolean = false,
+  onLoadOlderHistory: () -> Unit = {},
 ): ChatReaderScrollController {
   val listState = key(sessionKey) { rememberLazyListState() }
   val scope = key(sessionKey) { rememberCoroutineScope() }
   val targetTolerancePx = with(LocalDensity.current) { 24.dp.roundToPx() }
   val currentTimeline by rememberUpdatedState(timeline)
   val currentItemIndexOffset by rememberUpdatedState(itemIndexOffset)
+  val currentCanAutoLoadOlder by rememberUpdatedState(canAutoLoadOlderHistory)
+  val currentOnLoadOlderHistory by rememberUpdatedState(onLoadOlderHistory)
   val readerStateSaver = remember(sessionKey) { createChatReaderStateSaver(sessionKey) }
   var readerState by
     rememberSaveable(sessionKey, stateSaver = readerStateSaver) {
@@ -341,6 +347,15 @@ internal fun rememberChatReaderScrollController(
         navigation.anchors.clearReading()
         isUserScrolling = true
         readerState = readerState.copy(followTarget = null)
+        val oldestVisible = viewport.layout.visibleItemsInfo.lastOrNull()
+        if (
+          currentCanAutoLoadOlder &&
+          listState.lastScrolledForward &&
+          oldestVisible != null &&
+          viewport.layout.totalItemsCount - 1 - oldestVisible.index <= ChatHistoryPrefetchThresholdItems
+        ) {
+          currentOnLoadOlderHistory()
+        }
         return@collect
       } else if (isUserScrolling || resizedToFit) {
         isUserScrolling = false

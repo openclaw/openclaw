@@ -1862,6 +1862,11 @@ private fun ChatMessageList(
           activeRunId = activeRunId,
         ).withTurnRecap(turnRecap)
     }
+  val canAutoLoadOlderHistory =
+    historyPaging.hasOlder &&
+      !historyPaging.loading &&
+      !historyPaging.failed &&
+      !gatewayOffline
   val readerScroll =
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
@@ -1869,6 +1874,8 @@ private fun ChatMessageList(
       historyLoading = historyLoading,
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
+      canAutoLoadOlderHistory = canAutoLoadOlderHistory,
+      onLoadOlderHistory = { onLoadHistoryPage(true) },
     )
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
