@@ -54,6 +54,23 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
+export function chatSendDisplayTarget(
+  host: ChatHost,
+  runId: string | undefined,
+  canJoinRun: boolean,
+): Pick<ChatQueueItem, "displayTargetRunId" | "waitingForInjection"> {
+  const finishing =
+    host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
+  if (canJoinRun && !finishing && hasDirectSessionRun(host)) {
+    const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
+    const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
+    if (activeRunId !== runId && !(runId && ids?.includes(runId))) {
+      return { waitingForInjection: true, displayTargetRunId: activeRunId ?? null };
+    }
+  }
+  return { displayTargetRunId: null, waitingForInjection: undefined };
+}
+
 export function hasAttemptedChatDelivery(entry: ChatQueueItem): boolean {
   return Boolean(
     entry.sendRunId &&

@@ -35,7 +35,6 @@ import {
   type QueuedChatSendResult,
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { excludeComposerAttachments, readQueuedMessageById } from "./chat-queue.ts";
 import { formatTerminalChatSendAckError, isTerminalFailureChatSendAck } from "./chat-send-ack.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
@@ -46,6 +45,7 @@ import {
   settleQueuedChatSendFailure,
 } from "./chat-send-queue-runtime.ts";
 import {
+  chatSendDisplayTarget,
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   queuedChatRejectionState,
@@ -295,24 +295,15 @@ export async function sendPreparedChatQueueItem(
       const runId = prepared.sendRunId ?? generateUUID();
       const startedAt = Date.now();
       const requestStartedAtMs = performance.now();
-      let displayTargetRunId = prepared.displayTargetRunId;
-      let waitingForInjection = prepared.waitingForInjection;
-      if (!prepared.sendAttempts) {
-        const canJoinRun =
-          prepared.queueMode === "steer" || (!prepared.queueMode && options?.allowActiveRunSend);
-        displayTargetRunId = null;
-        waitingForInjection = undefined;
-        const finishing =
-          host.chatRunStartup?.state === "status" && host.chatRunStartup.phase === "finishing";
-        if (canJoinRun && !finishing && isVisible() && hasDirectSessionRun(host)) {
-          const ids = host.chatRunId ? undefined : chatProviderReviewRow(host)?.activeRunIds;
-          const activeRunId = host.chatRunId ?? (ids?.length === 1 ? ids[0] : undefined);
-          if (activeRunId !== runId && !ids?.includes(runId)) {
-            waitingForInjection = true;
-            displayTargetRunId = activeRunId ?? null;
-          }
-        }
-      }
+      const { displayTargetRunId, waitingForInjection } = prepared.sendAttempts
+        ? prepared
+        : chatSendDisplayTarget(
+            host,
+            runId,
+            isVisible() &&
+              (prepared.queueMode === "steer" ||
+                (!prepared.queueMode && options?.allowActiveRunSend === true)),
+          );
       const sendingItem = updateQueuedSendItem(host, storageMode, id, (item) => ({
         ...item,
         sendAttempts: (item.sendAttempts ?? 0) + 1,
