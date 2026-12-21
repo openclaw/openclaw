@@ -233,7 +233,7 @@ struct ChatProTab: View {
     }
 
     private func presentPendingDesktopIfNeeded() {
-        guard self.canPresentQuestionDesktop, !self.showsQuestionDesktop,
+        guard self.canPresentQuestionDesktop, !self.isQuestionDesktopVisible,
               let handoff = self.pendingDesktopHandoffs.first,
               handoff != self.lastAutomaticallyPresentedDesktop
         else { return }

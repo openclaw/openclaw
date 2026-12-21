@@ -403,11 +403,25 @@ final class ChatTypingFocusTests: XCTestCase {
     }
 
     func testSessionSwitchRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
+        try await self.checkCommandDesktopReplacement(reconnect: false)
+    }
+
+    func testReconnectRetiresCommandDesktopBeforePresentingNewQuestion() async throws {
+        try await self.checkCommandDesktopReplacement(reconnect: true)
+    }
+
+    private func checkCommandDesktopReplacement(reconnect: Bool) async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive })
         let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
         let app = NodeAppModel()
-        app.enterScreenshotFixtureMode()
+        if reconnect {
+            await app.prepareClientDatabases()
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+            app.focusChatSession("agent:main:desktop-b")
+        } else {
+            app.enterScreenshotFixtureMode()
+        }
         app.activeGatewayConnectConfig = try Self.gatewayConfig(token: "synthetic-desktop-session")
         let owner = app.chatPresentation
         owner.sync(appModel: app)
@@ -440,7 +454,13 @@ final class ChatTypingFocusTests: XCTestCase {
         ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) != nil }
         let originalDesktop = try XCTUnwrap(Self.desktopWebView(in: controller.view))
 
-        app.focusChatSession("agent:main:desktop-b")
+        if reconnect {
+            app.apply(.dropped, to: .operator, route: nil)
+            ChatTypingMainRunLoop.settle { Self.desktopWebView(in: controller.view) == nil }
+            app.apply(.connected(GatewaySessionInfo(hasAdminScope: true)), to: .operator, route: nil)
+        } else {
+            app.focusChatSession("agent:main:desktop-b")
+        }
         owner.sync(appModel: app)
         await model.bootstrapTask?.value
         XCTAssertTrue(owner.viewModel === model)
