@@ -974,6 +974,7 @@ Agents can still operate the iOS app through OpenClaw by invoking node commands,
 ## Voice wake + talk mode
 
 - Voice Wake and Talk mode are available under **Settings → Voice & Talk**.
+- Each device starts and stops its own Talk, even in a shared conversation.
 - Voice wake sends recognized commands to the active session; use Talk mode for spoken assistant replies.
 - Switching chats or Gateways cancels pending Voice Wake commands and discards buffered recognition from the previous capture.
 - OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration remains Gateway-owned. See [Talk mode](/nodes/talk).
