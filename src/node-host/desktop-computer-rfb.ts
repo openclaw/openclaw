@@ -25,6 +25,7 @@ type DesktopInput = Extract<
 const VERSION = Buffer.from("RFB 003.008\n");
 const MAX_INPUT_BYTES = 64 * 1024;
 const MAX_TEXT_BYTES = 16 * 1024;
+const MAX_PENDING_ACTIONS = 32;
 const MAX_IMAGE_BYTES = 0x3fffff;
 const TIGHT = 7;
 const TIGHT_PNG = -260;
@@ -216,6 +217,7 @@ class ComputerRfbStream extends Duplex {
   private blocked = false;
   private busy = false;
   private actions: DesktopInput[] = [];
+  private writeCallback: ((error?: Error | null) => void) | undefined;
   private keys = new Set<number>();
   private key: { symbol: number; modifiers: string[]; layout: boolean } | undefined;
   private clipboardText: string | undefined;
@@ -251,9 +253,10 @@ class ComputerRfbStream extends Duplex {
         throw protocolError("client buffer exceeded");
       }
       this.input = Buffer.concat([this.input, chunk]);
-      this.parse();
-      callback();
+      this.writeCallback = callback;
+      this.parseInput();
     } catch (error) {
+      this.writeCallback = undefined;
       callback(error instanceof Error ? error : protocolError("invalid client message"));
     }
   }
@@ -273,6 +276,9 @@ class ComputerRfbStream extends Duplex {
     this.key = undefined;
     this.clipboardText = undefined;
     this.pointer = undefined;
+    const writeCallback = this.writeCallback;
+    this.writeCallback = undefined;
+    writeCallback?.(error);
     void this.computer.close(error ? "error" : "closed").then(
       () => callback(error),
       (failure: unknown) =>
@@ -286,8 +292,21 @@ class ComputerRfbStream extends Duplex {
     }
   }
 
+  private parseInput(): void {
+    this.parse();
+    if (this.actions.length <= MAX_PENDING_ACTIONS - 4 || !this.input.length) {
+      const callback = this.writeCallback;
+      this.writeCallback = undefined;
+      callback?.();
+    }
+  }
+
   private parse(): void {
     while (!this.destroyed) {
+      // A pointer message can enqueue four wheel actions; leave room before consuming it.
+      if (this.actions.length > MAX_PENDING_ACTIONS - 4) {
+        return;
+      }
       let size: number;
       if (this.phase === "version") {
         if (this.input.length < 12) {
@@ -427,7 +446,7 @@ class ComputerRfbStream extends Duplex {
     if (action.action === "mouse_move" && this.actions.at(-1)?.action === "mouse_move") {
       this.actions.pop();
     }
-    if (this.actions.length >= 32) {
+    if (this.actions.length >= MAX_PENDING_ACTIONS) {
       throw protocolError("input queue exceeded");
     }
     this.actions.push(action);
@@ -629,7 +648,7 @@ class ComputerRfbStream extends Duplex {
       init.writeUInt32BE(name.length, 20);
       this.send(Buffer.concat([init, name]));
       this.phase = "messages";
-      this.parse();
+      this.parseInput();
     }
     while (!this.destroyed) {
       const action = this.actions.shift();
@@ -648,6 +667,7 @@ class ComputerRfbStream extends Duplex {
         if (!result.ok) {
           throw protocolError("native input refused");
         }
+        this.parseInput();
       } else if (this.phase === "messages" && this.requested && !this.blocked) {
         this.requested = false;
         const image = await this.capture();
