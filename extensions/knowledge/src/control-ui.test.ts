@@ -259,10 +259,12 @@ it.each([
       .find((button) => button.textContent === "Connections")!
       .click();
     await vi.waitFor(() => expect($(".knowledge-browse")!.dataset.kind).toBe("relationship"));
+    await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse0"));
     const agent = document.querySelector<HTMLSelectElement>(".knowledge-agent-select select")!;
     agent.value = "research";
     agent.dispatchEvent(new Event("change"));
     await shows("No recent activity");
+    expect(tab("Browse").textContent).toBe("Browse");
     tab("Browse").click();
     await shows("Nothing here yet");
     expect($(".knowledge-browse")!.dataset.kind).toBe("relationship");
@@ -600,6 +602,17 @@ it("checks status beside store facts and shows both tab counts at once", async (
   await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
   expect(tab("Scribes").querySelector(".knowledge-tab-count")?.textContent).toBe("1");
   expect($(".knowledge-tab-count-pending")).toBeNull();
+});
+
+it("shows the filtered claim count without labeling it as all claims", async () => {
+  mountView(
+    { view: "browse", kind: "claim", type: "fact" },
+    {
+      records_detail: { records: [], total: 17, offset: 0, nextOffset: null },
+    },
+  );
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse17"));
+  expect($(".knowledge-facets [data-facet=''] .knowledge-facet-count")).toBeNull();
 });
 
 it("keeps Browse aligned with the selected kind when tab counts finish late", async () => {

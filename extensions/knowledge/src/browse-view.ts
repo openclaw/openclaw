@@ -152,7 +152,7 @@ export function renderBrowse(
   const total =
     (s.kind === "page" ? pageCount(s) : undefined) ?? (s.type ? undefined : result?.total);
   if (result) {
-    renderBrowseTab(ui, total);
+    renderBrowseTab(ui, total ?? result.total);
   }
   facet(
     "",

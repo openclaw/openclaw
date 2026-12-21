@@ -147,6 +147,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       s.viewReady = false;
       s.vocabulary = undefined;
       s.recordCount = 0;
+      renderBrowseTab(ui);
       s.retainedViews.clear();
       content.replaceChildren();
       renderToolbar();
