@@ -199,6 +199,10 @@ export function createOpenClawIdService(params: {
     memberProfiles: async (ids) => (await createdAuthority()).memberProfiles(ids),
     warn: params.log.warn,
   });
+  const resumePredecessorAlerts = () => {
+    localPrincipals.publish();
+    ownerAttention.observe(true);
+  };
   let resumingPredecessor = false;
   const peopleChanged = () => {
     notifyOpenClawIdTunnelPrincipalsChanged();
@@ -442,7 +446,7 @@ export function createOpenClawIdService(params: {
     await current.load();
     if (resumingPredecessor && enabled()) {
       resumingPredecessor = false;
-      ownerAttention.observe(true);
+      resumePredecessorAlerts();
     } else {
       ownerAttention.baseline();
     }
@@ -609,7 +613,7 @@ export function createOpenClawIdService(params: {
         return;
       }
       if (result === "v1") {
-        ownerAttention.observe(true);
+        resumePredecessorAlerts();
       }
       if (result === "v2") {
         await activateProduction();

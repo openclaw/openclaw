@@ -24,14 +24,23 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
-import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
+import {
+  ensureCanonicalUserProfileForOpenClawIdIdentity,
+  readOpenClawIdLinkedProfile,
+} from "../../state/user-profile-openclaw-id.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
+import { canNotificationRecipientReceive } from "../notification-authority.js";
+import { createNotificationDelivery } from "../notification-delivery.js";
+import { openclawIdAttentionIntent } from "../notification-intent.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { notificationPersonClient } from "../web-push-authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import type { DeliveryHead } from "./client-trust.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
+import { resolveOpenClawIdOwnerAccount, resolveOpenClawIdOwnerProfile } from "./owner-account.js";
+import type { OwnerAttention } from "./owner-attention.js";
 import * as registration from "./registration-lease.js";
 import { createOpenClawIdRemovalEffects } from "./removal-effects.js";
 import { createOpenClawIdService, type OpenClawIdEffects } from "./service.js";
@@ -62,6 +71,40 @@ const config = {
   discoveryUrl: "https://discovery.example.test",
   relayUrl: "https://relay.example.test",
 } as const;
+
+async function linkedOwnerInbox(received: string[]) {
+  const { id } = await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId: account.sub });
+  const delivery = createNotificationDelivery([
+    {
+      deliver(intent) {
+        const client = notificationPersonClient({
+          cfg: {},
+          profile: { profileId: id, role: null, aliases: new Set([id]) },
+          requiredScopes: intent.requiredScopes,
+        });
+        if (
+          client &&
+          canNotificationRecipientReceive(intent, { cfg: {}, sessions: new Map() }, client)
+        ) {
+          received.push(intent.title);
+        }
+      },
+    },
+  ]);
+  return async (item: OwnerAttention, isCurrent: () => boolean) => {
+    const ownerAccountId = resolveOpenClawIdOwnerAccount();
+    const owner = await resolveOpenClawIdOwnerProfile();
+    delivery.deliver(
+      openclawIdAttentionIntent({
+        item,
+        ownerProfileId: owner?.profileId,
+        isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+        isCurrent,
+      }),
+    );
+    return true;
+  };
+}
 
 async function start(
   inventory = true,
@@ -149,7 +192,7 @@ async function start(
     await writeStoredClaw(record);
   }
   const suspend = vi.fn(async () => ({ enabled: 2, disabled: 0, stopRequested: 0 }));
-  const alerts = vi.fn();
+  const alerts = vi.fn<Awaited<ReturnType<typeof linkedOwnerInbox>>>();
   const close = vi.fn<(connections: readonly string[]) => void>();
   const disconnected = (id: string) => close.mock.calls.some(([ids]) => ids.includes(id));
   const stopWork = vi
@@ -838,7 +881,9 @@ for (const scenario of [
             approval.expiresAtMs + (scenario === "expired" ? 60001 : -1),
           );
         }
+        const received: string[] = [];
         if (scenario === "expired") {
+          alerts.mockImplementation(await linkedOwnerInbox(received));
           stopJobs.mockResolvedValue({ stopRequested: 1 });
           const paused = (await readStoredClaw())!;
           await writeStoredClaw({
@@ -869,6 +914,8 @@ for (const scenario of [
               expect.objectContaining({ kind: "recovery-use" }),
               expect.any(Function),
             );
+            await alerts.mock.results[0]!.value;
+            expect(received).toEqual(["Recovery kit used"]);
           }
           expect(reconcileNodes).not.toHaveBeenCalled();
           expect(posts).toHaveLength(1);
