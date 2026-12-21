@@ -555,7 +555,7 @@ export function isPrivateSourceCurrent(source: NonNullable<Row["privateSource"]>
   }
 }
 
-export function isCurrentGeneration(row: Row, current: Row | undefined): boolean {
+export function isCurrentGeneration(row: Row | SelectionRow, current: Row | undefined): boolean {
   return (
     current?.generation === row.generation &&
     ((current.entry?.sessionId === row.entry?.sessionId &&
