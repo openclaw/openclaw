@@ -177,6 +177,33 @@ describe("irc client nickserv", () => {
 
     expect(result.lines).toContain(String.raw`PRIVMSG NickServ :IDENTIFY pa\tss\new\x41 JOIN #bad`);
   });
+
+  it("skips NickServ GHOST, IDENTIFY, and REGISTER during status probes", async () => {
+    const server = await startLoopbackIrcServer({ rejectInitialNick: true });
+    const result = await probeIrc({
+      channels: {
+        irc: {
+          host: "127.0.0.1",
+          port: server.port,
+          tls: false,
+          nick: "bot",
+          nickserv: {
+            enabled: true,
+            password: "secret",
+            register: true,
+            registerEmail: "bot@example.com",
+          },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    await withTimeout(server.quitReceived, 1000, "IRC probe quit");
+    expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([]);
+    expect(server.lines.filter((line) => line.startsWith("NICK "))).toEqual([
+      "NICK bot",
+      expect.stringMatching(/^NICK bot_\d*$/),
+    ]);
+  });
 });
 
 describe("irc client server password", () => {
