@@ -165,18 +165,27 @@ it("warns when the retired backlog keeps growing for an hour", () => {
   expect(pass(26, 150 * 60_000)).toBeUndefined();
 });
 
-it("detects an actionable deferral hidden behind 64 live protections", () => {
+it("ignores Git maintenance deferrals past the issue cap but still detects blocked cleanup", () => {
   const monitor = createWorktreeGcStallMonitor();
-  const pass = () => {
+  const pass = (blocked = false) => {
     const progress = new WorktreeGcProgress();
     for (let index = 0; index < 64; index++) {
       progress.protect("idle", `/w/live-${index}`, "owner is active");
     }
-    progress.protect("idle", "/w/preserved", "nested-repository");
+    if (blocked) {
+      progress.protect("idle", "/w/preserved", "nested-repository");
+    }
+    progress.record("git-maintenance", "deferred", "busy", "/repo");
+    progress.record("git-maintenance", "deferred", "busy", "/other");
     return progress.result;
   };
-  expect(monitor(pass(), 0)).toBeUndefined();
-  expect(monitor(pass(), 1)).toContain("stalled for 2 passes");
+  const live = pass();
+  expect(live.issues).toHaveLength(64);
+  expect(live.deferredCount).toBe(66);
+  expect(monitor(live, 0)).toBeUndefined();
+  expect(monitor(pass(), 1)).toBeUndefined();
+  expect(monitor(pass(true), 2)).toBeUndefined();
+  expect(monitor(pass(true), 3)).toContain("stalled for 2 passes");
 });
 
 it("ignores incomplete backlog counts when tracking growth", () => {
