@@ -20,6 +20,8 @@ it("keeps Haiku opt-in while preferring Code Mode for the other API models", () 
 });
 
 it.each([
+  ["claude-opus-5-6", "Claude Opus 5.6", [4, 20, 0.2, 5], true],
+  ["claude-sonnet-5-6", "Claude Sonnet 5.6", [2, 10, 0.1, 2.5], true],
   ["claude-opus-5-5", "Claude Opus 5.5", [4, 20, 0.2, 5], true],
   ["claude-opus-5", "Claude Opus 5", [5, 25, 0.5, 6.25], false],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5", [2, 10, 0.1, 2.5], true],

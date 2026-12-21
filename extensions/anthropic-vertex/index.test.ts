@@ -1,3 +1,4 @@
+import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,7 +95,25 @@ describe("anthropic-vertex provider plugin", () => {
     ]);
   });
 
-  it.each(["claude-opus-5-5", "claude-sonnet-5-5"])(
+  it.each([
+    ["global", "claude-opus-5-6", 4, 20, 0.2, 5],
+    ["us", "claude-opus-5-6", 4.4, 22, 0.22, 5.5],
+    ["global", "claude-sonnet-5-6", 2, 10, 0.1, 2.5],
+    ["eu", "claude-sonnet-5-6", 2.2, 11, 0.11, 2.75],
+  ] as const)(
+    "lists %s %s at regional rates",
+    (region, id, input, output, cacheRead, cacheWrite) => {
+      const catalog = buildAnthropicVertexProvider({ env: { GOOGLE_CLOUD_LOCATION: region } });
+      expect(catalog.models.find((model) => model.id === id)).toMatchObject({
+        cost: { input, output, cacheRead, cacheWrite },
+        contextWindow: 1_000_000,
+        maxTokens: 128_000,
+        thinkingLevelMap: { minimal: "low", ...opusThinking },
+      });
+    },
+  );
+
+  it.each(["claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-6"])(
     "keeps the configured price of %s instead of forcing its 5.0 sibling's",
     (id) => {
       const cost = { input: 4, output: 20, cacheRead: 0.1, cacheWrite: 5 };
@@ -149,6 +168,49 @@ describe("anthropic-vertex provider plugin", () => {
       }
       expect(normalize({ ...model, cost })).toBeUndefined();
     });
+  });
+
+  it.each([
+    ["claude-opus-5-6", globalUrl, true, true],
+    ["claude-opus-5-6", usUrl, false, true],
+    ["claude-sonnet-5-6", globalUrl, true, false],
+    ["claude-opus-5-6", "https://us-east5-aiplatform.googleapis.com", true, false],
+  ] as const)("gates %s on %s with Fast=%s", async (id, baseUrl, fastMode, supported) => {
+    const cost = { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 };
+    const model: Model<"anthropic-messages"> = {
+      id,
+      name: id,
+      provider: "anthropic-vertex",
+      api: "anthropic-messages",
+      baseUrl,
+      ...currentMetadata,
+      cost,
+    };
+    expect(
+      provider.resolveFastModeSupport?.({
+        provider: model.provider,
+        modelId: id,
+        api: model.api,
+        baseUrl,
+        requestCapabilities: { endpointClass: "google-vertex", allowsAnthropicServiceTier: false },
+      }),
+    ).toBe(supported);
+    const payload = {};
+    let rates;
+    const stream = provider.wrapStreamFn?.({
+      provider: model.provider,
+      modelId: id,
+      extraParams: { fastMode },
+      streamFn: (target, _context, opts) => {
+        rates = target.cost;
+        opts?.onPayload?.(payload, target);
+        return createAssistantMessageEventStream();
+      },
+    });
+    await stream?.(model, { messages: [] });
+    const fast = supported && fastMode;
+    expect(payload).toEqual(fast ? { speed: "fast" } : {});
+    expect(rates).toEqual(fast ? { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } : cost);
   });
 
   it("registers the shared thinking policy with canonical alias support", () => {
