@@ -1861,17 +1861,21 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           .soft(replies, "unchanged opener should reuse the cached read")
           .toHaveBeenCalledTimes(1);
         const { invalidateSlackThreadStarter } = await import("../thread.js");
-        invalidateSlackThreadStarter({
+        const key = {
           channelId: "C123",
           threadTs,
           workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
-        });
+        };
+        await invalidateSlackThreadStarter(key);
         replies.mockClear().mockResolvedValue({ messages: [{ ...starter, text: "corrected" }] });
         const [first, second] = await Promise.all([read(signal), read(signal)]);
         expect(first?.body).toBe("corrected");
         expect(second?.label).toContain("corrected");
         expect((await read(signal))?.body).toBe("corrected");
         expect(replies, "one lookup per edited thread").toHaveBeenCalledTimes(1);
+        await invalidateSlackThreadStarter(key);
+        replies.mockResolvedValue({ messages: [{ ts: threadTs, subtype: "tombstone" }] });
+        expect((await read(signal))?.body).toBeNull();
       }
     },
   );
