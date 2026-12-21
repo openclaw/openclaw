@@ -4824,6 +4824,80 @@ describe("install.sh duplicate OpenClaw install detection", () => {
   });
 });
 
+describe("install.sh Windows-side OpenClaw on WSL", () => {
+  function writeOpenClawShim(dir: string, windowsShim: boolean) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
+    chmodSync(join(dir, "openclaw"), 0o755);
+    if (windowsShim) {
+      writeFileSync(join(dir, "openclaw.cmd"), "@ECHO off\r\n");
+    }
+  }
+
+  it("treats only a Windows npm shim on PATH as a fresh install on WSL", () => {
+    const tmp = tempDirs.make("openclaw-install-wsl-shim-");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    const linuxBin = join(tmp, "linux-bin");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(linuxBin, false);
+    const result = runSuccessfulInstall(`${strictInstaller}
+      ui_info() { printf 'info:%s\\n' "$*"; }
+      report() { if check_existing_openclaw; then echo "$1=existing"; else echo "$1=fresh"; fi; }
+      is_wsl() { return 0; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report wsl-windows-only
+      PATH=${JSON.stringify(`${windowsBin}:${linuxBin}:/usr/bin:/bin`)} report wsl-with-linux
+      is_wsl() { return 1; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report not-wsl
+    `);
+    expect(result.stdout).toContain("wsl-windows-only=fresh");
+    expect(result.stdout).toContain("wsl-with-linux=existing");
+    expect(result.stdout).toContain("not-wsl=existing");
+    expect(result.stdout.match(/Existing OpenClaw installation detected/g)).toHaveLength(2);
+  });
+
+  it("recognizes drive-mounted paths only on WSL", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      claw=/mnt/c/Users/user/AppData/Roaming/npm/openclaw
+      is_wsl() { return 0; }
+      is_windows_side_openclaw "$claw" && echo wsl-mount=windows
+      is_windows_side_openclaw /usr/local/bin/openclaw || echo wsl-usr=linux
+      is_wsl() { return 1; }
+      is_windows_side_openclaw "$claw" || echo linux-mount=linux
+    `);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "wsl-mount=windows",
+      "wsl-usr=linux",
+      "linux-mount=linux",
+    ]);
+  });
+
+  it("names the openclaw that still runs in the installing shell", () => {
+    const tmp = tempDirs.make("openclaw-install-shadow-");
+    const home = join(tmp, "home");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(join(home, ".npm-global", "bin"), false);
+    const warn = (originalPath: string) =>
+      runSuccessfulInstall(
+        `${strictInstaller}
+        ORIGINAL_PATH=${JSON.stringify(originalPath)}
+        warn_shell_path_missing_dir "$HOME/.npm-global/bin" "npm global bin dir"`,
+        { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash", NVM_DIR: "" },
+      ).stdout;
+
+    const shadowed = warn(`${windowsBin}:/usr/bin:/bin`);
+    expect(shadowed).toContain("PATH missing npm global bin dir");
+    expect(shadowed).toContain(
+      `Until then, openclaw in this shell runs a different install: ${join(windowsBin, "openclaw")}`,
+    );
+    expect(shadowed.indexOf("Until then")).toBeGreaterThan(shadowed.indexOf("export PATH="));
+
+    const clean = warn("/usr/bin:/bin");
+    expect(clean).toContain("PATH missing npm global bin dir");
+    expect(clean).not.toContain("Until then");
+  });
+});
+
 describe("install.sh final Gateway readiness", () => {
   it.runIf(process.platform === "linux").each(["ready", "timeout"])(
     "leaves the systemd Gateway verification deadline to the CLI (%s)",
