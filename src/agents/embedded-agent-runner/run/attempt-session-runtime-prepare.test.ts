@@ -58,6 +58,7 @@ import { ExtensionRunner, createExtensionRuntime } from "../../sessions/extensio
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
@@ -233,6 +234,12 @@ function createFixture() {
     sessionManager: {
       [sessionManagerReadTranscriptBranch]: () => [activeMarker],
       getBoundaryCount: () => 0,
+      [sessionManagerReadPromptHistory]() {
+        return {
+          entries: this[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: this.getBoundaryCount(),
+        };
+      },
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {

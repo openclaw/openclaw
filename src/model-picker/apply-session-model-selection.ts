@@ -136,6 +136,7 @@ function rejectNotAllowed(provider: string, model: string): ApplySessionModelSel
 
 export async function applySessionModelSelectionInternal(
   params: InternalApplySessionModelSelectionParams,
+  source: "sdk" | "command" = "sdk",
 ): Promise<ApplySessionModelSelectionResult> {
   const startingStoreEntry = params.sessionStore[params.sessionKey];
   const startingEntry = params.storePath
@@ -470,6 +471,7 @@ export async function applySessionModelSelectionInternal(
     if (target) {
       refreshQueuedFollowupSession({
         target,
+        explicitModelSelection: source === "command",
         nextProvider: provider,
         nextModel: model,
         nextRouteResolution: "resolved",

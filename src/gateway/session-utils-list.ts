@@ -846,12 +846,7 @@ export function prepareProjectedSessionList(params: {
       projectSessionOwnerRunningCounts(
         selection,
         projection,
-        {
-          rowContext: presentation.rowContext,
-          executionCandidates: projectRun?.candidateSessionIdsOrKeys,
-          active: presentation.active,
-          canReadLinkedEntry: presentation.canReadLinkedEntry,
-        },
+        presentation,
         prepared.getTarget,
         now,
         opts.activeOnly,

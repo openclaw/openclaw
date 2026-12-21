@@ -332,6 +332,12 @@ the worker inventory reuses its fresh current analysis for comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
+For per-file count ratchets, `--prune` lowers existing allowances and removes
+entries that reach zero. Counts inherited from the base commit can pass the
+local comparison without becoming new allowances. CI still reports the excess
+against the saved limits. If the base commit predates the baseline, pruning
+initializes it only when the working tree also lacks the file.
+
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
 do not compare identities and are excluded; adjacent comparisons between IDs
