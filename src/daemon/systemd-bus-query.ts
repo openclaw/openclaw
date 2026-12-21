@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 
 export type SystemdBusQuery = (args: string[], signatures: string[]) => Promise<unknown[] | null>;
 
@@ -20,6 +21,12 @@ export function systemdUnitCallArgs(
     "s",
     unitName,
   ];
+}
+
+export function readBusctlFailureDetail(stderr: string): string {
+  return stripAnsi(stderr)
+    .trim()
+    .replace(/^Call failed: /, "");
 }
 
 export function decodeSystemdBusProperties(

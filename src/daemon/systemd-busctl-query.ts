@@ -1,41 +1,17 @@
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
 } from "./service-inspection-budget.js";
 import { ServiceInspectionError, SystemdInspectionTimeout } from "./service-inspection-error.js";
 import type { GatewayServiceEnv } from "./service-types.js";
-import { decodeSystemdBusProperties, type SystemdBusQuery } from "./systemd-bus-query.js";
+import {
+  decodeSystemdBusProperties,
+  readBusctlFailureDetail,
+  type SystemdBusQuery,
+} from "./systemd-bus-query.js";
 import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
 import { execBusctlSystem, execBusctlUser, systemdInspectionError } from "./systemd-exec.js";
 import { resolveUnavailableSystemdInspectionReason } from "./systemd-unavailable.js";
-
-/**
- * systemd 239 reports a missing unit without the `Call failed: ` prefix that
- * systemd 245 uses. Normalize the prefix before matching so both formats are
- * recognized, while unrelated bus errors still fail inspection.
- */
-function isMissingUnitDetail(method: string, detail: string, unitName: string): boolean {
-  const normalized = detail.startsWith("Call failed: ")
-    ? detail.slice("Call failed: ".length)
-    : detail;
-  if (method === "LoadUnit") {
-    return normalized === `Unit ${unitName} not found.`;
-  }
-  if (method === "GetUnit") {
-    return (
-      normalized === `Unit ${unitName} not loaded.` ||
-      normalized === `Unit ${unitName} not found.`
-    );
-  }
-  if (method === "GetUnitFileState") {
-    return (
-      normalized === `Unit file ${unitName} does not exist.` ||
-      normalized === "No such file or directory"
-    );
-  }
-  return false;
-}
 
 export function createSystemdBusctlQuery(options: {
   env: GatewayServiceEnv;
@@ -119,13 +95,16 @@ export function createSystemdBusctlQuery(options: {
     }
     if (result.code !== 0) {
       const unitName = options.unitName ?? args[6];
-      const detail = stripAnsi(result.stderr).trim();
+      const detail = readBusctlFailureDetail(result.stderr);
       if (
         result.termination === "exit" &&
-        ((args.includes("LoadUnit") && isMissingUnitDetail("LoadUnit", detail, unitName)) ||
-          (args.includes("GetUnit") && isMissingUnitDetail("GetUnit", detail, unitName)) ||
+        ((args.includes("LoadUnit") && detail === `Unit ${unitName} not found.`) ||
+          (args.includes("GetUnit") &&
+            (detail === `Unit ${unitName} not loaded.` ||
+              detail === `Unit ${unitName} not found.`)) ||
           (args.includes("GetUnitFileState") &&
-            isMissingUnitDetail("GetUnitFileState", detail, unitName)))
+            (detail === `Unit file ${unitName} does not exist.` ||
+              detail === "No such file or directory")))
       ) {
         return null;
       }

@@ -100,6 +100,15 @@ it("proves absence when systemd 245 busctl colors the missing-unit line", async 
   );
   await expect(absent()).resolves.toBeUndefined();
 });
+it.each(["not loaded", "not found"])(
+  "proves absence when systemd 239 reports the unit %s without a prefix",
+  async (state) => {
+    exec.mockImplementation(async (_command, args) =>
+      args.includes("GetUnit") ? commandResult("", `Unit ${unit} ${state}.\n`, 1) : reply(args),
+    );
+    await expect(absent()).resolves.toBeUndefined();
+  },
+);
 it("refuses filesystem uncertainty", async () => {
   vi.spyOn(fs, "lstat").mockRejectedValue(Object.assign(new Error("denied"), { code: "EACCES" }));
   await expect(absent()).rejects.toMatchObject({

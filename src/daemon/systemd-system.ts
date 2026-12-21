@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -12,6 +11,7 @@ import {
 import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { formatServiceInspectionDetail } from "./service-runtime.js";
 import {
+  readBusctlFailureDetail,
   readSystemdBusOwner,
   readSystemdUnitObjectPath,
   systemdUnitCallArgs,
@@ -141,10 +141,9 @@ async function inspectLoadedSystemOwnership(
         if (result.code !== 0) {
           if (
             allowMissing &&
-            [
-              `Call failed: Unit ${unitName} not loaded.`,
-              `Call failed: Unit ${unitName} not found.`,
-            ].includes(stripAnsi(result.stderr).trim())
+            [`Unit ${unitName} not loaded.`, `Unit ${unitName} not found.`].includes(
+              readBusctlFailureDetail(result.stderr),
+            )
           ) {
             return missingUnit;
           }
