@@ -340,6 +340,17 @@ export function isSubagentDeliveryClosed(
   );
 }
 
+export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {
+  return (
+    entry.expectsCompletionMessage !== false &&
+    !isSubagentDeliveryClosed(entry) &&
+    !hasConsumedRequesterInput(entry) &&
+    entry.delivery?.queueId === undefined &&
+    entry.delivery?.disposition !== "delivered" &&
+    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
+  );
+}
+
 export function isSubagentDeliveryWithheld(entry: SubagentDeliverySuppressionFacts) {
   return isSubagentDeliveryClosed(entry) || entry.killIntent?.suppressTaskDelivery === true;
 }

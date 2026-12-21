@@ -1,8 +1,10 @@
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { projectChatDisplayMessagesWithState } from "../../gateway/chat-display-projection.js";
 import { sanitizeChatHistoryMessages } from "../../gateway/chat-display-projection.sanitize.js";
 import type { AssistantMessage } from "../../llm/types.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
@@ -17,12 +19,15 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
   buildCliAssistantTranscriptUsage,
+  collectCliNativeReplies,
   persistCliAssistantTranscript,
 } from "./cli-run-transcript.js";
 import { loadCliSessionContextEngineMessages } from "./session-history.js";
@@ -228,6 +233,43 @@ it.each([
   },
 );
 
+it.each([0, 25])(
+  "keeps a child's measured cache reads (%i) when the parent has no prompt",
+  async (cacheRead) => {
+    const { target, runParams, persist } = await transcriptFixture("zero-prompt");
+    const priced = await buildCliAssistantTranscriptUsage({
+      runParams,
+      modelId: "unpriced-cli-test-model",
+      usage: {
+        input: 0,
+        output: 3,
+        cacheRead: 0,
+        cacheWrite: 0,
+        cacheTelemetry: { state: "unavailable" },
+      },
+      childUsage: {
+        calls: [
+          {
+            model: "unpriced-child",
+            usage: { input: 90 - cacheRead, output: 20, cacheRead, cacheWrite: 10 },
+          },
+        ],
+        incomplete: false,
+      },
+    });
+    await persist({ usage: priced.usage });
+    const stored = await transcriptMessages(target);
+    for (const rows of [stored, sanitizeChatHistoryMessages(stored)]) {
+      expect(rows).toMatchObject([
+        {
+          usage: { input: 90 - cacheRead, output: 23, cacheRead, cacheWrite: 10, totalTokens: 123 },
+        },
+      ]);
+      expect(latestRunCacheHitRate(rows)).toBe(cacheRead / 100);
+    }
+  },
+);
+
 it.each([-1, 0, 1.5, 111, Infinity])(
   "rejects invalid partial coverage of %i tokens",
   (cacheUnmeasuredInput) => {
@@ -335,3 +377,138 @@ it.each([
     ]);
   },
 );
+
+it("hides Claude CLI notes until commentary is shown", async () => {
+  const { runParams, target, persist } = await transcriptFixture("native-commentary");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser({ ...collector.callbacks, onCommentaryText: () => {} });
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: "native",
+    uuid,
+    message: { id, content, stop_reason: null },
+  });
+  parser.push(
+    joinJsonlFrames(
+      snapshot("note", "response-tool", [{ type: "text", text: "Reading the file." }]),
+      snapshot("tool", "response-tool", [
+        { type: "tool_use", id: "read-file", name: "Read", input: {} },
+      ]),
+      {
+        type: "user",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "read-file", content: "Blue" }],
+        },
+      },
+      snapshot("answer", "response-final", [{ type: "text", text: "Alpha." }]),
+      { type: "result", subtype: "success", result: "Alpha." },
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  const rows = resolveCliAssistantRows({
+    output,
+    finalMessageText: output.text,
+    cliSessionId: "native",
+    nativeReplies: collector.replies.values(),
+    sourceReplyWasDelivered: false,
+  });
+  await persist(rows);
+  await persist(rows);
+  const messages = await transcriptMessages(target);
+  const texts = (options: { includeCommentaryFallbacks?: boolean }) =>
+    projectChatDisplayMessagesWithState(messages, { ...options, activity: false }).messages.map(
+      (message) => extractAssistantTranscriptSourceText(message),
+    );
+  expect(texts({})).toEqual(["Alpha."]);
+  expect(texts({ includeCommentaryFallbacks: true })).toEqual(["Reading the file.", "Alpha."]);
+  expect(await loadCliSessionContextEngineMessages({ sessionTarget: target })).toHaveLength(2);
+});
+
+it("retains a held response across a warning, trailing thinking and later silent work", async () => {
+  const { runParams, target, persist } = await transcriptFixture("derived-held");
+  const collector = collectCliNativeReplies(runParams, "fixture-model");
+  const parser = createClaudeParser(collector.callbacks);
+  const sessionId = "native-derived";
+  const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    type: "assistant",
+    session_id: sessionId,
+    uuid,
+    parent_tool_use_id: null,
+    message: { id, content, stop_reason: null },
+  });
+  const stop = (reason: string) => ({
+    type: "stream_event",
+    parent_tool_use_id: null,
+    event: { type: "message_delta", delta: { stop_reason: reason } },
+  });
+  const finish = (result: string, interim = false) => ({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    session_id: sessionId,
+    result,
+    stop_reason: "end_turn",
+    terminal_reason: "completed",
+    ...(interim ? { openclaw_interim_result: true } : {}),
+  });
+  const push = (...records: unknown[]) =>
+    parser.push(records.map((record) => JSON.stringify(record)).join("\n") + "\n");
+  push(
+    { type: "system", subtype: "init", session_id: sessionId },
+    snapshot("held-a", "response-held", [{ type: "text", text: "Alpha." }]),
+    snapshot("held-b", "response-held", [{ type: "text", text: "Beta." }]),
+    snapshot("held-thinking", "response-held", [
+      { type: "thinking", thinking: "Internal.", signature: "fixture" },
+    ]),
+    stop("end_turn"),
+    { type: "system", subtype: "notification", key: "stop-hook-error" },
+    finish("Alpha.Beta.", true),
+  );
+  expect(parser.getOutput()?.resumeCheckpointId).toBe("held-thinking");
+  push(finish("", true), finish("Alpha.Beta.", true));
+  push(
+    snapshot("later-text", "response-work", [{ type: "text", text: "Beta." }]),
+    snapshot("later-tool", "response-work", [
+      {
+        type: "tool_use",
+        id: "tool-derived",
+        name: "Read",
+        input: { file_path: "/fixture/data.txt" },
+      },
+    ]),
+    stop("tool_use"),
+    snapshot("silent", "response-silent", [{ type: "text", text: "NO_REPLY" }]),
+    stop("end_turn"),
+    finish("NO_REPLY"),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected native output");
+  }
+  await persist(
+    resolveCliAssistantRows({
+      output,
+      cliSessionId: sessionId,
+      nativeReplies: collector.replies.values(),
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  const projected = projectChatDisplayMessagesWithState(messages, {
+    includeCommentaryFallbacks: true,
+    activity: false,
+  }).messages;
+  expect(projected.filter((message) => !isRecord(message.openclawStreamFallback))).toMatchObject([
+    { content: [{ type: "text", text: "Alpha." }], __openclaw: { externalId: "held-a" } },
+    { content: [{ type: "text", text: "Beta." }], __openclaw: { externalId: "held-b" } },
+  ]);
+  expect(projected.filter((message) => isRecord(message.openclawStreamFallback))).toMatchObject([
+    { content: [{ type: "text", text: "Beta." }] },
+  ]);
+});

@@ -264,8 +264,16 @@ describe("streamSignalEvents", () => {
     ).rejects.toMatchObject({ name, message });
   });
 
-  it("rejects oversized SSE line buffers by byte size", async () => {
-    await expect(stream(await sse(`data: ${"🙂".repeat(262_145)}`))).rejects.toThrow(
+  it("delivers coalesced SSE events larger than the line limit in total", async () => {
+    const payloads = ["x".repeat(1_048_570), "second"];
+    const baseUrl = await sse(payloads.map((data) => `event: receive\ndata: ${data}\n\n`).join(""));
+    const received: (string | undefined)[] = [];
+    await stream(baseUrl, { onEvent: ({ data }) => received.push(data) });
+    expect(received).toEqual(payloads);
+  });
+
+  it.each(["", "\n"])("rejects oversized SSE lines ending in %j", async (ending) => {
+    await expect(stream(await sse(`data: ${"🙂".repeat(262_145)}${ending}`))).rejects.toThrow(
       "Signal SSE buffer exceeded size limit",
     );
   });

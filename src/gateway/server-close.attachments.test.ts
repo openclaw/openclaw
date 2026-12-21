@@ -2,6 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
@@ -53,13 +54,11 @@ it("joins detached request attachment cleanup before shared state closes", async
     );
     const [uploaded] = parsed.offloadedRefs;
     assert(uploaded, "request parser did not offload the attachment");
-    const deletionEntered = createDeferredCore();
-    const releaseDeletion = createDeferredCore();
+    const deletionGate = createEnteredGate();
     const deleteMediaBuffer = mediaStore.deleteMediaBuffer;
     vi.spyOn(mediaStore, "deleteMediaBuffer").mockImplementation(async (id, subdir) => {
       if (id === uploaded.id) {
-        deletionEntered.resolve();
-        await releaseDeletion.promise;
+        await deletionGate.hold();
       }
       await deleteMediaBuffer(id, subdir);
     });
@@ -71,7 +70,7 @@ it("joins detached request attachment cleanup before shared state closes", async
       return waitForDrains();
     });
     const discarded = attachments.discardPreparedInboundMedia(parsed.offloadedRefs);
-    await deletionEntered.promise;
+    await deletionGate.entered;
     const closing = closeGateway(createGatewayCloseTestDeps())({ reason: "test" });
     let observedDrain: Promise<void> | undefined;
     try {
@@ -85,7 +84,7 @@ it("joins detached request attachment cleanup before shared state closes", async
       expect(sharedStateLifecycle.has("open")).toBe(true);
       expect(await fs.readFile(uploaded.path, "utf8")).toBe("synthetic request attachment");
     } finally {
-      releaseDeletion.resolve();
+      deletionGate.release();
       await discarded;
       await observedDrain;
       await closing;

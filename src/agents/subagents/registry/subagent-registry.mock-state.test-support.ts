@@ -61,6 +61,7 @@ export function createSubagentRegistryMockState() {
           params?: Record<string, unknown>;
           scopes?: string[];
           timeoutMs?: number | null;
+          onDispatch?: () => void;
         }) => Promise<Record<string, unknown>>
       >(),
     onAgentEvent: vi.fn<(_handler: (event: AgentEventPayload) => void) => typeof noop>(() => noop),

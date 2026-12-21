@@ -1,5 +1,6 @@
 import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
 import type { SessionsListParams } from "../../../../packages/gateway-protocol/src/index.js";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import {
   expandSessionRowFacts,
   SESSION_ROWS_DELTA_PREFIX,
@@ -7,9 +8,11 @@ import {
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import type { SessionPatch } from "./patch.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import type {
+  SessionGateway,
   SessionListOptions,
   SessionRequestClient,
   SessionResetOptions,
@@ -56,6 +59,10 @@ export function buildSessionRequestParams(
   };
 }
 
+export function supportsWorkerKeyFilter(snapshot: SessionGateway["snapshot"]): boolean {
+  return isGatewayCapabilityAdvertised(snapshot, SESSION_LIST_EXCLUDE_SUBAGENT_KEYS) === true;
+}
+
 export function buildSessionListParams(options: SessionListOptions = {}): SessionsListParams {
   const params: SessionsListParams = {
     rowMode: options.rowMode ?? "compact",
@@ -75,7 +82,9 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeUnknown",
     "configuredAgentsOnly",
     "excludeSubagents",
+    "excludeSubagentKeys",
     "excludeCron",
+    "excludeCronKeys",
     "excludeSystem",
     "hasBoard",
   ] as const) {
@@ -84,6 +93,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     }
   }
   for (const key of [
+    "sidebarChildren",
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",

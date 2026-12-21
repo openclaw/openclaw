@@ -28,6 +28,7 @@ function recoveryLabel(action: ChatRunFailureAction) {
 }
 
 export function ChatRunFailureNotice(props: {
+  copySubmittedText?: (event: MouseEvent) => void;
   feedback?: ControlUiSurfaceProps["run-failure-feedback"];
   title: string;
   description?: string;
@@ -73,56 +74,70 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
+          <Show when={Boolean(props.description) && props.copySubmittedText}>
+            {(copy) => (
+              <button
+                type="button"
+                class="btn btn--sm chat-run-failure__action"
+                onClick={(event) => copy()(event)}
+              >
+                {t("chat.messages.copyMessageText")}
+              </button>
+            )}
+          </Show>
           <Show when={props.description && (waiting() || props.actions.length > 0)}>
             <div class="chat-run-failure__actions">
-              <Show
-                when={!waiting()}
-                fallback={
+              <For
+                each={
+                  waiting()
+                    ? props.actions.filter((action) => action.id === "choose_model")
+                    : props.actions
+                }
+                keyed={(action) => action.id}
+              >
+                {(current, index) => (
                   <button
                     type="button"
-                    class="btn btn--sm chat-run-failure__action"
-                    title={waiting()?.title}
+                    title={current().title}
+                    class={[
+                      "btn btn--sm chat-run-failure__action",
+                      {
+                        "chat-run-failure__retry":
+                          current().id === "retry" || current().id === "continue",
+                        primary: !waiting() && index() === props.actions.length - 1,
+                      },
+                    ]}
                     onClick={(event) => {
-                      if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+                      const action = current();
+                      if (
+                        (action.id === "retry" ||
+                          action.id === "continue" ||
+                          action.id === "schedule_retry") &&
+                        event.currentTarget.ownerDocument.activeElement === event.currentTarget
+                      ) {
                         props.onFocusComposer?.();
                       }
-                      waiting()?.cancel();
+                      action.run();
                     }}
                   >
-                    {t("common.cancel")}
+                    {recoveryLabel(current())}
                   </button>
-                }
-              >
-                <For each={props.actions} keyed={(action) => action.id}>
-                  {(current, index) => (
-                    <button
-                      type="button"
-                      title={current().title}
-                      class={[
-                        "btn btn--sm chat-run-failure__action",
-                        {
-                          "chat-run-failure__retry":
-                            current().id === "retry" || current().id === "continue",
-                          primary: index() === props.actions.length - 1,
-                        },
-                      ]}
-                      onClick={(event) => {
-                        const action = current();
-                        if (
-                          (action.id === "retry" ||
-                            action.id === "continue" ||
-                            action.id === "schedule_retry") &&
-                          event.currentTarget.ownerDocument.activeElement === event.currentTarget
-                        ) {
-                          props.onFocusComposer?.();
-                        }
-                        action.run();
-                      }}
-                    >
-                      {recoveryLabel(current())}
-                    </button>
-                  )}
-                </For>
+                )}
+              </For>
+              <Show when={waiting()}>
+                <button
+                  type="button"
+                  class="btn btn--sm chat-run-failure__action"
+                  title={waiting()?.title}
+                  onClick={(event) => {
+                    if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+                      props.onFocusComposer?.();
+                    }
+                    waiting()?.cancel();
+                  }}
+                >
+                  {t("common.cancel")}
+                </button>
               </Show>
             </div>
           </Show>

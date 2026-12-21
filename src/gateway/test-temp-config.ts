@@ -1,11 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  clearConfigCache,
-  resetConfigRuntimeState,
-  setRuntimeConfigSnapshot,
-} from "../config/config.js";
+import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 
@@ -24,7 +20,6 @@ export async function withTempConfig(params: {
 
   try {
     await writeFile(configPath, JSON.stringify(testConfig, null, 2), "utf-8");
-    clearConfigCache();
     resetConfigRuntimeState();
     clearSecretsRuntimeSnapshot();
     setRuntimeConfigSnapshot(testConfig, testConfig);
@@ -35,7 +30,6 @@ export async function withTempConfig(params: {
     } else {
       process.env.OPENCLAW_CONFIG_PATH = prevConfigPath;
     }
-    clearConfigCache();
     resetConfigRuntimeState();
     clearSecretsRuntimeSnapshot();
     await rm(dir, { recursive: true, force: true });

@@ -11,6 +11,7 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { sanitizeChatHistoryContentBlock } from "./chat-display-projection.sanitize.js";
 import type { PublicSessionCardFacts } from "./control-ui-public-session-card-facts.js";
+import { publicSessionEntryTitle } from "./control-ui-public-session-card-input.js";
 import {
   publicSessionMessageEntry,
   publicSessionMessageText,
@@ -274,6 +275,15 @@ function readAuthorizedTarget(
   return { target, source };
 }
 
+export function readPublicSessionShareTitle(
+  cfg: OpenClawConfig,
+  locator: PublicSessionShareLocator,
+  projection: SessionRowProjection,
+) {
+  const current = readAuthorizedTarget(cfg, locator, projection);
+  return current && publicSessionEntryTitle(current.target.entry);
+}
+
 export function isPublicSessionShareActive(
   cfg: OpenClawConfig,
   locator: PublicSessionShareLocator,
@@ -329,14 +339,9 @@ export async function readPublicSessionShare(
     ) {
       return null;
     }
-    const title = (
-      current.target.entry.label ||
-      current.target.entry.displayName ||
-      "Shared session"
-    ).trim();
     const record = options.card ? read.describe(queries()[0]!) : undefined;
     return {
-      title: title || "Shared session",
+      title: publicSessionEntryTitle(current.target.entry),
       messages: history.messages,
       totalMessages: history.totalMessages,
       truncated: "truncated" in history ? history.truncated : history.omittedOversized === true,

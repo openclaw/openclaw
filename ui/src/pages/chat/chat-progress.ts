@@ -21,7 +21,10 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 export function isContextCompactionMessage(message: unknown): boolean {
   const record = asRecord(message);
-  return record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE;
+  return (
+    asRecord(record?.["__openclaw"])?.kind === "compaction" ||
+    (record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE)
+  );
 }
 
 export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
@@ -30,7 +33,7 @@ export function matchesCompactionOperation(message: unknown, status: CompactionS
     status.runId &&
     marker?.runId === status.runId &&
     (!status.itemId || marker.itemId === status.itemId) &&
-    (marker.kind === "compaction" || isContextCompactionMessage(message)),
+    isContextCompactionMessage(message),
   );
 }
 
@@ -172,16 +175,17 @@ export function buildResetDividerItem(
   };
 }
 
-function queuedSendStarted(item: ChatQueueItem): boolean {
+function hasInlineSubmission(item: ChatQueueItem): boolean {
   return (
     (item.sendAttempts ?? 0) > 0 ||
-    (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number")
+    (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number") ||
+    (item.sendState === "failed" && item.attachments?.some((clip) => clip.recordedAudio) === true)
   );
 }
 
 export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
   return (
-    queuedSendStarted(item) &&
+    hasInlineSubmission(item) &&
     !item.localCommandName &&
     (item.sendState === "failed" ||
       item.sendState === "held" ||
@@ -192,7 +196,7 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
   return (
-    queuedSendStarted(item) &&
+    hasInlineSubmission(item) &&
     (item.sendState === "waiting-model" ||
       item.sendState === "submitting" ||
       item.sendState === "sending" ||

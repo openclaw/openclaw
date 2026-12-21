@@ -100,6 +100,11 @@ describe("scripts/run-vitest-profile", () => {
         preload,
         `import fs from 'node:fs';
 import {getVitestWorkerDescriptor} from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-descriptor.mts")).href)};
+if(process.argv[1]?.endsWith('run-vitest-profile-child.mts')){
+  fs.writeFileSync(${JSON.stringify(path.join(root, "native.json"))},JSON.stringify([
+    process.env.RAYON_NUM_THREADS,process.env.TOKIO_WORKER_THREADS
+  ]));
+}
 process.on('exit',()=>{
   const owner=getVitestWorkerDescriptor();
   if(owner) fs.appendFileSync(${JSON.stringify(owners)},JSON.stringify(owner)+'\\n');
@@ -139,6 +144,7 @@ process.on('exit',()=>{
         numPassedTests: 1,
         numFailedTests: 0,
       });
+      expect(scriptFiles(root).json("native.json")).toEqual(["1", "1"]);
       const descriptors: Array<{ directory: string }> = scriptFiles(root).jsonLines("owners.jsonl");
       expect(descriptors.length).toBeGreaterThan(0);
       for (const owner of descriptors) {

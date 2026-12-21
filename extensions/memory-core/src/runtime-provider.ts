@@ -1,6 +1,6 @@
 import type { MemoryPluginRuntime } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { configureMemoryCoreDreamingState } from "./dreaming-state.js";
+import { configureMemoryCoreState } from "./memory-core-state.js";
 import {
   closeAllMemorySearchManagers,
   closeMemorySearchManager,
@@ -11,7 +11,7 @@ import type { MemoryCoreRuntimeHost } from "./memory/runtime-host.js";
 
 export function createMemoryRuntime(host: MemoryCoreRuntimeHost) {
   if (host.openKeyedStore) {
-    configureMemoryCoreDreamingState(host.openKeyedStore);
+    configureMemoryCoreState(host.openKeyedStore);
   }
 
   return {

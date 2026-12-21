@@ -3,6 +3,7 @@ import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
+export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
 const REMEMBER_ITEMS_MAX = 20;
 
 const excerptGuidance =
@@ -62,7 +63,7 @@ const documentLines = Type.Required(Type.Pick(Evidence, ["start_line", "end_line
 const attribution = Type.Union([
   Type.String({
     minLength: 1,
-    maxLength: 1000,
+    maxLength: REMEMBER_ATTRIBUTION_MAX_CHARS,
     description: "Speaker of the quoted user message.",
   }),
   Type.Object(
@@ -170,7 +171,7 @@ export const FinishConversationInput = Type.Object(
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "If previousCursors marks recoverBoundary: true and the complete read returns only the message at the saved timestamp, refresh listing activity with knowledge_finish_conversation using the same sessionKey, saved through and lessons: []. Do not relearn that message.";
+  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
 
 export const conversationTools = {
   plan_conversations: {

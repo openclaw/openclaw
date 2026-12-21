@@ -5,6 +5,8 @@ import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginGenerationSourceCustody } from "../plugins/plugin-generation-source-lookup.js";
 import { ExitError } from "../runtime.js";
+import { readTrial, resolvePrefix } from "../update/store.js";
+import { getAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import { replayInterruptedStateUpgrade } from "./state-upgrade-replay.js";
 import {
   explainMachineFailure,
@@ -38,6 +40,12 @@ export async function upgradeStateOnGatewayStart(
   if (!admits({ configExists: raw !== undefined, mode })) {
     return undefined;
   }
+  const releaseTrial =
+    getAgentDatabaseStartupAdmission()?.updateCanary ||
+    (await readTrial(resolvePrefix(env)).then(
+      (trial) => trial?.phase === "trial",
+      () => true,
+    ));
   let lock: Awaited<ReturnType<typeof acquireGatewayLock>>;
   try {
     lock = await measureStateUpgradeStep("acquire", () =>
@@ -54,7 +62,13 @@ export async function upgradeStateOnGatewayStart(
   try {
     const result = await lock?.run(() =>
       withPluginGenerationSourceCustody(() =>
-        upgradeStateDirectory({ env, log, deferRecoveryCleanup }),
+        upgradeStateDirectory({
+          env,
+          log,
+          deferRecoveryCleanup,
+          skipCorruptAgentStores: !releaseTrial,
+          retainedRecoveryIntegrityCheck: "quick",
+        }),
       ),
     );
     if (result?.status === "refused") {

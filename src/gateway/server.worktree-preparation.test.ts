@@ -2,13 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { resolveBootstrapContextForRun } from "../agents/bootstrap-files.js";
+import { waitForGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
@@ -242,10 +238,7 @@ it("shares source waiting through preparation and final binding without charging
         gate.pause,
       );
       holders.push({ release: gate.release, settled });
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered, settled, "Source holder did not acquire custody"),
-        signal,
-      );
+      await waitForGate(gate.entered, settled, "Source holder did not acquire custody", signal);
       const release = async () => {
         gate.release();
         await settled;
@@ -413,7 +406,7 @@ it.for([
         { agentId: fixture.target.agentId, path: fixture.databasePath },
         held.pause,
       );
-      const queued = createDeferred<{ result: Promise<unknown> }>();
+      const queued = createTestCheckpoint<{ result: Promise<unknown> }>();
       const withCommit = fixture.prepared.withCommit!;
       fixture.prepared.withCommit = (bind) =>
         withCommit((...args) => {
@@ -428,15 +421,9 @@ it.for([
         });
       let binding: Promise<unknown> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(held.entered, writer, "Writer never entered"),
-          signal,
-        );
+        await waitForGate(held.entered, writer, "Writer never entered", signal);
         binding = fixture.bind().catch((error: unknown) => error);
-        const admission = await withinTest(
-          awaitGateBeforeSettlement(queued.promise, binding, "Bind never reached the writer"),
-          signal,
-        );
+        const admission = await queued.waitBefore(binding, "Bind never reached the writer", signal);
         fixture[cancellation].abort(new Error("Workspace preparation cancelled"));
         const error = await Promise.race([
           admission.result,
@@ -492,10 +479,7 @@ it.for([false, true])(
           settled = true;
         });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(effect.entered, binding, "Binding never committed"),
-          signal,
-        );
+        await waitForGate(effect.entered, binding, "Binding never committed", signal);
         expect(loadSessionEntry(fixture.target)?.worktree?.id).toBe(fixture.prepared.worktree?.id);
         if (cancel) {
           fixture.caller.abort(new Error("Cancelled after binding committed"));

@@ -12,6 +12,24 @@ import type { TranscriptReadRequests } from "./store-worker-contract.js";
 import type { TranscriptExportWriteKey } from "./store-worker.types.js";
 import type { TranscriptWriteOperations } from "./store-write.worker-contract.js";
 
+function unwrapTranscriptRead<Value>(
+  result:
+    | { ok: true; value: Value }
+    | {
+        ok: false;
+        error: { type: TranscriptLibraryError["type"]; message: string; maxBytes?: number };
+      },
+): Value {
+  if (!result.ok) {
+    throw new TranscriptLibraryError(
+      result.error.type,
+      result.error.message,
+      result.error.maxBytes,
+    );
+  }
+  return result.value;
+}
+
 export function createTranscriptStoreOperation(
   options: Pick<OpenClawStateDatabaseOptions, "env" | "path" | "readOnly">,
   assertOwner?: () => void,
@@ -22,6 +40,27 @@ export function createTranscriptStoreOperation(
     context.admission.assertCurrent();
     assertOwner?.();
   };
+  const read = async <Key extends keyof TranscriptReadRequests>(
+    type: Key,
+    request: OpenClawStateWorkerOperations[Key]["input"],
+  ): Promise<TranscriptReadRequests[Key]["output"]> => {
+    const input = { ...request, readOnly };
+    const result = await runOpenClawStateWorkerOperation(
+      context,
+      (scope) => scope.execute<Key>({ type, input }),
+      { assertCurrent },
+    );
+    assertCurrent();
+    if (!result.ok) {
+      throw new TranscriptLibraryError(
+        result.error.type,
+        result.error.message,
+        result.error.maxBytes,
+      );
+    }
+    return result.value;
+  };
+  const source = { env: context.environment, path: context.admission.databasePath };
   return {
     context,
     assertCurrent,
@@ -70,25 +109,34 @@ export function createTranscriptStoreOperation(
         scope.execute<Key>({ type, input: { ...input, lease: identity } }),
       );
     },
-    async read<Key extends keyof TranscriptReadRequests>(
-      type: Key,
-      request: OpenClawStateWorkerOperations[Key]["input"],
-    ): Promise<TranscriptReadRequests[Key]["output"]> {
-      const input = { ...request, readOnly };
-      const result = await runOpenClawStateWorkerOperation(
-        context,
-        (scope) => scope.execute<Key>({ type, input }),
-        { assertCurrent },
+    read,
+    async readEntries(
+      params: TranscriptReadRequests["transcripts.readEntries"]["input"],
+    ): Promise<TranscriptReadRequests["transcripts.readEntries"]["output"]> {
+      assertCurrent();
+      const reply = await executeExistingOpenClawStateRead(
+        source,
+        { type: "meetingTranscripts.readEntries", input: params },
+        { context, current: true },
       );
       assertCurrent();
-      if (!result.ok) {
-        throw new TranscriptLibraryError(
-          result.error.type,
-          result.error.message,
-          result.error.maxBytes,
-        );
-      }
-      return result.value;
+      return reply?.result
+        ? unwrapTranscriptRead(reply.result)
+        : read("transcripts.readEntries", { params });
+    },
+    async libraryEntry(
+      params: TranscriptReadRequests["transcripts.libraryEntry"]["input"],
+    ): Promise<TranscriptReadRequests["transcripts.libraryEntry"]["output"]> {
+      assertCurrent();
+      const reply = await executeExistingOpenClawStateRead(
+        source,
+        { type: "meetingTranscripts.libraryEntry", input: params },
+        { context, current: true },
+      );
+      assertCurrent();
+      return reply?.result
+        ? unwrapTranscriptRead(reply.result)
+        : read("transcripts.libraryEntry", { params });
     },
     async write<Key extends keyof TranscriptWriteOperations>(
       type: Key,

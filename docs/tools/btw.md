@@ -11,12 +11,12 @@ session** without adding it to conversation history. It is modeled after
 Claude Code's `/btw`, adapted to OpenClaw's Gateway and multi-channel
 architecture.
 
-BTW is a fork of the current chat for one question. Channel ingress (WhatsApp,
-Telegram, Discord), the TUI, and embedded `tui --local` use it. Control
-UI-class clients use Side chat instead, a persistent read-only RPC thread. Its
-first question lazily prepares bounded visible context from the selected
-session; a temporary history failure remains retryable and does not run as an
-empty session. Channels cannot use Side chat because they do not have an RPC
+Every side question is a fork of the current chat. Channel ingress (WhatsApp,
+Telegram, Discord), the TUI, and embedded `tui --local` ask one question per
+`/btw`. Control UI-class clients use Side chat, a persistent thread on the same
+fork: each question forks the chat's latest saved state and carries the
+person's earlier side questions and answers as reference text after the cached
+prefix. Channels cannot use Side chat because they do not have an RPC
 connection.
 
 ```text
@@ -51,6 +51,9 @@ agent is working on it and that its steps so far are not visible.
 
 Refused tool calls tell the model the same thing the side question does: do
 not continue, resume, or complete the unfinished task.
+
+If the chat and question exceed the embedded model's context limit, `/btw` and
+Side chat show an error. Compact the source chat with `/compact` before asking again.
 
 Chats whose model runs on a CLI backend use the backend's fork only when the
 backend declares subscription-auth dispatch. For any other CLI backend, `/btw`

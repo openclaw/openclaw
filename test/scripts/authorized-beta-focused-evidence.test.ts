@@ -472,17 +472,15 @@ function runCandidateVerifier(params: {
 
 function resolveFocusedProducer(
   options: {
-    annotatedTag?: boolean;
     boundary?: "docker" | "resolve";
-    consumer?: "ancestor" | "current" | "diverged";
-    missingTag?: boolean;
-    producer?: "policy-drift" | "unanchored" | "workflow-drift";
+    consumer?: "diverged";
+    producer?: "policy-drift" | "unanchored";
     run?: Record<string, unknown>;
     tag?: Record<string, unknown>;
   } = {},
 ) {
   const { policy, root } = fixturePolicy();
-  let producerSha = options.consumer === "current" ? policy.candidateSha : policy.baseCandidateSha;
+  let producerSha = policy.baseCandidateSha;
   const consumerSha = policy.candidateSha;
   if (options.consumer === "diverged" || options.producer) {
     if (options.producer === "unanchored") {
@@ -494,11 +492,6 @@ function resolveFocusedProducer(
       writeFileSync(
         join(root, "scripts", "authorized-beta-focused-policy.json"),
         JSON.stringify({ historicalToolingSha: "f".repeat(40) }),
-      );
-    } else if (options.producer === "workflow-drift") {
-      writeFileSync(
-        join(root, ".github", "workflows", "authorized-beta-focused-validation.yml"),
-        "name: Untrusted Validation\n",
       );
     } else {
       writeFileSync(join(root, "published.txt"), "protected producer branch\n");
@@ -543,7 +536,7 @@ function resolveFocusedProducer(
   };
   const tag = {
     ref: `refs/tags/${producerRef}`,
-    object: { sha: producerSha, type: options.annotatedTag ? "tag" : "commit" },
+    object: { sha: producerSha, type: "commit" },
     ...options.tag,
   };
   const result = spawnSync(
@@ -586,7 +579,7 @@ function resolveFocusedProducer(
         GITHUB_REPOSITORY: "openclaw/openclaw",
         MOCK_RUN_JSON: JSON.stringify(run),
         MOCK_TAG_JSON: JSON.stringify(tag),
-        MOCK_TAG_MISSING: String(options.missingTag ?? false),
+        MOCK_TAG_MISSING: "false",
         MOCK_COMPARE_JSON: JSON.stringify({
           status: options.producer === "unanchored" ? "diverged" : "ahead",
           merge_base_commit: { sha: policy.historicalToolingSha },

@@ -36,8 +36,8 @@ const log = createSubsystemLogger("memory");
 export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected readonly automaticRebuildNotice: { sequence: number; warning: string };
   private cacheRetireSince?: number;
-  protected constructor(notice?: { sequence: number; warning: string }) {
-    super();
+  protected constructor(notice?: { sequence: number; warning: string }, cliSignal?: AbortSignal) {
+    super(cliSignal);
     this.automaticRebuildNotice = notice ?? { sequence: 0, warning: "" };
   }
 
@@ -97,6 +97,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   ) {
     return createEmbeddingProvider({
       createProvider,
+      ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...(this.acquireLocalService ? { acquireLocalService: this.acquireLocalService } : {}),
@@ -169,6 +170,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
+    this.cliSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
     let needsFullReindex = Boolean(params?.force && !hasTargetSessionRequest);
     const isSearchBootstrap = params?.reason === "search-bootstrap";
@@ -209,6 +211,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         });
       }
       const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
+      this.cliSignal?.throwIfAborted();
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
@@ -239,6 +242,12 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
+        providerRebuildFrom: this.syncProviderGeneration
+          ? this.syncProviderGeneration.kind === "semantic"
+            ? this.syncProviderGeneration.runtime?.indexRebuildFrom
+            : undefined
+          : this.providerRuntime?.indexRebuildFrom,
+        documentPrefix: this.settings.inputFormat?.document,
         configuredSources: resolveConfiguredSourcesForMeta(this.sources),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
@@ -496,6 +505,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async activateFallbackProvider(reason: string): Promise<boolean> {
+    this.cliSignal?.throwIfAborted();
     if (this.closed) {
       return false;
     }

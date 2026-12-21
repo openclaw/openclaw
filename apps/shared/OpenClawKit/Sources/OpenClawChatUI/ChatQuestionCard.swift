@@ -105,6 +105,24 @@ public final class OpenClawQuestionCardModel: Identifiable {
         max(0, Int(ceil(Double(self.record.expiresatms) / 1000 - date.timeIntervalSince1970)))
     }
 
+    #if os(iOS)
+    func answerAnchor(in cells: [ChatAssistantListCell]) -> Int? {
+        guard self.record.status == .answered else { return nil }
+        let created = Double(self.record.createdatms)
+        return cells.last { cell in
+            guard let part = cell.part else { return false }
+            let message: OpenClawChatMessage? = switch part {
+            case let .row(.message(message)): message
+            case let .row(.completedWork(work)): work.messages.first
+            default: nil
+            }
+            guard let timestamp = message?.timestamp ?? part.timestamp, timestamp <= created else { return false }
+            guard let run = self.record.runid, let owner = message?.workRunID ?? part.runID else { return true }
+            return owner == run
+        }?.position
+    }
+    #endif
+
     public func toggleOption(questionID: String, value: String) {
         guard let question = self.record.questions.first(where: { $0.questionid == questionID }),
               question.options.contains(where: { ($0.value ?? $0.label) == value }),
@@ -903,9 +921,10 @@ private struct OpenClawQuestionCountdown: View {
 @MainActor
 struct OpenClawQuestionCards: View {
     let viewModel: OpenClawChatViewModel
+    let cards: [OpenClawQuestionCardModel]
 
     var body: some View {
-        ForEach(self.viewModel.visibleQuestionCards) { card in
+        ForEach(self.cards) { card in
             OpenClawQuestionCard(model: card) { [weak viewModel = self.viewModel] model in
                 await viewModel?.submitQuestion(model)
             } onSkip: { [weak viewModel = self.viewModel] model in

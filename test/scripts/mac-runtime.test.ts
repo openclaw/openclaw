@@ -362,6 +362,7 @@ if (fs.existsSync(${JSON.stringify(path.join(root, "reject-verification"))})) pr
     ["native-linux-arm64", "linux", "arm64", binaries.elf, []],
     ["@fixture/native-darwin-arm64", "darwin", "arm64", binaries.arm64, ["arm64"]],
     ["@fixture/native-linux-arm64", "linux", "arm64", binaries.elf, []],
+    ["@trycua/cua-driver-darwin-arm64", "darwin", "arm64", binaries.arm64, []],
   ] as const;
   for (const [name, os, cpu, bytes] of nativePackages) {
     const nativeRoot = path.join(packageRoot, "node_modules", name);
@@ -1266,7 +1267,7 @@ def run(args, **kwargs):
 subprocess.run = run
 @atexit.register
 def report():
-    record(batchCount=len(batches), maxBatch=max(batches), classified=sum(batches))
+    record(batchCount=len(batches), maxBatch=max(batches))
 `,
       );
       expectExit(result);
@@ -1424,17 +1425,17 @@ install_node() {
       const sentinel = "operator/.openclaw/state/sentinel";
       mkdirSync(home);
       put(sentinel, "operator-owned");
-      const nodeDir = path.join(prefix, "tools", "node-v24.22.1");
-      link(testNodeExecPath, "private/tools/node-v24.22.1/bin/node");
+      const nodeDir = path.join(prefix, "tools", "node-v24.24.0");
+      link(testNodeExecPath, "private/tools/node-v24.24.0/bin/node");
       put(
-        "private/tools/node-v24.22.1/bin/npm",
+        "private/tools/node-v24.24.0/bin/npm",
         `#!/bin/bash
 case "$1" in
   --version) echo 11.15.0 ;;
   config) echo null ;;
   install)
-    mkdir -p "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist"
-    touch "$HOME/../private/tools/node-v24.22.1/lib/node_modules/openclaw/dist/entry.js"
+    mkdir -p "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist"
+    touch "$HOME/../private/tools/node-v24.24.0/lib/node_modules/openclaw/dist/entry.js"
     ;;
   *) exit 4 ;;
 esac

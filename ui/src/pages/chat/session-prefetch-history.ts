@@ -119,7 +119,7 @@ export async function prefetchSessionHistory({
     }
     let existing = readSnapshot();
     if (!existing && store.readSavedAt(snapshotKey) !== null) {
-      existing = await store.read(snapshotKey);
+      existing = await store.warm(snapshotKey);
       if (!mayRequest()) {
         return;
       }

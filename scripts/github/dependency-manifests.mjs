@@ -10,7 +10,7 @@ import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
  * @typedef {{ path: string, fields: string[], previousPath?: string, maintainerUpdateOnly?: boolean }} DependencyManifestChange
  */
 
-const dependencyDeclarationFields = [
+export const dependencyDeclarationFields = [
   "dependencies",
   "devDependencies",
   "optionalDependencies",
@@ -104,14 +104,23 @@ async function isMaintainerUpdateOnly(
   headManifest,
   fields,
   isExistingDependency,
+  added,
 ) {
   const { isReleaseManifest } = loadSecurityReviewPolicy();
-  if (!baseManifest || !headManifest) {
+  if (
+    (!baseManifest && !added) ||
+    !headManifest ||
+    typeof headManifest !== "object" ||
+    Array.isArray(headManifest)
+  ) {
     return false;
   }
   for (const field of fields) {
-    const base = baseManifest[field];
+    const base = baseManifest?.[field];
     const head = headManifest[field];
+    if (added && (field === "name" || field === "version")) {
+      continue;
+    }
     if (field === "version") {
       if (
         !isReleaseManifest(path) ||
@@ -229,12 +238,19 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
   }
   async function isExistingDependency(name, version) {
     const source = registryDependencySource(version);
-    if (source === null) {
+    const workspaceRange =
+      typeof version === "string" ? /^workspace:(.*)$/u.exec(version)?.[1] : undefined;
+    const workspace =
+      workspaceRange !== undefined &&
+      (workspaceRange === "^" || workspaceRange === "~" || validRange(workspaceRange) !== null);
+    if (source === null && !workspace) {
       return false;
     }
     const matches = (manifest) =>
-      dependencyDeclarationFields.some(
-        (field) => registryDependencySource(manifest?.[field]?.[name]) === source,
+      dependencyDeclarationFields.some((field) =>
+        workspace
+          ? manifest?.[field]?.[name] === version
+          : registryDependencySource(manifest?.[field]?.[name]) === source,
       );
     if ([...baseManifests.values()].some(matches)) {
       return true;
@@ -283,7 +299,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
       ? await readJsonFileAtRef(api, { owner, repo, path: headPath, ref: pullRequest.head?.sha })
       : null;
     const fields = dependencyFieldChanges(baseManifest, headManifest);
-    if (fields.length > 0 || basePath !== headPath) {
+    if (fields.length > 0 || basePath !== headPath || file.status === "added") {
       changes.push({
         path: headPath,
         fields,
@@ -295,6 +311,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
             headManifest,
             fields,
             isExistingDependency,
+            file.status === "added" && baseManifest === null,
           )),
         ...(basePath !== headPath ? { previousPath: basePath } : {}),
       });
@@ -303,7 +320,10 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
   return changes;
 }
 
-export async function collectDependencyWorkspaceChanges(api, { owner, repo, pullRequest, files }) {
+export async function isMaintainerDependencyWorkspaceChange(
+  api,
+  { owner, repo, pullRequest, files },
+) {
   const workspacePath = "pnpm-workspace.yaml";
   if (
     !files.some(
@@ -311,7 +331,7 @@ export async function collectDependencyWorkspaceChanges(api, { owner, repo, pull
         file.filename === workspacePath && file.status === "modified" && !file.previous_filename,
     )
   ) {
-    return null;
+    return false;
   }
   const mergeBase = await readDependencyMergeBase(api, { owner, repo, pullRequest });
   const workspaces = await Promise.all(
@@ -323,7 +343,7 @@ export async function collectDependencyWorkspaceChanges(api, { owner, repo, pull
     }),
   );
   if (workspaces.some((value) => !value || typeof value !== "object" || Array.isArray(value))) {
-    return null;
+    return false;
   }
   const [base, head] = workspaces;
   const {
@@ -343,34 +363,16 @@ export async function collectDependencyWorkspaceChanges(api, { owner, repo, pull
     [basePatches, headPatches].some(
       (value) => !value || typeof value !== "object" || Array.isArray(value),
     ) ||
-    Object.entries(basePatches).some(
-      ([, path]) =>
-        typeof path !== "string" || !path.startsWith("patches/") || !path.endsWith(".patch"),
-    ) ||
-    Object.entries(headPatches).some(
-      ([name, path]) => !Object.hasOwn(basePatches, name) || basePatches[name] !== path,
+    [basePatches, headPatches].some((patches) =>
+      Object.values(patches).some(
+        (path) =>
+          typeof path !== "string" || !path.startsWith("patches/") || !path.endsWith(".patch"),
+      ),
     )
   ) {
-    return null;
+    return false;
   }
-  const removed = Object.entries(basePatches)
-    .filter(([name]) => !Object.hasOwn(headPatches, name))
-    .map(([specifier, path]) => ({ specifier, path }));
-  const removedPaths = new Set(removed.map(({ path }) => path));
-  const retainedPaths = new Set(Object.values(headPatches));
-  if (
-    files.some(
-      (file) =>
-        [file.filename, file.previous_filename].some((path) => path?.startsWith("patches/")) &&
-        (file.status !== "removed" ||
-          file.previous_filename ||
-          !removedPaths.has(file.filename) ||
-          retainedPaths.has(file.filename)),
-    )
-  ) {
-    return null;
-  }
-  return removed.length > 0 || !isDeepStrictEqual(baseOverrides, headOverrides)
-    ? { patchRemovals: removed }
-    : null;
+  return (
+    !isDeepStrictEqual(basePatches, headPatches) || !isDeepStrictEqual(baseOverrides, headOverrides)
+  );
 }

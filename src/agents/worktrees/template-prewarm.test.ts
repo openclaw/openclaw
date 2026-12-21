@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createDeferred,
   awaitGateBeforeSettlement,
@@ -15,6 +15,7 @@ import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environment
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as processExec from "../../process/exec.js";
+import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
@@ -25,6 +26,7 @@ import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
+import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
 import { ManagedWorktreeService, managedWorktrees } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -50,6 +52,9 @@ async function fixture() {
   const backend = createCopyWorktreeBackend();
   vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
   const service = new ManagedWorktreeService({ getConfig: () => config });
+  // Stands in for Gateway maintenance, the background refresh owner.
+  const refresh = vi.fn();
+  onTestFinished(service.onTemplateUsed(refresh));
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const advance = async (contents: string) => {
@@ -71,6 +76,7 @@ async function fixture() {
     repo,
     backend,
     service,
+    refresh,
     config,
     advance,
     pass,
@@ -199,27 +205,121 @@ it("retires a template whose in-place advance is aborted instead of leaving it p
   expect(await git(next.path, "status", "--porcelain")).toBe("");
 });
 
-it("creates from a ready template without fetching, advancing, checking out or refreshing its index", async () => {
+it("checks out the first chat directly and reuses the independent background template", async () => {
   const f = await fixture();
-  await f.create("first");
+  await runWithGatewayRootWorkAdmissionForTest(async () => {
+    const first = await f.service.create({
+      repoRoot: f.repo,
+      ownerKind: "session",
+      ownerId: "agent:main:project-first",
+      onPromptReady: async () => {},
+    });
+    await f.pass();
+    expect(await sourceTemplates()).toHaveLength(0);
+    await fs.writeFile(path.join(first.path, "README.md"), "private edit");
+    expect(f.refresh).not.toHaveBeenCalled();
+  });
+  expect(f.refresh).toHaveBeenCalledWith(f.repo);
+  await f.pass();
   const [template] = await sourceTemplates();
-  await f.advance("ahead\n");
-  const commands = vi.spyOn(gitExec, "executeGitCommand");
+  expect(await fs.readFile(path.join(template!.path, "README.md"), "utf8")).toBe("base\n");
+  const tip = await advanceLocal(f.repo, "ahead\n");
+  await git(f.repo, "push", "origin", "main");
   const clones = vi.mocked(f.backend.cloneTemplate).mock.calls.length;
 
   const second = await f.create("second");
 
-  expect(await git(second.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+  expect(await git(second.path, "rev-parse", "HEAD")).toBe(tip);
+  expect(await fs.readFile(path.join(second.path, "README.md"), "utf8")).toBe("ahead\n");
+  expect(await git(template!.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
   expect(await git(second.path, "rev-parse", "--symbolic-full-name", "@{upstream}")).toBe(
     "refs/remotes/origin/main",
   );
   expect(await git(second.path, "status", "--porcelain")).toBe("");
   expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - clones).toBe(1);
   expect(f.backend.createTemplate).toHaveBeenCalledOnce();
-  const slowPath = new Set(["fetch", "ls-remote", "read-tree", "checkout-index", "update-index"]);
-  expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
-    [],
+
+  await f.pass();
+  expect(await git(template!.path, "rev-parse", "HEAD")).toBe(tip);
+});
+
+it("does not schedule background builds when the first chat uses a filter", async () => {
+  const f = await fixture();
+  await git(f.repo, "config", "filter.lfs.required", "false");
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
+  await git(f.repo, "add", ".gitattributes");
+  await f.advance("filtered\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm");
+  await f.service.create({
+    repoRoot: f.repo,
+    ownerKind: "session",
+    ownerId: "agent:main:filtered",
+    onPromptReady: async () => {},
+  });
+  await f.pass();
+  await f.pass();
+  expect(prewarm).not.toHaveBeenCalled();
+  expect(recentWorktreeTemplates(process.env).size).toBe(0);
+});
+
+it("keeps sandbox dependencies ready when a filter stops ordinary snapshots", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("sandbox");
+  await git(f.repo, "config", "filter.lfs.required", "false");
+  await f.create("seed");
+  expect(await sourceTemplates()).toHaveLength(2);
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
+  await git(f.repo, "add", ".gitattributes");
+  const tip = await f.advance("filtered\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm");
+  await f.pass();
+  expect(f.install).toHaveBeenCalledOnce();
+  await f.pass();
+  expect(prewarm.mock.calls.map(([request]) => request.sourceOnly)).toEqual([true]);
+  const next = await f.create("filtered");
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+});
+
+it("prewarms the current local sandbox base from recent source templates after restart", async () => {
+  const f = await sandboxFixture();
+  await git(f.repo, "remote", "remove", "origin");
+  await f.createSession("previous");
+  const recipes = recentWorktreeTemplates(process.env);
+  expect(recipes.size).toBe(1);
+  recipes.clear();
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md text eol=lf\n");
+  await git(f.repo, "add", ".gitattributes");
+  const tip = await advanceLocal(f.repo, "new default\n");
+
+  await f.pass();
+  const template = (await registry.listTemplatesAsync(process.env)).find(
+    (row) => row.backend.startsWith("sandbox-") && row.status === "ready",
   );
+  expect(template?.sourceCommit).toBe(tip);
+  expect(f.install).toHaveBeenCalledOnce();
+  using next = await f.send(await f.createSession("next"));
+  expect(await git(next!.workspaceDir, "rev-parse", "HEAD")).toBe(tip);
+  expect(
+    await fs.readFile(path.join(next!.workspaceDir, "node_modules/source-derived.txt"), "utf8"),
+  ).toBe("new default\n");
+  expect(f.install).toHaveBeenCalledOnce();
+});
+
+it("uses a push from another clone before background refresh advances the template", async () => {
+  const f = await fixture();
+  await f.create("first");
+  // Another clone pushes, so this repository's origin/main still matches the template.
+  const other = path.join(f.root, "other");
+  await git(f.root, "clone", "--quiet", await git(f.repo, "remote", "get-url", "origin"), other);
+  await git(other, "config", "user.name", "OpenClaw Test");
+  await git(other, "config", "user.email", "openclaw-test@example.invalid");
+  const tip = await advanceLocal(other, "ahead\n");
+  await git(other, "push", "origin", "main");
+  f.tick(31_000);
+
+  const next = await f.create("after-push");
+
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
 });
 
 it("does not start a default create at a template built from another branch", async () => {
@@ -242,7 +342,8 @@ it("does not start a default create at a template built from another branch", as
 
 it("starts an explicit default-branch request at its tip, not a stale template", async () => {
   const f = await fixture();
-  await f.create("first");
+  const first = await f.create("first");
+  const pinned = await git(first.path, "rev-parse", "HEAD");
   const tip = await f.advance("ahead\n");
 
   const next = await f.service.create({
@@ -252,6 +353,9 @@ it("starts an explicit default-branch request at its tip, not a stale template",
   });
 
   expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+  await f.service.create({ repoRoot: f.repo, name: "pinned", baseRef: pinned });
+  await f.pass();
+  expect((await sourceTemplates()).map((row) => row.sourceCommit)).toEqual([tip]);
 });
 
 it("estimates the full checkout before admitting it when the template clone fails", async () => {
@@ -406,6 +510,7 @@ it.each([false, true])(
     const indexBefore = await fs.readFile(index);
     const indexStatBefore = await fs.stat(index);
     const before = vi.mocked(f.backend.cloneTemplate).mock.calls.length;
+    const commands = vi.spyOn(gitExec, "executeGitCommand");
     const second = await f.service.create({
       repoRoot: f.repo,
       name: "second",
@@ -415,6 +520,10 @@ it.each([false, true])(
     expect(await fs.readFile(path.join(second.path, "README.md"), "utf8")).toBe("advanced\n");
     expect(await git(second.path, "status", "--porcelain")).toBe("");
     expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - before).toBe(1);
+    const fullCheckout = new Set(["fetch", "read-tree", "checkout-index", "update-index"]);
+    expect(commands.mock.calls.some(([, args]) => args.some((arg) => fullCheckout.has(arg)))).toBe(
+      false,
+    );
     expect(await fs.readFile(index)).toEqual(indexBefore);
     expect((await fs.stat(index)).mtimeMs).toBe(indexStatBefore.mtimeMs);
   },
@@ -531,6 +640,15 @@ it("skips idle discovery for a sandbox-writable source until the config makes it
   expect(await git(second.workspaceDir, "rev-parse", "HEAD")).toBe(target);
   expect(clone).toHaveBeenCalledTimes(1);
   expect(built).not.toHaveBeenCalled();
+
+  const service = new ManagedWorktreeService({ getConfig: () => writable });
+  await service.create({
+    repoRoot: f.repo,
+    ownerKind: "session",
+    ownerId: "agent:main:ordinary",
+    onPromptReady: async () => {},
+  });
+  expect(built).toHaveBeenCalledOnce();
 });
 
 it("does not hand a skipped background refill to dependency preparation", async () => {
@@ -826,6 +944,56 @@ it("coalesces observed advances while the template is advancing", async () => {
   expect(await git((await f.create("latest")).path, "rev-parse", "HEAD")).toBe(d);
   expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - before).toBe(1);
 });
+
+it("keeps the failed discovery deadline when a successful create registers a new recipe", async () => {
+  const f = await fixture();
+  await f.create("seed");
+  expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  await expectDiscoveryCooldownAfterFailure(f, f.create);
+});
+
+it("keeps the failed discovery deadline for a source template restored after restart", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("previous");
+  const recipes = recentWorktreeTemplates(process.env);
+  expect(recipes.size).toBe(1);
+  recipes.clear();
+
+  await expectDiscoveryCooldownAfterFailure(f, f.createSession);
+});
+
+async function expectDiscoveryCooldownAfterFailure(
+  f: Awaited<ReturnType<typeof fixture>>,
+  create: (name: string) => Promise<unknown>,
+) {
+  f.tick(31_000);
+  const retryAt = Date.now() + 120_000;
+  const origin = path.join(f.root, "remote.git");
+  const offline = path.join(f.root, "offline.git");
+  await fs.rename(origin, offline);
+  try {
+    await f.pass();
+    expect(recentWorktreeTemplates(process.env).size).toBe(0);
+  } finally {
+    await fs.rename(offline, origin);
+  }
+
+  await create("resumed");
+  expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  const tip = await f.advance("after recovery\n");
+  const observed: string[] = [];
+  using _ = observeWorktreeBase((repo, commit) => {
+    if (repo === f.repo) {
+      observed.push(commit);
+    }
+  });
+  f.tick(retryAt - Date.now() - 1);
+  await f.pass();
+  expect(observed).toEqual([]);
+  f.tick(1);
+  await f.pass();
+  expect(observed).toEqual([tip]);
+}
 
 it("bounds discovery to recent successful creates, idle admission and a repository cooldown", async () => {
   const f = await fixture();

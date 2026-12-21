@@ -20,6 +20,9 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
         return undefined;
       }
       const { surface: panel, trigger } = props.readMenu().overlay;
+      if (panel.dataset.phase === "hidden") {
+        return undefined;
+      }
       if (panel.hasAttribute("data-picker-phone-sheet")) {
         return () => {
           panel.style.removeProperty("height");

@@ -21,12 +21,36 @@ DM pairing applies to channels that implement OpenClaw's pairing API. With DM
 policy `pairing`, unknown senders get a short code and their message is **not
 processed** until you approve.
 
-Default DM policies are documented in: [Security](/gateway/security)
+### DM policies
 
-`dmPolicy: "open"` is public only when the effective DM allowlist includes `"*"`.
-Setup and validation require that wildcard for public-open configs. If existing
-state contains `open` with concrete `allowFrom` entries, runtime still admits
-only those senders, and pairing-store approvals do not widen `open` access.
+This page owns the DM access rules shared by every DM-capable channel. Each
+channel page documents only its sender ID format, its config path, and its
+exceptions. Group access is separate; see [Groups](/channels/groups).
+
+Set `channels.<channel>.dmPolicy` (some channels use `channels.<channel>.dm.policy`).
+`channels.<channel>.allowFrom` is the DM allowlist.
+
+| `dmPolicy`          | Behavior                                                                                                         |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `pairing` (default) | Unknown senders get a pairing code. Their messages are not processed until you approve the code.                 |
+| `allowlist`         | Only senders in `allowFrom` are admitted. Unknown senders are blocked without a pairing code.                    |
+| `open`              | Anyone can DM. The effective `allowFrom` must include `"*"`. Concrete entries without `"*"` still narrow access. |
+| `disabled`          | Inbound DMs are ignored.                                                                                         |
+
+Shared rules:
+
+- `allowFrom` entries use the channel's stable sender IDs, or `accessGroup:<name>`
+  for a [reusable sender group](#reusable-sender-groups). Prefer IDs over names,
+  handles, or display names, which can change.
+- Setup and validation require the `"*"` wildcard for public `open` configs. If
+  existing state contains `open` with concrete `allowFrom` entries, runtime admits
+  only those senders, and pairing-store approvals do not widen `open` access.
+- For a one-owner bot, prefer `allowlist` with your own ID over relying on an
+  earlier pairing approval.
+- Pairing approval grants DM access only. It does not authorize group senders.
+  Command ownership is a separate opt-in (see [Approve from the CLI](#approve-from-the-cli)).
+- Policy changes apply to new messages. A turn that is already admitted keeps the
+  settings it was admitted with.
 
 Pairing codes:
 

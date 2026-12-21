@@ -178,6 +178,7 @@ export function normalizeFallbackFailureReason(
   stepName: string,
 ): NonNullable<UpdateRunResult["reason"]> {
   switch (stepName) {
+    case "package-pack":
     case "package-install":
     case "package-install-omit-optional":
     case "package-install-prefer-online":
