@@ -1,3 +1,4 @@
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
@@ -444,6 +445,9 @@ export function encodeRun(input: UpdateRunRecord, options: UpdateRunLedgerOption
         })),
       },
       (value, key) => {
+        if (key === "configValuePath" && !path.isAbsolute(value)) {
+          return value;
+        }
         let text = redactSensitiveText(value, { mode: "tools" });
         for (const [pattern, replacement] of redactPaths) {
           text = text.replace(pattern, () => replacement);

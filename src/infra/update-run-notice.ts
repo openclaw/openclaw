@@ -181,12 +181,26 @@ export function renderUpdateRunSummary(
           ),
         ]
       : [];
-  const settingsChanges = migrations.length
-    ? [
-        "Settings changed:",
-        ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
-      ]
-    : [];
+  const configKeys =
+    run.status === "succeeded" || (run.status === "skipped" && run.reason === "already-current")
+      ? [
+          ...new Set(
+            run.steps?.flatMap((step) =>
+              step.status === "completed" && step.configChange?.kind === "key"
+                ? [step.configChange.key]
+                : [],
+            ),
+          ),
+        ]
+      : [];
+  const settingsChanges =
+    migrations.length || configKeys.length
+      ? [
+          "Settings changed:",
+          ...migrations.map((message) => `- ${message.replace(/\s+/gu, " ").trim()}`),
+          ...configKeys.map((key) => "- Doctor changed config key: " + key + "."),
+        ]
+      : [];
   if (failedStep && (run.status === "succeeded" || run.status === "skipped")) {
     const pluginRetry =
       failedStep.step === "plugins"

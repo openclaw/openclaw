@@ -107,6 +107,26 @@ beforeEach(async () => {
     .run(...Object.values(row));
 });
 
+it("keeps startup config value hashes private to the update ledger", () => {
+  const input = record({
+    steps: [
+      {
+        step: "doctor-config:gateway-startup:fixture",
+        status: "in_progress",
+        detail: "Doctor changed config key: session.",
+        configChange: { kind: "key", key: "session" },
+        configValueHash: "d".repeat(64),
+      },
+    ],
+  });
+  persist(input);
+  const recovered = read();
+  expect(recovered.steps[0]?.configValueHash).toBe("d".repeat(64));
+  const published = toPublicUpdateRun(recovered);
+  expect(Value.Check(WireRunSchema, published)).toBe(true);
+  expect(published.steps[0]).not.toHaveProperty("configValueHash");
+});
+
 it("retains named risk through 10.2/10.3-compatible compaction and reopen", () => {
   const dataAtRisk = "unreadable-state";
   const recovery = {

@@ -126,12 +126,20 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
   if (origin.previousDrivers) {
     origin.previousDrivers = origin.previousDrivers.map(toUpdateRunDriver);
   }
+  const steps = record.steps.map(
+    ({
+      configValueHash: _configValueHash,
+      configValuePath: _configValuePath,
+      configValueKey: _configValueKey,
+      ...step
+    }) => step,
+  );
   const verification = { ...record.verification };
   if (verification.recovery?.serviceRestartSafe === false) {
     verification.recovery = { ...verification.recovery };
     delete verification.recovery.dataAtRisk;
   }
-  return { ...record, origin, verification };
+  return { ...record, origin, steps, verification };
 }
 export type UpdateRunPhase = UpdateRunRecord["phase"];
 export type UpdateRunStep = UpdateRunRecord["steps"][number];

@@ -7,6 +7,8 @@ import type { DoctorStartupMigration } from "../commands/doctor-startup-migratio
 import type { LegacyConfigUpdatePlan } from "../commands/doctor/legacy-config-repair.js";
 import type { AutomaticConfigRepairPlan } from "../commands/doctor/shared/automatic-config-repair.js";
 import { createConfigIO, readConfigSnapshotBeforeEngineSelection } from "../config/io.factory.js";
+import { hashConfigRaw } from "../config/io.read-helpers.js";
+import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { resolveIsConfigReadOnly, resolveStateDir } from "../config/paths.js";
 import { shouldWarnOnTouchedVersion } from "../config/version.js";
 import { resolveDatabaseEngineSelection } from "../infra/database-engine/config.js";
@@ -19,6 +21,11 @@ import {
 } from "../infra/schema-migration-diagnostics.js";
 import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
+import { setUpdateDoctorConfigWriteIntentHandler } from "../infra/update-doctor-config-capture.js";
+import type { UpdateDoctorConfigChange } from "../infra/update-doctor-config.js";
+import { getUpdateRunAsync } from "../infra/update-run-reader.js";
+import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
+import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -60,6 +67,189 @@ export async function recordCommittedTrialConvergence(): Promise<void> {
   await writeConfigMachineStateAsync(CONVERGED_BUILD_KEY, converged.buildId, {
     env: converged.env,
   });
+}
+
+function resolveStartupConfigChangeStepName(key: string): string {
+  const configChange = { kind: "key", key };
+  const identifier = hashConfigRaw(JSON.stringify(configChange)).slice(0, 16);
+  return "doctor-config:gateway-startup:" + identifier;
+}
+
+function resolveStartupConfigValueHash(runId: string, value: unknown): string {
+  const serialized = JSON.stringify(value) ?? "undefined";
+  return hashConfigRaw(runId + ":" + serialized);
+}
+
+async function persistStartupConfigChangeSteps(params: {
+  runId: string;
+  env: NodeJS.ProcessEnv;
+  inputConfig: unknown;
+  outputJson: string;
+  configPath: string;
+  valuePath?: string;
+  log: { warn: (message: string) => void };
+}): Promise<void> {
+  const inputConfig = params.inputConfig;
+  if (!isRecord(inputConfig)) {
+    return;
+  }
+  let outputConfig: unknown;
+  try {
+    outputConfig = JSON.parse(params.outputJson);
+  } catch {
+    params.log.warn("Startup config changes could not be attached to their update run.");
+    return;
+  }
+  if (!isRecord(outputConfig)) {
+    params.log.warn("Startup config changes could not be attached to their update run.");
+    return;
+  }
+  const keys = [...new Set([...Object.keys(inputConfig), ...Object.keys(outputConfig)])]
+    .filter((key) => !isDeepStrictEqual(inputConfig[key], outputConfig[key]))
+    .toSorted();
+  const valuePath = params.valuePath
+    ? path.relative(path.dirname(params.configPath), path.resolve(params.valuePath))
+    : undefined;
+  for (const key of keys) {
+    const displayKey = valuePath ? valuePath + ":" + key : key;
+    const configChange: UpdateDoctorConfigChange = { kind: "key", key: displayKey };
+    const row = updateRunStepsFromResultStep({
+      name: "gateway startup doctor",
+      exitCode: 0,
+      configChanges: [configChange],
+    }).find((step) => step.configChange?.kind === "key");
+    if (!row) {
+      continue;
+    }
+    const step = {
+      ...row,
+      step: resolveStartupConfigChangeStepName(displayKey),
+      status: "skipped" as const,
+      endedAtMs: Date.now(),
+      configValueHash: resolveStartupConfigValueHash(params.runId, outputConfig[key]),
+      ...(valuePath
+        ? {
+            configValuePath: valuePath,
+            configValueKey: key,
+          }
+        : {}),
+    };
+    try {
+      const recorded = await recordUpdateRunStepAsync(params.runId, step, { env: params.env });
+      if (
+        !recorded?.steps.some(
+          (candidate) =>
+            candidate.step === step.step &&
+            candidate.status === "skipped" &&
+            candidate.configValueHash === step.configValueHash,
+        )
+      ) {
+        params.log.warn("Startup config changes could not be attached to their update run.");
+      }
+    } catch {
+      params.log.warn("Startup config changes could not be attached to their update run.");
+    }
+  }
+}
+
+function pendingStartupConfigChangeIsCommitted(
+  step: Pick<
+    import("../infra/update-run-record.js").UpdateRunStep,
+    "configChange" | "configValueHash" | "configValuePath" | "configValueKey"
+  >,
+  currentConfig: unknown,
+  runId: string,
+  configPath: string,
+): boolean | undefined {
+  if (step.configChange?.kind !== "key" || !step.configValueHash) {
+    return undefined;
+  }
+  let currentValue: unknown;
+  if (step.configValuePath && step.configValueKey) {
+    try {
+      const includePath = path.resolve(path.dirname(configPath), step.configValuePath);
+      const parsed = parseJsonWithJson5Fallback(fs.readFileSync(includePath, "utf8"));
+      currentValue = isRecord(parsed) ? parsed[step.configValueKey] : undefined;
+    } catch {
+      return undefined;
+    }
+  } else {
+    if (!isRecord(currentConfig)) {
+      return undefined;
+    }
+    currentValue = currentConfig[step.configChange.key];
+  }
+  return step.configValueHash === resolveStartupConfigValueHash(runId, currentValue);
+}
+
+async function reconcileStartupConfigChangeSteps(params: {
+  runId: string;
+  env: NodeJS.ProcessEnv;
+  configIO: Awaited<ReturnType<typeof createConfigIO>>;
+  configPath: string;
+  log: { warn: (message: string) => void };
+}): Promise<void> {
+  let update: Awaited<ReturnType<typeof getUpdateRunAsync>>;
+  let currentConfig: unknown;
+  try {
+    [update, currentConfig] = await Promise.all([
+      getUpdateRunAsync(params.runId, { env: params.env }),
+      params.configIO.readConfigFileSnapshotForWrite().then(({ snapshot }) => snapshot.parsed),
+    ]);
+  } catch {
+    params.log.warn("Startup config receipts could not be checked against the update run.");
+    return;
+  }
+  for (const step of update?.steps ?? []) {
+    if (
+      !step.step.startsWith("doctor-config:gateway-startup:") ||
+      (step.status !== "pending" && step.status !== "skipped" && step.status !== "in_progress")
+    ) {
+      continue;
+    }
+    const committed = pendingStartupConfigChangeIsCommitted(
+      step,
+      currentConfig,
+      params.runId,
+      params.configPath,
+    );
+    if (committed === undefined) {
+      params.log.warn(
+        "A startup config receipt could not be verified against its committed value.",
+      );
+      continue;
+    }
+    const status = committed ? "in_progress" : "skipped";
+    if (status === step.status) {
+      continue;
+    }
+    try {
+      const recorded = await recordUpdateRunStepAsync(
+        params.runId,
+        {
+          ...step,
+          status,
+          ...(committed
+            ? { startedAtMs: Date.now(), endedAtMs: undefined }
+            : { endedAtMs: Date.now() }),
+        },
+        { env: params.env },
+      );
+      if (
+        !recorded?.steps.some(
+          (candidate) => candidate.step === step.step && candidate.status === status,
+        )
+      ) {
+        params.log.warn(
+          "A startup config receipt could not be reconciled in its update run.",
+        );
+      }
+    } catch {
+      params.log.warn(
+        "A startup config receipt could not be reconciled in its update run.",
+      );
+    }
+  }
 }
 
 export function measureStateUpgradeStep<T, Args extends unknown[]>(
@@ -125,8 +315,10 @@ export async function upgradeStateDirectory(params: {
   deferRecoveryCleanup?: (cleanup: StateUpgradeRecoveryCleanup) => boolean;
   skipCorruptAgentStores?: boolean;
   retainedRecoveryIntegrityCheck?: "quick";
+  updateRunId?: string;
 }): Promise<StateUpgradeResult> {
   const { env, log } = params;
+  const updateRunId = params.updateRunId;
   const stateDir = path.resolve(resolveStateDir(env));
   if (!fs.existsSync(stateDir)) {
     return { status: "current" };
@@ -144,6 +336,19 @@ export async function upgradeStateDirectory(params: {
       return { configIO: io, ...(await io.readConfigFileSnapshotForWrite()) };
     },
   );
+  if (updateRunId) {
+    setUpdateDoctorConfigWriteIntentHandler((inputConfig, outputJson, valuePath) =>
+      persistStartupConfigChangeSteps({
+        runId: updateRunId,
+        env,
+        inputConfig,
+        outputJson,
+        configPath: snapshot.path,
+        valuePath,
+        log,
+      }),
+    );
+  }
   const initialSelection = await resolveDatabaseEngineSelection(snapshot.config, env);
   const inventory = await measureStateUpgradeStep("database-inventory", () =>
     withDatabaseEngineSelection(initialSelection, () =>
@@ -766,6 +971,9 @@ export async function upgradeStateDirectory(params: {
                   jsonMode: true,
                 });
                 upgraded ||= repaired.repaired;
+                if (repaired.repaired) {
+                  upgraded = true;
+                }
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);
                 }
@@ -845,6 +1053,15 @@ export async function upgradeStateDirectory(params: {
       }
     },
   );
+  if (updateRunId) {
+    await reconcileStartupConfigChangeSteps({
+      runId: updateRunId,
+      env,
+      configIO,
+      configPath: snapshot.path,
+      log,
+    });
+  }
   return result;
 }
 

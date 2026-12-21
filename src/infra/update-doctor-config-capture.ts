@@ -10,9 +10,16 @@ import type {
   UpdateDoctorConfigWriteRefusal,
 } from "./update-doctor-config.js";
 
+type UpdateDoctorConfigWriteIntent = (
+  inputConfig: unknown,
+  outputJson: string,
+  valuePath?: string,
+) => Promise<void>;
+
 const doctorConfigWrites = new AsyncLocalStorage<{
   capture: DoctorConfigCapture;
   authority?: DoctorConfigWriteAuthority;
+  onWriteIntent?: UpdateDoctorConfigWriteIntent;
 }>();
 
 export function getUpdateDoctorConfigCapture(): DoctorConfigCapture | undefined {
@@ -30,6 +37,7 @@ export function runWithUpdateDoctorConfigCapture<T>(
       authority: authority
         ? { inputHash: authority.inputHash, assertCurrent: authority.assertCurrent }
         : undefined,
+      onWriteIntent: undefined,
     },
     () => run(capture),
   );
@@ -96,6 +104,28 @@ export function recordUpdateDoctorConfigFileWrite(
     delete write.inputHash;
   }
   write.hash = hash;
+}
+
+export function setUpdateDoctorConfigWriteIntentHandler(
+  handler: UpdateDoctorConfigWriteIntent,
+): void {
+  const context = doctorConfigWrites.getStore();
+  if (context) {
+    context.onWriteIntent = handler;
+  }
+}
+
+export async function recordUpdateDoctorConfigWriteIntent(
+  configPath: string,
+  inputConfig: unknown,
+  outputJson: string,
+  valuePath?: string,
+): Promise<void> {
+  const context = doctorConfigWrites.getStore();
+  if (!context?.onWriteIntent || context.capture.path !== path.resolve(configPath)) {
+    return;
+  }
+  await context.onWriteIntent(inputConfig, outputJson, valuePath);
 }
 
 export function recordUpdateDoctorConfigWrite(

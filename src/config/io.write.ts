@@ -11,9 +11,10 @@ import { isVitestRuntimeEnv } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
 import {
-  getUpdateDoctorConfigWriteAuthority,
   assertUpdateDoctorConfigInputHash,
+  getUpdateDoctorConfigWriteAuthority,
   recordUpdateDoctorConfigWrite,
+  recordUpdateDoctorConfigWriteIntent,
 } from "../infra/update-doctor-config-capture.js";
 import { initializeNativeSessionCatalogPreferences } from "../plugins/native-session-catalog-config.js";
 import { assertAgentDeletionTargetsUnchanged } from "./agent-workspace-roster-transition.js";
@@ -522,6 +523,7 @@ export async function writeConfigFileFromContext(
     });
     await assertAgentDeletionTargetsUnchanged(snapshot.config, sourceConfigForPreflight, deps.env);
     await options.beforeCommit?.();
+    await recordUpdateDoctorConfigWriteIntent(configPath, snapshot.parsed, json);
     prepareRootPluginCohortIntent(snapshot, pathProof.snapshot, json, writeGuard.assertCurrent);
     const healthBaselineCapture = databaseAccessAllowed
       ? await captureConfigHealthBaselineForWrite(deps, configPath)

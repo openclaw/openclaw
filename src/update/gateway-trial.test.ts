@@ -55,11 +55,13 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { tryBeginGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { upgradeStateOnGatewayStart } from "../state/state-upgrade-startup.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -638,6 +640,14 @@ it.each([
       { trigger: "cli", origin: { releaseAdmission } },
       options,
     );
+    const startupConfigReceipt = {
+      step: "doctor-config:gateway-startup:fixture",
+      status: "in_progress" as const,
+      startedAtMs: Date.now(),
+      detail: "Doctor changed config key: session.",
+      configChange: { kind: "key" as const, key: "session" },
+    };
+    await writes.recordUpdateRunStepAsync(run.runId, startupConfigReceipt, options);
     const trial: Trial = {
       ...trialFor(run.runId, status === "succeeded" ? "committed" : "rolled-back"),
       reported,
@@ -660,6 +670,10 @@ it.each([
     await Promise.all(backgroundWork);
     await work.drain();
     const finished = await getUpdateRunAsync(run.runId, options);
+    expect(finished?.steps.find((step) => step.step === startupConfigReceipt.step)).toMatchObject({
+      status: status === "succeeded" ? "completed" : "failed",
+      configChange: startupConfigReceipt.configChange,
+    });
     if (historical) {
       expect(historical.verification.coreReady).toBeUndefined();
       expect(finished?.after).toEqual(historical.after);
@@ -768,9 +782,18 @@ it("measures restart downtime from the Gateway fence when the launcher reports n
 it.each(["acknowledgement", "disconnect"] as const)(
   "sends core readiness before startup finish, then settles after delayed launcher %s",
   async (event) => {
-    await useState("openclaw-trial-ipc-");
+    const stateDir = await useState("openclaw-trial-ipc-");
     vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "1");
     openOpenClawStateDatabase({ env: process.env });
+    await fs.writeFile(
+      path.join(stateDir, "openclaw.json"),
+      JSON.stringify({
+        gateway: { mode: "local" },
+        plugins: { enabled: false },
+        agents: { defaults: { utilityModel: "local-fixture/local" } },
+        session: { idleMinutes: 45 },
+      }),
+    );
     const run = await writes.createUpdateRunAsync({ trigger: "cli" });
     const trial = await createTrialPending({
       runId: run.runId,
@@ -778,13 +801,26 @@ it.each(["acknowledgement", "disconnect"] as const)(
       previous: "releases/old/openclaw",
       version: VERSION,
     });
+    await fs.mkdir(path.join(resolvePrefix(), trial.target), { recursive: true });
     await writeTrial({ ...trial, phase: "trial" });
+    await withLiveStateReads(() => upgradeStateOnGatewayStart(process.env, () => true));
+    const startupReceipts = (await getUpdateRunAsync(run.runId))?.steps.filter((step) =>
+      step.step.startsWith("doctor-config:gateway-startup:"),
+    );
+    expect(startupReceipts?.length).toBeGreaterThan(0);
+    expect(
+      startupReceipts?.some(
+        (step) => step.status === "in_progress" && step.configChange?.kind === "key",
+      ),
+    ).toBe(true);
     const connected = Object.getOwnPropertyDescriptor(process, "connected");
     const send = Object.getOwnPropertyDescriptor(process, "send");
     const sent = Promise.withResolvers<void>();
     const dispose = registerGatewayInstallationReplacementHandler(() => {});
     const fallbackReads: Array<Promise<Trial | null>> = [];
     const readCurrentTrial = trialStore.readTrial;
+    let launcherReadySent = false;
+    let ready: Promise<void> | undefined;
     vi.spyOn(trialStore, "readTrial").mockImplementation((...args) => {
       const read = readCurrentTrial(...args);
       fallbackReads.push(read);
@@ -795,6 +831,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       configurable: true,
       value: vi.fn((message: { type: string }) => {
         if (message.type === "openclaw.ready") {
+          launcherReadySent = true;
           sent.resolve();
         }
         return true;
@@ -802,21 +839,26 @@ it.each(["acknowledgement", "disconnect"] as const)(
     });
     try {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      const ready = createGatewayReadyAnnouncer({
+      const readiness = createGatewayReadyAnnouncer({
         getReadiness: createPreparedReadinessFixture(),
         log: { info: vi.fn() },
         startupTrace: { mark: vi.fn(), detail: vi.fn(), measure: async (_name, fn) => fn() },
         isChatSendAvailable: () => true,
         areSidecarsReady: () => true,
       })();
+      ready = readiness;
       await awaitGateBeforeSettlement(
         sent.promise,
-        ready,
+        readiness,
         "The launcher did not receive readiness before startup finish",
       );
       await vi.advanceTimersByTimeAsync(3_000);
       vi.useRealTimers();
       await Promise.all(fallbackReads);
+      const pendingStartupReceipts = (await getUpdateRunAsync(run.runId))?.steps.filter((step) =>
+        step.step.startsWith("doctor-config:gateway-startup:"),
+      );
+      expect(pendingStartupReceipts).toEqual(startupReceipts);
       const committed: Trial = {
         ...trial,
         phase: "committed",
@@ -828,7 +870,7 @@ it.each(["acknowledgement", "disconnect"] as const)(
       } else {
         process.emit("disconnect");
       }
-      await ready;
+      await readiness;
       await Promise.all(backgroundWork);
       const restartedAtMs = committed.outcome!.at - 26_000;
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
@@ -836,6 +878,11 @@ it.each(["acknowledgement", "disconnect"] as const)(
         status: "succeeded",
         downtimeMs: 26_000,
         steps: expect.arrayContaining([
+          expect.objectContaining({
+            step: expect.stringMatching(/^doctor-config:gateway-startup:/u),
+            status: "completed",
+            configChange: expect.objectContaining({ kind: "key" }),
+          }),
           expect.objectContaining({ step: "activating", endedAtMs: restartedAtMs }),
           expect.objectContaining({
             step: "restarting",
@@ -846,6 +893,10 @@ it.each(["acknowledgement", "disconnect"] as const)(
       });
       expect(await readTrial()).toMatchObject({ reported: true });
     } finally {
+      if (ready && launcherReadySent) {
+        process.emit("disconnect");
+        await ready.catch(() => undefined);
+      }
       dispose();
       vi.useRealTimers();
       for (const [key, descriptor] of [
