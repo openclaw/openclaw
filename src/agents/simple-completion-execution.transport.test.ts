@@ -17,7 +17,6 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import type { StreamFn } from "../plugin-sdk/agent-core.js";
-import { getApiProvider } from "../plugin-sdk/llm.js";
 import type { ConverseProxyTransport } from "../plugin-sdk/provider-converse-stream.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import {
@@ -38,6 +37,7 @@ import { createCompletionModelRequestOptions } from "./embedded-agent-runner/mod
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import "./ai-transport-runtime-host.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
+import * as providerFetch from "./provider-transport-fetch.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -345,7 +345,7 @@ it("keeps Mistral SDK conversion after background redaction", async () => {
     },
   });
   const model = makeProviderModelFixture({
-    api: "mistral-conversations", provider: "mistral", baseUrl: "https://mistral.example.test",
+    api: "mistral-conversations", provider: "mistral", id: "fixture-model", baseUrl: "https://mistral.example.test",
   });
   const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
     assert(isRecord(event.payload));
@@ -506,8 +506,11 @@ it.each(["policy denial", "provider rate limit"] as const)(
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("GOOGLE_API_KEY", "");
     vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
+    const actualFetch = globalThis.fetch;
+    using unexpectedFetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new Error("Unexpected fetch outside the official Google loopback fixture"),
+    );
     const provider = await googleProvider();
-    const host = getAiTransportHost();
     const keys: Array<string | undefined> = [];
     const bodies: unknown[] = [];
     await withServer(
@@ -529,14 +532,19 @@ it.each(["policy denial", "provider rate limit"] as const)(
           provider: "google", api: "google-generative-ai", id: "gemini-2.5-flash",
           baseUrl: "https://generativelanguage.googleapis.com/v1beta",
         });
-        configureAiTransportHost({
-          ...host,
-          buildModelFetch: () => async (input, init) => {
-            const url = new URL(input instanceof Request ? input.url : input);
-            expect(url.origin).toBe("https://generativelanguage.googleapis.com");
-            return fetch(`${baseUrl}${url.pathname}${url.search}`, init);
-          },
+        const loopbackFetch = vi.fn<typeof fetch>(async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          expect(url.origin).toBe("https://generativelanguage.googleapis.com");
+          return actualFetch(`${baseUrl}${url.pathname}${url.search}`, {
+            method: request.method,
+            headers: request.headers,
+            body: await request.arrayBuffer(),
+            signal: request.signal,
+          });
         });
+        using guardedFetch = vi.spyOn(providerFetch, "buildGuardedModelFetch")
+          .mockReturnValue(loopbackFetch);
         const selected = provider.createStreamFn?.({ provider: model.provider, modelId: model.id, model });
         assert(selected);
         const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => {
@@ -552,20 +560,27 @@ it.each(["policy denial", "provider rate limit"] as const)(
             model, context: policyContext, options: { apiKey: policyAuth.apiKey }, hookContext: {},
           }))).result();
           if (failure === "policy denial") {
-            expect(result).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
+            expect(result, JSON.stringify({
+              policyCalls: policy.mock.calls.length,
+              requestCount: keys.length,
+              unexpectedFetches: unexpectedFetch.mock.calls.length,
+            })).toMatchObject({ stopReason: "error", errorCode: "model_request_policy_denied" });
             expect(policy).toHaveBeenCalledOnce();
             expect(keys).toEqual([]);
+            expect(loopbackFetch).not.toHaveBeenCalled();
             expect(classifyAssistantFailoverReason(result)).toBeNull();
           } else {
             expect(result).toMatchObject({ stopReason: "stop" });
             expect(keys).toEqual(["fixture-key-1", "fixture-key-2"]);
+            expect(guardedFetch).toHaveBeenCalled();
+            expect(loopbackFetch).toHaveBeenCalledTimes(2);
             expect(policy).toHaveBeenCalledTimes(2);
             expect(bodies).toEqual([0, 1].map(() => expect.objectContaining({
               contents: [{ role: "user", parts: [{ text: "redacted-marker" }] }],
             })));
           }
         } finally {
-          configureAiTransportHost(host);
+          expect(unexpectedFetch).not.toHaveBeenCalled();
         }
       },
     );
