@@ -529,6 +529,7 @@ export async function finalizeSetupWizard(
             }),
           ])
         : readiness);
+      setupSignal?.throwIfAborted();
       if (gatewayProbe.ok && !opts.skipHealth) {
         try {
           const healthConfig: OpenClawConfig =
@@ -626,6 +627,7 @@ export async function finalizeSetupWizard(
               deadlineMs: SKIP_HEALTH_STARTUP_DEADLINE_MS,
             })
           : await probeGatewayReachable(probeOptions);
+      setupSignal?.throwIfAborted();
     }
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
