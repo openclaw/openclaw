@@ -697,6 +697,26 @@ it.each([
   expect(computer.close).toHaveBeenCalledOnce();
 });
 
+it("refuses a focus change while a completed tap waits for an earlier key", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  client.event("keydown", "a", "KeyA");
+  client.event("keydown", "b", "KeyB");
+  client.event("keyup", "b", "KeyB");
+  const outcome = createDeferred<string>();
+  stream.once("error", (error) => outcome.resolve(error.message));
+  computer.act.mockImplementationOnce(async () => {
+    outcome.resolve("input dispatched");
+    return { ok: true };
+  });
+  stream.write(Buffer.concat([pointer(1, 0, 0), pointer(0, 0, 0)]));
+  expect(await outcome.promise).toContain("pending key");
+  expect(computer.act).not.toHaveBeenCalled();
+});
+
 it("delivers overlapping physical key taps in press order through the viewer", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);

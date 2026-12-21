@@ -315,7 +315,6 @@ export function createGatewayComputerService(options: {
             signal,
             assertCurrent,
           });
-          assertCurrent();
           return parseComputerActResult(result);
         },
         close: async (reason) => {
@@ -366,7 +365,13 @@ export function createGatewayComputerService(options: {
         },
       };
     },
-    async status({ probe = true }: { probe?: boolean } = {}): Promise<GatewayComputerStatus> {
+    async status({
+      probe = true,
+      viewer = false,
+    }: { probe?: boolean; viewer?: boolean } = {}): Promise<GatewayComputerStatus> {
+      if (viewer && !configuredProvider()?.command.openDesktop) {
+        return { configured: false, available: false };
+      }
       const result: GatewayComputerStatus = { configured: false, available: false };
       try {
         assertAvailable();

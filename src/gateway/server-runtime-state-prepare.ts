@@ -149,7 +149,7 @@ export async function prepareGatewayKernelState(params: {
     computerStatus: async (
       options,
     ): Promise<{ configured: boolean; available: boolean; error?: string }> =>
-      gatewayComputerService.status(options),
+      gatewayComputerService.status({ ...options, viewer: true }),
   });
   const gatewayComputerService = (
     await startupTrace.measure(

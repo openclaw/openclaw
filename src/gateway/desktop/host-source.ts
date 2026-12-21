@@ -549,10 +549,14 @@ export function createHostDesktopService(params: {
       },
     });
     assertCurrent(runtime);
+    let releaseRevocation: (() => void) | undefined;
     const active = params.registry.createStream({
       sourceKey: "host",
       ownerEpoch: runtime.ownerEpoch,
-      onStopped: () => runtime.streams.delete(active),
+      onStopped: () => {
+        releaseRevocation?.();
+        runtime.streams.delete(active);
+      },
     });
     if (!active.reserve()) {
       throw new Error("Gateway desktop observer limit reached");
@@ -561,21 +565,24 @@ export function createHostDesktopService(params: {
     const signal = AbortSignal.any([
       runtime.controller.signal,
       active.signal,
+      ...(request.requester?.revocationSignal ? [request.requester.revocationSignal] : []),
       ...(request.requester?.signal ? [request.requester.signal] : []),
     ]);
-    const assertAuthorized = () => {
+    const assertHostCurrent = () => {
       signal.throwIfAborted();
       assertCurrent(runtime);
-      if (request.requester?.isCurrent() === false) {
-        throw new Error("Desktop observer connection is no longer current");
-      }
     };
     let computer: ComputerDesktopSession | undefined;
     try {
-      assertAuthorized();
-      computer = await openComputer({ signal, assertCurrent: assertAuthorized });
+      // Keep the Gateway's revocation subscription alive after the observe RPC returns.
+      releaseRevocation = request.requester?.retainRevocation?.();
+      assertHostCurrent();
+      if (request.requester?.isCurrent() === false) {
+        throw new Error("Desktop observer connection is no longer current");
+      }
+      computer = await openComputer({ signal, assertCurrent: assertHostCurrent });
       const { createDesktopComputerRfbStream } = await loadComputerRfb();
-      assertAuthorized();
+      assertHostCurrent();
       const stream = createDesktopComputerRfbStream({ computer, signal });
       // Registry owns this local transport just like a paired-node reverse stream.
       const finished = createDeferredCore<{ error?: null }>();
@@ -583,7 +590,7 @@ export function createHostDesktopService(params: {
       stream.on("error", () => {});
       const connection = { attached: Promise.resolve({ stream }), cancel: () => stream.destroy() };
       await active.connect(connection, () => finished.promise);
-      assertAuthorized();
+      assertHostCurrent();
       const attachment = active.publish();
       if (!attachment) {
         throw new Error("Gateway desktop stopped before publication");
@@ -595,7 +602,7 @@ export function createHostDesktopService(params: {
         requester: {
           ...request.requester,
           signal,
-          isCurrent: () => isCurrent(runtime) && request.requester?.isCurrent() !== false,
+          isCurrent: () => !signal.aborted && isCurrent(runtime),
         },
         attachment,
         preauth: { auth: "paired-native" },

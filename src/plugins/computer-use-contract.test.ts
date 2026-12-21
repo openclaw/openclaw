@@ -399,6 +399,63 @@ describe("paired desktop provider ownership", () => {
     await f.retire(firstId);
   });
 
+  it.each(["opening", "capturing"] as const)(
+    "joins standalone cleanup and discards a cancelled snapshot while %s",
+    async (phase) => {
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const events: string[] = [];
+      const close = async () => {
+        events.push("closed");
+      };
+      const snapshot = vi.fn(async () => {
+        entered.resolve();
+        await release.promise;
+        return "late pixels";
+      });
+      const f = registerProvider(async () => {
+        if (phase === "opening") {
+          entered.resolve();
+          await release.promise;
+        }
+        return { snapshot, act: async () => "act", close };
+      });
+      const controller = new AbortController();
+      const capture = f.snapshot.handle("{}", undefined, {
+        signal: controller.signal,
+        sendNodeEvent: vi.fn(),
+      });
+      await entered.promise;
+      const active = f.active();
+      controller.abort(new Error("cancelled"));
+      const stopping = Promise.resolve(f.snapshot.onDisconnect?.()).then(() =>
+        events.push("disconnected"),
+      );
+      release.resolve();
+      await expect(capture).rejects.toThrow("cancelled");
+      await stopping;
+      expect(active).toEqual([true, true]);
+      expect(events).toEqual(["closed", "disconnected"]);
+      expect(snapshot).toHaveBeenCalledTimes(phase === "opening" ? 0 : 1);
+      expect(f.active()).toEqual([false, false]);
+    },
+  );
+
+  it("retains a failed standalone close until host shutdown retries it", async () => {
+    const close = vi.fn(async () => {}).mockRejectedValueOnce(new Error("close failed"));
+    const open = openMock(close);
+    const f = registerProvider(open);
+    await expect(f.snapshot.handle("{}")).rejects.toThrow("close failed");
+    expect(f.active()).toEqual([true, true]);
+    await expect(f.read(firstId)).rejects.toThrow("close failed");
+    await expect(f.snapshot.handle("{}")).rejects.toThrow("close failed");
+    expect(open).toHaveBeenCalledOnce();
+    const stop = f.snapshot.watchAvailability?.({ config: {}, env: {} }, vi.fn());
+    await stop?.();
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(f.active()).toEqual([false, false]);
+  });
+
   it("borrows the agent execution and leaves it open when viewers close", async () => {
     const f = fixture();
     await f.read(firstId);

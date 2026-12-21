@@ -42,7 +42,7 @@ afterEach(async () => {
   }
 });
 
-function createFixture() {
+function createFixture(viewer = true) {
   const config: OpenClawConfig = {
     desktop: { host: { enabled: true, managed: true } },
     plugins: { entries: { fixture: { enabled: true } } },
@@ -66,6 +66,7 @@ function createFixture() {
     {
       id: "fixture",
       label: "Fixture computer",
+      ...(viewer ? { supportsRevocableDesktop: true as const } : {}),
       capabilities,
       isAvailable: () => true,
       openExecution,
@@ -681,6 +682,36 @@ it("pauses provider input during human control but permits observation and sourc
 });
 
 describe("Gateway provider desktop consumers", () => {
+  it("keeps agent-only providers out of desktop discovery even after agent startup", async () => {
+    const agent = createFixture(false);
+    agent.config.desktop = { host: { enabled: true, native: true } };
+    await expect(agent.service.status()).resolves.toMatchObject({ available: true });
+    await expect(agent.service.status({ probe: false, viewer: true })).resolves.toMatchObject({
+      configured: false,
+      available: false,
+    });
+  });
+
+  it("keeps admitted input successful when the session stops at dispatch", async () => {
+    f.config.desktop = { host: { enabled: true, native: true } };
+    const stop = new AbortController();
+
+    const desktop = await f.service.openDesktop({ signal: stop.signal, assertCurrent() {} });
+
+    await desktop.snapshot(stop.signal);
+
+    f.act.mockImplementationOnce(async () => {
+      stop.abort();
+      return JSON.stringify({ ok: true });
+    });
+    await expect(desktop.act({ action: "key", keys: "Return" }, stop.signal)).resolves.toEqual({
+      ok: true,
+    });
+    await expect(desktop.act({ action: "key", keys: "Return" }, stop.signal)).rejects.toThrow();
+    expect(f.act).toHaveBeenCalledOnce();
+    await desktop.close("ended");
+  });
+
   it("reuses the prepared helper and active agent execution, without acquiring a VNC desktop", async () => {
     f.config.desktop = { host: { enabled: true } };
     await f.service.status();

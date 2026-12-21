@@ -29,6 +29,7 @@ it("prepares a desktop-only companion's cold provider without advertising comput
     {
       id: "fixture",
       label: "Fixture",
+      supportsRevocableDesktop: true,
       capabilities: () => ({
         contractVersion: 2,
         provider: { id: "fixture", label: "Fixture", generation: "generation-1" },

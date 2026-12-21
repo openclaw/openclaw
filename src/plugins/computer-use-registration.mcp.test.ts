@@ -195,7 +195,7 @@ it.each([
               sendNodeEvent: async () => {},
             })
           : first.snapshot(abort.signal);
-    const discarded = pending.catch((error: unknown) => error);
+    const outcome = pending.catch((error: unknown) => error);
     const id = await held;
     const reason = new Error("viewer retired");
     abort.abort(reason);
@@ -212,7 +212,12 @@ it.each([
     await expect(first.act({ action: "key", keys: "Return" }, live)).rejects.toBe(reason);
     expect(f.requests()).toHaveLength(before);
     f.reply(id, operation === "input" ? { ok: true } : frame);
-    expect(await discarded).toBe(reason);
+    if (operation === "input") {
+      // Retirement cannot undo input the driver already accepted.
+      expect(await outcome).toEqual({ ok: true });
+    } else {
+      expect(await outcome).toBe(reason);
+    }
     expect(f.requests()).toHaveLength(before);
     expect(f.openExecution).toHaveBeenCalledOnce();
     await second.close("viewer-hidden");

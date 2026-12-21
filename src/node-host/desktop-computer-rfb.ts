@@ -540,6 +540,9 @@ class ComputerRfbStream extends Duplex {
     if (buttons & 128 || this.keys.size) {
       throw protocolError("extra buttons or modifier-held pointer input unsupported");
     }
+    if ((buttons || this.pointer) && this.taps.length) {
+      throw protocolError("pointer action during pending key input unsupported");
+    }
     const pressed = buttons & 7;
     if (buttons & 120 && (pressed || this.pointer)) {
       throw protocolError("wheel during held pointer gesture unsupported");

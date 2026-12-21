@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   COMPUTER_EXECUTION_ID_PATTERN,
   parseComputerActResult,
@@ -64,8 +65,18 @@ export function registerComputerUseProvider(
     | undefined;
   let closingPromise: Promise<void> | undefined;
   let pendingClose: Promise<void> | undefined;
+  type Standalone = {
+    closing?: Promise<void>;
+    close(reason: string): Promise<void>;
+  };
+  const standalone = new Set<Standalone>();
+  const closeBarrier = () =>
+    closingPromise ?? [...standalone].find((owner) => owner.closing !== undefined)?.closing;
   const hasActiveWork = () =>
-    execution !== undefined || closingPromise !== undefined || pendingClose !== undefined;
+    standalone.size > 0 ||
+    execution !== undefined ||
+    closingPromise !== undefined ||
+    pendingClose !== undefined;
   const prepare = (context: OpenClawPluginNodeHostCommandAvailabilityContext) =>
     provider.prepare?.(context);
 
@@ -97,7 +108,7 @@ export function registerComputerUseProvider(
     context?: OpenClawPluginNodeHostCommandContext,
     viewerOnly = false,
   ): Promise<ComputerUseExecution> => {
-    for (let barrier = closingPromise; barrier !== undefined; barrier = closingPromise) {
+    for (let barrier = closeBarrier(); barrier !== undefined; barrier = closeBarrier()) {
       await barrier;
     }
     if (execution?.viewerOnly && !viewerOnly) {
@@ -171,6 +182,63 @@ export function registerComputerUseProvider(
     return joined;
   };
 
+  const closeAll = async (reason: string) => {
+    const results = await Promise.allSettled([
+      closeExecution(undefined, reason),
+      ...[...standalone].map((owner) => owner.close(reason)),
+    ]);
+    throwIfSettledRejected(results, "computer provider shutdown failed");
+  };
+
+  const captureStandalone = async (
+    paramsJSON: string | null | undefined,
+    context?: OpenClawPluginNodeHostCommandContext,
+  ) => {
+    for (let barrier = closeBarrier(); barrier !== undefined; barrier = closeBarrier()) {
+      await barrier;
+    }
+    context?.signal?.throwIfAborted();
+    let opened: ComputerUseExecution | undefined;
+    const settled = createDeferredCore();
+    let retry = false;
+    const owner: Standalone = {
+      close(reason) {
+        if (!owner.closing || retry) {
+          retry = false;
+          owner.closing = settled.promise.then(async () => {
+            try {
+              await opened?.close(reason);
+              standalone.delete(owner);
+            } catch (error) {
+              retry = true;
+              throw error;
+            }
+          });
+        }
+        return owner.closing;
+      },
+    };
+    const assertCurrent = () => {
+      context?.signal?.throwIfAborted();
+      if (owner.closing) {
+        throw new Error("COMPUTER_STALE_OBSERVATION: standalone capture stopped");
+      }
+    };
+    standalone.add(owner);
+    let result: string;
+    try {
+      opened = await openExecution(randomUUID(), context);
+      assertCurrent();
+      result = await opened.snapshot(paramsJSON, context?.signal);
+      assertCurrent();
+    } finally {
+      settled.resolve();
+      await owner.close("snapshot-complete");
+    }
+    context?.signal?.throwIfAborted();
+    return result;
+  };
+
   api.registerNodeHostCommand({
     command: "screen.snapshot",
     cap: "screen",
@@ -188,14 +256,11 @@ export function registerComputerUseProvider(
             availabilityStop = undefined;
             throw error;
           });
-        const results = await Promise.allSettled([
-          availabilityStop,
-          closeExecution(undefined, "node-host-stop"),
-        ]);
+        const results = await Promise.allSettled([availabilityStop, closeAll("node-host-stop")]);
         throwIfSettledRejected(results, "computer provider shutdown failed");
       };
     },
-    onDisconnect: async () => await closeExecution(undefined, "gateway-disconnect"),
+    onDisconnect: async () => await closeAll("gateway-disconnect"),
     handle: async (paramsJSON, _io, context) => {
       const envelope = executionEnvelopeFromParams(paramsJSON);
       if (envelope.executionId) {
@@ -204,12 +269,7 @@ export function registerComputerUseProvider(
         ).snapshot(paramsJSON, context?.signal);
       }
       if (!supportsRevocableDesktop) {
-        const standalone = await openExecution(randomUUID(), context);
-        try {
-          return await standalone.snapshot(paramsJSON, context?.signal);
-        } finally {
-          await standalone.close("snapshot-complete");
-        }
+        return await captureStandalone(paramsJSON, context);
       }
       const existing = execution;
       const opened = await getExecution(existing?.id ?? randomUUID(), context, true);
@@ -283,7 +343,6 @@ export function registerComputerUseProvider(
               assertCurrent(signal),
             ),
           );
-          assertCurrent(signal);
           return parseComputerActResult(result);
         },
         close: async (reason) => {

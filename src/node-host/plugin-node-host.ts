@@ -117,11 +117,7 @@ export async function openRegisteredNodeHostComputerDesktop(
     },
     act: async (params, inputSignal) => {
       assertOpen();
-      const result = await withPluginRuntimeRegistryScope(registry, () =>
-        desktop.act(params, inputSignal),
-      );
-      assertOpen();
-      return result;
+      return await withPluginRuntimeRegistryScope(registry, () => desktop.act(params, inputSignal));
     },
     close: async (reason) => {
       closed = true;
