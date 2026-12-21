@@ -381,9 +381,17 @@ describe("startControlUiInteractionTiming", () => {
       expect(requests).toHaveLength(4);
       expect(extractSamples([requests[3]!])).toHaveLength(160);
 
+      // New samples arriving between the 160-sample refusal and the 10 s timer must NOT fire extra flushes.
+      for (let i = 0; i < 3; i += 1) {
+        beginControlUiInteraction("session_edit")?.finish("ok");
+      }
+      flushRaf();
+      await Promise.resolve();
+      expect(requests).toHaveLength(4);
+
       await vi.advanceTimersByTimeAsync(10_000);
       expect(requests).toHaveLength(5);
-      expect(extractSamples([requests[4]!])).toHaveLength(160);
+      expect(extractSamples([requests[4]!])).toHaveLength(163);
 
       // Non-retryable UNAVAILABLE must NOT re-queue (avoid double-counting already-ingested batch).
       notifyControlUiPaletteOpen();

@@ -231,6 +231,7 @@ export function startControlUiInteractionTiming(
   let pendingSettingsOpen: ControlUiInteractionHandle | null = null;
   let paletteHandle: ControlUiInteractionHandle | null = null;
   let flushInFlight = false;
+  let retryBackoffActive = false;
 
   const isEligible = (snapshot: GatewaySnapshot): boolean =>
     !serverDisabled &&
@@ -268,6 +269,7 @@ export function startControlUiInteractionTiming(
     if (!detachActive) {
       if (clearQueue) {
         queue.length = 0;
+        retryBackoffActive = false;
       }
       return;
     }
@@ -276,6 +278,7 @@ export function startControlUiInteractionTiming(
     cleanup();
     if (clearQueue) {
       queue.length = 0;
+      retryBackoffActive = false;
     }
   };
 
@@ -292,6 +295,11 @@ export function startControlUiInteractionTiming(
     flushInFlight = true;
     void snapshot.client
       .request(CONTROL_UI_INTERACTIONS_METHOD, { samples })
+      .then(() => {
+        if (requestRevision === lastRevision) {
+          retryBackoffActive = false;
+        }
+      })
       .catch((error: unknown) => {
         if (isDiagnosticsDisabledError(error)) {
           serverDisabled = true;
@@ -304,6 +312,7 @@ export function startControlUiInteractionTiming(
           !serverDisabled &&
           requestRevision === lastRevision
         ) {
+          retryBackoffActive = true;
           const available = Math.max(0, MAX_QUEUED_SAMPLES - queue.length);
           if (available > 0) {
             queue.unshift(...samples.slice(Math.max(0, samples.length - available)));
@@ -328,7 +337,7 @@ export function startControlUiInteractionTiming(
       queue.shift();
     }
     queue.push({ interaction, outcome, durationMs: normalized });
-    if (queue.length >= FLUSH_BATCH_THRESHOLD) {
+    if (!retryBackoffActive && queue.length >= FLUSH_BATCH_THRESHOLD) {
       flush();
     }
   };
