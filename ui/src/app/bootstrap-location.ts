@@ -102,11 +102,16 @@ export function resolveBootstrapModelCatalogTarget(
     basePath,
     selection.sessionKey,
     selection.selectedAgentId ?? "",
+    home.mainKey,
   );
   const target = sessionRefFromPath(initial.pathname, basePath);
   if (target) {
     const { agentId } = target;
-    if (target.kind === "main" && !home.visible) {
+    const isHome =
+      target.kind === "main" ||
+      (target.kind === "literal" &&
+        parseAgentSessionKey(target.sessionKey)?.rest === home.mainKey.toLowerCase());
+    if (isHome && !home.visible) {
       return { agentId };
     }
     return target.kind === "short"
@@ -352,7 +357,21 @@ export async function resolveInitialApplicationLocation(params: {
   }
 
   if ((isMain || resolved?.ok === false) && homeSessionRequiresConfirmation({ hello })) {
-    const available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    let available: boolean;
+    try {
+      available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    } catch (error) {
+      params.signal.throwIfAborted();
+      const { snapshot } = params.gateway;
+      if (
+        snapshot.phase === "connected" &&
+        snapshot.client === client &&
+        snapshot.hello === hello
+      ) {
+        throw error;
+      }
+      return resolveInitialApplicationLocation(params);
+    }
     params.signal.throwIfAborted();
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
       return resolveInitialApplicationLocation(params);
