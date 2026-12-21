@@ -682,7 +682,6 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       });
     };
   if (
-    opts.stageOnly &&
     !opts.runtime &&
     !opts.runtimePath &&
     !opts.expectedRuntimePin &&

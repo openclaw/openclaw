@@ -3,12 +3,116 @@ import { en } from "./en.ts";
 
 const enOpenClawIdDialogs = {
   openclawId: {
+    remoteRequiresHttps:
+      "Remote access needs a secure (https) Discovery address. Check gateway.openclawId.discoveryUrl.",
+    remoteBindingChanged:
+      "The claw no longer matches the setup you approved. Check the address and start again.",
+    remoteWorkUnconfirmed:
+      "Reconnect the affected workers and stop running processes, or move or retire their placements. Then start the upgrade again.",
+    remoteInventoryUnavailable:
+      "The list of automations changed or couldn’t be loaded. Check Automations and try again.",
+    remoteGatewayKeyUnavailable: "Restore the original Gateway key before upgrading remote access.",
+    remoteUpgradeSign: "Sign in to continue",
+    remoteInviteAll: "Select all",
+    remoteGrant:
+      "Invite selected members back with these roles. You’ll still approve their browsers.",
+    remoteNoGrant: "Members will need a new invitation.",
+    remoteGrantSummary: "Invite back: {members}",
+    remoteSteps: "Step {step} of 4",
+    remoteConfirmUpgrade: "Confirm and switch",
+    remoteOwnerDevice: "Owner device",
+    remoteNode: "Node",
+    remoteWaiting: "Waiting",
+    remoteJoined: "Joined",
+    remotePaired: "Paired",
+    remoteInvited: "Invited",
+    remoteNotInvited: "Not invited",
+    remoteReconnected: "Reconnected",
+    remoteLiveError: "Couldn’t refresh the list. Check your connection and try again.",
+    remoteChanges: "Upgrade remote access",
+    remoteKeep:
+      "Keep this address and upgrade its security. When you switch, remote sessions end, old invitations and kits stop working, and devices must reconnect. Local access stays available.",
+    remoteNew: "Choose an address and save a recovery kit so you can connect from other devices.",
+    remoteSign: "Sign in on this computer to confirm your account.",
+    remoteUnsupported:
+      "This browser can’t make a recovery kit. Open this page in Chrome 160 or later on this computer.",
+    remoteAddress: "Your address",
+    remoteCheck: "Check name",
+    remoteKit: "Save your recovery kit",
+    remoteUpgradeSafe:
+      "You’ll need this file if you lose access to your devices. Keep it private and somewhere safe. It replaces your old kit when you switch.",
+    remoteUpgradeKit: "Save your new recovery kit",
+    remoteDownload: "Download recovery kit",
+    remoteUpgradeSaved: "I saved the new kit somewhere safe",
+    remoteKitId: "Kit ID",
+    remoteFinal: "Switching ends remote sessions and can’t be undone.",
+    remoteMembersChanged: "The member list changed. Review who to invite back.",
+    remoteDuring:
+      "If this was interrupted, we’re checking whether it finished. Local access keeps working; there’s no need to unlink or start over.",
+    remoteCopy: "Copy address",
+    remoteCancelPending:
+      "Closing this dialog won’t cancel setup. Sign in again with the same account to cancel, or reload the page to disconnect.",
+    remoteCancelRefused:
+      "Setup couldn’t be canceled. Cancel setup in the original tab, or close that tab and sign in here with the owner account.",
+    remoteCancelSignIn: "Sign in to cancel",
+    remoteCancelled: "Setup canceled. The kit you downloaded never became active.",
+    remoteClearTitle: "Dismiss the reconnect list?",
+    remoteClearBody:
+      "Some devices, members, nodes or automations still need attention. You won’t be able to reopen this list.",
+    remoteReturn: "Return from the account menu → Reconnect people.",
+    remoteUpgraded: "Remote access upgraded",
+    remoteSafe: "Keep this file private. You’ll need it if you lose access to your devices.",
+    remoteSaved: "I saved it",
+    remoteConfirm: "Confirm your address",
+    remoteCompare:
+      "Compare the address and kit ID with the start and end of the downloaded file name. If either differs, cancel.",
+    remoteMatch: "Both match",
+    remoteSwitch: "Switch remote access",
+    remoteFinish: "Finish setup",
+    remotePreparing: "Preparing remote access…",
+    remoteConfirmed: "Address confirmed. Starting the switch…",
+    remoteSwitching: "Switching remote access…",
+    remoteRetiring: "Disconnecting old devices…",
+    remoteDone: "Remote access is ready",
+    remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
+    remoteAgain: "Start again",
+    remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteUnknown: "Couldn’t check progress. Refresh to check again.",
+    remoteDeviceHelp:
+      "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
+    remoteInvite: "Invite again",
+    remotePair: "Pair again",
+    remoteUnassigned: "Unassigned",
+    remoteAssignLater:
+      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+    remoteChooseRole: "Choose role",
+    remoteRoleFor: "Role for {name}",
+    remoteRole: "This role isn’t available. Review roles in Access.",
+    remoteInviteError: "Couldn’t create the invitation. Check Access before trying again.",
+    remoteShare: "Send this private link to the member.",
+    remoteRun: "Run this command on the node.",
+    remoteReview: "Review in Access",
+    remoteJoinPending: "Review the requests below in Access. Compare codes before approving.",
+    remoteDismiss: "Dismiss list",
+    remoteLater: "Finish later",
+    remoteFailed: "Remote access needs attention",
+    remoteNotReady:
+      "Your address is saved, but remote access isn’t ready yet. Refresh to check again.",
+    remoteDismissError: "Couldn’t dismiss this list. Try again or close it for later.",
+    remotePending: "Your kit is saved. Sign in again to finish setting up this address.",
+    remotePaused: "Automations to pause",
+
     enrollmentEmpty:
       "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
     enrollmentScope: "Owner access",
+    enrollmentMemberScope: "Member access · {account}",
+    enrollmentMemberCompare:
+      "Check the account and compare the code with the new device before approving.",
     enrollmentCompare: "Only approve a device you’re setting up. Never share this code.",
     enrollmentConfirm: "Both devices show the same code.",
     enrollmentApprove: "Approve device",
+    enrollmentDeny: "Deny device",
+    enrollmentDenied: "Device request denied.",
     enrollmentApproved: "Device approved. Continue on the new device.",
     enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
     enrollmentApprovalError: "Couldn’t confirm approval. Check the new device before trying again.",
@@ -46,6 +150,11 @@ const enOpenClawIdDialogs = {
     resetEnroll:
       "Set up a device again with your new recovery kit. Then invite members and approve devices and nodes again.",
     automationRecreate: "Recreate this automation",
+    automationsRetryVerification: "Retry automation verification",
+    automationUnverified: "Couldn’t verify this automation. Retry to check it again.",
+    automationAdminRequired:
+      "Sign in with the original profile and administrator access to restore this automation.",
+    automationsRestoreEligible: "Restore eligible automations",
     automationWasOn: "Previously on",
     automationWasOff: "Previously off",
     automationsRestore: "Turn all back on",

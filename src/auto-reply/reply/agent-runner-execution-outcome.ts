@@ -6,6 +6,7 @@ import {
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
 } from "../../agents/reply-completion.js";
+import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -24,6 +25,7 @@ import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-e
 import { handoffCompletedSourceReply } from "./queue/drain.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
+import type { InteractionExecution } from "./session-event-handoff.js";
 import { prepareSourceReplyContinuation } from "./source-reply-continuation.js";
 import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
 import { withVisibleWorkSessionReporter } from "./visible-work-sessions.js";
@@ -193,7 +195,9 @@ export async function runAgentTurnWithOutcome(
   runId: string,
   run: () => Promise<AgentTurnExecutionResult>,
 ): Promise<AgentTurnExecutionResult> {
-  const eventExecution = params.followupRun.run.internalEventExecution;
+  const prepared = params.followupRun.run;
+  const eventExecution: (SessionEventExecution & InteractionExecution) | undefined =
+    prepared.internalEventExecution;
   const source = prepareReplyTurnRunSource(params, runId);
   let sourceContinuation: ReturnType<typeof prepareSourceReplyContinuation>;
   let completeLateExec: (() => Promise<void>) | undefined;
@@ -202,6 +206,16 @@ export async function runAgentTurnWithOutcome(
     if (eventExecution) {
       eventExecution.assertCurrent?.();
       await eventExecution.beforeStart?.();
+      if (eventExecution.readInteractionSenderName) {
+        const senderName = eventExecution.readInteractionSenderName();
+        params.sessionCtx.SenderName = senderName;
+        prepared.senderName = senderName;
+        if (prepared.requesterOrigin && prepared.requesterOrigin.senderName !== senderName) {
+          prepared.requesterOrigin = captureRequesterOrigin({
+            requesterOrigin: { ...prepared.requesterOrigin, senderName },
+          });
+        }
+      }
       if (eventExecution.execSourceRunId && params.sessionKey?.includes(":subagent:")) {
         const { bindLateExecCompletion } =
           await import("../../agents/subagents/registry/subagent-late-exec-completion.js");

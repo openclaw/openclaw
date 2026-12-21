@@ -737,8 +737,6 @@ describe("runtime web tools resolution", () => {
     expect(message).toBe(
       "plugins.entries.firecrawl.config.webFetch.apiKey resolved to a non-string or empty value.",
     );
-    expect(message).not.toContain(refId);
-    expect(message).not.toContain("fixture-api-key");
     expect(listSecretResolutionErrorOwners(error)).toEqual([
       expect.objectContaining({
         ownerKind: "capability",

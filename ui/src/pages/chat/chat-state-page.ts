@@ -276,6 +276,8 @@ export function createPageState(
     sessionWorkspaceState: undefined,
   }) as unknown as ChatPageHost;
 
+  state.onChatSendDispatched = (client, runId) =>
+    context.connectionBootstrap.prioritizeReconnect(client, { host: state, runId });
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
   state.refreshCurrentChat = () =>

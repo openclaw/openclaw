@@ -127,6 +127,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   if (entry.origin === "paste" || entry.origin === "file") {
     restored.origin = entry.origin;
   }
+  if (entry.recordedAudio === true) {
+    restored.recordedAudio = true;
+  }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {
     restored.selectionAnnotation = selectionAnnotation;
@@ -329,6 +332,13 @@ export function normalizeStoredQueueItem(
     if (fieldValue) {
       item[key] = fieldValue;
     }
+  }
+  if (entry.waitingForInjection === true) {
+    item.waitingForInjection = true;
+  }
+  const displayTarget = normalizeOptionalString(entry.displayTargetRunId);
+  if (entry.displayTargetRunId === null || displayTarget) {
+    item.displayTargetRunId = displayTarget ?? null;
   }
   if (typeof entry.sendAttempts === "number" && Number.isFinite(entry.sendAttempts)) {
     item.sendAttempts = entry.sendAttempts;

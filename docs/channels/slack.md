@@ -29,6 +29,64 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 - [Slack message behavior](/channels/slack/messaging) — ack reactions, streaming previews, slash commands, session keys, reply threading, Agent View DMs, media and attachments, native charts and tables, approval buttons, system events, and presence polling.
 - [Slack troubleshooting](/channels/troubleshooting-teams-slack-telegram#slack) — silent channels, ignored DMs, and dead transports.
 
+## Interaction permissions
+
+OpenClaw applies the [sender's tool policy](/gateway/config-tools/tool-policy#tools.toolsbysender)
+to the person who uses a button, shortcut, or modal. This applies even in
+a shared session or when you select someone else's message.
+
+For messages and verified interactions in a Slack channel, a `toolsBySender`
+rule such as `channel:slack:U12345678` takes precedence over `id:U12345678`,
+name and wildcard rules, and the channel's default `tools` policy. You don't
+need a matching `id:` entry. Review existing Slack-specific rules because
+they can give a sender more or fewer tools than the fallback policy.
+
+Reply buttons created by the agent follow the same checks as a Slack
+message from you. For other buttons, shortcuts, and modals that queue an
+agent turn, OpenClaw rechecks access and refreshes your Slack profile
+before the turn starts. OpenClaw stops the request if Slack reports that
+your account is inactive or if the destination agent or session key changes.
+
+Resetting the same chat can give it a new session ID. If the agent and
+session key stay the same, the queued request can still run in the new
+session after OpenClaw rechecks access.
+
+On workspace installations, OpenClaw checks the current thread, room and
+configured bindings when it selects the agent and again before execution.
+If a plugin claims the conversation, OpenClaw stops the agent request.
+The fallback agent can still respond when the plugin has no active claim
+handler.
+If the conversation uses [ACP](/tools/acp-agents/bindings), send your
+request as a Slack message. Structured button, shortcut, and modal events
+can't start an ACP turn.
+
+For modals, the channel and workspace must agree with the session.
+On Enterprise Grid, a modal that identifies a room only through its session
+still uses that room's access rules. Replies to a threaded modal stay in
+the thread. If a modal identifies the room only by its session, the reply
+stays in that session.
+
+During a temporary Slack profile outage, rules that match your user ID
+can still apply. If OpenClaw can't confirm your tool permissions,
+including [elevated access](/tools/elevated), it stops the request.
+Try again when Slack can load your profile. If OpenClaw reports missing
+profile access, add `users:read` to the Slack app and reauthorize it in
+your workspace.
+
+A checkmark on a button means OpenClaw accepted the request. If the agent
+can't start it, OpenClaw can use the button's private response to let you
+know. Send your request as a message if the button is gone.
+
+OpenClaw acknowledges shortcuts and modal submissions to Slack before it
+checks whether it can queue the request. If a message shortcut fails before
+the agent starts, OpenClaw can use Slack's private response to let you know
+while you still have access.
+
+To start agent turns from these interactions, check that the bundled
+Slack plugin or a trusted official installation is active and registered
+as the Slack channel. Plugin controls with their own authorization checks
+can still work independently.
+
 ## Huddles
 
 Use the separate [Slack huddles plugin](/plugins/slack-huddles) to call an agent

@@ -60,7 +60,11 @@ const run = (runId: string) => ({ notificationRun: captureNotificationRunFacts(r
 
 function recordingDestination() {
   const intents: NotificationIntent[] = [];
-  const destination: NotificationDestination = { deliver: (intent) => intents.push(intent) };
+  const destination: NotificationDestination = {
+    deliver: (intent) => {
+      intents.push(intent);
+    },
+  };
   return { intents, destination };
 }
 

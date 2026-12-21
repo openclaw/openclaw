@@ -6,6 +6,7 @@ import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -1048,12 +1049,8 @@ describe("session accessor seam", () => {
       const sessionId = kind === "replacement" ? "replacement-prepare" : "lifecycle-stale";
       const scope = entryScope(`agent:main:${sessionId}`);
       await seed(scope, sessionId, { model: "base" });
-      const started = createDeferred();
-      const gate = createDeferred();
-      const prepare = async () => {
-        started.resolve();
-        await gate.promise;
-      };
+      const startedGate = createEnteredGate();
+      const prepare = startedGate.wait;
       const pending =
         kind === "replacement"
           ? replaceEntries({
@@ -1083,14 +1080,14 @@ describe("session accessor seam", () => {
                 },
               ],
             });
-      await started.promise;
+      await startedGate.entered;
       let replacementError: unknown;
       try {
         replaceEntrySync(scope, makeEntry(sessionId, 20, { model: "newer" }));
       } catch (error) {
         replacementError = error;
       } finally {
-        gate.resolve();
+        startedGate.release();
       }
       const planningError = await pending.then(
         () => undefined,

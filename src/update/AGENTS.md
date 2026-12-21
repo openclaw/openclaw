@@ -113,8 +113,9 @@ not required reading.
   or trigger core rollback. Reload receipts hash the same JSON form as the
   installed-index writer; a record changed by another operation is still refused.
   A reload refused with `retryActivation` (a drain timeout before commit) is
-  sent once more with the same targets and hashes; a second refusal or an
-  uncertain result becomes the plugin warning.
+  queued by the Gateway until running work ends; the step completes with that
+  pending note, records no new debt and settles none. An uncertain result
+  becomes the plugin warning.
   Owners: `src/update/gateway-trial.ts`,
   `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
 - **Updates always work.** Treat operator state as input, record recoverable

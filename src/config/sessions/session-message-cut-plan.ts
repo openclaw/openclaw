@@ -6,7 +6,10 @@ import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js"
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
+import type {
+  SessionEditorMediaRef,
+  SessionMessageCutMutationResult,
+} from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { buildSessionForkSource } from "./session-entry-lineage.js";
 import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
@@ -490,9 +493,7 @@ function extractEditorAttachments(content: unknown) {
   return { attachments, incomplete };
 }
 
-function extractEditorMediaRefs(
-  media: unknown,
-): Array<{ path: string; contentType: string; fileName?: string }> | undefined {
+function extractEditorMediaRefs(media: unknown): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
@@ -514,6 +515,7 @@ function extractEditorMediaRefs(
             path: mediaPath,
             contentType,
             ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.nativeAudio === true ? { nativeAudio: true as const } : {}),
           },
         ]
       : [];

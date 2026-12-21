@@ -16,6 +16,7 @@ import {
   coalesceAgentRunFrames,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
+import { nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "../chat-thread-grouping.ts";
 import { collapseCompletedTurnWork } from "../chat-turn-presentation.ts";
 import { buildLocalUserMessage } from "../user-message-content.ts";
@@ -267,23 +268,18 @@ it.each([
 it.each([false, true])(
   "keeps a mixed terminal answer visible with its actions (bubble=%s)",
   (bubbleMode) => {
-    const answer = {
-      role: "assistant",
-      content: [
+    const answer = nativeMessage(
+      "assistant",
+      [
         { type: "toolCall", id: "read-a", name: "read", arguments: {} },
         { type: "toolCall", id: "read-b", name: "read", arguments: {} },
         { type: "text", text: "Both files are correct." },
       ],
-      timestamp: 2000,
-      __openclaw: { id: "mixed-answer", runId: "mixed-run" },
-    };
+      2000,
+      { id: "mixed-answer", runId: "mixed-run" },
+    );
     const messages = [
-      {
-        role: "user",
-        content: "Check the files",
-        timestamp: 1000,
-        __openclaw: { id: "prompt", runId: "mixed-run" },
-      },
+      nativeMessage("user", "Check the files", 1000, { id: "prompt", runId: "mixed-run" }),
       answer,
     ];
     const grouped = groupMessages(

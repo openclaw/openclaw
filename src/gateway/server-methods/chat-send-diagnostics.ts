@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { createQueuedDiagnosticPhaseEmitter } from "../../infra/diagnostic-events.js";
 import type { AdmissionDiagnostics } from "../../infra/diagnostics-timeline.js";
 import { formatAdmissionDiagnostics } from "../../process/command-lane-diagnostics.js";
-import { createPhaseTimings } from "./phase-timings.js";
+import { createPhaseTimings, emitRecordedPhaseTimings } from "./phase-timings.js";
 
 const PHASES = [
   "authority",
@@ -46,7 +46,7 @@ export function readChatSendDiagnostics(request: object): ChatSendDiagnostics | 
 export function startChatSendDiagnostics(log: { info(message: string): void }) {
   const emit = createQueuedDiagnosticPhaseEmitter();
   const timing = createPhaseTimings<ChatSendPhase>(emit !== undefined);
-  const { totals, intervals, truncated } = timing;
+  const { totals } = timing;
   let dispatchScope: ReturnType<typeof timing.scope> | undefined;
   let stage: "request" | PostAckStage = "request";
   let startedAt = performance.now();
@@ -70,39 +70,10 @@ export function startChatSendDiagnostics(log: { info(message: string): void }) {
     const elapsedMs = now - startedAt;
     try {
       if (emit) {
-        const endedAt = Date.now();
-        const epochOffset = endedAt - now;
-        const intervalCounts = new Map<ChatSendPhase, number>();
-        const intervalDetails = Object.freeze({ stage, ...identity, interval: true });
-        for (const interval of intervals) {
-          intervalCounts.set(interval.phase, (intervalCounts.get(interval.phase) ?? 0) + 1);
-          emit({
-            name: `chat.send.${interval.phase}`,
-            startedAt: epochOffset + interval.startedAt,
-            endedAt: epochOffset + interval.endedAt,
-            durationMs: interval.endedAt - interval.startedAt,
-            details: intervalDetails,
-          });
-        }
-        for (const phase of orderedPhases()) {
-          const durationMs = totals.get(phase);
-          if (durationMs === undefined) {
-            continue;
-          }
-          const recorded = intervalCounts.get(phase);
-          emit({
-            name: `chat.send.${phase}`,
-            startedAt: endedAt - elapsedMs,
-            endedAt,
-            durationMs,
-            details: Object.freeze({
-              stage,
-              ...identity,
-              ...(recorded ? { intervals: recorded } : {}),
-              ...(truncated.has(phase) ? { intervalsTruncated: true } : {}),
-            }),
-          });
-        }
+        emitRecordedPhaseTimings(emit, "chat.send", timing, startedAt, now, {
+          details: { stage, ...identity },
+          phases: orderedPhases(),
+        });
       }
       if (elapsedMs >= 1_000) {
         let message = `slow chat send ${Math.round(elapsedMs)}ms stage=${stage}`;

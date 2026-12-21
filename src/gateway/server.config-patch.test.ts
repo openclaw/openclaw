@@ -1553,6 +1553,37 @@ describe("gateway noncommitting config RPCs", () => {
       });
     });
 
+    it("serves config.get after an external edit without shared-state writer work", async () => {
+      const { setDiagnosticsEnabledForProcess, areDiagnosticsEnabledForProcess } =
+        await import("../infra/diagnostic-events.js");
+      const { onWorkerRequestMetrics } = await import("../infra/worker-request-diagnostics.js");
+      const original = await getCurrentConfigObject();
+      await withConfigFileFixture(original.path, async () => {
+        await writeJsonFile(original.path, { ...original.config, logging: { level: "warn" } });
+        invalidateConfigGetResponseCache();
+        const diagnosticsEnabled = areDiagnosticsEnabledForProcess();
+        setDiagnosticsEnabledForProcess(true);
+        const writerClasses: string[] = [];
+        const stop = onWorkerRequestMetrics((kind, requestClass, phase) => {
+          if (kind === "sqlite_writer" && phase === "queued") {
+            writerClasses.push(requestClass);
+          }
+        });
+        try {
+          const after = await rpcReq<{ config?: { logging?: { level?: string } } }>(
+            requireClient(),
+            "config.get",
+            {},
+          );
+          expect(after.payload?.config?.logging?.level).toBe("warn");
+        } finally {
+          stop();
+          setDiagnosticsEnabledForProcess(diagnosticsEnabled);
+        }
+        expect(writerClasses).not.toContain("config");
+      });
+    });
+
     it("rejects config.patch that removes existing array entries without shrinking length", async () => {
       const original = await getCurrentConfigObject();
       const bindings = [0, 1].map(makeRouteBinding);

@@ -272,7 +272,6 @@ async function createCatalog() {
     provider: registry.sessionCatalogs[0]!.provider,
     changeForeign,
     replaceForeign,
-    enumerate,
     callerId: caller.id,
     foreignOwner,
     owner,

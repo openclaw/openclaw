@@ -135,7 +135,7 @@ const runtimeRoot = path.join(outputRoot, "runtime");
 console.log(`Building ${mode} standalone in ${outputRoot}`);
 
 copyStandaloneRuntime(sourceRoot, runtimeRoot);
-pruneStandalonePluginDirectories(runtimeRoot, plugins);
+const prunedSourceDirs = pruneStandalonePluginDirectories(runtimeRoot, plugins);
 const { preparePackagedWorkerBundle } = await import("./package-worker-bundle.mts");
 await preparePackagedWorkerBundle(runtimeRoot);
 const declaredPluginAssets = new Set(
@@ -1008,6 +1008,7 @@ const artifactsToPublish = await compileStandaloneArtifacts({
   bun: bunIdentity,
   openclaw: openclawIdentity,
   plugins,
+  prunedSourceDirs,
   nativeModules,
   sqlite: sqlite.manifest,
   resourcePlan,

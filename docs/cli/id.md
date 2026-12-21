@@ -31,6 +31,10 @@ Shows whether remote access is on, the claw's hostname, its binding number with 
 Discovery has, the connection keys (endpoint key and Gateway key) as short fingerprints,
 and the last publication.
 
+If another copy of this claw is serving remote access, stop the Gateway on the old
+computer. This copy takes over automatically. If the old Gateway stopped without
+releasing its registration, the wait can be up to 5 minutes.
+
 When a key file is missing or holds a different key, status says so:
 
 - `keys_missing`: "Remote access is off: this claw's connection keys are missing from this
@@ -41,6 +45,43 @@ When a key file is missing or holds a different key, status says so:
 The Gateway keeps running for everything on this computer. Only remote access is off, and
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
+
+## Upgrade remote access
+
+`openclaw id status` shows the active protocol, the protocol the Gateway offers and
+any upgrade in progress. On the Gateway computer, open the Control UI in Chrome 160
+or later and allow the sign-in popup. When v2 is available, choose **Upgrade remote
+access** in the sidebar or account menu. **Do not unlink**: unlinking a v1 claw
+retires its name permanently.
+
+For a new claw, choose **Set up remote access** and check the address you want.
+If setup stops after you confirm, reopen the local Control UI and sign in again
+when prompted. Keep the kit you already saved.
+
+Choose which members to invite back with the roles shown. All eligible members are
+selected by default. For unassigned members, choose a role in **Reconnect people**
+after the switch. If a selected role changes, review the list again before proceeding.
+Sign in with the owner account and save the new recovery kit. Compare
+the address and kit ID with the downloaded file name. If either differs, cancel.
+Until you switch, v1 keeps working. If you reopen an interrupted upgrade and see
+**Sign in to cancel**, sign in with the owner account to discard the attempt.
+If another tab is still running setup, cancel there first. Canceling or restarting
+the Gateway before the switch discards the attempt and the new kit never becomes active.
+
+Local access still works during the switch. If the local Control UI reports
+unconfirmed background work, the switch hasn't started. Reconnect the listed
+workers and stop running processes, or move or retire the affected placements.
+Then start the upgrade again. If the Gateway loses contact with Discovery during
+the switch, remote access pauses until it can verify the outcome. Check
+`openclaw id status` again. If the upgrade is available again, start over in the
+local Control UI. Once v2 is active, you cannot switch back to v1.
+
+The address stays the same, but old sessions and approvals do not carry over.
+Selected members get fresh access grants with their former roles. Open the address
+on each remote device and sign in. Compare the codes before approving each browser,
+including those of returning members. Pair nodes again and review paused automations
+before restoring them. Choose **Finish later** to keep the list. Reopen it from
+the account menu under **Reconnect people**.
 
 ## Reset all remote access
 
@@ -156,12 +197,11 @@ claw's address. This works even if the computer is offline or you lost both the 
 and kit. The local **Unlink from OpenClaw ID** menu item opens the same account page.
 `openclaw id unlink` prints the link. `--yes` cannot bypass account confirmation.
 
-Unlink permanently retires the claw ID. Devices can no longer connect. When the Gateway
-next checks its registration, it stops the tunnel and forgets remote access. Local data,
-settings and automations stay on the computer. Work that needed remote access loses that
-access. To turn remote access on again, use normal setup. The same account can keep the
-hostname; setup gives the claw a new claw ID and generation, and the retired claw's
-devices, invitations and routes stay retired.
+The old claw ID is retired. When the Gateway next checks its registration, it stops the
+tunnel and forgets remote access. Local data, settings and automations stay on the
+computer. Work that needed remote access loses that access. The same account can use
+normal setup to reuse the address with a new claw ID. Old devices and invitations no
+longer work. Invite people and pair nodes again.
 
 ### Unlink a v1 claw
 

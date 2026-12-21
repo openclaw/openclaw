@@ -74,7 +74,7 @@ export function ChatRunFailureNotice(props: {
               {props.details}
             </p>
           </Show>
-          <Show when={props.copySubmittedText}>
+          <Show when={Boolean(props.description) && props.copySubmittedText}>
             {(copy) => (
               <button
                 type="button"

@@ -38,7 +38,7 @@ import type {
   SessionTranscriptContextStats,
   SessionTranscriptProjectionFacts,
 } from "./session-transcript-projection-facts.types.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
@@ -171,7 +171,7 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
         .selectFrom("transcript_events as event")
         .select(
           /* kysely-allow-raw: legacy byte accounting includes exactly one JSONL separator. */
-          sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("bytes"),
+          sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("bytes"),
         )
         .whereRef("event.session_id", "=", "active.session_id")
         .whereRef("event.seq", "=", "active.event_seq")} END`.as("serialized_bytes"),
@@ -388,7 +388,7 @@ export function selectBoundedMessagePayload(
     )
     .select((eb) => {
       const oversized = eb(
-        eb(transcriptEventReadBytesSql("event"), "+", 1),
+        eb(transcriptEventHeaderReadBytesSql("event"), "+", 1),
         ">",
         standInAboveBytes,
       );
@@ -419,7 +419,7 @@ export function selectMessageMetadata(query: ReturnType<typeof selectMessageRows
       "active.event_seq",
       "active.message_position",
       /* kysely-allow-raw: byte caps include each event's JSONL newline. */
-      sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+      sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
     ])
     .$narrowType<{ message_position: number }>();
 }

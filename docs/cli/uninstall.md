@@ -74,6 +74,11 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
 - Before removing state, `--state` requires exclusive state ownership. If an
   unmanaged or externally supervised Gateway is still running, uninstall
   refuses and asks you to stop it first.
+- On macOS, `--state` keeps the Gateway service and the files OpenClaw needs
+  to remove it. Run `openclaw uninstall --service` to remove both.
+  Running these commands separately keeps the CLI installed by OpenClaw.app,
+  a managed release, or a temporary runner such as `npx`.
+  See [Remove the CLI](/install/uninstall#remove-the-cli).
 - `--state` preserves configured and built-in default workspace directories
   unless `--workspace` is also selected.
 - `--state` has no separate cleanup target for update recovery captures. In the

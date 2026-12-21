@@ -4,6 +4,8 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import type { ChatAttachmentControlsProps } from "./components/chat-attachment-controls.types.ts";
+import type { createComposerAudioRecorder } from "./components/chat-audio-recorder.ts";
 import type {
   ComposerDictationRecovery,
   ComposerDictationRecoveryTarget,
@@ -17,8 +19,8 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
-type ComposerDictationFailure = {
-  kind: "interrupted" | "recovering" | "start" | "busy";
+export type ComposerDictationFailure = {
+  kind: "interrupted" | "recovering" | "start" | "busy" | "capture";
   preservesText: boolean;
 };
 
@@ -57,6 +59,8 @@ export class ComposerDictationOwner extends EventTarget {
   private phase: DictationPhase = "idle";
   private cancellationListeners: AbortController | null = null;
   private captureStart: object | undefined;
+  private recordingRequested = false;
+  private audio?: ReturnType<typeof createComposerAudioRecorder>;
   private session: ComposerDictationSession | null = null;
   private commits: ComposerDictationCommits | undefined;
   private recovery?: RecoveryAttempt;
@@ -72,6 +76,10 @@ export class ComposerDictationOwner extends EventTarget {
 
   get active(): boolean {
     return this.phase === "connecting" || this.phase === "recording" || this.phase === "stopping";
+  }
+
+  get recordingAudio(): boolean {
+    return this.recordingRequested;
   }
 
   get connecting(): boolean {
@@ -97,7 +105,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get inputLevel(): RealtimeTalkLevelSignal | undefined {
-    return this.session?.inputLevel;
+    return this.audio?.inputLevel ?? this.session?.inputLevel;
   }
 
   get transcript(): string {
@@ -127,9 +135,10 @@ export class ComposerDictationOwner extends EventTarget {
   async finishForSend(): Promise<boolean> {
     const { client, draftKey } = this.options;
     const generation = client?.connectionGeneration;
+    const recording = this.recordingAudio;
     const result = await this.stop({ commit: true });
     return (
-      result !== "deferred" &&
+      (recording ? result === true : result !== "deferred") &&
       !this.disposed &&
       this.options.connected &&
       this.options.draftKey === draftKey &&
@@ -139,12 +148,13 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  startDirect(): boolean {
+  startDirect(recording?: ChatAttachmentControlsProps): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
     }
+    this.recordingRequested = Boolean(recording);
     this.setPhase("starting");
-    void this.start();
+    void this.start(recording);
     return true;
   }
 
@@ -295,7 +305,7 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  private async start(): Promise<void> {
+  private async start(recording?: ChatAttachmentControlsProps): Promise<void> {
     const client = this.options.client;
     if (this.phase !== "starting" || !client || !this.canStart()) {
       await this.stop({ commit: false });
@@ -309,10 +319,47 @@ export class ComposerDictationOwner extends EventTarget {
     }
     let describeStartError = (error: unknown): [string, ComposerDictationFailure["kind"]] => [
       formatUiError(error),
-      "start",
+      recording ? "capture" : "start",
     ];
     try {
       this.playback.prepare(client, () => this.cancel());
+      if (recording) {
+        const { createComposerAudioRecorder } = await retryControlUiImport(
+          () => import("./components/chat-audio-recorder.ts"),
+        );
+        if (
+          this.captureStart !== captureStart ||
+          this.disposed ||
+          !this.connecting ||
+          !this.canStart()
+        ) {
+          return;
+        }
+        const audio = createComposerAudioRecorder(recording, {
+          ready: () => {
+            if (this.audio === audio && this.connecting) {
+              this.setPhase("recording");
+            }
+          },
+          limit: () => {
+            if (this.audio === audio) {
+              void this.stop({ commit: true, atLimit: true });
+            }
+          },
+          cancel: (message) => {
+            if (this.audio !== audio) {
+              return;
+            }
+            if (message) {
+              this.options.onError(message, { kind: "capture", preservesText: false });
+            }
+            this.cancel();
+          },
+        });
+        this.audio = audio;
+        await audio.start();
+        return;
+      }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
@@ -386,10 +433,27 @@ export class ComposerDictationOwner extends EventTarget {
   private stop(options: {
     commit: boolean;
     preserveRecovery?: boolean;
+    atLimit?: boolean;
   }): Promise<boolean | "deferred"> {
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);
+    }
+    const audio = this.audio;
+    if (audio) {
+      if (!options.commit) {
+        audio.cancel();
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+        return Promise.resolve(false);
+      }
+      this.setPhase("stopping");
+      return audio.finish(options.atLimit === true).finally(() => {
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+      });
     }
     const wasActive = this.active;
     const session = this.session;
@@ -460,6 +524,9 @@ export class ComposerDictationOwner extends EventTarget {
   private setPhase(phase: DictationPhase): void {
     if (this.phase === phase) {
       return;
+    }
+    if (phase === "idle") {
+      this.recordingRequested = false;
     }
     this.phase = phase;
     this.syncCancellationListeners();

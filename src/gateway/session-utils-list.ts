@@ -536,10 +536,27 @@ export function prepareSessionRowSelection(
   const broad = !keyed && !parentSessionKey;
   const activeOnly = opts.activeOnly === true;
   const { scopes, roster } = sessionRowSelectionScopes(projection);
-  const retained = broad && selectedScope.paths.size > 0;
-  let selection = retained ? scopes.get(selectedScope)?.get(activeOnly) : undefined;
+  const candidates =
+    prepared?.candidateSessionIdsOrKeys &&
+    projection.selectEntries(
+      {
+        agentId: selectedScope.agentId,
+        candidateSessionIdsOrKeys: prepared.candidateSessionIdsOrKeys,
+        sortBy: null,
+      },
+      prepared.metadataPrepared === true,
+    );
+  // Active lists select only the running candidates' keys, which candidate selection
+  // expands to every physical row so the store winner is unchanged. Retaining an all-row
+  // copy for them cost a full-scope build and per-change upkeep for a few rows. Like keyed
+  // lists, they reject duplicate keys only among those rows; broad lists still reject
+  // an idle duplicate.
+  const activeRows = broad && activeOnly ? candidates : undefined;
+  const retained = broad && !activeOnly && selectedScope.paths.size > 0;
+  let selection = retained ? scopes.get(selectedScope) : undefined;
   const rows =
-    !selection || !prepared?.ordered
+    activeRows ??
+    (!selection || !prepared?.ordered
       ? (prepared?.candidateKeys
           ? Array.from(prepared.candidateKeys, (key) => ({ key }))
           : [
@@ -558,7 +575,7 @@ export function prepareSessionRowSelection(
             prepared?.metadataPrepared === true,
           ),
         )
-      : undefined;
+      : undefined);
   if (!selection) {
     selection = createSessionRowSelection(
       cfg,
@@ -570,31 +587,24 @@ export function prepareSessionRowSelection(
       selection.add(selectionRow(row)!);
     }
     if (retained) {
-      let variants = scopes.get(selectedScope);
-      if (!variants) {
-        scopes.set(selectedScope, (variants = new Map()));
-      }
-      variants.set(activeOnly, selection);
+      scopes.set(selectedScope, selection);
     }
   }
-  if (retained && opts.includeAgentActivity && !activeOnly) {
+  if (retained && opts.includeAgentActivity) {
     roster.add(selection);
   }
-  const candidates =
-    prepared?.candidateSessionIdsOrKeys &&
-    projection.selectEntries(
-      {
-        agentId: selectedScope.agentId,
-        candidateSessionIdsOrKeys: prepared.candidateSessionIdsOrKeys,
-        sortBy: null,
-      },
-      prepared.metadataPrepared === true,
-    );
   const selected = selection.read(
     prepared?.ordered ? (opts.sortBy ?? "updatedAt") : undefined,
     candidates,
     prepared?.ordered ? undefined : rows,
-    prepared?.ignoreSharedPins,
+    {
+      ignoreSharedPins: prepared?.ignoreSharedPins,
+      excludeSubagents:
+        retained &&
+        Boolean(opts.search) &&
+        opts.excludeSubagents === true &&
+        !opts.involvingProfileId,
+    },
   );
   const { entries } = selected;
   let runtimeResolution: ReturnType<typeof createSessionRuntimeResolution> | undefined;
@@ -614,18 +624,17 @@ export function prepareSessionRowSelection(
     storePath: selectedScope.path,
     userProfileIdentityById: rowContext.userProfileIdentityById,
     getRowContext: () => rowContext,
+    agentKeyRuntimeMayMatch: () => projection.modelSearchMayMatch("agent:", "prepared-only"),
     getTarget: (key: string): (SelectionTarget & { storeKey?: string }) | undefined => {
       const winner = selected.get(key);
       return !winner || key === winner.key ? winner : { ...winner, storeKey: winner.key };
     },
-    getModelFacts: (key: string) => {
-      const winner = selected.get(key)!;
-      return projection.modelFacts(
-        { agentId: winner.agentId, key: winner.key, storePath: winner.storeTarget.storePath },
+    getModelFacts: (key: string) =>
+      projection.modelFacts(
+        selected.get(key)!,
         prepared?.metadataPrepared === true,
         (runtimeResolution ??= createSessionRuntimeResolution(cfg)),
-      );
-    },
+      ),
     modelSearchMayMatch: (search: string) => projection.modelSearchMayMatch(search),
   };
 }

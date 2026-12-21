@@ -1,7 +1,8 @@
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
@@ -253,7 +254,7 @@ it.each([false, true, "revoked"] as const)(
         const projector = projectorFor(cfg, { entries, routeVariants: entries }, {}, provider);
         const visitsAfterConstruction = new Map(configuredRowVisits);
         if (rejectAuth === "revoked") {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const release = createDeferred();
           const revoked = new Error("Session changed before private auth evaluation");
           let current = true;
@@ -270,11 +271,7 @@ it.each([false, true, "revoked"] as const)(
           });
           void preparation.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              preparation,
-              "Catalog bypassed authority",
-            );
+            await entered.waitBefore(preparation, "Catalog bypassed authority");
             current = false;
             release.resolve();
             await expect(preparation).rejects.toBe(revoked);
