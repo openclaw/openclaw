@@ -209,14 +209,22 @@ export async function resolveEmbeddedRunTerminal(input: {
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
     });
+  // A recorded structured_output is the collector's result; its run ends without closing text.
+  const collectorResultRecorded = attempt.toolMetas.some(
+    (entry) =>
+      entry.toolName === "structured_output" && entry.terminate === true && entry.isError !== true,
+  );
   const authoredSilenceRequiresResult =
-    replyExpectation === "result-required" && classifyAssistantTurn(terminalFacts).silent;
+    replyExpectation === "result-required" &&
+    !collectorResultRecorded &&
+    classifyAssistantTurn(terminalFacts).silent;
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||
+    collectorResultRecorded ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&

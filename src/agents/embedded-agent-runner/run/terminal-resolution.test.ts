@@ -437,6 +437,40 @@ describe("terminal resolution", () => {
     expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output as the required result=%s",
+    async (_label, recorded) => {
+      const input = makeTerminalInput({
+        assistant: emptyAssistant(),
+        attemptOverrides: {
+          toolMetas: [
+            {
+              toolName: "structured_output",
+              isError: false,
+              replaySafe: false,
+              ...(recorded ? { terminate: true } : {}),
+            },
+          ],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        },
+        runParams: { terminalReplyExpectation: "result-required" },
+      });
+
+      const resolved = await resolveEmbeddedRunTerminal(input);
+
+      if (recorded) {
+        expectComplete(resolved);
+        expect(resolved.result.meta.error).toBeUndefined();
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+      } else {
+        expect(resolved).toEqual({ action: "retry" });
+      }
+    },
+  );
+
   it("completes an empty post-tool turn after committed media delivery", async () => {
     const input = makeTerminalInput({
       assistant: emptyAssistant(),
