@@ -178,15 +178,88 @@ describe("chat composer steering queue", () => {
     expect(text(rows[0], "error .chat-queue__badge")).toBe(t("common.failed"));
   });
 
-  it("keeps a busy input queued without loading an action chunk or reporting a failure", async () => {
+  it("reports a busy input remains queued without loading an action chunk", async () => {
     const { host, view, queued } = pendingSteerFixture({
       "chat.steerNow": { status: "queued", reason: "busy" },
     });
     const imports = vi.spyOn(chunkImports, "retryControlUiImport");
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
     expect(imports).not.toHaveBeenCalled();
-    expect(host.chatError).toBeNull();
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerQueued"));
     expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.steerNow",
+      "chat.history",
+    ]);
+  });
+
+  it.each(["no_active_run", "target_ended"] as const)(
+    "reports the ended reply while preserving the queued input (%s)",
+    async (reason) => {
+      const { host, view, queued } = pendingSteerFixture({
+        "chat.steerNow": { status: "queued", reason },
+      });
+      await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+      expect(host.chatError).toBe(
+        t(
+          reason === "no_active_run"
+            ? "chat.pendingInputs.steerNoActiveRun"
+            : "chat.pendingInputs.steerTargetEnded",
+        ),
+      );
+      expect(view.queuedInputs).toEqual([queued]);
+      expect(host.request.mock.calls.map(([method]) => method)).toEqual([
+        "chat.steerNow",
+        "chat.history",
+      ]);
+    },
+  );
+
+  it("reports an RPC rejection without retrying or losing the input", async () => {
+    const { host, view, queued } = pendingSteerFixture({
+      "chat.steerNow": () => Promise.reject(new Error("Permission denied")),
+    });
+    vi.spyOn(host.client!, "connected", "get").mockReturnValue(true);
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(host.chatError).toContain("Permission denied");
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+  });
+
+  it("reports an unconfirmed outcome when the RPC returns no result", async () => {
+    const { host, view, queued } = pendingSteerFixture({ "chat.steerNow": () => undefined });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerUnconfirmed"));
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+  });
+
+  it("does not publish a late failure after the connection owner changes", async () => {
+    let rejectRequest!: (reason: Error) => void;
+    const { host } = pendingSteerFixture({
+      "chat.steerNow": () =>
+        new Promise((_resolve, reject) => {
+          rejectRequest = reject;
+        }),
+    });
+    const pending = host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    host.connectionEpoch += 1;
+    host.chatError = "New connection feedback";
+    rejectRequest(new Error("Old connection failed"));
+    await pending;
+    expect(host.chatError).toBe("New connection feedback");
+    expect(host.request.mock.calls.map(([method]) => method)).toEqual(["chat.steerNow"]);
+  });
+
+  it("clears previous feedback after an accepted steer and refreshes the queue", async () => {
+    const { host, view } = pendingSteerFixture({
+      "chat.steerNow": { status: "accepted" },
+      "chat.history": { sessionId, pendingInputs: { items: [], total: 0, queuedCount: 0 } },
+    });
+    host.chatError = "Old error";
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(host.chatError).toBeNull();
+    expect(view.queuedInputs).toEqual([]);
     expect(host.request.mock.calls.map(([method]) => method)).toEqual([
       "chat.steerNow",
       "chat.history",

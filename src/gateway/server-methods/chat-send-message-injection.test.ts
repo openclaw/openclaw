@@ -608,6 +608,62 @@ describe("createChatSendMessageInjectionStarter admission fence", () => {
 });
 
 describe("gateway steer contract after the injection-start fence", () => {
+  it.each([
+    { mode: undefined, timing: "after-tool" },
+    { mode: "steer", timing: undefined },
+  ] as const)("preserves human steer timing for mode $mode", async ({ mode, timing }) => {
+    const operation = createReplyOperation({
+      sessionKey: "agent:main:dashboard:s",
+      sessionId: "session-1",
+      target: captureSessionTarget({
+        storeScope: "/synthetic/chat-injection",
+        sessionKey: "agent:main:dashboard:s",
+        incarnation: "session-1",
+        agentId: "main",
+      }),
+      resetTriggered: false,
+    });
+    onTestFinished(() => operation.complete());
+    const starter = makeStarterParams();
+    starter.request.clientInfo = {
+      id: "openclaw-control-ui",
+      mode: "ui",
+      version: "test",
+      platform: "test",
+    };
+    starter.request.p.queueMode = mode;
+    operation.bindToolAuthoritySnapshot({
+      fingerprint: () => "steer-authority",
+      project: () => "steer-authority",
+    });
+    operation.bindToolAuthorityRoute({ provider: "test", model: "test" });
+    const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
+      async (_text, options, assertCurrent) => {
+        assertCurrent();
+        options?.onQueueAccepted?.(true);
+      },
+    );
+    operation.attachBackend({
+      kind: "embedded",
+      runId: "backing-run",
+      supportsTranscriptCommitWait: true,
+      toolAuthorityFingerprint: "steer-authority",
+      cancel() {},
+      messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage },
+    });
+    operation.setPhase("running");
+    starter.target = expectDefined(captureReplyMessageInjectionTarget(operation), "active target");
+    vi.mocked(beginReplyMessageInjectionTarget).mockImplementationOnce(
+      beginActualReplyMessageInjectionTarget,
+    );
+    const attempt = expectDefined(
+      await createChatSendMessageInjectionStarter(starter)(),
+      "steering attempt",
+    );
+    await expect(attempt.outcome).resolves.toEqual({ status: "accepted" });
+    expect(queueMessage).toHaveBeenCalledOnce();
+    expect(queueMessage.mock.calls[0]?.[1]?.steeringTiming).toBe(timing);
+  });
   it.each(["ordinary", "progress", "prepared", "unsupported"] as const)(
     "preserves the incumbent task surface and audits steering outcomes (%s)",
     async (scenario) => {

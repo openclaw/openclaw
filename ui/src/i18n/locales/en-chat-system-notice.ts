@@ -21,6 +21,10 @@ const catalog = {
     },
     pendingInputs: {
       stuck: "The last reply is stuck. Start a new session.",
+      steerQueued: "The message remains queued and hasn’t joined the current reply.",
+      steerNoActiveRun: "There is no active reply to guide. The message remains queued.",
+      steerTargetEnded:
+        "The reply ended before the message could join it. The message remains queued.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",
       reason,

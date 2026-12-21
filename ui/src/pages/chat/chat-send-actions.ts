@@ -1,6 +1,8 @@
+import type { ChatSteerResult } from "@openclaw/gateway-protocol";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
+import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
 import {
   chatQueueMovableSegments,
   compareChatQueueOrder,
@@ -12,6 +14,7 @@ import {
   hasValidQueuedRoutingSessionKey,
   sameQueuedDeliveryVersion,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -47,6 +50,7 @@ import {
 export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
 
 registerChatGoalsEnglish();
+registerChatSystemNoticeEnglish();
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
@@ -69,24 +73,50 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     }
     setChatError(host, null);
     const current = captureChatConnectionOwner(host, false);
-    const client = host.client;
-    const result = await client
-      .request("chat.steerNow", {
+    let result: ChatSteerResult;
+    try {
+      result = await host.client.request<ChatSteerResult>("chat.steerNow", {
         sessionKey: view.sessionKey,
         agentId: view.agentId,
         sessionId: view.sessionId,
         runId: input.runId,
         retryQueued: true,
-      })
-      .catch(() => undefined);
+      });
+    } catch (error) {
+      if (current() && getChatPendingInputs(host) === view) {
+        const detail = formatUiError(error);
+        setChatError(
+          host,
+          [t("chat.pendingInputs.steerUnconfirmed"), detail].filter(Boolean).join("\n"),
+        );
+      }
+      return;
+    }
     if (!current() || getChatPendingInputs(host) !== view) {
       return;
     }
-    if (!result && !client.connected) {
+    if (!result || !["accepted", "settled", "queued"].includes(result.status)) {
       setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
       return;
     }
     await requestPendingInputPage(host, view.before, "refresh");
+    if (
+      current() &&
+      getChatPendingInputs(host) === view &&
+      result.status === "queued" &&
+      view.queuedInputs.some((item) => item.id === inputId && item.state === "queued")
+    ) {
+      setChatError(
+        host,
+        t(
+          result.reason === "no_active_run"
+            ? "chat.pendingInputs.steerNoActiveRun"
+            : result.reason === "target_ended"
+              ? "chat.pendingInputs.steerTargetEnded"
+              : "chat.pendingInputs.steerQueued",
+        ),
+      );
+    }
     return;
   }
   const source = locateVisibleQueuedMessage(host, id);

@@ -355,10 +355,7 @@ function resolvePendingSteerControl(input: SessionControllerInput) {
   if (!("injection" in resolved)) {
     return undefined;
   }
-  const control =
-    input.steer?.timing === "after-tool"
-      ? undefined
-      : resolved.backend.messageInjectionV2?.steerNow;
+  const control = resolved.backend.messageInjectionV2?.steerNow;
   return { pending, control, queuedFollowup };
 }
 
