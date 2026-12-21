@@ -518,7 +518,7 @@ describe("provider-owned Gateway desktop", () => {
       close,
     }));
     const service = createHostDesktopService({
-      getConfig: () => ({ enabled: true }),
+      getConfig: () => ({ enabled: true, native: true }),
       registry,
       openComputer,
     });
@@ -549,7 +549,7 @@ describe("provider-owned Gateway desktop", () => {
       const close = vi.fn(async () => {});
       const openComputer = vi.fn(async () => ({ snapshot: vi.fn(), act: vi.fn(), close }));
       const service = createHostDesktopService({
-        getConfig: () => ({ enabled: true }),
+        getConfig: () => ({ enabled: true, native: true }),
         registry,
         openComputer,
       });
@@ -605,7 +605,7 @@ describe("provider-owned Gateway desktop", () => {
       throw new Error("native must not replace existing VNC");
     });
     const service = createHostDesktopService({
-      getConfig: () => ({ enabled: true }),
+      getConfig: () => ({ enabled: true, native: true }),
       registry,
       openComputer,
       computerStatus: async () => ({ configured: true, available: true }),
@@ -636,7 +636,7 @@ describe("provider-owned Gateway desktop", () => {
       throw new Error("native must not bypass VNC refusal");
     });
     const service = createHostDesktopService({
-      getConfig: () => ({ enabled: true }),
+      getConfig: () => ({ enabled: true, native: true }),
       registry,
       openComputer,
     });
@@ -664,6 +664,10 @@ describe("provider-owned Gateway desktop", () => {
     await expect(service.observe({ control: false })).rejects.toThrow("unavailable at");
     expect(openComputer).not.toHaveBeenCalled();
     config = { enabled: true };
+    probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
+    await expect(service.observe({ control: false })).rejects.toThrow("unavailable at");
+    expect(openComputer).not.toHaveBeenCalled();
+    config = { enabled: true, native: true };
     probe.mockClear();
     probe.mockResolvedValue({ kind: "unreachable", connectionRefused: true });
     await expect(service.observe({ control: false })).rejects.toThrow("provider unavailable");
@@ -676,7 +680,7 @@ it("projects native setup eligibility passively without starting capture or gran
   cleanups.push(() => registry.stopAll());
   const probe = unreachable().mockResolvedValue({ kind: "unreachable", connectionRefused: true });
   const readiness: { error?: string } = {};
-  let config: DesktopHostConfig = { enabled: false };
+  let config: DesktopHostConfig = { enabled: false, native: true };
   const computerStatus = vi.fn(async (_options?: { probe?: boolean }) => ({
     configured: true,
     available: false,
@@ -697,7 +701,7 @@ it("projects native setup eligibility passively without starting capture or gran
   expect(probe).toHaveBeenCalledTimes(2);
   expect(openComputer).not.toHaveBeenCalled();
   await expect(service.observe({ control: false })).rejects.toThrow("disabled");
-  config = { enabled: true };
+  config = { enabled: true, native: true };
   expect(await service.status()).toMatchObject({ state: "unavailable", security: "paired-native" });
   expect(computerStatus.mock.calls.every(([options]) => options?.probe === false)).toBe(true);
   expect(openComputer).not.toHaveBeenCalled();
@@ -717,7 +721,7 @@ it("retains implicit external VNC when no native provider is configured", async 
     available: false,
   }));
   const service = createHostDesktopService({
-    getConfig: () => ({ enabled: true }),
+    getConfig: () => ({ enabled: true, native: true }),
     registry,
     openComputer,
     computerStatus,

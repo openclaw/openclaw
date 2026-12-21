@@ -154,7 +154,8 @@ of **Keep computer awake**.
 
 Sharing requires a local OpenClaw CLI, including when your Gateway is remote.
 On Linux and Windows, enable the `cua-computer` provider in the interactive
-session to use native streaming without a separate VNC password. Native macOS
+session and set `desktop.host.native` to `true` in the local config to allow
+native streaming without a separate VNC password. The default is off. Native macOS
 streaming requires the signed OpenClaw macOS app and its OS permissions.
 An existing loopback VNC server on the implicit port `5900` retains its route and
 authentication, including when a native provider is configured. Native streaming

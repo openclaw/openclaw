@@ -101,19 +101,25 @@ final class ScreenSnapshotService {
         screenIndex: Int?,
         maxWidth: Int?,
         quality: Double?,
-        format: OpenClawScreenSnapshotFormat?) async throws
+        format: OpenClawScreenSnapshotFormat?,
+        checkScopeAllowed: @MainActor () throws -> Void) async throws
         -> ScreenSnapshotResult
     {
         let format = format ?? .jpeg
         let maxWidth = maxWidth.flatMap { $0 > 0 ? $0 : nil } ?? (format == .png ? 900 : 1600)
         let quality = min(1.0, max(0.05, quality ?? 0.72))
-        let frame = try await Self.captureFrame(screenIndex: screenIndex, maxWidth: maxWidth)
+        let frame = try await Self.captureFrame(
+            screenIndex: screenIndex, maxWidth: maxWidth, checkScopeAllowed: checkScopeAllowed)
         return try await Task.detached {
             try Self.encodeFrame(frame, format, quality)
         }.value
     }
 
-    private static func captureFrame(screenIndex: Int?, maxWidth: Int) async throws -> CapturedFrame {
+    private static func captureFrame(
+        screenIndex: Int?,
+        maxWidth: Int,
+        checkScopeAllowed: @MainActor () throws -> Void) async throws -> CapturedFrame
+    {
         try await ScreenCaptureSupport.requirePermission()
         let display = try await ScreenCaptureSupport.display(
             at: screenIndex,
@@ -143,6 +149,8 @@ final class ScreenSnapshotService {
         config.height = targetSize.height
         config.showsCursor = true
 
+        // Display discovery suspends. Check access again at the capture boundary.
+        try checkScopeAllowed()
         let cgImage: CGImage
         do {
             cgImage = try await SCScreenshotManager.captureImage(

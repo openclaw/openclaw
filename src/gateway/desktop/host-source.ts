@@ -397,6 +397,7 @@ export function createHostDesktopService(params: {
       current === runtime &&
       !runtime.controller.signal.aborted &&
       config?.enabled === true &&
+      config.native === runtime.config.native &&
       config.managed === runtime.config.managed &&
       config.port === runtime.config.port &&
       config.passwordFile === runtime.config.passwordFile
@@ -499,7 +500,8 @@ export function createHostDesktopService(params: {
   const nativeComputerStatus = async (config: DesktopHostConfig | undefined) => {
     if (
       !params.openComputer ||
-      config?.managed === true ||
+      config?.native !== true ||
+      config.managed === true ||
       config?.port !== undefined ||
       config?.passwordFile !== undefined
     ) {
@@ -527,7 +529,6 @@ export function createHostDesktopService(params: {
       assertCurrent: authority?.assertCurrent,
     });
     authority?.assertCurrent?.();
-    // An offline legacy server is indistinguishable from a new native setup; retry after it starts.
     return probe.kind === "unreachable" && probe.connectionRefused === true
       ? { native, probe: undefined }
       : { native: undefined, probe };

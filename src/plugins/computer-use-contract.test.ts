@@ -370,7 +370,7 @@ describe("paired desktop provider ownership", () => {
       act,
       close,
     }));
-    const registered = registerProvider(open);
+    const registered = registerProvider(open, { supportsRevocableDesktop: true });
     const signal = new AbortController().signal;
     const assertCurrent = vi.fn();
     const desktop = () => registered.computer.openDesktop!({ signal, assertCurrent });
@@ -385,6 +385,19 @@ describe("paired desktop provider ownership", () => {
       desktop,
     };
   };
+
+  it("keeps providers without revocation support agent-only and isolates one-shot snapshots", async () => {
+    const close = vi.fn(async () => {});
+    const open = openMock(close);
+    const f = registerProvider(open);
+    expect(f.computer.openDesktop).toBeUndefined();
+    await f.read(firstId);
+    await expect(f.snapshot.handle("{}")).resolves.toBe("snapshot");
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledWith("snapshot-complete");
+    await expect(f.act(firstId, "key")).resolves.toBe("act");
+    await f.retire(firstId);
+  });
 
   it("borrows the agent execution and leaves it open when viewers close", async () => {
     const f = fixture();

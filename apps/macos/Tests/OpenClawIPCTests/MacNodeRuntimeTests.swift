@@ -3,6 +3,7 @@ import Dispatch
 import Foundation
 import OpenClawIPC
 import OpenClawKit
+import Synchronization
 import Testing
 @testable import OpenClaw
 
@@ -179,9 +180,11 @@ struct MacNodeRuntimeTests {
         }()
 
         var permissionStates: [Capability: OpenClawPermissionState] = [:]
+        var afterPermissionCheck: (() -> Void)?
 
         func missingPermissions(_ capabilities: [Capability], disabled: [Capability]) async -> OpenClawNodeError? {
-            PermissionManager.missingPermission(capabilities.compactMap { capability in
+            defer { self.afterPermissionCheck?() }
+            return PermissionManager.missingPermission(capabilities.compactMap { capability in
                 if disabled.contains(capability) { return (capability, .disabledInOpenClaw) }
                 return self.permissionStates[capability].map { (capability, $0) }
             })
@@ -239,9 +242,9 @@ struct MacNodeRuntimeTests {
             maxWidth: Int?,
             quality: Double?,
             format: OpenClawScreenSnapshotFormat?,
-            desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> ScreenSnapshotResult
+            checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws -> ScreenSnapshotResult
         {
-            try self.desktopAvailability.validate(desktopPermit)
+            try checkScopeAllowed()
             self.snapshotCallCount += 1
             self.snapshotCalledAtMs = Int64(Date().timeIntervalSince1970 * 1000)
             self.receivedSnapshotParams = MacNodeScreenSnapshotParams(
@@ -842,6 +845,43 @@ struct MacNodeRuntimeTests {
         #expect(result.ok == true)
         let object = try #require(JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any])
         #expect(object.keys.sorted() == ["ok"])
+    }
+
+    @MainActor
+    @Test func `Peekaboo viewer snapshots require live Computer Control without changing standalone screenshots`() async {
+        let enabled = Mutex(false)
+        var revokeDuringCapture = false
+        let services = MainActorServicesProbe(snapshotInspection: { _, _, _, _ in
+            if revokeDuringCapture { enabled.withLock { $0 = false } }
+        })
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { enabled.withLock { $0 } },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let request = BridgeInvokeRequest(id: "viewer-capture", command: "screen.snapshot")
+
+        let denied = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(denied.error?.details?.capabilities.contains("computerControl") == true)
+        #expect(services.snapshotCallCount == 0)
+        #expect(await self.invoke(runtime, "standalone", "screen.snapshot").ok)
+        #expect(services.snapshotCallCount == 1)
+
+        enabled.withLock { $0 = true }
+        services.afterPermissionCheck = { enabled.withLock { $0 = false } }
+        let retired = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(retired.error?.code == .permissionMissing)
+        #expect(services.snapshotCallCount == 1)
+
+        services.afterPermissionCheck = nil
+        enabled.withLock { $0 = true }
+        #expect(await runtime.handleDesktopConsumerInvoke(request, parent: parent).ok)
+        revokeDuringCapture = true
+        let revoked = await runtime.handleDesktopConsumerInvoke(request, parent: parent)
+        #expect(revoked.error?.code == .permissionMissing)
+        #expect(revoked.payloadJSON == nil)
+        #expect(services.snapshotCallCount == 3)
     }
 
     @MainActor

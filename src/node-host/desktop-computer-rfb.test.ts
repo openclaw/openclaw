@@ -551,6 +551,41 @@ it("coalesces requests behind one native capture and bounds unread frame output"
   expect(snapshot).toHaveBeenCalledTimes(3);
 });
 
+it.each(["queued click", "held drag"] as const)(
+  "refuses a %s when a same-size capture changes the display mapping",
+  async (gesture) => {
+    const { stream, computer } = fixture();
+    await handshake(stream);
+    stream.write(request);
+    await frame(stream);
+    const started = createDeferred();
+    const next = createDeferred<ReturnType<typeof image>>();
+    computer.snapshot.mockImplementationOnce(async () => {
+      started.resolve();
+      return await next.promise;
+    });
+    const outcome = createDeferred<string>();
+    stream.once("error", (error) => outcome.resolve(error.message));
+    computer.act.mockImplementationOnce(async () => {
+      outcome.resolve("input dispatched");
+      return { ok: true };
+    });
+    stream.write(request);
+    await started.promise;
+    stream.write(pointer(1, 0, 0));
+    if (gesture === "queued click") {
+      stream.write(pointer(0, 0, 0));
+      next.resolve(image(BLUE));
+    } else {
+      next.resolve({ ...image(), referenceWidth: 800 });
+      await frame(stream);
+      stream.write(pointer(0, 1, 1));
+    }
+    expect(await outcome.promise).toContain("desktop mapping changed");
+    expect(computer.act).not.toHaveBeenCalled();
+  },
+);
+
 it("maps completed clicks, drags, wheel, text and key chords using the last captured frame", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
@@ -662,6 +697,31 @@ it.each([
   expect(computer.close).toHaveBeenCalledOnce();
 });
 
+it("delivers overlapping physical key taps in press order through the viewer", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  client.event("keydown", "a", "KeyA");
+  client.event("keydown", "b", "KeyB");
+  client.event("keyup", "b", "KeyB");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act).not.toHaveBeenCalled();
+  client.event("keyup", "a", "KeyA");
+  client.event("keydown", "c", "KeyC");
+  client.event("keydown", "d", "KeyD");
+  client.event("keyup", "c", "KeyC");
+  client.event("keyup", "d", "KeyD");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
+    Array.from("abcd", (text) => ({ action: "type", text, refWidth: 1600, screenIndex: 0 })),
+  );
+  expect(stream.destroyed).toBe(false);
+});
+
 it("refuses repeated key-down semantics instead of simulating a held key", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
@@ -669,7 +729,7 @@ it("refuses repeated key-down semantics instead of simulating a held key", async
   await frame(stream);
   const failed = once(stream, "error");
   stream.write(Buffer.concat([key(true, 97), key(true, 97)]));
-  expect(String((await failed)[0])).toContain("held or simultaneous keys unsupported");
+  expect(String((await failed)[0])).toContain("repeated key-down");
   expect(computer.act).not.toHaveBeenCalled();
 });
 

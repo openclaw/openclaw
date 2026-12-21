@@ -73,6 +73,26 @@ describe("node desktop stream command", () => {
     ).rejects.toThrow("desktop host streaming is disabled on this node");
   });
 
+  it("keeps an offline VNC desktop unavailable without native consent", async () => {
+    vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
+      kind: "unreachable",
+      connectionRefused: true,
+    });
+    const openComputer = vi.fn(async () => {
+      throw new Error("unexpected native capture");
+    });
+    await expect(
+      invokeNodeDesktopStream({
+        paramsJSON: streamParams("desktop"),
+        gatewayUrl: "ws://127.0.0.1:1",
+        config: { enabled: true },
+        signal: new AbortController().signal,
+        openComputer,
+      }),
+    ).rejects.toThrow("loopback RFB server is unavailable");
+    expect(openComputer).not.toHaveBeenCalled();
+  });
+
   it.each(["native", "vnc"] as const)(
     "preserves the implicit %s route with a native provider",
     async (route) => {
@@ -112,7 +132,7 @@ describe("node desktop stream command", () => {
       const running = invokeNodeDesktopStream({
         paramsJSON: streamParams("desktop"),
         gatewayUrl: `ws://127.0.0.1:${portOf(server)}`,
-        config: { enabled: true },
+        config: { enabled: true, native: true },
         signal: controller.signal,
         openComputer,
       });
@@ -144,7 +164,7 @@ describe("node desktop stream command", () => {
       invokeNodeDesktopStream({
         paramsJSON: streamParams("desktop"),
         gatewayUrl: "ws://127.0.0.1:1",
-        config: { enabled: true },
+        config: { enabled: true, native: true },
         signal: new AbortController().signal,
         openComputer: async () => {
           throw new Error("Computer Use permission denied");

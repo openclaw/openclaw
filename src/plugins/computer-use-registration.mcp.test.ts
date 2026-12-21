@@ -137,6 +137,7 @@ function fixture() {
     {
       id: "fixture",
       label: "Fixture",
+      supportsRevocableDesktop: true,
       capabilities: () => ({
         contractVersion: 2,
         provider: { id: "fixture", label: "Fixture", generation: "generation-1" },

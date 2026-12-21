@@ -31,6 +31,11 @@ export type ComputerUseProvider = {
   id: string;
   label: string;
   capabilities(): ComputerUseCapabilityDescriptor;
+  /**
+   * Opt in only when snapshot and act check assertAuthority at the final driver
+   * effect, including after queueing. Unscoped snapshots must not authorize input.
+   */
+  supportsRevocableDesktop?: true;
   isAvailable(): boolean;
   prepare?: (context: OpenClawPluginNodeHostCommandAvailabilityContext) => Promise<void> | void;
   watchAvailability?: OpenClawPluginNodeHostCommand["watchAvailability"];
@@ -48,6 +53,7 @@ export function registerComputerUseProvider(
   api: ComputerUseRegistrationApi,
   provider: ComputerUseProvider,
 ): void {
+  const supportsRevocableDesktop = provider.supportsRevocableDesktop === true;
   let execution:
     | {
         id: string;
@@ -82,6 +88,10 @@ export function registerComputerUseProvider(
     }
     return { executionId, value };
   };
+  const openExecution = (executionId: string, context?: OpenClawPluginNodeHostCommandContext) =>
+    provider.openExecution(
+      context?.sessionKey ? { executionId, sessionKey: context.sessionKey } : { executionId },
+    );
   const getExecution = async (
     executionId: string,
     context?: OpenClawPluginNodeHostCommandContext,
@@ -98,9 +108,7 @@ export function registerComputerUseProvider(
       throw new Error("COMPUTER_HOST_BUSY: another provider execution owns this computer");
     }
     if (!execution) {
-      const opened = provider.openExecution(
-        context?.sessionKey ? { executionId, sessionKey: context.sessionKey } : { executionId },
-      );
+      const opened = openExecution(executionId, context);
       opened.catch(() => {
         if (execution?.promise === opened) {
           execution = undefined;
@@ -195,6 +203,14 @@ export function registerComputerUseProvider(
           await getExecution(envelope.executionId, context)
         ).snapshot(paramsJSON, context?.signal);
       }
+      if (!supportsRevocableDesktop) {
+        const standalone = await openExecution(randomUUID(), context);
+        try {
+          return await standalone.snapshot(paramsJSON, context?.signal);
+        } finally {
+          await standalone.close("snapshot-complete");
+        }
+      }
       const existing = execution;
       const opened = await getExecution(existing?.id ?? randomUUID(), context, true);
       const owner = execution;
@@ -221,12 +237,7 @@ export function registerComputerUseProvider(
       }
     },
   });
-  api.registerNodeHostCommand({
-    command: "computer.act",
-    cap: "computer",
-    dangerous: true,
-    prepare,
-    computerUse: () => provider.capabilities(),
+  const desktop: Pick<OpenClawPluginNodeHostCommand, "openDesktop"> = {
     openDesktop: async (context) => {
       context.assertCurrent();
       context.signal.throwIfAborted();
@@ -286,6 +297,14 @@ export function registerComputerUseProvider(
         },
       };
     },
+  };
+  api.registerNodeHostCommand({
+    command: "computer.act",
+    cap: "computer",
+    dangerous: true,
+    prepare,
+    computerUse: () => provider.capabilities(),
+    ...(supportsRevocableDesktop ? desktop : {}),
     isAvailable: () => provider.isAvailable(),
     hasActiveWork,
     handle: async (paramsJSON, _io, context) => {

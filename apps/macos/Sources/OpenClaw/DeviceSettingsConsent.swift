@@ -130,9 +130,10 @@ enum DeviceSettingsConsent: Equatable {
         case .desktopSharing:
             String(
                 localized: """
-                Your paired Gateway can view and control this Mac through its existing Screen Sharing service. \
-                You may need to approve the updated node capabilities in Devices. \
-                macOS Screen Sharing and agent Computer Control remain separate settings.
+                Your paired Gateway can view and control this Mac through Screen Sharing. \
+                If Screen Sharing is off, native capture and input without a Screen Sharing password \
+                require both desktop.host.native set to true and Computer Control enabled on this Mac. \
+                You may need to approve the updated node capabilities in Devices.
                 """)
         case .peekabooBridge:
             String(

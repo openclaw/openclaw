@@ -189,11 +189,14 @@ function compactLength(length: number): Buffer {
   return Buffer.from([(length & 127) | 128, ((length >> 7) & 127) | 128, length >> 14]);
 }
 
-type Frame = {
-  width: number;
-  height: number;
+type FrameMapping = {
   referenceWidth: number;
   id: string;
+};
+
+type Frame = FrameMapping & {
+  width: number;
+  height: number;
   format: "png" | "jpeg";
   bytes: Buffer;
 };
@@ -212,16 +215,16 @@ class ComputerRfbStream extends Duplex {
   private encodings = new Set<number>();
   private width = 0;
   private height = 0;
-  private frame: Frame | undefined;
+  private frame: FrameMapping | undefined;
   private requested = false;
   private blocked = false;
   private busy = false;
   private actions: DesktopInput[] = [];
   private writeCallback: ((error?: Error | null) => void) | undefined;
   private keys = new Set<number>();
-  private key: { symbol: number; modifiers: string[]; layout: boolean } | undefined;
+  private taps: { symbol: number; action: DesktopInput | undefined; released: boolean }[] = [];
   private clipboardText: string | undefined;
-  private pointer: { button: number; x: number; y: number } | undefined;
+  private pointer: { button: number; x: number; y: number; frame: FrameMapping } | undefined;
   private buttons = 0;
   private readonly controller = new AbortController();
   private readonly abort = () => this.destroy();
@@ -273,7 +276,7 @@ class ComputerRfbStream extends Duplex {
     this.actions = [];
     this.frame = undefined;
     this.keys.clear();
-    this.key = undefined;
+    this.taps = [];
     this.clipboardText = undefined;
     this.pointer = undefined;
     const writeCallback = this.writeCallback;
@@ -306,6 +309,13 @@ class ComputerRfbStream extends Duplex {
       // A pointer message can enqueue four wheel actions; leave room before consuming it.
       if (this.actions.length > MAX_PENDING_ACTIONS - 4) {
         return;
+      }
+      if (this.taps[0]?.released) {
+        const tap = this.taps.shift()!;
+        if (tap.action) {
+          this.enqueue(tap.action);
+        }
+        continue;
       }
       let size: number;
       if (this.phase === "version") {
@@ -439,8 +449,8 @@ class ComputerRfbStream extends Duplex {
     this.pump();
   }
 
-  private enqueue(action: DesktopInput): void {
-    if (!this.frame) {
+  private enqueue(action: DesktopInput, frame = this.frame): void {
+    if (!frame) {
       throw protocolError("input requires a delivered desktop image");
     }
     if (action.action === "mouse_move" && this.actions.at(-1)?.action === "mouse_move") {
@@ -449,7 +459,12 @@ class ComputerRfbStream extends Duplex {
     if (this.actions.length >= MAX_PENDING_ACTIONS) {
       throw protocolError("input queue exceeded");
     }
-    this.actions.push(action);
+    this.actions.push({
+      ...action,
+      refWidth: frame.referenceWidth,
+      screenIndex: 0,
+      ...("x" in action ? { displayFrameId: frame.id } : {}),
+    });
   }
 
   private keyEvent(down: boolean, symbol: number): void {
@@ -461,22 +476,22 @@ class ComputerRfbStream extends Duplex {
       }
       return;
     }
+    const held = this.taps.find((tap) => tap.symbol === symbol && !tap.released);
     if (down) {
-      if (this.key) {
-        throw protocolError("held or simultaneous keys unsupported; use completed key taps");
+      if (held || this.taps.length >= MAX_PENDING_ACTIONS) {
+        throw protocolError("repeated key-down or too many overlapping taps");
       }
-      this.key = {
-        symbol,
-        modifiers: [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))],
-        layout: this.keys.has(0xff7e) || this.keys.has(0xfe03),
-      };
-      return;
-    }
-    if (!this.key || this.key.symbol !== symbol) {
+      this.taps.push({ symbol, action: this.keyAction(symbol), released: false });
+    } else if (held) {
+      held.released = true;
+    } else {
       throw protocolError("key release without matching tap");
     }
-    const { modifiers, layout } = this.key;
-    this.key = undefined;
+  }
+
+  private keyAction(symbol: number): DesktopInput | undefined {
+    const modifiers = [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))];
+    const layout = this.keys.has(0xff7e) || this.keys.has(0xfe03);
     const named = KEYS.get(symbol);
     const legacy = legacyCharacter(symbol);
     if (!named && !legacy && symbol > 255 && symbol < 0x01000000) {
@@ -501,10 +516,7 @@ class ComputerRfbStream extends Duplex {
         (modifier) => modifier === "ctrl" || modifier === "meta" || modifier === "shift",
       )
     ) {
-      if (clipboard) {
-        this.enqueue({ action: "type", text: clipboard });
-      }
-      return;
+      return clipboard ? { action: "type", text: clipboard } : undefined;
     }
     // noVNC already resolves Shift and the browser's layout into the printable keysym.
     if (
@@ -512,13 +524,12 @@ class ComputerRfbStream extends Duplex {
       (modifiers.every((modifier) => modifier === "shift") ||
         (layout && modifiers.every((modifier) => modifier === "shift" || modifier === "alt")))
     ) {
-      this.enqueue({ action: "type", text });
-    } else {
-      if (!named && !/^[a-z]$/i.test(text!)) {
-        throw protocolError("layout-dependent key chord unsupported");
-      }
-      this.enqueue({ action: "key", keys: [...modifiers, named ?? text!].join("+") });
+      return { action: "type", text };
     }
+    if (!named && !/^[a-z]$/i.test(text!)) {
+      throw protocolError("layout-dependent key chord unsupported");
+    }
+    return { action: "key", keys: [...modifiers, named ?? text!].join("+") };
   }
 
   private pointerEvent(buttons: number, x: number, y: number): void {
@@ -550,7 +561,7 @@ class ComputerRfbStream extends Duplex {
       throw protocolError("button changed during gesture");
     }
     if (pressed && !this.pointer) {
-      this.pointer = { button: pressed, x, y };
+      this.pointer = { button: pressed, x, y, frame: this.frame };
     } else if (!pressed && this.pointer) {
       const start = this.pointer;
       this.pointer = undefined;
@@ -558,14 +569,24 @@ class ComputerRfbStream extends Duplex {
         if (start.button !== 1) {
           throw protocolError("only completed left-button drags supported");
         }
-        this.enqueue({ action: "left_click_drag", fromX: start.x, fromY: start.y, x, y });
+        this.enqueue(
+          { action: "left_click_drag", fromX: start.x, fromY: start.y, x, y },
+          start.frame,
+        );
       } else {
-        this.enqueue({
-          action:
-            start.button === 1 ? "left_click" : start.button === 2 ? "middle_click" : "right_click",
-          x,
-          y,
-        });
+        this.enqueue(
+          {
+            action:
+              start.button === 1
+                ? "left_click"
+                : start.button === 2
+                  ? "middle_click"
+                  : "right_click",
+            x,
+            y,
+          },
+          start.frame,
+        );
       }
     } else if (!pressed && buttons === 0 && this.buttons === 0) {
       this.enqueue({ action: "mouse_move", x, y });
@@ -653,17 +674,14 @@ class ComputerRfbStream extends Duplex {
     while (!this.destroyed) {
       const action = this.actions.shift();
       if (action) {
-        const frame = this.frame!;
-        const pointer = "x" in action;
-        const result = await this.computer.act(
-          {
-            ...action,
-            refWidth: frame.referenceWidth,
-            screenIndex: 0,
-            ...(pointer ? { displayFrameId: frame.id } : {}),
-          },
-          this.controller.signal,
-        );
+        if (
+          "x" in action &&
+          (action.displayFrameId !== this.frame?.id ||
+            action.refWidth !== this.frame?.referenceWidth)
+        ) {
+          throw protocolError("desktop mapping changed; reopen the viewer");
+        }
+        const result = await this.computer.act(action, this.controller.signal);
         if (!result.ok) {
           throw protocolError("native input refused");
         }
@@ -688,7 +706,7 @@ class ComputerRfbStream extends Duplex {
         header.writeUInt16BE(this.height, 10);
         header.writeInt32BE(encoding, 12);
         header[16] = image.format === "png" ? 0xa0 : 0x90;
-        this.frame = image;
+        this.frame = { id: image.id, referenceWidth: image.referenceWidth };
         this.send(Buffer.concat([header, compactLength(image.bytes.length), image.bytes]));
       } else {
         return;

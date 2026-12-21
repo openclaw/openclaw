@@ -191,6 +191,8 @@ export async function invokeNodeDesktopStream(params: {
   let preparedProbe: Awaited<ReturnType<typeof connectRfbServer>> | undefined;
   if (
     params.openComputer &&
+    params.config.native === true &&
+    params.config.managed !== true &&
     params.config.port === undefined &&
     params.config.passwordFile === undefined
   ) {
@@ -206,7 +208,6 @@ export async function invokeNodeDesktopStream(params: {
     preparedProbe?.kind === "unreachable" &&
     preparedProbe.connectionRefused === true
   ) {
-    // An offline legacy server is indistinguishable from a new native setup; retry after it starts.
     const computer = await params.openComputer();
     let closing: Promise<void> | undefined;
     const close = (reason: string) => (closing ??= computer.close(reason));

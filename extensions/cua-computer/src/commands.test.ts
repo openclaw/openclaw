@@ -833,7 +833,7 @@ describe("cua-computer desktop frames", () => {
       };
       switch (cause) {
         case "superseded capture scale":
-          await computer.snapshot('{"format":"png","maxWidth":50}');
+          await computer.capture(50);
           action.refWidth = 50;
           break;
         case "changed display geometry":

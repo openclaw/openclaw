@@ -9,6 +9,10 @@ const DesktopHostConfigSchema = z
       label: "Desktop Sharing",
       help: "Enables this machine's desktop source. Paired macOS, Windows, and Linux nodes default to enabled; an explicit desktop-app sharing preference takes precedence. The Gateway host Labs source defaults to disabled and applies changes live. Restart a paired node after changing its desktop config.",
     }),
+    native: z.boolean().optional().register(configUiMetadata, {
+      label: "Allow native desktop sharing",
+      help: "Allow paired viewers to see and control this machine through its computer provider without a VNC password when the default local VNC port refuses connections. Requires desktop sharing and local permissions. Off by default.",
+    }),
     managed: z.boolean().optional().register(configUiMetadata, {
       label: "Managed Linux Host Desktop",
       help: "Runs and supervises a loopback-only headless TigerVNC/XFCE desktop on Linux. An explicit port or existing default-port VNC server still takes precedence.",

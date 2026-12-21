@@ -30,13 +30,13 @@ enables human input. Hiding or reopening the viewer never answers a question.
 A real human-only blocker can instead use the same source in an
 [`ask_user` manual-step handoff](/tools/ask-user#required-manual-steps).
 
-With desktop sharing and Computer Control enabled, ordinary paired computers
+With desktop sharing, `desktop.host.native: true`, and Computer Control enabled, paired computers
 can stream the same native provider that supplies agent screenshots and input.
 The Gateway's own desktop can use its configured computer provider. An existing
 loopback VNC server on the implicit port `5900` keeps its existing route and
 authentication, even when a native provider is configured. Native streaming is
-selected when that port refuses the connection and no external attach settings
-or managed desktop select another route. For a native stream, Gateway access,
+off by default. When enabled, it starts only if the default port refuses the
+connection and neither external attach settings nor managed mode select another route. For a native stream, Gateway access,
 node pairing, command policy, and **Take control** authorize the viewer; there
 is no additional VNC password or macOS account sign-in. Pairing does not grant
 OS permissions or enable a disabled provider.
@@ -183,6 +183,11 @@ For direct `node.invoke` calls:
 
 - Include an `executionId` UUID in the action parameters.
 - For CUA, use the same `executionId` in the preceding `screen.snapshot` call. Copy its `displayFrameId` into the action and its `width` into `refWidth`. A snapshot without an `executionId` cannot authorize later input.
+
+Providers using `registerComputerUseProvider` can opt into shared desktop viewing
+with `supportsRevocableDesktop: true`. Only opt in if `snapshot` and `act` recheck
+`assertAuthority` immediately before the driver operation, including after
+queueing. Unscoped snapshots must never authorize input.
 
 For node implementers: descriptors declare `contractVersion: 2`. Invalid descriptors or result envelopes, including unknown fields and invalid types, are rejected with `COMPUTER_CONTRACT_MISMATCH`. Results may include optional numeric `cursorX` and `cursorY`.
 

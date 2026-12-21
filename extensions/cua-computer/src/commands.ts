@@ -396,6 +396,7 @@ export function createCuaComputerProvider(): ComputerUseProvider {
   return {
     id: "cua-computer",
     label: "CUA Computer",
+    supportsRevocableDesktop: true,
     capabilities: () => ({
       contractVersion: 2,
       provider: {
@@ -508,11 +509,13 @@ export function createCuaComputerProvider(): ComputerUseProvider {
             }
             assertCurrent?.();
             adoptGeneration(frameState, executionDriver.generation);
-            const displayFrameId = issueFrame(frameState, geometry, {
-              width,
-              height,
-              referenceWidth: maxWidth,
-            });
+            const displayFrameId = params.executionId
+              ? issueFrame(frameState, geometry, {
+                  width,
+                  height,
+                  referenceWidth: maxWidth,
+                })
+              : undefined;
             return JSON.stringify({
               format,
               base64: encoded.toString("base64"),

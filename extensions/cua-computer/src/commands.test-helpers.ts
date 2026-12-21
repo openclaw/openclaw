@@ -103,7 +103,8 @@ export function createTestProvider(
 
 export async function execution(session: CuaDriverSession, platform: NodeJS.Platform = "linux") {
   const provider = createTestProvider(session, platform);
-  const computer = await provider.openExecution({ executionId: randomUUID() });
+  const executionId = randomUUID();
+  const computer = await provider.openExecution({ executionId });
   const send = (action: string | Record<string, unknown>, params: Record<string, unknown> = {}) =>
     computer.act(JSON.stringify(typeof action === "string" ? { action, ...params } : action));
   const read = async <T>(action: string, params: Record<string, unknown> = {}): Promise<T> =>
@@ -111,8 +112,8 @@ export async function execution(session: CuaDriverSession, platform: NodeJS.Plat
   return Object.assign(computer, {
     send,
     read,
-    capture: async (): Promise<Screen> =>
-      JSON.parse(await computer.snapshot('{"format":"png","maxWidth":100}')),
+    capture: async (maxWidth = 100): Promise<Screen> =>
+      JSON.parse(await computer.snapshot(JSON.stringify({ executionId, format: "png", maxWidth }))),
     window: async () =>
       (await read<{ details: { windows: Array<{ windowRef: string }> } }>("list_windows")).details
         .windows[0]!.windowRef,

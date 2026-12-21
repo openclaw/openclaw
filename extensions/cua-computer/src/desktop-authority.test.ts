@@ -1,21 +1,55 @@
-import { registerComputerUseProvider } from "openclaw/plugin-sdk/computer-use";
+import {
+  registerComputerUseProvider,
+  type ScreenSnapshotResult,
+} from "openclaw/plugin-sdk/computer-use";
 import type { OpenClawPluginNodeHostCommand } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createTestProvider, driver, pngImage, result } from "./commands.test-helpers.js";
 
+async function registerDesktop() {
+  const native = driver();
+  native.getDesktopState.mockResolvedValue({
+    ...(await native.getDesktopState()),
+    images: [pngImage(100, 50)],
+  });
+  const commands: OpenClawPluginNodeHostCommand[] = [];
+  registerComputerUseProvider(
+    { registerNodeHostCommand: (command) => commands.push(command) },
+    createTestProvider(native.session),
+  );
+  const snapshot = commands.find((entry) => entry.command === "screen.snapshot")!;
+  const command = commands.find((entry) => entry.command === "computer.act")!;
+  return { command, native, snapshot };
+}
+
 describe("registered desktop viewer authority", () => {
-  it("refuses viewer input when authority is revoked during geometry preparation", async () => {
-    const native = driver();
-    native.getDesktopState.mockResolvedValue({
-      ...(await native.getDesktopState()),
-      images: [pngImage(100, 50)],
+  it("never authorizes agent input from an unscoped snapshot of a shared execution", async () => {
+    const { snapshot, command, native } = await registerDesktop();
+    const executionId = "123e4567-e89b-42d3-a456-426614174000";
+    onTestFinished(async () => {
+      await command.handle(JSON.stringify({ executionId, action: "__close_execution" }));
     });
-    const commands: OpenClawPluginNodeHostCommand[] = [];
-    registerComputerUseProvider(
-      { registerNodeHostCommand: (command) => commands.push(command) },
-      createTestProvider(native.session),
+    await snapshot.handle(JSON.stringify({ executionId, format: "png", maxWidth: 50 }));
+    const observation: ScreenSnapshotResult = JSON.parse(
+      await snapshot.handle('{"format":"png","maxWidth":100}'),
     );
-    const command = commands.find((entry) => entry.command === "computer.act")!;
+    await expect(
+      command.handle(
+        JSON.stringify({
+          executionId,
+          action: "left_click",
+          x: 10,
+          y: 10,
+          displayFrameId: observation.displayFrameId,
+          refWidth: observation.width,
+        }),
+      ),
+    ).rejects.toThrow("COMPUTER_STALE_FRAME");
+    expect(native.click).not.toHaveBeenCalled();
+  });
+
+  it("refuses viewer input when authority is revoked during geometry preparation", async () => {
+    const { command, native } = await registerDesktop();
     const signal = new AbortController().signal;
     let allowed = true;
     const viewer = await command.openDesktop!({
