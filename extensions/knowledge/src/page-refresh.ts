@@ -134,7 +134,6 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       root.querySelector(".knowledge-chat-handoff")?.remove();
       if (!s.expectedVault) {
         s.selectedId = "";
-        s.kindExplicit &&= Boolean(s.type || s.browseQuery || s.originFilter || s.includeHistory);
         if (s.tab !== "settings" && s.tab !== "scribes") {
           s.tab = "recent";
         }
@@ -146,7 +145,6 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
       s.snapshot = undefined;
       s.viewReady = false;
       s.vocabulary = undefined;
-      s.vocabularyRequest = undefined;
       s.recordCount = 0;
       s.retainedViews.clear();
       content.replaceChildren();
@@ -196,7 +194,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     const ready = s.storeState === "ready" && !s.scopeMismatch;
     const readVocabulary = ready && (!unchanged || !s.vocabulary);
     const vocabularyRequest = readVocabulary
-      ? (s.vocabularyRequest = loadVocabulary(feature)
+      ? loadVocabulary(feature)
           .then((vocabulary) => {
             if (!s.disposed && n === s.statusGeneration) {
               s.vocabulary = vocabulary;
@@ -209,11 +207,6 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
             }
             throw error;
           })
-          .finally(() => {
-            if (n === s.statusGeneration) {
-              s.vocabularyRequest = undefined;
-            }
-          }))
       : Promise.resolve(undefined);
     vocabularyRequest.catch(() => undefined);
     const counts =
@@ -279,7 +272,7 @@ export async function refreshScope(ui: Page, replaceLocation = true) {
     };
     const view =
       readVocabulary && s.tab === "browse" && !s.selectedId
-        ? vocabularyRequest.then(reloadView)
+        ? vocabularyRequest.catch(() => undefined).then(reloadView)
         : reloadView();
     await Promise.all([counts, view]);
   } catch (error) {

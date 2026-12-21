@@ -57,7 +57,6 @@ export type PageState = {
   timer: ReturnType<typeof setTimeout> | undefined;
   suggestGeneration: number;
   vocabulary: Awaited<ReturnType<typeof loadVocabulary>> | undefined;
-  vocabularyRequest: ReturnType<typeof loadVocabulary> | undefined;
   recordCount: number;
   scribesCountAgent: string;
   retainedViews: Map<string, Node[]>;
@@ -119,7 +118,6 @@ export function createPageState(
     timer: undefined,
     suggestGeneration: 0,
     vocabulary: undefined,
-    vocabularyRequest: undefined,
     recordCount: 0,
     scribesCountAgent: "",
     retainedViews: new Map(),
@@ -127,6 +125,17 @@ export function createPageState(
     refreshAgain: false,
     pendingReplaceLocation: true,
   };
+}
+
+export function usesDefaultBrowseKind(s: PageState) {
+  return !(
+    s.kindExplicit ||
+    s.type ||
+    s.browseQuery ||
+    s.originFilter ||
+    s.includeHistory ||
+    s.offset
+  );
 }
 
 export function loadingLabel(s: PageState) {
