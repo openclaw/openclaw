@@ -37,6 +37,7 @@ import ai.openclaw.app.gateway.GatewayIngressAuthorization
 import ai.openclaw.app.gateway.GatewayMethod
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
+import ai.openclaw.app.gateway.GatewayRealtimeOfferTransportUnavailable
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
@@ -3859,6 +3860,56 @@ class NodeRuntime internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
+  private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
+
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean {
+    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
+    val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting Talk." }
+    if (!lease.supportsMethod("talk.config")) return false
+    val readiness = _talkSetupReadiness.value.takeIf { it.webRtcCallConfigured != null } ?: refreshTalkSetupReadinessFromGateway()
+    currentCoroutineContext().ensureActive()
+    check(lease.isCurrent() && _isForeground.value && chat.selectedTalkTarget() == target) { "Talk conversation changed." }
+    if (readiness.webRtcCallConfigured != true || !lease.supportsMethod("talk.client.create")) return false
+    return try {
+      lease.requireRealtimeOfferTransport()
+      true
+    } catch (_: GatewayRealtimeOfferTransportUnavailable) {
+      false
+    }
+  }
+
+  internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
+    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
+    val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
+    check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
+    lease.requireRealtimeOfferTransport()
+    return lease
+  }
+
+  internal fun prepareLiveCameraSession(
+    target: SelectedTalkTarget,
+    onCleanupFailure: () -> Unit,
+  ): ai.openclaw.app.voice.LiveCameraSession {
+    val lease = requireLiveCameraTransport(target)
+    check(setCameraAudioCaptureActive(true)) { "Microphone is busy. Stop other recording and try again." }
+    lateinit var owner: ai.openclaw.app.voice.LiveCameraSession
+    owner =
+      ai.openclaw.app.voice.LiveCameraSession(
+        lease = lease,
+        target = target,
+        isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
+        releaseMicrophone = {
+          if (liveCameraSession === owner) {
+            liveCameraSession = null
+            setCameraAudioCaptureActive(false)
+          }
+        },
+        onCleanupFailure = onCleanupFailure,
+      )
+    liveCameraSession = owner
+    return owner
+  }
+
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
   private suspend fun handleTalkPttStart(): InvokeResult =
@@ -6147,6 +6198,7 @@ class NodeRuntime internal constructor(
     }
     handleExecApprovalGatewayEvent(event = event, payloadJson = payloadJson)
     micCapture.handleGatewayEvent(event, payloadJson)
+    liveCameraSession?.handleGatewayEvent(event, payloadJson)
     talkMode.handleGatewayEvent(event, payloadJson)
     if (event == "config.changed" && voiceReplySpeakerLazy.isInitialized()) {
       voiceReplySpeaker.handleGatewayEvent(event, payloadJson)
@@ -7429,14 +7481,14 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private suspend fun refreshTalkSetupReadinessFromGateway() {
+  private suspend fun refreshTalkSetupReadinessFromGateway(): GatewayTalkSetupReadiness {
     val refreshGeneration = talkSetupRefreshGuard.begin()
-    val gatewayScope = captureGatewayDataScope() ?: return
+    val gatewayScope = captureGatewayDataScope() ?: return GatewayTalkSetupReadiness.unverified()
     if (!operatorConnected) {
       talkSetupRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
       }
-      return
+      return GatewayTalkSetupReadiness.unverified()
     }
     val readiness =
       try {
@@ -7452,12 +7504,15 @@ class NodeRuntime internal constructor(
             null
           }
         talkSetupReadinessFromGateway(catalog, talkConfig)
+      } catch (error: CancellationException) {
+        throw error
       } catch (_: Throwable) {
         GatewayTalkSetupReadiness.unverified(GatewayTalkSetupIssue.CatalogLoadFailed)
       }
     talkSetupRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
       _talkSetupReadiness.value = readiness
     }
+    return readiness
   }
 
   private suspend fun refreshCronFromGateway() {

@@ -52,6 +52,19 @@ background audio; an unfinished startup stops if backgrounded. See [Watch setup 
 
 ## Android UI
 
+For camera sharing, configure OpenAI WebRTC Talk with `gpt-live-1.2` and a
+Platform API key with model access. Tap the Talk waveform in Chat and allow
+microphone access. The call opens with the camera off. Tap **Share camera**
+in the call controls and allow camera access to start video. The bottom-right
+preview shows what you are sharing. Use **Switch camera** to change lenses
+or **Stop sharing** to continue with voice alone.
+
+Camera and microphone capture stop when you end the call, change conversations,
+disconnect, or leave the app. Other Talk routes keep their existing voice controls.
+Camera sharing requires Android System WebView with H.264 WebRTC support.
+A reverse proxy that requires Basic authentication cannot share the offer
+request’s authorization header with the session token.
+
 - Android's main navigation is **Home**, **Chat**, and **Settings**. Voice input
   lives in the Chat composer rather than a separate Voice tab.
 - Tap the composer microphone for on-device dictation. Long-press it to record

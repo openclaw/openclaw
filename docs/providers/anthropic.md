@@ -169,31 +169,30 @@ the direct API.
 
 ## Models
 
-Select a model with `openclaw models set anthropic/claude-opus-5-5`. New setups
-default to Opus 5.5.
+Select with `openclaw models set anthropic/claude-opus-5-6`.
+Opus 5.5 remains the default. [Opus 5.6 requires 30-day retention unless eligible for zero retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
 
 | Model ref                     | Aliases                              | Input / output per 1M tokens                 | Cache read / 5-min write |
 | ----------------------------- | ------------------------------------ | -------------------------------------------- | ------------------------ |
+| `anthropic/claude-opus-5-6`   | `opus-5.6`, `opus-5-6`               | $4 / $20                                     | $0.20 / $5               |
 | `anthropic/claude-opus-5-5`   | `opus`, `opus-5.5`, `opus-5-5`       | $4 / $20                                     | $0.20 / $5               |
 | `anthropic/claude-opus-5`     | `opus-5`                             | $5 / $25                                     |                          |
-| `anthropic/claude-sonnet-5-5` | `sonnet`, `sonnet-5.5`, `sonnet-5-5` | $2 / $10                                     | $0.20 / $2.50            |
+| `anthropic/claude-sonnet-5-6` | `sonnet-5.6`, `sonnet-5-6`           | $2 / $10                                     | $0.10 / $2.50            |
+| `anthropic/claude-sonnet-5-5` | `sonnet`, `sonnet-5.5`, `sonnet-5-5` | $2 / $10                                     | $0.10 / $2.50            |
 | `anthropic/claude-sonnet-5`   | `sonnet-5`                           | $2 / $10                                     |                          |
 | `anthropic/claude-fable-5-1`  | `fable`                              | $10 / $50                                    | $0.25 read               |
 | `anthropic/claude-fable-5`    | `fable-5`                            | $10 / $50                                    |                          |
 | `anthropic/claude-mythos-5`   | (limited access)                     | $10 / $50                                    |                          |
 | `anthropic/claude-haiku-5-5`  | `haiku`                              | $0.10 / $0.50 (≤100K), $0.50 / $2.50 (>100K) | same tier as input       |
 
-All have a 1,000,000-token context window and up to 128,000 output tokens. Haiku 5.5
-is the default utility model. Sonnet 5.5 accepts image and PDF input; Haiku 5.5,
-Opus 5, and Mythos 5 accept images. Bare aliases such as `opus` can move to newer
-models on upgrade; use a versioned alias or ref to pin one.
+All support 1M context, 128K output and images. Haiku 5.5 is the default utility model.
+Pin a version to avoid future alias changes.
 
-Anthropic's specs and migration guides:
-[Opus 5.5](https://platform.claude.com/docs/en/models/opus-5-5/overview) ([migration](https://platform.claude.com/docs/en/models/opus-5-5/migration-guide)),
-[Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) ([migration](https://platform.claude.com/docs/en/models/sonnet-5-5/migration-guide)),
-[Fable 5.1](https://platform.claude.com/docs/en/models/fable-5-1/overview) ([migration](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide)),
+See [Opus 5.6 migration](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide),
+[Sonnet 5.6 migration](https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide),
 [Haiku 5.5 migration](https://platform.claude.com/docs/en/models/haiku-5-5/migration-guide),
-and [current pricing](https://platform.claude.com/docs/en/about-claude/pricing#model-pricing).
+[Fable 5.1 migration](https://platform.claude.com/docs/en/models/fable-5-1/migration-guide), and
+[current pricing](https://platform.claude.com/docs/en/about-claude/pricing#model-pricing).
 
 <a id="use-claude-opus-5-5" />
 <a id="use-claude-sonnet-5-5" />
@@ -202,25 +201,27 @@ and [current pricing](https://platform.claude.com/docs/en/about-claude/pricing#m
 <a id="thinking-defaults-(claude-opus-5%2C-sonnet-5%2C-mythos-5%2C-fable-5%2C-4.8%2C-and-4.6)" />
 <a id="thinking-defaults-claude-opus-5-sonnet-5-mythos-5-fable-5-4-8-and-4-6" />
 
-## Thinking defaults (Claude 5.5, 5, 4.8, and 4.6)
+<a id="thinking-defaults-claude-5-5-5-4-8-and-4-6" />
 
-| Model                | Default            | Levels                                                 | Stored `off` / `minimal` | Stored `adaptive` |
-| -------------------- | ------------------ | ------------------------------------------------------ | ------------------------ | ----------------- |
-| Opus 5.5             | adaptive, `medium` | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    | `medium`          |
-| Opus 5, Sonnet 5     | adaptive, `high`   | `/think off` disables; `xhigh` and `max` available     |                          |                   |
-| Sonnet 5.5           | adaptive, `high`   | `off`, `low`, `medium`, `high`, `xhigh`, `max`         | `minimal` maps to `low`  | `high`            |
-| Fable 5.1, Fable 5   | adaptive, `medium` | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    | `medium`          |
-| Mythos 5             | adaptive, `high`   | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    |                   |
-| Haiku 5.5            | adaptive, `medium` | `off`, `low`, `medium`, `high`, `xhigh`, `max`         | `minimal` maps to `low`  |                   |
-| Opus 4.8             | off                | `/think high\|xhigh\|max` sends Opus 4.8 effort values |                          |                   |
-| Opus 4.6, Sonnet 4.6 | `adaptive`         |                                                        |                          |                   |
+## Thinking defaults
+
+| Model                    | Default            | Levels                                                 | Stored `off` / `minimal` | Stored `adaptive` |
+| ------------------------ | ------------------ | ------------------------------------------------------ | ------------------------ | ----------------- |
+| Opus 5.5/5.6, Sonnet 5.6 | adaptive, `medium` | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    | `medium`          |
+| Opus 5, Sonnet 5         | adaptive, `high`   | `/think off` disables; `xhigh` and `max` available     |                          |                   |
+| Sonnet 5.5               | adaptive, `high`   | `off`, `low`, `medium`, `high`, `xhigh`, `max`         | `minimal` maps to `low`  | `high`            |
+| Fable 5.1, Fable 5       | adaptive, `medium` | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    | `medium`          |
+| Mythos 5                 | adaptive, `high`   | `low`, `medium`, `high`, `xhigh`, `max`                | `low`                    |                   |
+| Haiku 5.5                | adaptive, `medium` | `off`, `low`, `medium`, `high`, `xhigh`, `max`         | `minimal` maps to `low`  |                   |
+| Opus 4.8                 | off                | `/think high\|xhigh\|max` sends Opus 4.8 effort values |                          |                   |
+| Opus 4.6, Sonnet 4.6     | `adaptive`         |                                                        |                          |                   |
 
 Override per message with `/think:<level>`, or set `params: { thinking: "high" }` on
 the model entry in `agents.defaults.models`.
 
-- For Opus 5.5, Sonnet 5.5, Fable, and Mythos, new `/think minimal` and `/think adaptive` directives are rejected. Use `/think low`, or `/think default` for the model default.
-- On Claude 5 and later, OpenClaw omits custom sampling parameters. It also omits manual thinking budgets and assistant prefills for Opus and Sonnet 5 and 5.5.
-- Opus 5.5, Opus 5, Sonnet 5.5, Sonnet 5, and Haiku 5.5 do not use Priority Tier. Haiku 5.5 also has no native fast mode or server-side fallback.
+- For Opus and Sonnet 5.5/5.6, Fable, and Mythos, new `/think minimal` and `/think adaptive` directives are rejected. Use `/think low`, or `/think default` for the model default.
+- On Claude 5 and later, OpenClaw omits custom sampling parameters. It also omits manual thinking budgets and assistant prefills for Opus and Sonnet 5.x.
+- Opus and Sonnet 5.x and Haiku 5.5 skip Priority Tier. Haiku 5.5 lacks fast mode and server-side fallback.
 - Custom `anthropic-messages` providers use the same Fable settings, including for IDs such as `Claude Gateway/claude-fable-5-1`.
 
 See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/adaptive-thinking),
@@ -229,9 +230,9 @@ See Anthropic's [adaptive thinking](https://platform.claude.com/docs/en/build-wi
 
 ### Tool calls and retained thinking
 
-- **Forced tools:** Opus 5.5, Sonnet 5.5, and Fable 5.1 do not accept forced tool calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
-- **Progress updates:** Opus 5.5, Sonnet 5.5, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
-- **Continuity:** these models tie earlier thinking to the exact conversation so far. Switching Claude model or `/think` level drops earlier thinking from Fable, Opus 5.5, and Sonnet 5.5, and switching back does not restore it. Choose both at session start when reasoning continuity matters. Changing provider, transport, or account, or compacting, also starts over. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
+- **Forced tools:** Opus and Sonnet 5.5/5.6 and Fable 5.1 reject forced calls; OpenClaw sends `auto` instead. Say in the prompt when a particular tool must run.
+- **Progress updates:** Opus and Sonnet 5.5/5.6, Fable, and Mythos send [short notes between tool calls](https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates), shown as normal replies.
+- **Continuity:** Fable and Opus or Sonnet 5.5/5.6 bind thinking to the exact conversation. Changing model, `/think` level, provider, transport, or account, or compacting, drops earlier thinking. Switching back cannot restore it. See [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
 - **Pruning:** with `contextPruning.mode: "cache-ttl"`, direct API-key requests use [server-side tool-result clearing](/concepts/session-pruning#direct-anthropic-api-key-requests), which keeps thinking.
 
 The `appendOnlyRuntimeContext` and `inHistorySystemUpdates` replay-policy fields are
@@ -248,10 +249,12 @@ unreachable, OpenClaw uses its built-in list.
 <a id="safety-refusal-fallback-(claude-opus-5-and-fable-5)" />
 <a id="safety-refusal-fallback-claude-opus-5-and-fable-5" />
 
-## Safety refusal fallback (Claude Opus, Sonnet 5.5, and Fable)
+<a id="safety-refusal-fallback-claude-opus-sonnet-5-5-and-fable" />
+
+## Safety refusal fallback
 
 <Warning>
-Opus 5.5, Opus 5, Sonnet 5.5, Fable 5.1, and Fable 5 can route a
+Opus 5.x, Sonnet 5.5/5.6, Fable 5.1, and Fable 5 can route a
 safety-classifier refusal to another Claude model. A fallback-served turn is
 billed at the model that answered. If every turn must stay on the requested
 model, do not use these models through this path.
@@ -260,8 +263,8 @@ model, do not use these models through this path.
 On direct API-key requests to `api.anthropic.com`, OpenClaw sends the
 `server-side-fallback-2026-07-01` beta header and `fallbacks: "default"`. When the
 classifier refuses, Anthropic sends the request to its recommended model, which does
-not need to be in your fallback chain. Sonnet 5.5 falls back to Sonnet 5 for `cyber`
-and `frontier_llm`, at the same price.
+not need to be in your fallback chain. Sonnet 5.6 can fall back to 5.5 or 5.
+Sonnet 5 cache reads cost twice as much.
 
 - Rate limits, overloads, and server errors use normal [model failover](/concepts/model-failover) instead.
 - If the refusal comes mid-reply, the partial text is kept and the fallback model continues from it. OpenClaw's cost estimate does not include that partial.
@@ -346,15 +349,15 @@ view-only. See
   <Accordion title="Fast mode">
     `/fast on`, or `params: { fastMode: true }` on a model entry, uses Anthropic's
     native fast mode (research preview, up to 2.5x output throughput) for Fable 5.2,
-    Opus 5.5, Opus 5, Opus 4.8, and newer Claude models on direct API-key requests to
+    Opus 5.5, Opus 5, and Opus 4.8 on direct API-key requests to
     `api.anthropic.com`. It sends `speed: "fast"` and `fast-mode-2026-02-01`.
 
     - It costs twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8.
     - Your account needs fast-mode access and a non-zero fast-mode rate limit; otherwise Anthropic returns a `429`.
     - If Anthropic rejects fast mode for a model, OpenClaw resends at standard speed and stops offering it for that model.
     - On Claude CLI, `/fast on` starts Claude Code with `--fast-mode on` for models that support it.
-    - OAuth/subscription tokens, proxies, Bedrock, Vertex, and Foundry never use fast mode.
-    - For other direct Anthropic models, `/fast on` sends `service_tier: "auto"` and off sends `service_tier: "standard_only"`. Explicit `serviceTier` or `service_tier` params win. Sonnet 5.5 and Sonnet 5 support neither.
+    - Vertex supports Opus 5.6 Fast at double rates on global, US, and EU endpoints. Proxies, Bedrock, Foundry, and direct OAuth skip Fast.
+    - For other direct Anthropic models, `/fast on` sends `service_tier: "auto"` and off sends `service_tier: "standard_only"`. Explicit `serviceTier` or `service_tier` params win. Opus 5.6 and Sonnet 5.x support neither on the direct API.
 
   </Accordion>
 

@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { resolveClaudeOpusSonnet56ModelIdentity } from "openclaw/plugin-sdk/claude-model-runtime";
 import {
   stream,
   adjustMaxTokensForThinking,
@@ -62,6 +63,16 @@ function resolveMantleReasoning(
 }
 
 export function resolveMantleReply(model: Model, options?: SimpleStreamOptions) {
+  if (resolveClaudeOpusSonnet56ModelIdentity(model)) {
+    return {
+      maxTokens: options?.maxTokens || model.maxTokens,
+      thinkingEnabled: true,
+      effort: resolveAnthropicThinkingEffort(
+        { ...model, api: "anthropic-messages" },
+        options?.reasoning,
+      ),
+    };
+  }
   const reasoning = resolveMantleReasoning(model, options);
   const opus5 = resolveClaudeOpus5ModelIdentity(model) !== undefined;
   const sonnet5 = resolveClaudeSonnet5ModelIdentity(model) !== undefined;
