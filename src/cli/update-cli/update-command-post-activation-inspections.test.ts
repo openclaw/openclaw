@@ -139,12 +139,11 @@ it("does not revive an earlier report when the latest Doctor selectors are unusa
 });
 
 it.each(["doctor", "inline lint"])(
-  "does not turn an empty deferred set from %s into an unfiltered lint pass",
+  "skips empty %s inspections regardless of Gateway readiness",
   async (receiptOwner) => {
     const result = updateResult({
-      mode: "git",
       durationMs: 0,
-      steps: [doctorStep(receiptOwner === "doctor" ? [] : null)],
+      steps: [doctorStep(receiptOwner === "doctor" ? [] : ["core/doctor/command-owner"])],
     });
     if (receiptOwner === "inline lint") {
       result.postUpdate = {
@@ -157,8 +156,20 @@ it.each(["doctor", "inline lint"])(
         }),
       };
     }
-    await expect(
-      runPostActivationInspections({ root: "/synthetic/candidate", gatewayReady: true, result }),
-    ).resolves.toEqual(result);
+    for (const gatewayReady of [true, false]) {
+      await expect(
+        runPostActivationInspections({ root: "/synthetic/candidate", gatewayReady, result }),
+      ).resolves.toBe(result);
+    }
   },
 );
+
+it("still warns when deferred checks need an unverified Gateway", async () => {
+  const result = updateResult({ steps: [doctorStep(["core/doctor/command-owner"])] });
+  const observed = await runPostActivationInspections({
+    root: "/synthetic/candidate",
+    gatewayReady: false,
+    result,
+  });
+  expect(observed.steps.at(-1)?.advisory?.message).toContain("Gateway readiness was not verified");
+});
