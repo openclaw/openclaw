@@ -517,6 +517,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           participationDenyMisses: defaults?.participationDenyMisses,
           autoReview,
           autoReviewer,
+          autoReviewBinding: defaults?.autoReviewBinding,
           signal,
           strictInlineEval: defaults?.strictInlineEval,
           commandHighlighting: defaults?.commandHighlighting,

@@ -94,6 +94,7 @@ type NodeApprovalAnalysis = {
   autoReviewBlockedByShellStartup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
   autoReviewArgv?: string[];
+  autoReviewResolvedPath?: string;
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
 };
 
@@ -695,6 +696,9 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
+  const autoReviewResolvedPath =
+    autoReviewSegment?.resolution?.execution.resolvedRealPath ??
+    autoReviewSegment?.resolution?.execution.resolvedPath;
   const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
@@ -723,5 +727,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),
     autoReviewArgv,
+    autoReviewResolvedPath,
   };
 }

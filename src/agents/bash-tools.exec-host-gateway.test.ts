@@ -660,6 +660,55 @@ describe("processGatewayAllowlist", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "reviews login-shell startup and unbound dispatch with relaxed binding",
+    async () => {
+      for (const command of ["/bin/sh -lc 'printf ok'", "env FOO=bar printf ok"]) {
+        commitAuthorizationMock.mockResolvedValue(() => {});
+        const env = { ...process.env, BASH_ENV: "/tmp/openclaw-test-startup.sh" };
+        await configurePlanBackedCommand({ command, env });
+        const warnings: string[] = [];
+        const result = await runGatewayAllowlist({
+          command,
+          env,
+          ask: "on-miss",
+          autoReview: true,
+          autoReviewBinding: "relaxed",
+          warnings,
+        });
+
+        expect(reviewerMock).toHaveBeenCalledWith(expect.objectContaining({ command }));
+        expect(result.deniedResult).toBeUndefined();
+        expect(approvalRouteMock).not.toHaveBeenCalled();
+        expect(warnings).not.toContain(
+          "Exec auto-review skipped: login or interactive shell startup requires human approval",
+        );
+        expect(warnings).not.toContain("Exec auto-review skipped: dispatch chain cannot be bound");
+        reviewerMock.mockClear();
+        approvalRouteMock.mockClear();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps shell startup environment binding strict by default",
+    async () => {
+      const command = "/bin/sh -lc 'printf ok'";
+      const env = { ...process.env, BASH_ENV: "/tmp/openclaw-test-startup.sh" };
+      await configurePlanBackedCommand({ command, env });
+      const result = await runGatewayAllowlist({
+        command,
+        env,
+        ask: "on-miss",
+        autoReview: true,
+      });
+
+      expect(reviewerMock).not.toHaveBeenCalled();
+      expect(approvalRouteMock).toHaveBeenCalledOnce();
+      expect(result.deniedResult).toBeDefined();
+    },
+  );
+
   it("does not execute after cancellation wins during auto-review", async () => {
     const command = "echo ok";
     await configurePlanBackedCommand({ command });

@@ -664,7 +664,8 @@ async function executeSystemRunPhase(
     phase.approvalPlan &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
-      phase.security === "allowlist")
+      phase.security === "allowlist") &&
+    !phase.executableBinding?.operands.some((operand) => operand.executable)
       ? await resolveMutableFileOperandSnapshot({
           argv: phase.argv,
           cwd: phase.cwd,

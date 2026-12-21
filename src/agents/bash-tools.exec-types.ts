@@ -5,7 +5,7 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals.js";
-import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewBinding, ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
@@ -34,6 +34,7 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   scratchRoot?: string;
   hasCronTool?: boolean;
   mode?: ExecMode;
+  autoReviewBinding?: ExecAutoReviewBinding;
   sessionFullAccessConsent?: boolean;
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
@@ -111,6 +112,7 @@ export type ExecHostCommandParams = {
   bypassHostApprovalFloors?: boolean;
   autoReview?: boolean;
   autoReviewer?: ExecAutoReviewer;
+  autoReviewBinding?: ExecAutoReviewBinding;
   signal?: AbortSignal;
   strictInlineEval?: boolean;
   commandHighlighting?: boolean;

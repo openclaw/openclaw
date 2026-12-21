@@ -147,6 +147,7 @@ export function resolveExecToolConfig(params: { cfg?: OpenClawConfig; agentId?: 
     pathPrepend: mergeGatewayAgentCliPath(configuredPathPrepend),
     safeBins: agentExec?.safeBins ?? globalExec?.safeBins,
     strictInlineEval: agentExec?.strictInlineEval ?? globalExec?.strictInlineEval,
+    autoReviewBinding: agentExec?.autoReviewBinding ?? globalExec?.autoReviewBinding,
     commandHighlighting: resolveExecCommandHighlighting({
       config: cfg,
       agentId: params.agentId,

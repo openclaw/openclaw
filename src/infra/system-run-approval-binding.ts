@@ -7,6 +7,7 @@ import type {
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
+import type { ExecAutoReviewBinding } from "./exec-auto-review.js";
 import {
   type ExecutableResolution,
   realpathForExec,
@@ -206,6 +207,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   argv: string[];
   cwd: string | undefined;
   shellCommand: string | null;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok) {
@@ -271,6 +273,7 @@ async function prepareMutableFileBindingsForArgv(params: {
   cwd?: string;
   shellCommand?: string | null;
   allowCommandTextBinding?: boolean;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   const commands: string[][] = [];
@@ -287,6 +290,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       argv,
       cwd: params.cwd,
       shellCommand,
+      autoReviewBinding: params.autoReviewBinding,
     });
     if (!prepared.ok) {
       if (
@@ -312,6 +316,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             argv: payloadArgv,
             cwd: params.cwd,
             shellCommand: null,
+            autoReviewBinding: params.autoReviewBinding,
           })
         : null;
       if (payloadArgv && payload?.ok && payload.snapshot) {
@@ -335,6 +340,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand?: boolean;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<SystemRunMutableFileBindingResult> {
   if (params.segments.length === 0) {
     return {
@@ -348,6 +354,7 @@ async function prepareMutableFileBindingsForSegments(params: {
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
     if (
+      params.autoReviewBinding !== "relaxed" &&
       hasPosixShellStartupEnvironment({
         argv: segment.argv,
         executable,
@@ -389,6 +396,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
     cwd: params.cwd,
+    autoReviewBinding: params.autoReviewBinding,
   });
   if (!ordinary.ok) {
     return ordinary;
@@ -503,6 +511,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<SystemRunMutableFileBindingResult> {
   if (params.command.kind === "argv") {
     return await prepareMutableFileBindingsForArgv({
@@ -510,6 +519,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
       cwd: params.cwd,
       shellCommand: params.command.shellCommand,
       allowCommandTextBinding: false,
+      autoReviewBinding: params.autoReviewBinding,
     });
   }
   if (params.command.kind === "segments") {
@@ -518,6 +528,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
       cwd: params.cwd,
       env: params.env,
       shellCommand: params.command.shellCommand,
+      autoReviewBinding: params.autoReviewBinding,
     });
   }
 
@@ -528,7 +539,10 @@ export async function prepareSystemRunMutableFileBinding(params: {
       message: "SYSTEM_RUN_DENIED: approval requires a command binding",
     };
   }
-  if (params.env?.BASH_ENV?.trim() || params.env?.ENV?.trim()) {
+  if (
+    params.autoReviewBinding !== "relaxed" &&
+    (params.env?.BASH_ENV?.trim() || params.env?.ENV?.trim())
+  ) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
@@ -551,6 +565,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
       segments: analysis.segments,
       cwd: params.cwd,
       env: params.env,
+      autoReviewBinding: params.autoReviewBinding,
     });
   }
 
@@ -579,16 +594,19 @@ export async function prepareSystemRunMutableFileBinding(params: {
     segments,
     cwd: params.cwd,
     env: params.env,
+    autoReviewBinding: params.autoReviewBinding,
   });
 }
 
 export async function revalidateSystemRunMutableFileBinding(params: {
   binding: SystemRunMutableFileBinding;
   cwd?: string;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const current = await prepareMutableFileBindingsForArgv({
     commands: params.binding.commands,
     cwd: params.cwd,
+    autoReviewBinding: params.autoReviewBinding,
   });
   if (!current.ok) {
     return { ok: false, message: APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE };

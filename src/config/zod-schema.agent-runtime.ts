@@ -225,6 +225,8 @@ const ToolExecSafeBinProfileSchema = z.strictObject({
   deniedFlags: z.array(z.string()).optional(),
 });
 
+const ExecAutoReviewBindingSchema = z.enum(["strict", "relaxed"]);
+
 const ToolExecBaseShape = {
   host: z.enum(["auto", "sandbox", "gateway", "node"]).optional(),
   mode: ExecModeSchema.optional(),
@@ -234,6 +236,7 @@ const ToolExecBaseShape = {
   pathPrepend: z.array(z.string()).optional(),
   safeBins: z.array(z.string()).optional(),
   strictInlineEval: z.boolean().optional(),
+  autoReviewBinding: ExecAutoReviewBindingSchema.optional(),
   commandHighlighting: z.boolean().optional(),
   grantExpiryDays: z.number().int().min(1).max(3650).optional(),
   safeBinTrustedDirs: z.array(z.string()).optional(),

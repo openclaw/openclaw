@@ -253,6 +253,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "tools.exec.pathPrepend": "Exec PATH Prepend",
   "tools.exec.safeBins": "Exec Safe Bins",
   "tools.exec.strictInlineEval": "Require Inline-Eval Approval",
+  "tools.exec.autoReviewBinding": "Auto-Review Binding",
   "tools.exec.commandHighlighting": "Exec Command Highlighting",
   "tools.exec.grantExpiryDays": "Standing Grant Expiry (Days)",
   "tools.exec.safeBinTrustedDirs": "Exec Safe Bin Trusted Dirs",

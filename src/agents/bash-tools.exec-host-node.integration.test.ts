@@ -441,6 +441,42 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("auto-reviews a bare direct command through the node's resolved transport", async () => {
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer("prints fixture output");
+  const result = await executeWithApproval({
+    command: "printf node-policy-proof",
+    autoReview: true,
+    autoReviewer,
+  });
+
+  expect(autoReviewer).toHaveBeenCalledOnce();
+  expect(autoReviewer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      argv: [printfRealPath, "node-policy-proof"],
+      resolvedPath: printfRealPath,
+      host: "node",
+    }),
+  );
+  expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(false);
+  expect(result.details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+  });
+  expect(invokeCount).toBe(1);
+  const invocation = rpc.mock.calls.find(
+    ([method, , params]) => method === "node.invoke" && params.command === "system.run",
+  )?.[2];
+  expect(invocation?.params).toMatchObject({
+    command: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
+    rawCommand: `/bin/sh -c "'${printfRealPath}' node-policy-proof"`,
+    systemRunPlan: {
+      argv: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
+      commandPreview: "printf node-policy-proof",
+    },
+  });
+});
+
 it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -632,7 +668,6 @@ for (const { policyState, shouldExecute } of [
 }
 
 it.each([
-  "printf node-policy-proof",
   "/usr/bin/printf *.txt",
   "/usr/bin/env /usr/bin/printf node-policy-proof",
   "/bin/sh -c '/usr/bin/printf node-policy-proof'",

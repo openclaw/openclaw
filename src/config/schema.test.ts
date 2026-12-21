@@ -415,6 +415,16 @@ describe("config schema", () => {
     }
   });
 
+  it("accepts strict and relaxed auto-review binding in global and agent scopes", () => {
+    for (const autoReviewBinding of ["strict", "relaxed", "unbound"]) {
+      const exec = { autoReviewBinding };
+      expect(accepts({ tools: { exec } })).toBe(autoReviewBinding !== "unbound");
+      expect(accepts({ agents: { entries: { main: { tools: { exec } } } } })).toBe(
+        autoReviewBinding !== "unbound",
+      );
+    }
+  });
+
   it.each([
     { policy: { security: "full", ask: "off" }, mode: "ask" },
     { policy: { security: "full", ask: "on-miss" }, mode: "allowlist" },
