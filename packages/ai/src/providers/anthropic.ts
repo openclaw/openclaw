@@ -129,6 +129,8 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
           fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
           maxRetries: 0,
         });
+        // Payload policy reads the built client (for example the Vertex region for cache TTLs).
+        requestOptions = { ...requestOptions, client };
       }
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
