@@ -49,15 +49,16 @@ background audio; an unfinished startup stops if backgrounded. See [Watch setup 
 
 ## Android UI
 
-Tap **Start live camera** in the Chat composer and allow microphone access.
-When the call connects, tap **Share camera** and allow camera access. Use **Switch camera**,
-**Mute**, and **Stop sharing camera** during the call; **End** closes it.
-The full-screen call centers the agent identity and status, with the actual
-camera feed in a bottom-right tile and call controls at the top.
-Camera and microphone capture stop when you close the dialog, change
-conversations, disconnect, or leave the app. Voice-only Talk remains available
-through its existing controls. Live camera requires Android System WebView
-with H.264 WebRTC support and a Gateway configured with GPT-Live-1.2 API access.
+For camera sharing, configure OpenAI WebRTC Talk with `gpt-live-1.2` and a
+Platform API key with model access. Tap the Talk waveform in Chat and allow
+microphone access. The call opens with the camera off. Tap **Share camera**
+in the call controls and allow camera access to start video. The bottom-right
+preview shows what you are sharing. Use **Switch camera** to change lenses
+or **Stop sharing** to continue with voice alone.
+
+Camera and microphone capture stop when you end the call, change conversations,
+disconnect, or leave the app. Other Talk routes keep their existing voice controls.
+Camera sharing requires Android System WebView with H.264 WebRTC support.
 A reverse proxy that requires Basic authentication cannot share the offer
 request’s authorization header with the session token.
 

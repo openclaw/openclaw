@@ -27,6 +27,7 @@ data class GatewayTalkSetupReadiness(
    */
   val talkLaunchRoute: TalkLaunchRoute? = null,
   val talkRouteKnown: Boolean = false,
+  val webRtcCallConfigured: Boolean = false,
 ) {
   /**
    * Admission for the Talk button. An unresolved route keeps the realtime gate so
@@ -121,11 +122,14 @@ private fun GatewayTalkSetupState.admittedWithoutSetup(): GatewayTalkSetupState 
 internal fun talkSetupReadinessFromGateway(
   catalog: JsonObject?,
   talkConfig: JsonObject?,
-): GatewayTalkSetupReadiness =
-  parseGatewayTalkSetupReadiness(catalog).copy(
-    talkLaunchRoute = talkConfig?.let { TalkModeGatewayConfigParser.parse(it).route.toLaunchRoute() },
+): GatewayTalkSetupReadiness {
+  val parsedConfig = talkConfig?.let(TalkModeGatewayConfigParser::parse)
+  return parseGatewayTalkSetupReadiness(catalog).copy(
+    talkLaunchRoute = parsedConfig?.route?.toLaunchRoute(),
     talkRouteKnown = true,
+    webRtcCallConfigured = parsedConfig?.webRtcCallConfigured ?: false,
   )
+}
 
 private fun TalkModeRoute.toLaunchRoute(): TalkLaunchRoute =
   when (this) {

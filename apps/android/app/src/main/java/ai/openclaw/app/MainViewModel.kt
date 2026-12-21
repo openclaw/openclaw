@@ -1353,6 +1353,8 @@ class MainViewModel internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
 
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean = ensureRuntime().shouldStartWebRtcTalk(target)
+
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {
     ensureRuntime().requireLiveCameraTransport(target)
   }

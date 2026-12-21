@@ -252,7 +252,7 @@ internal fun LiveCameraDialog(
               }
               Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(agentName, style = ClawTheme.type.label, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(nativeString("Live camera"), style = ClawTheme.type.caption, color = Color.White.copy(alpha = 0.62f))
+                Text(if (sharing) nativeString("Video conversation") else nativeString("Voice conversation"), style = ClawTheme.type.caption, color = Color.White.copy(alpha = 0.62f))
               }
               Button(
                 onClick = finishCall,

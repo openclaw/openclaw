@@ -118,6 +118,29 @@ class GatewayTalkSetupReadinessTest {
   }
 
   @Test
+  fun videoCallRequiresExplicitOpenAiLive12WebRtcConfiguration() {
+    val cases =
+      listOf(
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc","mode":"realtime"}""" to true,
+        """{"provider":"openai","providers":{"openai":{"model":"gpt-live-1.2"}},"transport":"webrtc"}""" to true,
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"gateway-relay"}""" to false,
+        """{"provider":"openai","model":"gpt-live-1.2"}""" to false,
+        """{"provider":"openai","model":"gpt-realtime","transport":"webrtc"}""" to false,
+        """{"provider":"other","model":"gpt-live-1.2","transport":"webrtc"}""" to false,
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc","mode":"stt-tts"}""" to false,
+      )
+    for ((realtime, expected) in cases) {
+      val readiness = talkSetupReadinessFromGateway(unconfiguredRealtimeCatalog(), json("""{"talk":{"realtime":$realtime}}"""))
+      assertTrue(readiness.talkRouteKnown)
+      assertEquals(realtime, expected, readiness.webRtcCallConfigured)
+    }
+    val unavailable = talkSetupReadinessFromGateway(null, null)
+    assertFalse(unavailable.webRtcCallConfigured)
+    assertFalse(unavailable.launch.requiresSetup)
+    assertFalse(GatewayTalkSetupReadiness.unverified().talkRouteKnown)
+  }
+
+  @Test
   fun launchAdmissionUsesTheResolvedTalkRouteRatherThanTheRealtimeCatalog() {
     val catalog = unconfiguredRealtimeCatalog()
     val configs =

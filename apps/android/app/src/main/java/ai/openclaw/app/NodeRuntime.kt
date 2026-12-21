@@ -3861,6 +3861,15 @@ class NodeRuntime internal constructor(
 
   private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
 
+  internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean {
+    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
+    val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting Talk." }
+    if (!lease.supportsMethod("talk.config")) return false
+    val readiness = _talkSetupReadiness.value.takeIf { it.talkRouteKnown } ?: refreshTalkSetupReadinessFromGateway()
+    check(lease.isCurrent() && _isForeground.value && chat.selectedTalkTarget() == target) { "Talk conversation changed." }
+    return readiness.webRtcCallConfigured
+  }
+
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
     check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
@@ -7464,14 +7473,14 @@ class NodeRuntime internal constructor(
     }
   }
 
-  private suspend fun refreshTalkSetupReadinessFromGateway() {
+  private suspend fun refreshTalkSetupReadinessFromGateway(): GatewayTalkSetupReadiness {
     val refreshGeneration = talkSetupRefreshGuard.begin()
-    val gatewayScope = captureGatewayDataScope() ?: return
+    val gatewayScope = captureGatewayDataScope() ?: return GatewayTalkSetupReadiness.unverified()
     if (!operatorConnected) {
       talkSetupRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
         _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
       }
-      return
+      return GatewayTalkSetupReadiness.unverified()
     }
     val readiness =
       try {
@@ -7493,6 +7502,7 @@ class NodeRuntime internal constructor(
     talkSetupRefreshGuard.publishGatewayRefresh(gatewayScope, refreshGeneration) {
       _talkSetupReadiness.value = readiness
     }
+    return readiness
   }
 
   private suspend fun refreshCronFromGateway() {

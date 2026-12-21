@@ -79,22 +79,25 @@ class LiveCameraInstrumentedTest {
         ),
       )
       qualify()
-      if (!ui.device.hasObject(By.desc("Start live camera"))) clickText(ui, "Chat")
-      ui.requireObject(By.desc("Start live camera"), "Open the prequalified test conversation")
+      if (!ui.device.hasObject(By.desc("Start Talk"))) clickText(ui, "Chat")
+      ui.requireObject(By.desc("Start Talk"), "Open the prequalified test conversation")
       qualify()
       qualified = true
       stage = "open-call"
-      capture("android-chat-before-camera")
-      ui.requireObject(By.desc("Start live camera"), "Live camera action is unavailable").click()
+      assertTrue("Camera action must stay inside the call", !ui.device.hasObject(By.desc("Start live camera")))
+      capture("android-talk-idle-chat")
+      ui.requireObject(By.desc("Start Talk"), "Talk action is unavailable").click()
       allowPermission(ui.device)
       ui.requireObject(By.text("Connected · Camera off"), "Live camera did not connect with accepted video", 60_000)
-      capture("android-camera-connected-off")
+      ui.requireObject(By.text("Voice conversation"), "Talk did not open a voice conversation")
+      capture("android-talk-call-camera-off")
       stage = "share-camera"
       clickControl(ui, "Share camera")
       allowPermission(ui.device)
       ui.requireObject(By.text("Sharing camera · GPT-Live-1.2"), "Live camera capture did not start", 30_000)
       observeMedia("sharing")
-      capture("android-camera-sharing")
+      ui.requireObject(By.text("Video conversation"), "Sharing did not update the conversation state")
+      capture("android-talk-call-shared")
       stage = "switch-camera"
       clickControl(ui, "Switch camera")
       ui.requireObject(By.desc("Switch camera").enabled(true), "Camera switch did not settle", 30_000)
@@ -115,7 +118,7 @@ class LiveCameraInstrumentedTest {
       ui.requireObject(By.text("Connected · Camera off"), "Voice did not survive resumed camera sharing")
       stage = "end-call"
       clickControl(ui, "End conversation")
-      assertTrue("Live camera dialog did not close", ui.device.wait(Until.gone(By.text("Live camera")), 15_000))
+      assertTrue("Live camera dialog did not close", ui.device.wait(Until.gone(By.desc("End conversation")), 15_000))
       capture("android-chat-after-camera")
       File(output, "result.json").writeText(
         JSONObject()
