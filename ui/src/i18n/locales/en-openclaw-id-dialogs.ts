@@ -78,6 +78,9 @@ const enOpenClawIdDialogs = {
     remoteRetry: "The upgrade didn't finish; your claw is still on the old protocol. Try again.",
     remoteAgain: "Start again",
     remoteError: "Setup couldn’t finish. Check your connection and sign in again.",
+    remoteDiscoveryUnsupported:
+      "Discovery doesn’t support OpenClaw ID v2 yet. Ask the Discovery operator to turn it on, then try again.",
+    remoteDiscoveryRefused: "Discovery didn’t accept this setup. Sign in again and retry.",
     remoteUnknown: "Couldn’t check progress. Refresh to check again.",
     remoteDeviceHelp:
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",

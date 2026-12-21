@@ -9,7 +9,11 @@ import {
   type OpenClawIdSignIn,
   type OpenClawIdSignInRefusal,
 } from "../openclaw-id/account-sign-in.js";
-import { OpenClawIdSetupError, type AuthorityRefusal } from "../openclaw-id/authority-result.js";
+import {
+  OpenClawIdSetupError,
+  OpenClawIdSetupRefusal,
+  type AuthorityRefusal,
+} from "../openclaw-id/authority-result.js";
 import {
   resolveOpenClawIdClientChannel,
   resolveOpenClawIdClientPeerKey,
@@ -635,7 +639,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       !principal &&
       !opts.client?.internal?.remoteIngressPrincipal &&
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
-    const { protocol, upgrade } = await service.protocolStatus(localAdmin);
+    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
@@ -739,6 +743,18 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
           return;
         }
       } catch (error) {
+        if (error instanceof OpenClawIdSetupRefusal) {
+          const { step, httpStatus, discoveryCode } = error;
+          opts.context.logGateway.warn(`openclaw-id: setup refused at ${error.diagnostic}`);
+          opts.respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+              details: { code: "setup_refused", step, httpStatus, discoveryCode },
+            }),
+          );
+          return;
+        }
         const failure = error instanceof OpenClawIdSetupError ? error : null;
         opts.context.logGateway.warn(
           `openclaw-id: setup failed (${failure?.code ?? "setup_unavailable"})`,

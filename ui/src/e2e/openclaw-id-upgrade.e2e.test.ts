@@ -133,6 +133,46 @@ suite.define(() => {
       expect(await gateway.getRequests(authority)).toHaveLength(0);
     });
   }, 45000);
+  it("waits for a click before explaining that Discovery lacks v2", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const reason =
+        "Discovery doesn't support OpenClaw ID v2 yet. Ask the Discovery operator to turn on v2, then try again.";
+      const scenario = {
+        featureMethods: [...defaultControlUiFeatureMethods, "openclawId.status", authority],
+        methodResponses: {
+          "openclawId.status": {
+            ...status,
+            upgrade: { ...status.upgrade, state: "unavailable", reason },
+          },
+        },
+      };
+      const gateway = await installMockGateway(page, scenario);
+      await page.route("**" + CONTROL_UI_BOOTSTRAP_CONFIG_PATH, (route) =>
+        route.fulfill({
+          json: { ...createControlUiMockBootstrapConfig(scenario), openclawIdEnabled: true },
+        }),
+      );
+      await page.goto(new URL("new", suite.server.baseUrl).href);
+      const banner = page.getByTestId("remote-access-banner");
+      await banner.waitFor({ timeout: 8000 });
+      expect(await page.locator("[data-remote-step]").count()).toBe(0);
+      await banner.click();
+      const dialog = page.locator("[data-remote-step]");
+      await dialog.getByText(reason).waitFor({ timeout: 5000 });
+      for (const colorScheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme });
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [], {
+          animations: "disabled",
+          elements: [dialog],
+        });
+        await writeFile(
+          `${suite.artifactDir}/discovery-v2-${colorScheme}.png`,
+          frame.elements[0]!.png,
+        );
+      }
+      expect(await gateway.getRequests(authority)).toHaveLength(0);
+    });
+  }, 45000);
   it("explains a discarded preparation after reload without confirming again", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const scenario = {
