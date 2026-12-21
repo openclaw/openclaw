@@ -19,6 +19,8 @@ export type UpdateSessionLastRouteParams = Omit<RecordInboundSessionMetaParams, 
   deliveryContext?: DeliveryContext;
   route?: ChannelRouteRef;
   threadId?: string | number;
+  /** Verified outbound namespace, null for the default and undefined when unknown. */
+  threadOwnerId?: string | null;
   to?: string;
 };
 

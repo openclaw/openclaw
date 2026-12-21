@@ -53,6 +53,78 @@ async function checkCitationCase(sourceNest: string, row: CitationCase) {
   }
 }
 describe("monitorTlonProvider bot-owned thread mention policy", () => {
+  it("uses the selected Tlon post for queued replies, direct delivery and participation", async () => {
+    const nest = "chat/~host/general";
+    configureTlon({
+      groupChannels: [nest],
+      authorization: { channelRules: { [nest]: { mode: "open" } } },
+    });
+    await runMonitor(async () => {
+      const subscription = getSubscription("channels");
+      const receive = (parent: string, id: string, body: string) =>
+        subscription.event({
+          nest,
+          response: {
+            post: {
+              id: parent,
+              "r-post": {
+                reply: {
+                  id,
+                  "r-reply": {
+                    set: {
+                      memo: messageEssay("~nec", body),
+                      seal: { "parent-id": parent },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+      await receive("1234", "5678", "~zod hello");
+      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+      const delivery = inboundRuntimeMock.dispatch.mock.calls[0]?.[0].delivery;
+      const info = { kind: "final" };
+      const prepare = (replyToId: string, replyToTag: boolean) =>
+        delivery.preparePayload({ text: "hello back", replyToId, replyToTag }, info);
+      const other = await prepare("2.345", true);
+      expect(other.replyToId).toBe("2345");
+      expect(await delivery.durable(other, info)).toEqual({
+        to: nest,
+        threadId: "2345",
+        replyToId: "2345",
+      });
+      for (const reply of [await prepare("5678", true), await prepare("5678", false)]) {
+        expect(reply.replyToId).toBe("1234");
+        expect(await delivery.durable(reply, info)).toEqual({
+          to: nest,
+          threadId: "1234",
+          replyToId: "1234",
+        });
+      }
+      sseClientMock.poke.mockClear();
+      const result = await delivery.deliver(other, info);
+      expect(sseClientMock.poke).toHaveBeenCalledOnce();
+      expect(sseClientMock.poke.mock.calls[0]?.[0]).toMatchObject({
+        mark: "channel-action-1",
+        json: { channel: { nest, action: { post: { reply: { id: "2.345" } } } } },
+      });
+      expect(result).toMatchObject({ visibleReplySent: true, replyToId: "2345" });
+      delivery.onDelivered(other, info, result);
+      inboundRuntimeMock.dispatch.mockClear();
+      await receive("1234", "5679", "original without a mention");
+      expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+      await receive("2.345", "5680", "follow up without a mention");
+      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+      inboundRuntimeMock.dispatch.mockClear();
+      await receive("2345", "5681", "another follow up without a mention");
+      expect(inboundRuntimeMock.dispatch).toHaveBeenCalledOnce();
+      inboundRuntimeMock.dispatch.mockClear();
+      await receive("1.23", "5682", "~zod malformed root");
+      expect(inboundRuntimeMock.dispatch).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([
     { parallelPost: true, rawReplyId: " reply-stable ", admitted: true },
     { rootAuthor: "~bus" },

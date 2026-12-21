@@ -288,6 +288,7 @@ function prepareSessionEntryWrite(
         previousEntry,
         canonicalPreviousEntry,
         previousWindow: actor?.window ?? preparedWindow?.row,
+        threadOwnerId: options.threadOwnerId,
         observeConversation: options.observeConversation || options.allowStoredAliases,
         ...(options.routeContext !== undefined ? { routeContext: options.routeContext } : {}),
         sessionScope: boundSessionRoot.session_scope,
@@ -350,6 +351,9 @@ function prepareSessionEntryWrite(
                       database,
                       prepareConversationIdentities([conversation.identity]),
                       updatedAt,
+                      conversation.addressOnly
+                        ? [conversation.identity.conversationRef]
+                        : undefined,
                     );
                   }
                   if (writeNodeWithSnapshots) {

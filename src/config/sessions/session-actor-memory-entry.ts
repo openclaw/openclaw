@@ -17,7 +17,10 @@ import { createSessionActorMemoryEvents } from "./session-actor-memory-events.js
 import { planMemoryLifecycleArtifacts } from "./session-actor-memory-lifecycle-artifacts.js";
 import type { SessionActorMemoryStorageContext } from "./session-actor-memory-storage-context.js";
 import { matchesSessionEntryKey } from "./session-entry-key-selection.js";
-import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
+import {
+  projectSessionEntryPatch,
+  type SessionEntryPatchWriteIntent,
+} from "./session-entry-patch-operation.js";
 import {
   attachSessionEntrySnapshots,
   type SessionEntryProjection,
@@ -138,13 +141,7 @@ export function executeSessionActorMemoryEntryCommand(
     const previous = target.hot.entry;
     const installed = installSessionActorMemoryEntry(target, entry, options);
     if (options?.observeConversation || options?.routeContext !== undefined) {
-      syncSessionActorMemoryConversations(
-        target,
-        context.editConversations(),
-        previous,
-        options.routeContext,
-        options.observeConversation,
-      );
+      syncSessionActorMemoryConversations(target, context.editConversations(), previous, options);
     }
     return installed;
   };
@@ -271,7 +268,9 @@ export function executeSessionActorMemoryEntryCommand(
       if (!writeBase) {
         return undefined;
       }
+      const writeIntent: SessionEntryPatchWriteIntent = {};
       const next = projectSessionEntryPatch({
+        writeIntent,
         existing: state.hot.entry,
         writeBase,
         sessionKey,
@@ -282,6 +281,9 @@ export function executeSessionActorMemoryEntryCommand(
         preserveActivity: command.input.preserveActivity,
         replaceEntry: command.input.replaceEntry,
       });
+      if (next) {
+        context.entryPatchThreadOwnerId = writeIntent.threadOwnerId;
+      }
       const entry = next ? install(sessionKey, next, command.input) : state.hot.entry;
       maintain(command.input.maintenance, sessionKey);
       return entry;

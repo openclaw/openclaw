@@ -19,6 +19,7 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { deliveryThreadTitleRoute } from "../config/sessions/thread-title.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
@@ -31,6 +32,7 @@ import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { projectSessionActor } from "./session-identity-projection.js";
 import { buildSessionRowFixture, listSessionFixture } from "./session-list.test-support.js";
+import { needsSessionRowFallbackTitle } from "./session-row-transcript-preview.js";
 import { resolveSessionStoreAgentId, resolveSessionStoreKey } from "./session-store-key.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
 import {
@@ -1370,6 +1372,94 @@ describe("session list selected model display", () => {
 });
 
 describe("deriveSessionTitle", () => {
+  test.each([
+    { accountId: "alerts", threadId: 77, visible: false },
+    { accountId: undefined, threadId: 77, visible: false },
+    { accountId: "work", threadId: 78, visible: false },
+    { accountId: "work", threadId: 77, visible: true },
+    { accountId: undefined, threadId: undefined, visible: true },
+  ])(
+    "checks legacy topic ownership for $accountId / $threadId",
+    async ({ accountId, threadId, visible }) => {
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", to: "telegram:42001", accountId: "work", threadId: 77 },
+      });
+      if (delivery.kind !== "external") {
+        throw new Error("Missing private thread delivery");
+      }
+      // Set origin after normalization to represent incomplete pre-upgrade rows.
+      const legacy = makeSession("legacy-title", {
+        chatType: "direct",
+        topicName: "Outlook",
+        displayName: "Outlook",
+        delivery: {
+          ...delivery,
+          origin: {
+            provider: "telegram",
+            chatType: "direct",
+            to: "telegram:42001",
+            accountId,
+            threadId,
+            label: "Outlook",
+          },
+        },
+      });
+      const key = "agent:main:main";
+      const {
+        sessions: [row],
+      } = await listSessions(mainAgentConfig, { [key]: legacy }, { includeDerivedTitles: true });
+      expect.assert(row);
+      expect(row.key).toBe(key);
+      expect.soft(row.displayName).toBe(visible ? "Outlook" : undefined);
+      expect.soft(row.derivedTitle).toBe(visible ? "Outlook" : undefined);
+      expect
+        .soft(deriveSessionTitle(legacy, "new conversation"))
+        .toBe(visible ? "Outlook" : "New conversation");
+      expect
+        .soft(needsSessionRowFallbackTitle({ ...legacy, titleFallbackReady: true }))
+        .toBe(!visible);
+      if (!visible) {
+        expect(deriveSessionTitle({ ...legacy, displayName: "Local" })).toBe("Local");
+      }
+    },
+  );
+
+  test.each(["other account", "unknown owner"])(
+    "excludes inactive topic mirrors from derived rows for %s",
+    async (owner) => {
+      const deliveryFor = (accountId: string) =>
+        normalizeSessionDeliveryState({
+          context: { channel: "telegram", to: "telegram:42001", accountId, threadId: 77 },
+        });
+      const key = "agent:main:main";
+      const inactive = makeSession("sdk-edit", {
+        chatType: "direct",
+        delivery: deliveryFor("work"),
+        topicName: "Outlook",
+        topicNameRoute:
+          owner === "other account" ? deliveryThreadTitleRoute(deliveryFor("alerts")) : null,
+        displayName: "Outlook",
+      });
+      const list = (value: SessionEntry) =>
+        listSessions(mainAgentConfig, { [key]: value }, { includeDerivedTitles: true });
+      const [row] = (await list(inactive)).sessions;
+      expect.assert(row);
+      expect(row.key).toBe(key);
+      expect.soft(row.displayName).toBeUndefined();
+      expect.soft(row.derivedTitle).toBeUndefined();
+      expect.soft(deriveSessionTitle(inactive, "new conversation")).toBe("New conversation");
+      expect
+        .soft(needsSessionRowFallbackTitle({ ...inactive, titleFallbackReady: true }))
+        .toBe(true);
+      const [manual] = (await list({ ...inactive, label: "Manual" })).sessions;
+      expect(manual).toMatchObject({ displayName: "Manual", derivedTitle: "Manual" });
+      expect(deriveSessionTitle({ ...inactive, displayName: "Local" })).toBe("Local");
+      expect(deriveSessionTitle({ ...inactive, delivery: deliveryFor("alerts") })).toBe(
+        owner === "other account" ? "Outlook" : undefined,
+      );
+    },
+  );
+
   const entry: SessionEntry = makeSession("abcd1234-5678-90ef-ghij-klmnopqrstuv");
   test.each([
     ["missing entry", undefined, undefined, undefined],

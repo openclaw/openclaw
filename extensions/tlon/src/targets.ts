@@ -108,34 +108,54 @@ export function formatTargetHint(): string {
   return "dm/~sampel-palnet | ~sampel-palnet | club:0v1.abcde | chat/~host-ship/channel | group:~host-ship/channel";
 }
 
-export function normalizeTlonPostId(input: string | number): string | undefined {
-  if (typeof input === "number" && !Number.isSafeInteger(input)) {
+export function normalizeTlonPostId(input: unknown): string | undefined {
+  if (typeof input !== "string" && !Number.isSafeInteger(input)) {
     return undefined;
   }
   const raw = String(input).trim();
-  if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(raw)) {
+  const postId = raw.includes(".") ? raw : raw.replace(/^0+/u, "");
+  if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(postId)) {
     return undefined;
   }
-  return raw.replaceAll(".", "");
+  return postId.replaceAll(".", "");
 }
 
-export function resolveTlonThreadRoot(
-  target: TlonTarget,
-  threadId?: string | number | null,
-  replyTo?: string | number | null,
-) {
+export function resolveTlonReplyTransport(params: {
+  threadId?: string | number | null;
+  currentMessageId?: string;
+  replyToId?: string | null;
+  replyToIsExplicit?: boolean;
+  replyToCurrent?: boolean;
+}) {
+  const { threadId, replyToId, currentMessageId } = params;
+  if (threadId == null) {
+    return null;
+  }
+  const quote = normalizeTlonPostId(replyToId);
+  const current =
+    params.replyToCurrent ||
+    replyToId === currentMessageId ||
+    (quote !== undefined && quote === normalizeTlonPostId(currentMessageId));
+  const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
+  const root = normalizeTlonPostId(selected) ?? selected;
+  return { threadId: root, replyToId: String(root) };
+}
+
+export function resolveTlonThreadRoot(target: TlonTarget, threadId?: unknown, replyTo?: unknown) {
   if (target.kind !== "group") {
     if (threadId != null) {
       throw new Error("Use a Tlon channel target to reply to a group post.");
     }
     return undefined;
   }
-  const input = threadId ?? replyTo;
+  // Ordinary sends and saved deliveries can carry an inherited thread
+  // alongside an explicit quote. The quote selects the actual group post.
+  const input = replyTo ?? threadId;
   if (input == null) {
     return undefined;
   }
   const root = normalizeTlonPostId(input);
-  if (!root || (replyTo != null && root !== normalizeTlonPostId(replyTo))) {
+  if (!root) {
     throw new Error(
       "Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.",
     );

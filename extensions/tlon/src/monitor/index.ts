@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginServiceSchedulerV1 } from "openclaw/plugin-sdk/plugin-entry";
+import { hasExplicitReplyTarget } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { retryAsync } from "openclaw/plugin-sdk/retry-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
@@ -27,6 +28,7 @@ import {
   normalizeShip,
   normalizeTlonPostId,
   parseChannelNest,
+  resolveTlonReplyTransport,
 } from "../targets.js";
 import { resolveTlonAccount } from "../types.js";
 import { authenticate } from "../urbit/auth.js";
@@ -486,7 +488,17 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
-    const prepareReplyPayload = (payload: ReplyPayload): ReplyPayload => {
+    const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
+      const transport =
+        channelNest &&
+        resolveTlonReplyTransport({
+          threadId: parentId,
+          currentMessageId: messageId,
+          replyToId: input.replyToId,
+          replyToIsExplicit: hasExplicitReplyTarget(input),
+          replyToCurrent: input.replyToCurrent,
+        });
+      const payload = transport ? { ...input, replyToId: transport.replyToId } : input;
       const replyText = payload.text;
       if (!replyText || !settingsState.effectiveShowModelSig) {
         return payload;
@@ -526,7 +538,10 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
       delivery: {
         preparePayload: prepareReplyPayload,
         durable: conversationId
-          ? () => ({ to: conversationId, replyToId: parentId, threadId: parentId })
+          ? (payload) => {
+              const root = channelNest ? (payload.replyToId ?? parentId) : undefined;
+              return { to: conversationId, replyToId: root, threadId: root };
+            }
           : false,
         deliver: async (payload: ReplyPayload) => {
           const replyText = payload.text;
@@ -538,12 +553,12 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
             if (!groupSendContext) {
               return { visibleReplySent: false };
             }
-            await sendGroupMessage({
+            const sent = await sendGroupMessage({
               ...groupSendContext,
               text: replyText,
-              replyToId: parentId,
+              replyToId: payload.replyToId ?? parentId,
             });
-            return { visibleReplySent: true, replyToId: parentId };
+            return { visibleReplySent: true, replyToId: sent.receipt.threadId };
           }
 
           if (clubId !== undefined) {
@@ -553,10 +568,16 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           }
           return { visibleReplySent: true };
         },
-        onDelivered: (_payload, _info, result) => {
-          if (channelNest && parentId && result?.visibleReplySent !== false) {
-            participatedThreads.add(channelNest, parentId);
-            runtime.log?.(`[tlon] Now tracking thread for future replies: ${parentId}`);
+        onDelivered: (payload, _info, result) => {
+          const root = result?.threadId ?? result?.replyToId;
+          if (
+            channelNest &&
+            root &&
+            result?.visibleReplySent &&
+            root === (payload.replyToId ?? parentId)
+          ) {
+            participatedThreads.add(channelNest, root);
+            runtime.log?.(`[tlon] Now tracking thread for future replies: ${root}`);
           }
         },
         onError: (err, info) => {

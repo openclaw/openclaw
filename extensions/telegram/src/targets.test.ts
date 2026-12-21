@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeTelegramMessagingTarget } from "./normalize.js";
+import { looksLikeTelegramTargetId, normalizeTelegramMessagingTarget } from "./normalize.js";
 import { installMaybePersistResolvedTelegramTargetTests } from "./target-writeback.test-shared.js";
 import {
   hasRejectedTelegramTopic,
@@ -62,6 +62,21 @@ describe("hasRejectedTelegramTopic", () => {
 });
 
 describe("normalizeTelegramOutboundTarget", () => {
+  it("recognizes numeric channel destinations before any directory lookup", () => {
+    for (const [raw, expected] of [
+      ["channel:-1001", "telegram:-1001"],
+      ["CHANNEL:-1001:77", "telegram:-1001:topic:77"],
+      ["channel:-1001:topic:77", "telegram:-1001:topic:77"],
+      ["channel:-1001:direct-topic:77", "telegram:-1001:direct-topic:77"],
+    ] as const) {
+      expect(looksLikeTelegramTargetId(raw)).toBe(true);
+      expect(normalizeTelegramMessagingTarget(raw)).toBe(expected);
+    }
+    expect(looksLikeTelegramTargetId("channel:Build Room")).toBe(false);
+    expect(normalizeTelegramMessagingTarget("channel:77")).toBe("telegram:@channel:topic:77");
+    expect(normalizeTelegramMessagingTarget("@channel:77")).toBe("telegram:@channel:topic:77");
+  });
+
   it("normalizes legacy durable group retry targets with topic suffixes", () => {
     expect(normalizeTelegramOutboundTarget("group:-1001234567890:topic:77")).toBe(
       "-1001234567890:topic:77",
