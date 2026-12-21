@@ -34,7 +34,6 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
     let leading = prefix.endsWith(":") ? " " : "";
     if (value.commentBefore != null) {
-      // Preserve the original comments, indentation and anchor, but drop the old value's type tag.
       const start = value.range[0];
       leading = source.slice(prefix.length, start);
       const pair = isMap(doc.contents)
@@ -46,7 +45,6 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
           source.slice(prefix.length, tag.offset) +
           source.slice(tag.offset + tag.source.length, start).replace(/^[ \t]*/, "");
       }
-      // An indentless sequence can start at column one. Its replacement string cannot.
       if (/[\r\n]$/.test(leading)) {
         leading += "  ";
       }
