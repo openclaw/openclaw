@@ -147,14 +147,13 @@ export function restoreChatEditorDraft(
   } of result.editorAttachments ?? []) {
     const kind = mediaKindFromMime(mimeType);
     const recording = restoreRecordingIntent(type, mimeType, recordingRevision);
-    const limit =
-      recording.recordedAudio || (origin && isNativeAudioMime(mimeType))
-        ? MAX_AUDIO_BYTES
-        : kind === "document"
-          ? MAX_DOCUMENT_BYTES
-          : kind === "video"
-            ? MAX_VIDEO_BYTES
-            : RESTORED_MEDIA_MAX_BYTES;
+    const limit = recording.recordedAudio
+      ? MAX_AUDIO_BYTES
+      : kind === "document" || (origin && isNativeAudioMime(mimeType))
+        ? MAX_DOCUMENT_BYTES
+        : kind === "video"
+          ? MAX_VIDEO_BYTES
+          : RESTORED_MEDIA_MAX_BYTES;
     if (
       !RESTORED_ATTACHMENT_MIME.test(mimeType) ||
       estimateBase64DecodedBytes(data) > limit ||

@@ -98,6 +98,33 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
+it("does not replace a hidden locked selection with a permitted default", () => {
+  const setup = (locked: boolean, visible: boolean) =>
+    resolveChatModelSetup({
+      ...loaded,
+      modelCatalogState: {
+        ...loaded.modelCatalogState,
+        modelSelectionPolicy: { restricted: true, defaultModel: "example/plain" },
+      },
+      chatModelCatalog: [{ provider: "example", id: "plain", name: "Plain", available: true }],
+      activeSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelSelectionLocked: locked,
+        ...(visible ? { model: "plain", modelProvider: "example" } : {}),
+      },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    }).requiredReason;
+  expect(setup(true, false)).toContain("Start a new session with a permitted model");
+  expect(setup(false, false)).toBeUndefined();
+  expect(setup(true, true)).toBeUndefined();
+});
+
 it("reads credential readiness from the session's selected runtime route", () => {
   const route = (id: string, ready: boolean) => ({
     agentRuntime: { id, source: "model" as const },

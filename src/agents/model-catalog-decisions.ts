@@ -41,10 +41,12 @@ import { createCatalogPluginAuth } from "./model-catalog-decisions.plugin-auth.j
 import type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 import {
   createModelCatalogSnapshotView,
+  createModelCatalogView,
   listModelCatalogObservedRoutes,
   prepareModelCatalogView,
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
+import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -280,13 +282,13 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     config: params.cfg,
     env: process.env,
   });
-  const nativeEvaluator = prepareModelCatalogView({
+  const { evaluateNative: nativeEvaluator, variantsOf } = prepareModelCatalogView({
     ...params,
     snapshot,
     workspaceDir,
     profileProvider,
     resolveOpenAIProviderRoutes,
-  }).evaluateNative;
+  });
   const evaluateNative: typeof nativeEvaluator = (entry, host, runtimeId) =>
     preferredProfilesByProvider.has(normalizeProviderId(entry.provider)) ||
     configuredPinForEntry(entry)
@@ -599,6 +601,33 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     metadataSnapshot,
     authStore,
     authModes: params.preparedRuntimeAuthModes,
+    prepareRuntimeVariant(
+      entry: ModelCatalogEntry,
+      runtimeId: string,
+      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+    ) {
+      const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
+        entry,
+        routeVariants: variants,
+        runtimeId,
+      });
+      const runtimeView = createModelCatalogView({
+        cfg: params.cfg,
+        catalog: [runtimeEntry],
+        routeVariants: runtimeVariants,
+      });
+      const runtimeHost = evaluateEntry(runtimeEntry, variants, runtimeId);
+      return () => {
+        const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
+        const projected = runtimeView.readProjection(
+          runtimeEntry,
+          resolveLogicalModelCatalogEntryState({
+            evaluation,
+          }).routeProjection,
+        ).runtimeEntry;
+        return { evaluation, entry: projected };
+      };
+    },
     runtimeChoices(
       entry: ModelCatalogEntry,
       variants: readonly ModelCatalogEntry[] = [entry],

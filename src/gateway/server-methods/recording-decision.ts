@@ -193,8 +193,9 @@ export function recordingDecision(input: {
           pinnedProfileId: profile,
         })
       : facts?.projector;
-  const entry = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
-  const evaluation = entry && chosen?.evaluateEntry(entry, undefined, choice.agentRuntime?.id);
+  const logical = chosen && findModelInCatalog(chosen.snapshot.entries, provider, model);
+  const { entry, evaluation } =
+    (logical && chosen?.prepareRuntimeVariant(logical, "openclaw")()) ?? {};
   const requiredProfile = named ? profile : entry && chosen?.pinnedProfileForEntry(entry);
   const pickerAccountUnavailable =
     choice.unavailableReason === "auth-failed" ||

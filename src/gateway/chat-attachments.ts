@@ -313,9 +313,14 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
 
 class RecordingInputError extends Error {}
 
-function createAttachmentPreparer(maxBytes: number, signal?: AbortSignal) {
+function createAttachmentPreparer(
+  attachments: readonly ChatAttachment[],
+  maxBytes: number,
+  signal?: AbortSignal,
+) {
+  const hasRecording = attachments.some((item) => item?.type === "native-audio");
   let remainingAudio = MAX_AUDIO_BYTES;
-  return async (attachment: ChatAttachment, input: AttachmentInput) => {
+  const prepare = async (attachment: ChatAttachment, input: AttachmentInput) => {
     const recording = attachment.type === "native-audio";
     try {
       const prepared = await prepareMediaAttachment(
@@ -329,7 +334,7 @@ function createAttachmentPreparer(maxBytes: number, signal?: AbortSignal) {
       }
       if (audioInput) {
         remainingAudio -= prepared.sizeBytes;
-        if (remainingAudio < 0) {
+        if (hasRecording && remainingAudio < 0) {
           throw new RecordingInputError(
             "The audio exceeds the size limit. Send shorter clips or fewer files together.",
           );
@@ -346,6 +351,7 @@ function createAttachmentPreparer(maxBytes: number, signal?: AbortSignal) {
       throw error;
     }
   };
+  return { prepare, canSendAudio: () => remainingAudio >= 0 && remainingAudio < MAX_AUDIO_BYTES };
 }
 
 export async function initialRecordingError(
@@ -353,7 +359,7 @@ export async function initialRecordingError(
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const prepare = createAttachmentPreparer(maxBytes, signal);
+  const { prepare } = createAttachmentPreparer(attachments, maxBytes, signal);
   try {
     for (const [index, attachment] of attachments.entries()) {
       await prepare(attachment, { ...normalizeAttachment(attachment, index), inspectOnly: true });
@@ -421,9 +427,9 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
-  const prepare = createAttachmentPreparer(maxBytes, opts?.signal);
+  const { prepare, canSendAudio } = createAttachmentPreparer(attachments, maxBytes, opts?.signal);
   const savedMediaIds: string[] = [];
-  const commits: (() => Promise<void>)[] = [];
+  const commits: ((sendAudio: boolean) => Promise<void>)[] = [];
 
   try {
     opts?.assertCurrent?.();
@@ -475,7 +481,6 @@ export async function parseMessageWithAttachments(
       ) {
         throw new Error(opts.imagesForModelOnly.refusal);
       }
-      const nativeAudio = audioInput && (await opts?.supportsAudio?.());
       const providedMime = normalizeMimeType(mime);
 
       if (providedMime && !isGenericContainerMime(providedMime) && finalMime !== providedMime) {
@@ -577,7 +582,8 @@ export async function parseMessageWithAttachments(
         continue;
       }
 
-      commits.push(async () => {
+      commits.push(async (sendAudio) => {
+        const nativeAudio = audioInput && sendAudio;
         const bytes = prepared.buffer;
         const buffer = bytes
           ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -647,8 +653,11 @@ export async function parseMessageWithAttachments(
         }
       });
     }
+    const sendAudio = canSendAudio() && (await opts?.supportsAudio?.()) === true;
+    opts?.signal?.throwIfAborted();
+    opts?.assertCurrent?.();
     for (const commit of commits) {
-      await commit();
+      await commit(sendAudio);
     }
     await enrichOffloadedMediaMetadata(offloadedRefs);
     opts?.assertCurrent?.();

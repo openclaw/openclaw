@@ -142,7 +142,7 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop a WAV or MP3 into Chat or New Session to send the original sound, even with Labs off. If the model or connection can’t accept audio, your usual [transcription settings](/nodes/audio) apply.
+Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or the files total over 16 MiB, [ordinary file handling](/nodes/audio) applies to the whole batch.
 
 **Settings → Labs → Audio recordings** controls the microphone, not file uploads. It’s off by default. When enabled:
 
@@ -151,7 +151,7 @@ Drop a WAV or MP3 into Chat or New Session to send the original sound, even with
 
 The model gets the sound and any typed text, not the display caption. Choose a caption transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes use a seek bar instead of a waveform.
 
-Audio shares 16 MiB per message, subject to smaller attachment limits. History includes the newest clips that fit, starting with the current message. Older clips are marked omitted, not replaced by captions.
+Messages with recordings have a 16 MiB combined audio limit. Smaller attachment limits still apply. History keeps the newest clips that fit and marks older ones omitted, never substituting captions.
 
 ### Voice dictation
 

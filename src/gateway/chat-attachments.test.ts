@@ -700,25 +700,26 @@ function wavOfSize(size: number) {
   return clip;
 }
 
-it("counts dropped and pasted WAVs together even on text-only routes", async () => {
-  const file = {
-    mimeType: "audio/wav",
-    content: wavOfSize(MAX_AUDIO_BYTES / 2 + 2).toString("base64"),
-  };
-  await expect(
-    parseMessageWithAttachments(
-      "",
+it.each([false, true])(
+  "keeps a 17 MiB batch of uploads together as files (audio model: %s)",
+  async (supportsAudio) => {
+    const mib = 1024 * 1024;
+    const files: ChatAttachment[] = [
+      { origin: "file", mimeType: "audio/wav", content: wavOfSize(9 * mib).toString("base64") },
+      { origin: "paste", mimeType: "audio/wav", content: wavOfSize(8 * mib).toString("base64") },
+    ];
+    expect(initialAudioInspection(files, MAX_AUDIO_BYTES).length).toBe(0);
+    const parsed = await parseMessageWithAttachments("", files, {
+      supportsAudio: async () => supportsAudio,
+    });
+    expect(parsed.offloadedRefs.map((ref) => [ref.origin, ref.sizeBytes, ref.nativeAudio])).toEqual(
       [
-        { ...file, origin: "file" },
-        { ...file, origin: "paste" },
+        ["file", 9 * mib, undefined],
+        ["paste", 8 * mib, undefined],
       ],
-      {
-        supportsAudio: async () => false,
-      },
-    ),
-  ).rejects.toThrow(/audio exceeds the size limit/i);
-  expect(saveMediaBufferMock).not.toHaveBeenCalled();
-});
+    );
+  },
+);
 
 it("accepts the audio limit with a non-audio sibling before session creation", async () => {
   const half = wavOfSize(MAX_AUDIO_BYTES / 2).toString("base64");

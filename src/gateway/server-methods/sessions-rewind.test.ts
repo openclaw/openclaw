@@ -591,6 +591,45 @@ describe("session message-cut methods", () => {
     }
   });
 
+  it("restores both WAV uploads when their total exceeds the native audio limit", async () => {
+    const { readMediaBuffer, saveMediaBuffer } =
+      await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");
+    mocks.readMediaBuffer.mockImplementation(readMediaBuffer);
+    const files = [9, 8].map((size) => Buffer.alloc(size * 1024 * 1024, size));
+    const media = await Promise.all(
+      files.map(async (bytes, index) => {
+        const fileName = `part-${index}.wav`;
+        const saved = await saveMediaBuffer(bytes, "audio/wav", "inbound", bytes.length, fileName);
+        return {
+          url: `media://inbound/${saved.id}`,
+          contentType: "audio/wav",
+          fileName,
+          origin: "file" as const,
+        };
+      }),
+    );
+    await appendTranscriptMessage(transcriptScope, {
+      eventId: "uploaded-audio",
+      parentId: "assistant-entry",
+      message: buildPersistedUserTurnMessage({ text: "Listen", media }),
+    });
+    await waitForSessionTranscriptIndexReconcile({ agentId: "main" });
+    const reply = await invoke("sessions.rewind", "uploaded-audio", {
+      client: { ...editorWarningClient(), browserOrigin: { origin: "http://localhost" } },
+    });
+    const payload = reply.mock.calls[0]?.[1] as SessionsForkResult;
+    expect(payload.editorAttachmentsIncomplete).not.toBe(true);
+    expect(payload.editorAttachments?.map((file) => file.fileName)).toEqual([
+      "part-0.wav",
+      "part-1.wav",
+    ]);
+    for (const [index, bytes] of files.entries()) {
+      expect(
+        Buffer.from(payload.editorAttachments?.[index]?.data ?? "", "base64").equals(bytes),
+      ).toBe(true);
+    }
+  });
+
   it("preserves recording intent but not display captions through fork and rewind", async () => {
     const { readMediaBuffer, saveMediaBuffer } =
       await vi.importActual<typeof import("../../media/store.js")>("../../media/store.js");

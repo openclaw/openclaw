@@ -38,7 +38,12 @@ export function resolveChatModelSetup(
 ) {
   const policy = state.modelCatalogState.modelSelectionPolicy;
   const catalog = state.chatModelCatalog;
-  const fallback = policy?.restricted ? policy.defaultModel : state.selectedAgent?.model?.primary;
+  const locked = state.activeSession?.modelSelectionLocked;
+  const fallback = policy?.restricted
+    ? locked
+      ? null
+      : policy.defaultModel
+    : state.selectedAgent?.model?.primary;
   const {
     currentOverride,
     selectedEntry,
@@ -47,7 +52,7 @@ export function resolveChatModelSetup(
     current: resolveChatModelOverrideValue(state),
     fallback: fallback ?? "",
     restricted: policy?.restricted,
-    locked: state.activeSession?.modelSelectionLocked,
+    locked,
     source: state.activeSession?.modelOverrideSource,
     runtime: state.activeSession?.agentRuntime?.id,
     runtimePinned: isSessionRuntimePinned(state.activeSession?.agentRuntime),
@@ -75,14 +80,14 @@ export function resolveChatModelSetup(
         : undefined;
   } else if (
     policy?.restricted &&
-    policy.defaultModel === null &&
+    fallback === null &&
     (!active || (active.available === false && !active.unavailableReason))
   ) {
     modelUnavailableBanner = {
       kind: "above-composer",
       text: t(
         catalog.some((entry) => entry.manualSelectionAllowed !== false)
-          ? state.activeSession?.modelSelectionLocked
+          ? locked
             ? "chat.modelControls.lockedSelection"
             : "chat.modelControls.selectionRequired"
           : "chat.modelControls.noPermittedModels",

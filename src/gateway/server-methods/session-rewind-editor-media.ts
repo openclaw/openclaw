@@ -112,18 +112,18 @@ export async function resolveEditorMediaAttachments(
   )) {
     const overhead = metadataBytes(metadata);
 
-    const recording =
-      recipient.isBrowser &&
-      (metadata.type === "native-audio" || metadata.origin !== undefined) &&
-      isNativeAudioMime(metadata.mimeType);
+    const browserAudio = recipient.isBrowser && isNativeAudioMime(metadata.mimeType);
+    const recording = browserAudio && metadata.type === "native-audio";
     const limit = Math.min(
       recording
         ? Math.min(remainingRecordingBytes, remainingSendBytes)
-        : video
-          ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
-          : mediaKindFromMime(metadata.mimeType) === "document"
-            ? maxDocumentBytes
-            : maxMediaBytes,
+        : browserAudio && metadata.origin
+          ? remainingSendBytes
+          : video
+            ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
+            : mediaKindFromMime(metadata.mimeType) === "document"
+              ? maxDocumentBytes
+              : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {
