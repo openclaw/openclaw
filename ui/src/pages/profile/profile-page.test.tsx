@@ -1002,7 +1002,7 @@ it("reopens ProfilePage with 0 users.self calls and 2 users.channelIdentity call
   const firstMethods = request.mock.calls.map(([method]) => method);
   expect(firstMethods.filter((m) => m === "users.self")).toHaveLength(1);
   expect(firstMethods.filter((m) => m === "users.channelIdentity")).toHaveLength(2);
-  firstMount.remove();
+  firstMount.unmount();
 
   // Reopen on the same connection: 0 users.self calls, 2 users.channelIdentity calls.
   request.mockClear();
