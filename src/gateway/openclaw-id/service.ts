@@ -1295,12 +1295,14 @@ export function createOpenClawIdService(params: {
       const { describeProtocol } = await import("./service-upgrade.js");
       const owner = enabled() ? await startupAuthority() : undefined;
       const record = await owner?.load();
+      const config = params.getConfig();
       return describeProtocol(
         record,
-        params.getConfig()?.protocol ?? "v1",
+        config?.protocol ?? "v1",
         params.resetScheduler?.(),
         includeMembers ? owner : undefined,
         upgradeHold,
+        config?.discoveryUrl,
       );
     },
     async formerPeople(dismiss: boolean, guard: () => void) {

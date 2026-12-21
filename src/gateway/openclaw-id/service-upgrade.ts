@@ -1,5 +1,5 @@
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
-import { OpenClawIdSetupError } from "./authority-result.js";
+import { DISCOVERY_V2_UNSUPPORTED, OpenClawIdSetupError } from "./authority-result.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, remotePaused, type StoredClaw, type UpgradeMember } from "./claw-store.js";
 import { advance } from "./client-recovery-operations.js";
@@ -43,26 +43,53 @@ function registeredOwner(record: StoredClaw | undefined) {
     : null;
 }
 
+/**
+ * Whether Discovery serves v2 setup for a hostname it registered under v1. The public protocol
+ * lookup answers 200 for any registered hostname once v2 routes are mounted, so a 404 for this
+ * registered hostname means Discovery runs without v2. Other failures stay undecided.
+ */
+async function discoveryLacksV2(discoveryUrl: string, hostname: string) {
+  try {
+    const response = await fetch(
+      new URL(`/v2/hostnames/${encodeURIComponent(hostname)}/protocol`, discoveryUrl),
+      { redirect: "error", signal: AbortSignal.timeout(5_000) },
+    );
+    await response.body?.cancel();
+    return response.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export async function describeProtocol(
   record: StoredClaw | undefined,
   offered: "v1" | "v2",
   scheduler: ResetScheduler | undefined,
   localAdmin?: OpenClawIdAuthority,
   hold?: string,
+  discoveryUrl?: string,
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
+  const hostname =
+    record?.authority && (offered === "v2" || record.upgrade) ? record.hostname : undefined;
   const blocked = pending
     ? "Finish pending unlinks before upgrading remote access."
     : !registeredOwner(record)
       ? "Finish v1 registration with Discovery before upgrading remote access."
-      : undefined;
+      : hostname &&
+          localAdmin &&
+          discoveryUrl &&
+          !record?.upgrade &&
+          (await discoveryLacksV2(discoveryUrl, hostname))
+        ? DISCOVERY_V2_UNSUPPORTED
+        : undefined;
   const state = record?.upgrade?.state ?? (blocked ? "failed" : "available");
   const upgrade =
-    record?.authority && record.hostname && (offered === "v2" || record.upgrade)
+    record && hostname
       ? {
           state,
-          hostname: record.hostname,
+          hostname,
           impact: await upgradeImpact(record, scheduler),
           ...(localAdmin &&
           (state === "available" || state === "preparing" || state === "confirmed")

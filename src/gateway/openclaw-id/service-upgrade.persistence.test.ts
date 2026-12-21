@@ -522,7 +522,7 @@ it("delivers v1 approvals when a replacement disconnects during another confirma
   expect(await key).toMatchObject({ hostname: begin.hostname });
   replacement.abort();
   confirming.release();
-  expect(await confirmation).toBeNull();
+  await expect(confirmation).rejects.toMatchObject({ step: "local_commit" });
   await expectOwnerJoin(fixture);
   expect((await readStoredClaw())?.upgrade).toBeUndefined();
 });
@@ -1169,9 +1169,9 @@ for (const scenario of [
               expect(ok).toBe(true);
               return value;
             })
-          : await run(commit);
+          : await run(commit).catch((error: unknown) => error);
       if (scenario === "refused") {
-        expect(result).toBeNull();
+        expect(result).toMatchObject({ step: "discovery_confirm", httpStatus: 403 });
         expect(network).toHaveBeenCalledTimes(2);
         expect(await owner.isOwnerClient("tunnel", w1)).toBe(true);
         return;
@@ -1246,7 +1246,7 @@ for (const scenario of [
         return;
       }
       if (scenario !== "success") {
-        expect(result).toBeNull();
+        expect(result).toMatchObject({ step: "switch" });
         expect((await readStoredClaw())?.upgrade?.state).toBe(
           scenario === "retiring" ? "retiring" : "switching",
         );
@@ -1526,6 +1526,73 @@ it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions
     await owner.stop();
   }
 });
+
+it("reports an upgrade as unavailable while Discovery serves no v2 routes", async ({
+  state: _state,
+}) => {
+  const { owner, begin } = await start();
+  try {
+    const network = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 }),
+      )
+      .mockResolvedValueOnce(Response.json({ protocol: "v1" }));
+    expect(await owner.protocolStatus(true)).toMatchObject({
+      upgrade: { state: "failed", reason: expect.stringMatching(/doesn't support OpenClaw ID v2/) },
+    });
+    expect(String(network.mock.calls[0]![0])).toBe(
+      `${config.discoveryUrl}/v2/hostnames/${begin.hostname}/protocol`,
+    );
+    expect((await owner.protocolStatus(true)).upgrade?.state).toBe("available");
+  } finally {
+    await owner.stop();
+  }
+});
+
+it.for([
+  {
+    step: "account_session",
+    session: Response.json({ error: { code: "unauthorized", message: "x" } }, { status: 401 }),
+    confirm: undefined,
+    log: "account_session (HTTP 401, unauthorized)",
+    message: /didn't accept the OpenClaw ID sign-in/,
+  },
+  {
+    step: "discovery_confirm",
+    session: Response.json({ session: "session-secret", account_id: account.sub }, { status: 201 }),
+    confirm: Response.json({ error: { code: "not_found", message: "x" } }, { status: 404 }),
+    log: "discovery_confirm (HTTP 404, not_found)",
+    message: /doesn't support OpenClaw ID v2/,
+  },
+])(
+  "names the failed $step step when Discovery refuses setup",
+  async (scenario, { state: _state }) => {
+    const { owner, run, begin, rpc, log } = await start();
+    try {
+      const { commit } = await prepareSetupCommit(await run(begin), run);
+      const network = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(scenario.session);
+      if (scenario.confirm) {
+        network.mockResolvedValueOnce(scenario.confirm);
+      }
+      const [ok, , failure] = await rpc(commit);
+      expect(ok).toBe(false);
+      expect(failure).toMatchObject({
+        code: "INVALID_REQUEST",
+        message: expect.stringMatching(scenario.message),
+        details: {
+          code: "setup_refused",
+          step: scenario.step,
+          httpStatus: scenario.session.status === 201 ? 404 : 401,
+        },
+      });
+      expect(JSON.stringify(failure)).not.toMatch(/test-token|session-secret/);
+      expect(log.warn).toHaveBeenCalledWith(`openclaw-id: setup refused at ${scenario.log}`);
+    } finally {
+      await owner.stop();
+    }
+  },
+);
 
 it("omits exception text from setup diagnostics", async ({ state: _state }) => {
   const { owner, setup, rpc, log, begin } = await start();

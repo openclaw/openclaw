@@ -46,6 +46,18 @@ function upgradeFailure(error: unknown) {
       return "openclawId.remoteInventoryUnavailable";
     case "upgrade_gateway_key_unavailable":
       return "openclawId.remoteGatewayKeyUnavailable";
+    case "setup_refused": {
+      const details =
+        error && typeof error === "object" && "details" in error
+          ? asNullableRecord(error.details)
+          : null;
+      if (details?.step === "discovery_confirm" && details.httpStatus === 404) {
+        return "openclawId.remoteDiscoveryUnsupported";
+      }
+      return details?.step === "account_session" || details?.step === "discovery_confirm"
+        ? "openclawId.remoteDiscoveryRefused"
+        : undefined;
+    }
     default:
       return undefined;
   }
@@ -392,7 +404,11 @@ export function showRemoteSetupDialog(options: Options) {
               (openClawIdErrorCode(error) === "setup_refused" || account.exp * 1000 <= Date.now()))
           ) {
             setStep("cancel");
-            setMessage(t("openclawId.remoteCancelPending"));
+            setMessage(
+              refusal
+                ? `${t(refusal)} ${t("openclawId.remoteCancelPending")}`
+                : t("openclawId.remoteCancelPending"),
+            );
           } else if (refusal === "openclawId.remoteRequiresHttps" && !switching) {
             setHttpsRefused(true);
             setStep("changes");

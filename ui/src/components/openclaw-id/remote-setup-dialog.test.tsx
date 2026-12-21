@@ -976,6 +976,19 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   );
 });
 
+it("names a Discovery without v2 when it refuses the setup confirmation", async () => {
+  const request = await readyToSwitch(upgrade("available"));
+  request.mockRejectedValueOnce({
+    code: "INVALID_REQUEST",
+    details: { code: "setup_refused", step: "discovery_confirm", httpStatus: 404 },
+    message: "Private server diagnostic",
+  });
+  await click("Switch remote access");
+  await shows("Discovery doesn’t support OpenClaw ID v2 yet");
+  await shows("Start again");
+  expect(document.body.textContent).not.toContain("Private server diagnostic");
+});
+
 it.each([
   ["upgrade_work_unconfirmed", "Reconnect the affected workers", undefined],
   ["upgrade_work_unconfirmed", "Stop build-1 on worker-17.", "Stop build-1 on worker-17."],
