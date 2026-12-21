@@ -74,7 +74,7 @@ const snapshot = (
 const preview = (...args: Parameters<typeof snapshot>) => snapshot(...args)?.lastMessagePreview;
 
 function observeLinkedWork() {
-  const work = { calls: 0, visits: 0, keys: new Set<string>() };
+  const work = { calls: 0, visits: 0, keys: new Map<string, number>() };
   let counting = false;
   const createRelations = relations.createSessionRowRelationReads;
   const spy = vi.spyOn(relations, "createSessionRowRelationReads").mockImplementation((owner) => {
@@ -84,7 +84,7 @@ function observeLinkedWork() {
       if (counting) {
         work.visits++;
         if (row) {
-          work.keys.add(row.key);
+          work.keys.set(row.key, (work.keys.get(row.key) ?? 0) + 1);
         }
       }
       return row;
@@ -182,6 +182,19 @@ it("prepares a dirty descendant without visiting its prepared siblings", async (
     const siblings = Array.from({ length: 256 }, (_, index) =>
       seedProjectionRow(`subagent:sibling-${index}`, { spawnedBy: query.key }, "other"),
     );
+    const unrelatedRoot = seedProjectionRow("unrelated", {}, "other");
+    const unrelatedParent = seedProjectionRow(
+      "subagent:unrelated-parent",
+      { spawnedBy: unrelatedRoot.query.key },
+      "other",
+    );
+    const unrelatedChildren = Array.from({ length: 16 }, (_, index) =>
+      seedProjectionRow(
+        `subagent:unrelated-child-${index}`,
+        { spawnedBy: unrelatedParent.query.key },
+        "other",
+      ),
+    );
     using observed = observeLinkedWork();
     const projection = await create({ cfg: config, modelCatalog: [] });
     const context = bindSessionRowProjection(requestContext(config), () => projection);
@@ -196,20 +209,25 @@ it("prepares a dirty descendant without visiting its prepared siblings", async (
       return worker.readRowFacts(input);
     });
     await projection.withSelectionPreparation(async () => {
-      sessionChanges.emit({
-        agentId: child.query.agentId,
-        sessionKey: child.query.key,
-        storePath: resolveOpenClawAgentSqlitePath({ agentId: child.query.agentId }),
-        factsInvalidated: true,
-      });
+      for (const pending of [child, ...unrelatedChildren]) {
+        sessionChanges.emit({
+          agentId: pending.query.agentId,
+          sessionKey: pending.query.key,
+          storePath: resolveOpenClawAgentSqlitePath({ agentId: pending.query.agentId }),
+          factsInvalidated: true,
+        });
+      }
       const { sessions: rows } = await listSessions({ client, context, request });
       expect(rows).toHaveLength(1);
       expect(rows[0]?.key).toBe(query.key);
       expect(rows[0]?.childSessions).toEqual(
-        [middle, ...siblings].map(({ query }) => query.key).toSorted(),
+        [middle, ...siblings].map((descendant) => descendant.query.key).toSorted(),
       );
       expect(readKeys.has(child.query.key)).toBe(true);
-      expect(siblings.filter(({ query }) => observed.work.keys.has(query.key))).toEqual([]);
+      expect(siblings.filter((sibling) => observed.work.keys.has(sibling.query.key))).toEqual([]);
+      const unrelatedRootVisits = observed.work.keys.get(unrelatedRoot.query.key) ?? 0;
+      expect(unrelatedRootVisits).toBeGreaterThan(0);
+      expect(unrelatedRootVisits).toBeLessThanOrEqual(observed.work.calls);
     });
   }, true);
 });

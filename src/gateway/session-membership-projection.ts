@@ -89,11 +89,11 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   };
   const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
   const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
-  function setKeyPending(store: Store, key: string, pending: boolean) {
-    if (pending === store.dirty.has(key)) {
+  function setKeyPending(store: Store, key: string, isPending: boolean) {
+    if (isPending === store.dirty.has(key)) {
       return;
     }
-    if (pending) {
+    if (isPending) {
       store.dirty.add(key);
     } else {
       store.dirty.delete(key);

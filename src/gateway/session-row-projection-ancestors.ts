@@ -159,9 +159,14 @@ export function createSessionRowRelationReads(owner: {
         }
       }
     }
+    const reachability = new Map<records.Row, boolean>();
     const reachesSelection = (candidate: records.Row) => {
-      const visited = new Set([candidate]);
-      for (const row of visited) {
+      const known = reachability.get(candidate);
+      if (known !== undefined) {
+        return known;
+      }
+      const visited = new Map<records.Row, records.Row | undefined>([[candidate, undefined]]);
+      for (const row of visited.keys()) {
         const published = row.parents;
         const unpublished =
           relinks.size && relinks.has(records.identity(row)) ? readRelink(row) : undefined;
@@ -170,14 +175,24 @@ export function createSessionRowRelationReads(owner: {
           : [published]) {
           for (const ref of refs) {
             const parent = owner.referenced(ref);
-            if (parent && selected.has(parent)) {
+            if (!parent) {
+              continue;
+            }
+            const reachable = reachability.get(parent);
+            if (reachable || selected.has(parent)) {
+              for (let path: records.Row | undefined = row; path; path = visited.get(path)) {
+                reachability.set(path, true);
+              }
               return true;
             }
-            if (parent) {
-              visited.add(parent);
+            if (reachable === undefined && !visited.has(parent)) {
+              visited.set(parent, row);
             }
           }
         }
+      }
+      for (const row of visited.keys()) {
+        reachability.set(row, false);
       }
       return false;
     };
