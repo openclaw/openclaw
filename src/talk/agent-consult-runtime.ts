@@ -240,6 +240,7 @@ type ConsultRealtimeVoiceAgentParams = {
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
   sessionKey: string;
+  expectedSessionId?: string;
   storePath?: string;
   messageProvider: string;
   lane: string;
@@ -354,6 +355,14 @@ async function runRealtimeVoiceAgentConsult(
     sessionKey: params.sessionKey,
     readConsistency: "latest",
   });
+  if (params.expectedSessionId) {
+    const unavailable = resolveSessionWorkStartError(params.sessionKey, initialSessionEntry, {
+      expectedSessionId: params.expectedSessionId,
+    });
+    if (unavailable) {
+      throw new Error(unavailable);
+    }
+  }
   const resolvedDeliveryContext =
     (await (async () => {
       const { cfg, agentRuntime, sessionKey, spawnedBy } = params;
@@ -514,6 +523,7 @@ async function runRealtimeVoiceAgentConsult(
             }
           : {};
         const shouldFork =
+          !params.expectedSessionId &&
           contextMode === "fork" &&
           requesterSessionKey &&
           (!requesterAgentId || requesterAgentId === agentId);
@@ -569,6 +579,9 @@ async function runRealtimeVoiceAgentConsult(
             },
           },
           prepare: (entry) => {
+            if (params.expectedSessionId && entry.sessionId !== params.expectedSessionId) {
+              throw new Error("The configured realtime consult session is no longer available.");
+            }
             if (entry.sessionId?.trim()) {
               return { ...deliveryFields, updatedAt: now };
             }
@@ -621,6 +634,7 @@ async function runRealtimeVoiceAgentConsult(
               message: buildRealtimeVoiceAgentConsultPrompt(params),
               agentId,
               sessionKey: params.sessionKey,
+              ...(params.expectedSessionId ? { sessionId } : {}),
               messageProvider: toolAuthorityOverlay.messageProvider,
               runContext: {
                 senderId: params.senderId ?? undefined,
