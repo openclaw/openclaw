@@ -98,6 +98,78 @@ describe("onboard recommendations read selection", () => {
   );
 });
 
+it("reads the requesting workspace's offer and records it only after delegated approval", async () => {
+  const { SystemAgentChatEngine } = await import("../system-agent/chat-engine.js");
+  await withOpenClawTestState({ label: "delegated-recommendations" }, async (state) => {
+    await state.writeConfig({
+      agents: {
+        ownership: "explicit",
+        entries: {
+          main: { workspace: state.workspaceDir + "-main" },
+          writer: { workspace: state.workspaceDir },
+        },
+      },
+    });
+    const store = createOnboardingRecommendationsStore({ workspaceDir: state.workspaceDir });
+    await store.writeOffer({
+      inventory: [{ label: "Notes" }],
+      matches: [notesMatch("@demo/notes")],
+      answered: false,
+      nowMs: 1,
+    });
+    const other = createOnboardingRecommendationsStore({
+      workspaceDir: state.workspaceDir + "-main",
+    });
+    const original = await other.writeOffer({
+      inventory: [{ label: "Chat" }],
+      matches: [chatMatch()],
+      answered: false,
+      nowMs: 1,
+    });
+    const engine = new SystemAgentChatEngine({
+      operatorApprovalOnly: true,
+      prepareInference: async () => {
+        throw new Error("unexpected inference");
+      },
+      requesterAgentId: "writer",
+    });
+    const askWorker = vi.fn(async () => "model reply");
+    try {
+      expect((await engine.handle("onboard recommendations --json", { askWorker })).text).toContain(
+        "@demo/notes",
+      );
+      await engine.handle("onboard recommendations acknowledge", { askWorker });
+      expect((await store.read())?.acceptedAt).toBeNull();
+      const proposal = engine.getPendingOperatorProposal();
+      if (!proposal) {
+        throw new Error("Expected an acknowledgement proposal");
+      }
+      const guard = vi.fn();
+      await engine.resolveOperatorApproval("allow-once", proposal.hash, guard);
+      expect(guard).toHaveBeenCalled();
+      expect((await store.read())?.acceptedAt).toEqual(expect.any(Number));
+      const invalid = new SystemAgentChatEngine({
+        operatorApprovalOnly: true,
+        requesterAgentId: "unknown",
+        prepareInference: async () => {
+          throw new Error("unexpected inference");
+        },
+      });
+      try {
+        await expect(
+          invalid.handle("onboard recommendations acknowledge", { askWorker }),
+        ).rejects.toThrow("Unknown agent id");
+      } finally {
+        await invalid.dispose();
+      }
+      expect(await other.read()).toEqual(original);
+      expect(askWorker).not.toHaveBeenCalled();
+    } finally {
+      await engine.dispose();
+    }
+  });
+});
+
 describe("onboard recommendations command", () => {
   let store: OnboardingRecommendationsStore;
   let runtime: RuntimeEnv;

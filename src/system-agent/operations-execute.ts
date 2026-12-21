@@ -157,6 +157,31 @@ export async function executeSystemAgentOperation(
       runtime.log(`Audit state: ${SYSTEM_AGENT_AUDIT_STORE_LABEL}`);
       runtime.log("Only applied writes/actions are recorded; discovery stays quiet.");
       return { applied: false };
+    case "recommendations-read": {
+      const { loadPendingRecommendationOffer } =
+        await import("../commands/onboard-recommendations.js");
+      const offer = await loadPendingRecommendationOffer(operation.agentId);
+      runtime.log(JSON.stringify(offer?.matches ?? []));
+      return { applied: false };
+    }
+    case "recommendations-acknowledge":
+      return await apply("onboard.recommendations.acknowledge", async (ctx) => {
+        const { loadPendingRecommendationOffer } =
+          await import("../commands/onboard-recommendations.js");
+        const offer = await loadPendingRecommendationOffer(operation.agentId);
+        if (
+          !offer ||
+          offer.hash !== operation.offerHash ||
+          !(await ctx.commit(offer.acknowledge))
+        ) {
+          throw new Error("Stored recommendations changed; read them again.");
+        }
+        ctx.runtime.log("Onboarding recommendations acknowledged.");
+        return {
+          summary: "Acknowledged onboarding recommendations",
+          details: { agentId: operation.agentId },
+        };
+      });
     case "config-validate": {
       const snapshot = await readConfigFileSnapshotLazy();
       runtime.log(formatConfigValidationLine(snapshot));

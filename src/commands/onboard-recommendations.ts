@@ -5,6 +5,7 @@ import {
 } from "../agents/agent-scope.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { sha256Hex } from "../infra/crypto-digest.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import {
   createOnboardingRecommendationsStore,
@@ -64,6 +65,19 @@ function bootstrapRecommendations(
     }
   }
   return [...byInstall.values()];
+}
+
+export async function loadPendingRecommendationOffer(agent: string) {
+  const store = await createDefaultOnboardingRecommendationsStore(agent);
+  const record = await store.read();
+  if (!record || record.acceptedAt != null || record.matches.some(isLegacyBareClawHubId)) {
+    return null;
+  }
+  return {
+    matches: bootstrapRecommendations(record),
+    hash: sha256Hex(JSON.stringify(record)),
+    acknowledge: () => store.acknowledge({ expected: record }),
+  };
 }
 
 export async function onboardRecommendationsCommand(
