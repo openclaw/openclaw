@@ -7,6 +7,7 @@ import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { sessionRowAttention } from "../lib/session-attention.ts";
 import { createTestSessionCapability } from "../lib/sessions/session-capability.test-support.ts";
 import {
   createContext,
@@ -430,6 +431,29 @@ it("renders the saved chip identity before agent discovery without reviving anot
   expect(dom.query("openclaw-sidebar-agent-card")).toBeNull();
   expect(dom.query(".sidebar-workspace-header")).not.toBeNull();
   expect(dom.query("openclaw-tooltip")).toBeNull();
+});
+
+it("labels a cached failure without saving the reason and clears it when the run resumes", () => {
+  const failed = {
+    key: "agent:main:thread",
+    status: "failed",
+    lastRunError: "Quota exceeded",
+  } as const;
+  const { session, setCurrent, dom } = mountRow(failed, { attention: sessionRowAttention(failed) });
+  const warning = () => dom.query('[data-session-attention="error"]');
+  expect(warning()?.getAttribute("aria-label")).toBe("Run failed: Quota exceeded");
+  const saved = JSON.stringify({ ...emptySnapshot, pinnedSessions: snapshotSessions([session]) });
+  expect(saved).not.toContain(failed.lastRunError);
+  setCurrent(
+    restoreSnapshotSession(parseSidebarSnapshot(JSON.parse(saved))!.pinnedSessions[0]!, ""),
+  );
+  flush();
+  expect(warning()?.getAttribute("aria-label")).toBe("Run failed");
+  const resumed = { ...failed, status: "running", hasActiveRun: true } as const;
+  setCurrent({ ...projectSidebarSession(resumed), attention: sessionRowAttention(resumed) });
+  flush();
+  expect(warning()).toBeNull();
+  expect(dom.query(".session-glyph__ring")).not.toBeNull();
 });
 
 it("keeps the rendered preview slot after caching without restoring live run authority", () => {

@@ -81,6 +81,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     rowIdentities.firstReferenced(ref, rows, byKey, stores.keys());
   const dirty = new Set<string>();
   const pendingLinks = new Set<string>();
+  const pendingMetadata = new Set<string>();
+  let linkedRevision = 0;
   const rowFacts = rowMembership.createSessionRowFactsReadiness(rows, () => projection);
   let topologyDirty = true,
     disposed = false;
@@ -204,15 +206,35 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     invalidateFacts(row) {
       row.publishedSource = undefined;
-      rowFacts.invalidate(row, true);
+      invalidateRowFacts(row, true);
     },
   });
+  function trackLinkedMetadata(id: string, pending: boolean) {
+    if (pending ? !pendingMetadata.has(id) : pendingMetadata.has(id)) {
+      if (pending) {
+        pendingMetadata.add(id);
+      } else {
+        pendingMetadata.delete(id);
+      }
+      linkedRevision++;
+    }
+  }
+  function invalidateRowFacts(row: records.Row, domain: true | "category") {
+    const result = rowFacts.invalidate(row, domain);
+    const id = records.identity(row);
+    if (rows.has(id)) {
+      trackLinkedMetadata(id, true);
+    }
+    return result;
+  }
   function remove(id: string) {
     archive.forget(id);
     transcriptUpdates.remove(id);
     pendingLinks.delete(id);
+    trackLinkedMetadata(id, false);
     const row = rows.get(id);
     if (row) {
+      linkedRevision++;
       childRows.remove(row);
       rowFacts.track(row, undefined);
       revisions.invalidate(true);
@@ -235,6 +257,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   function put(row: records.Row) {
     const rowId = records.identity(row);
     const previous = rows.get(rowId);
+    const wasRelinked = pendingLinks.has(rowId);
     restoredRuns.update(previous?.storedEntry, row.storedEntry);
     childRows.replace(row);
     creators.update(previous, row);
@@ -253,6 +276,15 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     } else if (pendingLinks.size) {
       pendingLinks.delete(rowId);
     }
+    if (
+      previous?.parents !== row.parents ||
+      Boolean(previous?.storedEntry) !== Boolean(row.storedEntry) ||
+      wasRelinked !== pendingLinks.has(rowId) ||
+      (wasRelinked && previous?.sharingEntry !== sharing)
+    ) {
+      linkedRevision++;
+    }
+    trackLinkedMetadata(rowId, Boolean(records.hasPendingSessionRowMetadata(row)));
     rowFacts.track(row, row.unresolvedDatabaseFacts);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
@@ -300,7 +332,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     registryFactsReady: () => Boolean(inOwnerContext(subagents.snapshotIdentity)),
     acquireEntry,
     placement: placementFacts,
-    invalidateFacts: (row, domain) => rowFacts.invalidate(row, domain),
+    invalidateFacts: invalidateRowFacts,
     enqueue,
     defer(row) {
       put(row);
@@ -333,6 +365,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     },
     publish(nextScope, read) {
       scope = nextScope;
+      linkedRevision++;
       revisions.publishSelection();
       topologyDirty = read.rerun;
       for (const change of read.touched.values()) {
@@ -455,7 +488,13 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       rows,
       byParent,
       dirty,
-      pendingLinks,
+      storePaths: () => byStore.keys(),
+      matchStoredKey: (storePath, key) =>
+        [...(byKey.get(`key:${key}`) ?? [])].flatMap((id) => {
+          const row = rows.get(id);
+          return row?.storeTarget.storePath === storePath ? [row] : [];
+        }),
+      pendingMetadata,
       referenced,
       readEntry: readSessionRowEntry,
       acquireEntry,
@@ -635,6 +674,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     [rows, stores, byStore, byAgent, byParent, byKey, dirty, pendingLinks].forEach((map) =>
       map.clear(),
     );
+    pendingMetadata.clear();
     rowFacts.clear();
     creators.dispose();
     archive.clear();
@@ -791,7 +831,18 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
-      pendingLinkedRows: (queries) => pendingLinkedRows(queries, metadata.current, membership),
+      linkedReadState: () => {
+        const relinks = [...pendingLinks].filter((id) => dirty.has(id));
+        return {
+          revision: linkedRevision,
+          membershipRevision: membership.pendingRevision,
+          dirty: dirty.size > 0,
+          relinks,
+          runLinkRevision: relinks.length ? metadata.runLinkRevision : 0,
+        };
+      },
+      pendingLinkedRows: (queries, state) =>
+        pendingLinkedRows(queries, metadata.current, state.relinks, state.dirty, membership),
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,

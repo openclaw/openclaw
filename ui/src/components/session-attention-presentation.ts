@@ -22,10 +22,12 @@ export function sessionAttentionSubtitle(
       return translate("sessionsView.waitingForAnswer");
     case "approval":
       return translate("sessionsView.waitingForApproval");
-    case "error":
-      return translate("sessionsView.runFailedReason", {
-        reason: formatWebUiIconErrorText(attention.reason),
-      });
+    case "error": {
+      const reason = formatWebUiIconErrorText(attention.reason);
+      return reason.trim()
+        ? translate("sessionsView.runFailedReason", { reason })
+        : translate("sessionsView.runFailed");
+    }
     case "agent":
       return attention.note;
     case "none":

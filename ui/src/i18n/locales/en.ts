@@ -287,6 +287,7 @@ type EnglishCatalog = TranslationMap & {
       | "questionsNeedAnswer"
       | "approvalsNeedApproval"
       | "attentionMore"
+      | "runFailed"
       | "runFailedReason"
       | "runErrorTimedOut"
       | "runErrorUnknown"
@@ -670,6 +671,7 @@ const startupEnglish = {
     questionsNeedAnswer: "{count} questions need your answer",
     approvalsNeedApproval: "{count} requests need approval",
     attentionMore: "+{count} more",
+    runFailed: "Run failed",
     runFailedReason: "Run failed: {reason}",
     runErrorTimedOut: "Timed out",
     runErrorUnknown: "Unknown error",

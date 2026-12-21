@@ -102,6 +102,7 @@ const enSessionOrganization = {
     questionsNeedAnswer: en.sessionsView.questionsNeedAnswer,
     approvalsNeedApproval: en.sessionsView.approvalsNeedApproval,
     attentionMore: en.sessionsView.attentionMore,
+    runFailed: en.sessionsView.runFailed,
     runFailedReason: en.sessionsView.runFailedReason,
     runErrorTimedOut: en.sessionsView.runErrorTimedOut,
     runErrorUnknown: en.sessionsView.runErrorUnknown,
