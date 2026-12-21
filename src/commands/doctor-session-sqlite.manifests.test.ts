@@ -67,12 +67,11 @@ function archiveFile(sessionsDir: string, name: string) {
 it.runIf(process.platform === "linux")(
   "archives separate verified stores with one move each and restores from v3 plans",
   async (context) => {
-    const store = createLegacyStore({
-      transcriptLines: [
-        ...RECOVERY_TRANSCRIPT_LINES,
-        '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":"second message"}}',
-      ],
-    });
+    const transcriptLines = [
+      ...RECOVERY_TRANSCRIPT_LINES,
+      '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":"second message"}}',
+    ];
+    const store = createLegacyStore({ transcriptLines });
     context.skip(
       ![0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(fs.statfsSync(store.sessionDir).type),
       "the native no-replace primitive requires a supported local filesystem",
@@ -124,7 +123,7 @@ it.runIf(process.platform === "linux")(
     expect(imported.totals).toMatchObject({
       issues: 0,
       importedEntries: 4,
-      importedTranscriptEvents: 8,
+      importedTranscriptEvents: 12,
     });
     expect(fs.readFileSync(existing, "utf8")).toBe("existing archive bytes");
     expect(fs.readFileSync(unrelated, "utf8")).toBe("unselected source bytes");
@@ -155,10 +154,9 @@ it.runIf(process.platform === "linux")(
         label: agentId,
         updatedAt: 2000,
       });
-      expect(loadTranscriptReadSnapshotSync(scope, { readOnly: true }).events).toMatchObject([
-        { id: "one", message: { content: "preserved history" } },
-        { id: "two", message: { content: "second message" } },
-      ]);
+      expect(loadTranscriptReadSnapshotSync(scope, { readOnly: true }).events).toEqual(
+        transcriptLines.map((line) => JSON.parse(line)),
+      );
       if (bulk) {
         target.completedMoves = [];
       }
