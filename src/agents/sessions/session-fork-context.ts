@@ -36,19 +36,20 @@ export function prepareSessionForkContext(
 ): SessionModelContextForkFacts {
   const branch = new SessionManagerNavigation({ events }).getBranch();
   if (typeof read === "object") {
-    if (branch.length >= read.maxEvents) {
-      return { historyFits: false };
-    }
     const { messages } = buildSessionContext(branch);
-    if (read.requireUser && !messages.some((message) => message.role === "user")) {
+    const firstBudgeted = read.recentHistory
+      ? messages.findLastIndex((message) => message.role === "user" && !message.operatorMessage)
+      : 0;
+    if (messages.length >= read.maxEvents || firstBudgeted < 0) {
       return { historyFits: false };
     }
-    if (estimateCompactionHistoryTokens(messages) <= read.maxTokens) {
+    const budgeted = firstBudgeted === 0 ? messages : messages.slice(firstBudgeted);
+    if (estimateCompactionHistoryTokens(budgeted) <= read.maxTokens) {
       return { historyFits: true };
     }
     if (
-      !messages.some((message) => message.role === "toolResult") ||
-      estimateCompactionHistoryTokens(messages.filter((message) => message.role !== "toolResult")) >
+      !budgeted.some((message) => message.role === "toolResult") ||
+      estimateCompactionHistoryTokens(budgeted.filter((message) => message.role !== "toolResult")) >
         read.maxTokens
     ) {
       return { historyFits: false };
@@ -66,7 +67,8 @@ export function prepareSessionForkContext(
     ).messages;
     return {
       historyFits:
-        projected !== messages && estimateCompactionHistoryTokens(projected) <= read.maxTokens,
+        projected !== messages &&
+        estimateCompactionHistoryTokens(projected.slice(firstBudgeted)) <= read.maxTokens,
     };
   }
   if (read === "token-pressure") {

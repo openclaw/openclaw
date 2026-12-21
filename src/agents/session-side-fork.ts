@@ -189,7 +189,7 @@ export async function runSessionSideFork(
       owner: params.owner,
       session: { key: sessionKey, storePath, sessionId, entry: params.sessionEntry },
       prompt,
-      sideForkHistory: params.sideForkHistory ?? "full",
+      sideForkHistory: params.sideForkHistory ?? (sideQuestion ? "full" : undefined),
       toolRefusalNote: sideQuestion ? SIDE_QUESTION_TOOL_REFUSAL_NOTE : undefined,
       images: params.images,
       ...blocks.runInput,

@@ -696,12 +696,12 @@ async function runSessionForkInner(
         {
           maxBytes: Math.min(
             guardLimits.maxBytes,
-            Math.max(1, Math.floor(recentBudget.maxTokens * 2)),
+            (recentContextWindow ?? recentBudget.contextWindowTokens) * CHARS_PER_TOKEN_ESTIMATE,
           ),
           maxEvents: recentBudget.maxEvents - 1,
           toolResultOverflow: "omit",
         },
-        { ...recentBudget, requireUser: true },
+        { ...recentBudget, recentHistory: true },
       ).catch((error: unknown) => {
         if (error instanceof RangeError) {
           throw new SessionForkContextLimitError();

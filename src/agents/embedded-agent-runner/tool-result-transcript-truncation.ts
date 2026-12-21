@@ -1,7 +1,7 @@
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
+import { emitTranscriptUpdate } from "../../config/sessions/session-accessor.transcript.js";
 import { createDedupeCache } from "../../infra/dedupe.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { emitSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
 import type { SessionManager } from "../sessions/index.js";
 import { log } from "./logger.js";
 import type { ToolResultPromptProjectionState } from "./session-prompt-state.js";
@@ -96,7 +96,7 @@ export async function truncateOversizedToolResultsInSessionManager(params: {
           }
         : undefined);
     if (rewriteResult.changed && (params.sessionFile || target)) {
-      emitSessionTranscriptUpdate({
+      emitTranscriptUpdate({
         ...(params.sessionFile ? { sessionFile: params.sessionFile } : {}),
         ...(target
           ? { target }

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
@@ -20,6 +21,7 @@ import * as embeddedAgent from "./embedded-agent.js";
 import { registerAgentHarness } from "./harness/registry.js";
 import { assertSessionForkRunSucceeded } from "./session-fork-result.js";
 import { forkSessionLatestTurn, prepareSessionFork, runSessionFork } from "./session-fork-run.js";
+import { prepareSessionForkContext } from "./sessions/session-fork-context.js";
 import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { createMcpStubTool, createStubTool } from "./test-helpers/agent-tool-stubs.js";
@@ -679,6 +681,7 @@ describe("fork history bound", () => {
     resultChars: number;
     userChars?: number;
     olderUserChars?: number;
+    assistantText?: string;
     sideForkHistory?: "full" | "recent";
     assembledContextLimit?: number;
   }) {
@@ -727,7 +730,7 @@ describe("fork history bound", () => {
       });
       const { anchor } = await manager.appendMessageWithTranscriptAnchorAsync({
         role: "assistant",
-        content: [{ type: "text", text: "stock is low" }],
+        content: [{ type: "text", text: params.assistantText ?? "stock is low" }],
         api: "openai-responses",
         provider: "openai",
         model: "gpt-test",
@@ -788,6 +791,33 @@ describe("fork history bound", () => {
     ).rejects.toMatchObject({ name: "SessionForkContextLimitError" });
   });
 
+  it("counts only the model context against the event budget after compaction", async () => {
+    const manager = SessionManager.inMemory();
+    for (const content of ["First old question", "Second old question"]) {
+      await manager.appendMessageAsync({ role: "user", content, timestamp: 1 });
+    }
+    const retained = await manager.appendMessageAsync({
+      role: "user",
+      content: "Recent question",
+      timestamp: 2,
+    });
+    const check = () =>
+      prepareSessionForkContext([manager.getHeader(), ...manager.getEntries()], {
+        maxEvents: 3,
+        maxTokens: 1_000,
+        contextWindowTokens: 2_000,
+      });
+    expect(check()).toEqual({ historyFits: false });
+
+    await manager.appendCompactionAsync(
+      "Earlier questions summarized",
+      expectDefined(retained, "retained question"),
+      30,
+    );
+
+    expect(check()).toEqual({ historyFits: true });
+  });
+
   it("admits the full side question when ordinary tool-result projection makes it fit", async () => {
     const { history, pin } = await forkHistory({
       contextWindow: 20_000,
@@ -799,13 +829,15 @@ describe("fork history bound", () => {
   });
 
   it("admits a bounded Advisor review without the source cache identity", async () => {
+    const recentAnswer = "stock is low. ".repeat(3_000);
     const { history, requests } = await forkHistory({
       contextWindow: 20_000,
       resultChars: 1_500_000,
       olderUserChars: 100_000,
+      assistantText: recentAnswer,
       sideForkHistory: "recent",
     });
-    expect(history.join("\n")).toContain("stock is low");
+    expect(history.join("\n")).toContain(recentAnswer);
     expect(history.join("\n")).toContain("Tool result body omitted from this bounded context");
     expect(history.join("\n")).not.toContain("older work");
     expect(requests).toEqual([
