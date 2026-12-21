@@ -27,7 +27,7 @@ data class GatewayTalkSetupReadiness(
    */
   val talkLaunchRoute: TalkLaunchRoute? = null,
   val talkRouteKnown: Boolean = false,
-  val webRtcCallConfigured: Boolean = false,
+  val webRtcCallConfigured: Boolean? = null,
 ) {
   /**
    * Admission for the Talk button. An unresolved route keeps the realtime gate so
@@ -127,7 +127,7 @@ internal fun talkSetupReadinessFromGateway(
   return parseGatewayTalkSetupReadiness(catalog).copy(
     talkLaunchRoute = parsedConfig?.route?.toLaunchRoute(),
     talkRouteKnown = true,
-    webRtcCallConfigured = parsedConfig?.webRtcCallConfigured ?: false,
+    webRtcCallConfigured = parsedConfig?.webRtcCallConfigured,
   )
 }
 

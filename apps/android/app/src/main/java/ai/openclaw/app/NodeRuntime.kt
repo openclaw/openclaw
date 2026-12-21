@@ -37,6 +37,7 @@ import ai.openclaw.app.gateway.GatewayIngressAuthorization
 import ai.openclaw.app.gateway.GatewayMethod
 import ai.openclaw.app.gateway.GatewayProxyCredentials
 import ai.openclaw.app.gateway.GatewayProxySaveResult
+import ai.openclaw.app.gateway.GatewayRealtimeOfferTransportUnavailable
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestDefinitiveFailure
@@ -3865,9 +3866,16 @@ class NodeRuntime internal constructor(
     check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select the conversation before starting Talk." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting Talk." }
     if (!lease.supportsMethod("talk.config")) return false
-    val readiness = _talkSetupReadiness.value.takeIf { it.talkRouteKnown } ?: refreshTalkSetupReadinessFromGateway()
+    val readiness = _talkSetupReadiness.value.takeIf { it.webRtcCallConfigured != null } ?: refreshTalkSetupReadinessFromGateway()
+    currentCoroutineContext().ensureActive()
     check(lease.isCurrent() && _isForeground.value && chat.selectedTalkTarget() == target) { "Talk conversation changed." }
-    return readiness.webRtcCallConfigured
+    if (readiness.webRtcCallConfigured != true || !lease.supportsMethod("talk.client.create")) return false
+    return try {
+      lease.requireRealtimeOfferTransport()
+      true
+    } catch (_: GatewayRealtimeOfferTransportUnavailable) {
+      false
+    }
   }
 
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget): GatewaySession.RequestLease {
@@ -7496,6 +7504,8 @@ class NodeRuntime internal constructor(
             null
           }
         talkSetupReadinessFromGateway(catalog, talkConfig)
+      } catch (error: CancellationException) {
+        throw error
       } catch (_: Throwable) {
         GatewayTalkSetupReadiness.unverified(GatewayTalkSetupIssue.CatalogLoadFailed)
       }

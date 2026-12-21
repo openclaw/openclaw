@@ -297,6 +297,11 @@ internal class GatewayRequestOutcomeUnknown(
   message: String,
 ) : IllegalStateException(message)
 
+internal class GatewayRealtimeOfferTransportUnavailable :
+  IllegalStateException(
+    nativeString("Live camera cannot use a Gateway behind Basic proxy authentication. Connect without Basic proxy authentication and try again."),
+  )
+
 internal class GatewayRealtimeOfferRejected(
   val statusCode: Int,
 ) : IllegalStateException("Live camera offer rejected ($statusCode)")
@@ -2962,7 +2967,5 @@ internal fun resolveInvokeExecutionTimeoutMs(invokeTimeoutMs: Long?): Long? {
 }
 
 private fun requireRealtimeBearerAuthorization(headers: Map<String, String>) {
-  check(headers.keys.none { it.equals("Authorization", ignoreCase = true) }) {
-    nativeString("Live camera cannot use a Gateway behind Basic proxy authentication. Connect without Basic proxy authentication and try again.")
-  }
+  if (headers.keys.any { it.equals("Authorization", ignoreCase = true) }) throw GatewayRealtimeOfferTransportUnavailable()
 }

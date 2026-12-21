@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -135,7 +136,7 @@ class GatewayTalkSetupReadinessTest {
       assertEquals(realtime, expected, readiness.webRtcCallConfigured)
     }
     val unavailable = talkSetupReadinessFromGateway(null, null)
-    assertFalse(unavailable.webRtcCallConfigured)
+    assertNull(unavailable.webRtcCallConfigured)
     assertFalse(unavailable.launch.requiresSetup)
     assertFalse(GatewayTalkSetupReadiness.unverified().talkRouteKnown)
   }

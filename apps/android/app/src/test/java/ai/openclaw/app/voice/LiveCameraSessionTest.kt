@@ -1,6 +1,7 @@
 package ai.openclaw.app.voice
 
 import ai.openclaw.app.chat.SelectedTalkTarget
+import ai.openclaw.app.gateway.GatewayRealtimeOfferTransportUnavailable
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewaySession
@@ -137,7 +138,7 @@ class LiveCameraSessionTest {
           "{}"
         }
       val session = LiveCameraSession(lease, target, { true }, {})
-      assertTrue(runCatching { session.connect(offer) }.exceptionOrNull()?.message?.contains("Basic proxy authentication") == true)
+      assertTrue(runCatching { session.connect(offer) }.exceptionOrNull() is GatewayRealtimeOfferTransportUnavailable)
       assertEquals(0, requests)
     }
 
