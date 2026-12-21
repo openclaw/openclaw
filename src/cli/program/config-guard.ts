@@ -11,7 +11,7 @@ import {
   isConfigReadFailure,
 } from "../../config/io.invalid-config.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
-import { resolveIsConfigReadOnly } from "../../config/paths.js";
+import { resolveConfigPath, resolveIsConfigReadOnly } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
 import { withoutFileLogging } from "../../logging/state.js";
 import {
@@ -200,6 +200,17 @@ export async function ensureConfigReady(params: {
       : undefined;
   let snapshot =
     preflightResult?.snapshot ?? (await getConfigSnapshot(configSnapshotOptions, params.measure));
+  if (params.validateConfigOnly) {
+    const seenPaths = new Set([snapshot.path]);
+    for (;;) {
+      const nextPath = resolveConfigPath(process.env);
+      if (snapshot.path === nextPath || seenPaths.has(nextPath)) {
+        break;
+      }
+      seenPaths.add(nextPath);
+      snapshot = await getConfigSnapshot(configSnapshotOptions, params.measure);
+    }
+  }
   const isNodeStart =
     commandName === "node" && (subcommandName === "run" || subcommandName === "worker");
   if (isNodeStart && !isManagedNodeRuntime && !snapshot.valid) {
