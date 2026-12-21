@@ -254,7 +254,6 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     policy: {
       configGuard: "skip",
       ensureCliPath: false,
-      ownsProtocolStdout: true,
       networkProxy: "bypass",
     },
     route: { id: "sessions" },
