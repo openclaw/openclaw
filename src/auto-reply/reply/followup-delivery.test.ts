@@ -98,6 +98,27 @@ describe("resolveFollowupDeliveryDecision", () => {
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
 
+  it("recovers a retained private answer after an intentional empty queued turn", async () => {
+    const turn = createTurn();
+    turn.queued.run.sourceReplyDeliveryMode = "message_tool_only";
+    const earlierAnswer = setReplyPayloadMetadata(
+      { text: "The earlier answer is complete." },
+      { precedingInputAnswer: true },
+    );
+    const execution = createSettledExecution("");
+    execution.outcome.result.payloads = [earlierAnswer];
+    execution.outcome.result.meta.intentionalTerminalCompletion = "tool-batch";
+    execution.outcome.result.messagingToolSentTargets = [progressTarget];
+    const decision = await decide(turn, execution, createAccounting([earlierAnswer]));
+    expect(decision).toMatchObject({
+      kind: "retry-source-delivery",
+      run: { strandedReplyRetry: true, toolsAllow: ["message"] },
+    });
+    if (decision.kind === "retry-source-delivery") {
+      expect(decision.run.prompt).toContain(earlierAnswer.text);
+    }
+  });
+
   it.each(
     ["telegram", "webchat"].flatMap((channel) =>
       ["", "NO_REPLY", "Here is the answer."].flatMap((text) =>

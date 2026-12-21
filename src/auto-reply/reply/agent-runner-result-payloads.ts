@@ -286,6 +286,7 @@ export async function prepareReplyAgentPayloads(state: {
       opts,
     });
     const recovery = resolveStrandedReplyRecovery({
+      replyExpectation: terminalReplyExpectation,
       base: followupRun,
       replyOperation,
       payloads: [],

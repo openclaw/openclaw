@@ -1,9 +1,9 @@
 import type { AgentRunTerminalReplySnapshot } from "../../agents/agent-run-terminal-reply.types.js";
-import {
-  createMissingReplyNotice,
-  resolveReplyExpectation,
-} from "../../agents/reply-completion.js";
+import { hasVisibleAgentPayload } from "../../agents/embedded-agent-runner/message-visibility.js";
+import { createMissingReplyNotice, type ReplyExpectation } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
+import { resolveOutboundMediaUrls } from "../../infra/outbound/reply-payload-parts.js";
+import { renderMessagePresentationFallbackText } from "../../interactive/payload.js";
 import {
   markReplyOperationUserReplyAccepted,
   readReplyOperationAcceptedUserReply,
@@ -11,7 +11,11 @@ import {
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
-import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  hasReplyPayloadSpeechContent,
+  isReplyPayloadTerminalContent,
+} from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { isStrandedPrivateMessageToolFinal } from "./private-message-tool-final.js";
 import type { FollowupRun } from "./queue/types.js";
@@ -25,6 +29,7 @@ type StrandedReplyRecovery =
   | { kind: "diagnostic"; payload: ReplyPayload };
 
 export function resolveStrandedReplyRecovery(params: {
+  replyExpectation: ReplyExpectation;
   terminalReply?: AgentRunTerminalReplySnapshot;
   intentionalEmptyReply?: boolean;
   base: FollowupRun;
@@ -36,14 +41,21 @@ export function resolveStrandedReplyRecovery(params: {
   successfulSourceReplyDelivery: boolean;
   isRoomEvent: boolean;
 }): StrandedReplyRecovery {
+  const retainedPayloads = params.intentionalEmptyReply
+    ? params.payloads.filter(
+        (payload) =>
+          getReplyPayloadMetadata(payload)?.precedingInputAnswer === true &&
+          hasVisibleAgentPayload(
+            { payloads: [payload] },
+            { requireTerminalContent: true, includeErrorPayloads: false },
+          ),
+      )
+    : [];
   if (
     !isStrandedPrivateMessageToolFinal({
       ...params,
-      replyExpectation: resolveReplyExpectation({
-        ...params.base.run,
-        replyOperation: params.replyOperation,
-        scheduledAutomation: params.base.run.scheduledAutomation !== undefined,
-      }),
+      // A quiet current input does not settle an undelivered earlier answer.
+      intentionalEmptyReply: params.intentionalEmptyReply && retainedPayloads.length === 0,
     }) ||
     params.payloads.some(
       (payload) =>
@@ -59,13 +71,17 @@ export function resolveStrandedReplyRecovery(params: {
       payload: createMissingReplyNotice(),
     };
   }
+  const prompt = buildStrandedReplyRetryPrompt(params.finalText, retainedPayloads);
+  if (!prompt) {
+    return { kind: "diagnostic", payload: createMissingReplyNotice() };
+  }
   const acceptedUserReply = readReplyOperationAcceptedUserReply(params.replyOperation);
   const onOperationAdmitted = params.base.run.onOperationAdmitted;
   return {
     kind: "retry",
     run: {
       ...params.base,
-      prompt: buildStrandedReplyRetryPrompt(params.finalText),
+      prompt,
       summaryLine: STRANDED_REPLY_RETRY_MARKER,
       strandedReplyRetry: true,
       disableCollectBatching: true,
@@ -96,10 +112,66 @@ export function resolveStrandedReplyRecovery(params: {
   };
 }
 
-function buildStrandedReplyRetryPrompt(finalText: string): string {
+function buildStrandedReplyRetryPrompt(
+  finalText: string,
+  retainedPayloads: ReplyPayload[],
+): string | undefined {
+  const replies = retainedPayloads.flatMap((payload) => {
+    const text = renderMessagePresentationFallbackText({
+      text: payload.text,
+      presentation: payload.presentation
+        ? {
+            title: payload.presentation.title,
+            blocks: payload.presentation.blocks.filter(
+              (block) => block.type !== "buttons" && block.type !== "select",
+            ),
+          }
+        : undefined,
+    });
+    const mediaUrls = resolveOutboundMediaUrls(payload);
+    const attachments = payload.attachments?.flatMap((attachment) => {
+      const media = attachment.path ?? attachment.url ?? attachment.mediaUrl ?? attachment.filePath;
+      return media
+        ? [{ media, type: attachment.type, name: attachment.name, mimeType: attachment.mimeType }]
+        : [];
+    });
+    const location = payload.location;
+    const hasAudio =
+      (payload.audioAsVoice === true && mediaUrls.length > 0) ||
+      attachments?.some(
+        (attachment) => attachment.type === "audio" || attachment.mimeType?.startsWith("audio/"),
+      );
+    if (hasReplyPayloadSpeechContent(payload) && !hasAudio) {
+      return [];
+    }
+    // Channel actions and delivery capabilities belong to the delivery owner.
+    const reply = {
+      text: text || undefined,
+      mediaUrls: mediaUrls.length ? mediaUrls : undefined,
+      attachments: attachments?.length ? attachments : undefined,
+      location: location
+        ? {
+            latitude: location.latitude,
+            longitude: location.longitude,
+            accuracy: location.accuracy,
+            name: location.name,
+            address: location.address,
+          }
+        : undefined,
+      asVoice: payload.audioAsVoice || undefined,
+    };
+    return reply.text || reply.mediaUrls || reply.attachments || reply.location ? [reply] : [];
+  });
+  if (retainedPayloads.length !== replies.length) {
+    return undefined;
+  }
+  const previousReply =
+    replies.length > 0
+      ? `Your retained earlier reply content was: ${JSON.stringify(replies)}. Send retained replies sequentially. Use final: false for intermediate sends and final: true only on the last send after all retained replies are delivered. `
+      : `Your reply text was: "${finalText}". `;
   return formatSystemTurnPrompt(
     `Your previous reply was not delivered because you did not call message(action=send). ` +
-      `Your reply text was: "${finalText}". ` +
+      previousReply +
       `If the user should see a reply, send it now with message(action=send). ` +
       `If no reply is needed, answer exactly NO_REPLY.`,
   );

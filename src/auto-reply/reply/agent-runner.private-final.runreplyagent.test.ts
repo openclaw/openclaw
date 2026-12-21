@@ -517,13 +517,34 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
   });
 
   it.each([false, true])(
-    "keeps an earlier answer without recovering the current intentional empty turn (automatic=%s)",
+    "keeps an earlier answer and recovers private delivery after an intentional empty turn (automatic=%s)",
     async (automaticReplies) => {
+      if (!automaticReplies) {
+        vi.mocked(enqueueFollowupRun).mockReturnValueOnce(true);
+      }
       const earlierAnswer = setReplyPayloadMetadata(
-        { text: "The earlier answer is complete." },
+        {
+          text: "The earlier answer is complete.",
+          presentation: {
+            blocks: [
+              {
+                type: "buttons",
+                buttons: [
+                  {
+                    label: "Open app",
+                    action: {
+                      type: "web-app",
+                      url: "https://example.com/app?ticket=synthetic-channel-ticket",
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        } satisfies ReplyPayload,
         { precedingInputAnswer: true },
       );
-      const { result, terminalEvent, runResult } = await runPrivateFinalCase({
+      const { result, terminalEvent, runResult, followupRun } = await runPrivateFinalCase({
         automaticReplies,
         finalAssistantText: "",
         payloads: [earlierAnswer],
@@ -539,12 +560,65 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
           },
         ],
       });
-      expectNoRecovery();
+      if (automaticReplies) {
+        expectNoRecovery();
+      } else {
+        expect(warnPrivateFinalSpy).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].prompt).toContain(
+          earlierAnswer.text,
+        );
+        expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].prompt).not.toContain(
+          "synthetic-channel-ticket",
+        );
+      }
       expect(terminalEvent?.data.terminalReply).toEqual({ disposition: "empty" });
       expect(runResult.payloads).toContainEqual(earlierAnswer);
       expect(normalizeReplyPayloads(result)).toContainEqual(
         expect.objectContaining({ text: earlierAnswer.text }),
       );
+      if (!automaticReplies) {
+        setActivePluginRegistry(
+          createTestRegistry([
+            {
+              pluginId: "whatsapp",
+              source: "test",
+              plugin: createChannelTestPluginBase({ id: "whatsapp" }),
+            },
+          ]),
+        );
+        try {
+          const deliver = vi.fn(async (_payload: ReplyPayload) => {});
+          const dispatcher = createReplyDispatcher({ deliver });
+          await withReplyDispatcher({
+            dispatcher,
+            run: () =>
+              dispatchReplyFromConfig({
+                ctx: buildTestCtx({
+                  Body: "continue",
+                  CommandBody: "continue",
+                  Provider: "whatsapp",
+                  Surface: "whatsapp",
+                  SessionKey: "stranded",
+                  From: "whatsapp:+15550001111",
+                  To: "whatsapp:+15550001111",
+                  AccountId: "primary",
+                }),
+                cfg: followupRun.run.config,
+                dispatcher,
+                replyOptions: {
+                  ...projectToolGrant(followupRun.toolsAllow),
+                  sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode,
+                },
+                replyResolver: async () => result,
+              }),
+          });
+          expect(deliver).not.toHaveBeenCalled();
+          expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
+        } finally {
+          setActivePluginRegistry(createTestRegistry());
+        }
+      }
     },
   );
 

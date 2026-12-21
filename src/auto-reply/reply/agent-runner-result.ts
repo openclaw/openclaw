@@ -209,6 +209,7 @@ export async function finalizeReplyAgentRun(
           prepared.replyCompletion.outcome === "pending"
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
+                replyExpectation: prepared.replyCompletion.expectation,
                 base: followupRun,
                 replyOperation: current.replyOperation,
                 payloads: finalPayloads,

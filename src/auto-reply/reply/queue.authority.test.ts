@@ -438,6 +438,7 @@ describe("followup queue authority", () => {
       },
     };
     const recovery = resolveStrandedReplyRecovery({
+      replyExpectation: "required",
       base: parent,
       payloads: [],
       finalText: "The answer is ready.",

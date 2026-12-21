@@ -270,9 +270,12 @@ export async function resolveFollowupDeliveryDecision(params: {
     await opts?.onObservedReplyDelivery?.();
   }
   const recovery =
-    terminalRunFailed || !missingReplyNoticeAllowed || completion.outcome !== "missing"
+    terminalRunFailed ||
+    !missingReplyNoticeAllowed ||
+    (completion.outcome !== "missing" && completion.outcome !== "empty")
       ? ({ kind: "none" } as const)
       : resolveStrandedReplyRecovery({
+          replyExpectation: terminalReplyExpectation,
           base: turn.queued,
           replyOperation: turn.operation,
           payloads,
