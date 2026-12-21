@@ -370,6 +370,38 @@ describe("devices inventory rendering", () => {
     expect(findButton(section, "Clean up 1 stale")).toBeInstanceOf(HTMLButtonElement);
   });
 
+  it("keeps connected devices with the same reported name separate across refreshes", () => {
+    const kitchen = {
+      deviceId: "kitchen",
+      displayName: "iPad",
+      operatorLabel: "Kitchen iPad",
+      connected: true,
+      lastSeenAtMs: 2_000,
+    };
+    const studio = {
+      ...kitchen,
+      deviceId: "studio",
+      operatorLabel: "Studio iPad",
+      lastSeenAtMs: 1_000,
+    };
+    const container = renderDevicesContainer(
+      { devicesList: { pending: [], paired: [kitchen, studio] } },
+      false,
+    );
+    const inventory = getInventorySection(container);
+    expect(inventory.textContent).toContain("Kitchen iPad");
+    expect(inventory.textContent).toContain("Studio iPad");
+    const row = getSettingsRow(inventory, "Studio iPad");
+    openDeviceDisclosures(inventory);
+    const edit = action(row, "editAlias");
+    renderDevicesInto(
+      container,
+      { devicesList: { pending: [], paired: [kitchen, { ...studio, lastSeenAtMs: 3_000 }] } },
+      false,
+    );
+    expect(action(getSettingsRow(inventory, "Studio iPad"), "editAlias")).toBe(edit);
+  });
+
   it("routes Remove through the existing inventory removal request", () => {
     const removed: InventoryRemovalRequest[] = [];
     const container = renderDevicesContainer({

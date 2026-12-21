@@ -83,7 +83,7 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
       </button>
     ) : undefined;
   const groupedRows = (
-    <For each={groups()} keyed={(group) => group.key}>
+    <For each={groups()} keyed={(group) => group.primary.id}>
       {(group) => (
         <Show
           when={group().primary.id.startsWith("ssh:")}
