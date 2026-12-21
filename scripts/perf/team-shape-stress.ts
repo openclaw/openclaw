@@ -1007,7 +1007,7 @@ Without --base, run candidate once per mode. See team-shape-stress.md.`);
             ...(options.sreTargets ? ["--usability-probes"] : []),
             ...(options.noStressCron ? ["--no-stress-cron"] : []),
             ...(options.operatorTokenAuth ? ["--operator-token-auth"] : []),
-            ...(options.sessionCapabilityClients
+            ...(options.sessionCapabilityClients !== null
               ? ["--session-capability-clients", options.sessionCapabilityClients]
               : []),
             ...(options.skipForegroundFanoutCheck ? ["--skip-foreground-fanout-check"] : []),
