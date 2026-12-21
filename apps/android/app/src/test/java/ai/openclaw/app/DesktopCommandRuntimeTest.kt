@@ -37,12 +37,13 @@ class DesktopCommandRuntimeTest {
         fun event(
           open: Boolean,
           session: String = "agent:main:main",
+          agent: String = "main",
         ) {
           ReflectionHelpers.callInstanceMethod<Unit>(
             runtime,
             "handleGatewayEvent",
             ClassParameter.from(String::class.java, "ui.command"),
-            ClassParameter.from(String::class.java, """{"sessionKey":"$session","command":{"kind":"panel","panel":"desktop","open":$open,"environmentId":"node:exact-node"}}"""),
+            ClassParameter.from(String::class.java, """{"agentId":"$agent","sessionKey":"$session","command":{"kind":"panel","panel":"desktop","open":$open,"environmentId":"node:exact-node"}}"""),
           )
         }
         event(true)
@@ -63,6 +64,19 @@ class DesktopCommandRuntimeTest {
           assertEquals(listOf(true, false), received.map { it.open })
           assertEquals(listOf("node:exact-node", "node:exact-node"), received.map { it.sourceID })
           assertTrue(received.all { it.page === page && it.sessionKey == "agent:main:main" })
+
+          received.clear()
+          runtime.chat.prepareMainSessionKey("global")
+          ReflectionHelpers.getField<MutableStateFlow<String>>(runtime.chat, "_sessionKey").value = "global"
+          ReflectionHelpers.getField<MutableStateFlow<String?>>(runtime.chat, "_sessionOwnerAgentId").value = "current"
+          for (open in listOf(true, false)) {
+            event(open, session = "global", agent = "previous")
+            runCurrent()
+            event(open, session = "global", agent = "current")
+            runCurrent()
+          }
+          assertEquals(listOf(true, false), received.map { it.open })
+          assertTrue(received.all { it.agentId == "current" })
         } finally {
           collector.cancel()
         }

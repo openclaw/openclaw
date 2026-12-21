@@ -602,7 +602,11 @@ come from `provider-stream-shared`:
 - `applyOpenAICompletionsToolReasoning`: the native tools/reasoning wire policy. Qualify the endpoint and
   normalize model IDs first.
 - `recordSuppressedReasoning`: for a `reasoning: false` model that returns thought fields.
-- `provider-transport-runtime`: Anthropic thinking and output-cap handling for injected clients.
+- `provider-transport-runtime`: Anthropic thinking and output-cap handling for plugin-built clients.
+- Anthropic Messages providers that need another SDK class or auth (Vertex, Bedrock Mantle) pass
+  `createClient({ fetch, baseURL, maxRetries })` to `stream`. Pass the given `fetch` to the SDK client so
+  requests keep OpenClaw's proxy, SSRF and redirect policy. The older `client` option is deprecated: a
+  prebuilt client bypasses that policy, and support for it will be removed once published providers ship with `createClient`.
 
 ## Next steps
 

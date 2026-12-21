@@ -35,6 +35,7 @@
     "shutdown": "iOS relies on socket close plus reconnect/backoff instead of the shutdown notice.",
     "skills.changed": "Skills settings is a macOS operator surface; iOS does not expose skill management yet.",
     "socket.drain": "Session eviction notices are available to subscribers; this mobile client does not consume socket.drain yet.",
+    "talk.mode": "iOS Talk is local to each device; another client's talk.mode report must not start or stop it.",
     "task.suggestion": "iOS does not handle task suggestions.",
     "terminal.data": "Embedded terminal is a web/desktop surface; iOS has no terminal client.",
     "terminal.exit": "Embedded terminal is a web/desktop surface; iOS has no terminal client.",

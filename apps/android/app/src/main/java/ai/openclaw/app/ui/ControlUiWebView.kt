@@ -154,6 +154,7 @@ internal fun ControlUiWebView(
   url: String,
   modifier: Modifier = Modifier,
   interactive: Boolean = true,
+  onLeaveRoute: (() -> Unit)? = null,
   onExternalLink: ((String) -> Unit)? = null,
 ) {
   val context = LocalContext.current
@@ -161,6 +162,7 @@ internal fun ControlUiWebView(
   val darkAppearance = LocalResolvedAppearanceIsDark.current
   var rendererGeneration by remember { mutableIntStateOf(0) }
   val currentExternalLink by rememberUpdatedState(onExternalLink)
+  val currentLeaveRoute by rememberUpdatedState(onLeaveRoute)
   var currentUrl by remember(page, url) { mutableStateOf(url) }
 
   // A WebView reads prefers-color-scheme from the Context it was built with, so an appearance
@@ -204,8 +206,13 @@ internal fun ControlUiWebView(
             navigationUrl = url.takeIf { onExternalLink != null },
             onExternalLink = { currentExternalLink?.invoke(it) },
             onNavigate = { nextUrl ->
-              currentUrl = nextUrl
-              rendererGeneration += 1
+              val leaveRoute = currentLeaveRoute
+              if (leaveRoute != null && controlUiPath(nextUrl) != controlUiPath(url)) {
+                leaveRoute()
+              } else {
+                currentUrl = nextUrl
+                rendererGeneration += 1
+              }
             },
             onRendererGone = { rendererGeneration += 1 },
           )

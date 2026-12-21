@@ -28,6 +28,14 @@ describe("selectStagedFreshnessChecks", () => {
       args: ["--check", "--staged"],
       fix: "pnpm config:docs:gen",
     },
+    {
+      name: "protocol generated models",
+      trigger: "packages/gateway-protocol/src/schema/logs-chat.ts",
+      entrypoint: "scripts/check-protocol.mts",
+      script: "protocol:check",
+      args: [],
+      fix: "pnpm protocol:gen:swift && pnpm protocol:gen:kotlin",
+    },
   ])(
     "qualifies $name tooling without using the package-script loader or linking it",
     ({ name, trigger, entrypoint, script: packageScript, args, fix }) => {

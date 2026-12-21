@@ -3442,6 +3442,14 @@ class ChatController internal constructor(
     return key
   }
 
+  internal fun matchesDesktopCommand(
+    sessionKey: String,
+    agentId: String,
+  ): Boolean {
+    val currentKey = normalizeRequestedSessionKey(_sessionKey.value)
+    return normalizeRequestedSessionKey(sessionKey) == currentKey && agentId == resolveAgentIdForSessionKey(currentKey)
+  }
+
   internal fun selectedTalkTarget(): SelectedTalkTarget =
     synchronized(gatewayScopeApplyLock) {
       SelectedTalkTarget(currentCacheScope()?.gatewayId, selectedTalkSessionKey(), _sessionKey.value)

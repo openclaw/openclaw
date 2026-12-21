@@ -48,6 +48,7 @@ import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.ui.BrowserNavigationRequest
 import ai.openclaw.app.ui.FoldAwareContent
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.UnifiedChatShellScreen
@@ -6579,6 +6580,21 @@ class ChatComposerLayoutTest {
       pages.value = checkNotNull(pages.value).copy(connectAuth = { _, _ -> JsonObject(emptyMap()) })
     }
     composeRule.onNode(isDialog()).assertExists()
+    val firstViewer =
+      composeRule.runOnIdle {
+        val viewer = mountedDesktopViewer()
+        val root = checkNotNull(runtime.gatewayControlPage.value).baseUrl
+        assertTrue(viewer.webViewClient.shouldOverrideUrlLoading(viewer, BrowserNavigationRequest(root)))
+        viewer
+      }
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.onNode(hasText(nativeString("Open desktop"))).performClick()
+    composeRule.onNode(isDialog()).assertExists()
+    composeRule.runOnIdle {
+      val reopened = mountedDesktopViewer()
+      assertNotSame(firstViewer, reopened)
+      assertTrue(reopened.url.orEmpty().contains("/focus/desktop/source/desktop-proof"))
+    }
     composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).performClick()
     composeRule.onNode(isDialog()).assertDoesNotExist()
     composeRule.runOnIdle {
@@ -6596,17 +6612,8 @@ class ChatComposerLayoutTest {
     composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
     composeRule.onNode(isDialog()).assertExists()
 
-    fun findViewer(view: View): WebView? {
-      if (view is WebView) return view
-      if (view is ViewGroup) {
-        for (index in 0 until view.childCount) {
-          findViewer(view.getChildAt(index))?.let { return it }
-        }
-      }
-      return null
-    }
     composeRule.runOnIdle {
-      val viewer = checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
+      val viewer = mountedDesktopViewer()
       // Robolectric reports this WebView child as 0x0; its interop host owns the
       // allocated native viewport. Actual WebView pixels are checked on the emulator.
       val nativeHost = checkNotNull(viewer.parent as? View)
@@ -6637,6 +6644,19 @@ class ChatComposerLayoutTest {
           .promptOwner === prompt.promptOwner,
       )
     }
+  }
+
+  private fun mountedDesktopViewer(): WebView {
+    fun findViewer(view: View): WebView? {
+      if (view is WebView) return view
+      if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+          findViewer(view.getChildAt(index))?.let { return it }
+        }
+      }
+      return null
+    }
+    return checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
   }
 
   private fun desktopHandoffPrompt(): ChatQuestionPrompt =

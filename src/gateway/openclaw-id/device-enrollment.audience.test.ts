@@ -13,6 +13,8 @@ import { createDeviceEnrollment } from "./device-enrollment.js";
 import { createMembershipApprovals } from "./membership-approval.js";
 import { listOwnerAttention } from "./owner-attention.js";
 
+const refused = { ok: false, refused: "no_matching_request" };
+
 const binary = (length = 32) => bytesToBase64url(randomBytes(length));
 const peer = () => formatIrohEndpointKey(randomBytes(32));
 const pair = () => ({ ed25519: binary(), mlDsa87: binary(2592) });
@@ -160,13 +162,19 @@ it("isolates self and owner decisions through listing, signature preparation, de
   expect(api.pending()).toEqual(askOwner);
   expect(await api.deny(self.operationId, self.code, guard)).toBe(false);
   expect(await api.deny(askOwner.operationId, askOwner.code, guard, "bob")).toBe(false);
-  expect(await api.approve(self.operationId, self.code, guard)).toBe(false);
-  expect(await api.approve(self.operationId, self.code, guard, signal, bob)).toBe(false);
-  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, bob)).toBe(false);
+  expect(await api.approve(self.operationId, self.code, guard)).toEqual(refused);
+  expect(await api.approve(self.operationId, self.code, guard, signal, bob)).toEqual(refused);
+  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, bob)).toEqual(
+    refused,
+  );
   expect(f.claim).not.toHaveBeenCalled();
-  expect(await api.approve(self.operationId, self.code, guard, signal, alice)).toBe(true);
+  expect(await api.approve(self.operationId, self.code, guard, signal, alice)).toEqual({
+    ok: true,
+  });
   expect(f.claim).toHaveBeenCalledWith("claw", "holder", "alice", signal, self.operationId);
-  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, owner)).toBe(true);
+  expect(await api.approve(askOwner.operationId, askOwner.code, guard, signal, owner)).toEqual({
+    ok: true,
+  });
   expect(f.complete).toHaveBeenCalledTimes(2);
 });
 
@@ -181,7 +189,7 @@ it("retires cancelled owner attention and the exact persisted challenge on the n
   expect(f.bob.pending).toBeNull();
   expect(api.pending("alice")).not.toBeNull();
   expect(f.attention()).toEqual([]);
-  expect(await api.approve(request.operationId, request.code, guard)).toBe(false);
+  expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
   expect(f.claim).not.toHaveBeenCalled();
 });
 

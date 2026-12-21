@@ -476,6 +476,39 @@ describe("worker transcript commit application", () => {
     expect(updates).toHaveLength(1);
   });
 
+  it("publishes a fully recovered reply at its visible history seq after a displayed note", async () => {
+    const manager = await SessionManager.openAsync(sessionTarget);
+    const noteId = await manager.appendCustomMessageEntryAsync("plugin-note", "Visible note", true);
+    const request = createRequest({ baseLeafId: noteId });
+    expectDefined(
+      request.messages.find((message) => message.role === "assistant"),
+      "assistant occurrence",
+    ).itemId = "worker-assistant-after-note";
+    await expect(
+      createInterruptedCommitter(ledgerStore, "simulated commit-result interruption").commit({
+        ...ADMITTED_OWNER,
+        request,
+      }),
+    ).rejects.toThrow("simulated commit-result interruption");
+    const updates: InternalSessionTranscriptUpdate[] = [];
+    unsubscribe = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+
+    const replay = await committer.commit({ ...ADMITTED_OWNER, request });
+
+    expect(replay.ok).toBe(true);
+    if (!replay.ok) {
+      throw new Error(`expected recovered commit, received ${replay.reason}`);
+    }
+    expect(updates).toEqual([
+      expect.objectContaining({
+        assistantItemIds: ["worker-assistant-after-note"],
+        messageId: replay.result.entryIds[1],
+        messageSeq: 3,
+        anchor: expect.objectContaining({ entryId: replay.result.entryIds[1], displaySeq: 3 }),
+      }),
+    ]);
+  });
+
   it("replays an interrupted terminal write after its branch is abandoned", async () => {
     const initialManager = await SessionManager.openAsync(sessionTarget);
     const baseLeafId = expectDefined(

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.JsonObject
@@ -85,6 +86,7 @@ class ControlUiWebViewTest {
     var source by mutableStateOf("desktop-proof")
     var height by mutableStateOf(600.dp)
     var interactive by mutableStateOf(true)
+    var showing by mutableStateOf(true)
     controller.get().setContent {
       OpenClawTheme(themeMode = AppearanceThemeMode.System) {
         Box(Modifier.height(height)) {
@@ -94,7 +96,9 @@ class ControlUiWebViewTest {
             onBack = {},
             compact = height < 240.dp,
           ) {
-            DesktopViewer(page = page, isConnected = true, source = source, interactive = interactive)
+            if (showing) {
+              DesktopViewer(page = page, isConnected = true, source = source, interactive = interactive, onBack = { showing = false })
+            }
           }
         }
       }
@@ -120,6 +124,24 @@ class ControlUiWebViewTest {
       page = NodeRuntime.GatewayControlPage("https://gateway.example.test", null, connectAuth = { _, _ -> JsonObject(emptyMap()) })
       idleMainLooper()
       assertNotSame(retargeted, findWebView(controller.get().window.decorView))
+
+      val active = requireNotNull(findWebView(controller.get().window.decorView))
+      val client = active.webViewClient
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://external.example.test/")))
+      idleMainLooper()
+      assertSame(active, findWebView(controller.get().window.decorView))
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://gateway.example.test/")))
+      idleMainLooper()
+      assertNull(findWebView(controller.get().window.decorView))
+
+      showing = true
+      idleMainLooper()
+      val reopened = requireNotNull(findWebView(controller.get().window.decorView))
+      assertNotSame(active, reopened)
+      assertTrue(reopened.url.orEmpty().startsWith("https://gateway.example.test/focus/desktop/source/replacement-proof"))
+      assertTrue(client.shouldOverrideUrlLoading(active, BrowserNavigationRequest("https://gateway.example.test/")))
+      idleMainLooper()
+      assertSame(reopened, findWebView(controller.get().window.decorView))
 
       page = page.copy(tlsFingerprintSha256 = "task-proof-pin")
       idleMainLooper()
@@ -261,7 +283,10 @@ class ControlUiWebViewTest {
     return null
   }
 
-  private fun idleMainLooper() = shadowOf(Looper.getMainLooper()).idle()
+  private fun idleMainLooper() {
+    Snapshot.sendApplyNotifications()
+    shadowOf(Looper.getMainLooper()).idle()
+  }
 
   private data class MountedControlUiWebView(
     val controller: org.robolectric.android.controller.ActivityController<ComponentActivity>,
@@ -274,7 +299,7 @@ class ControlUiWebViewTest {
   }
 }
 
-private class BrowserNavigationRequest(
+internal class BrowserNavigationRequest(
   rawUrl: String,
   private val gesture: Boolean = false,
 ) : WebResourceRequest {
