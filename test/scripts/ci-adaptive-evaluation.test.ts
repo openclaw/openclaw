@@ -5,16 +5,10 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evaluateAdaptiveCapture } from "../../scripts/lib/ci-adaptive-evaluation.mjs";
 import { compactTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 
 function capture(dependencyReason?: string | null) {
-  const context = {
-    repository: "example/project",
-    revision: "a".repeat(40),
-    tree: "b".repeat(40),
-    configDigest: "c".repeat(64),
-    lockDigest: "d".repeat(64),
-    environmentDigest: "e".repeat(64),
-  };
+  const context = createObservationContext();
   const files = ["one", "two"].map((project) => ({
     file: "src/shared.test.ts",
     project,

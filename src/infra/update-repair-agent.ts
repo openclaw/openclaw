@@ -15,7 +15,7 @@ import {
   type UpdateRepairResult,
   type UpdateRepairValidation,
 } from "./update-repair-protocol.js";
-import { repairSummary, runLocalUpdateRepairTurn } from "./update-repair-turn.js";
+import { createLocalUpdateRepairTurn, repairSummary } from "./update-repair-turn.js";
 import { UpdateRequesterRevokedError } from "./update-requester-authority.js";
 
 type RepairAttempt = UpdateRepairResult["attempts"][number];
@@ -118,58 +118,32 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     if (budget.maxToolCalls === 0) {
       return stop("aborted", "tool-call-budget");
     }
-    const runtime = await import("./update-repair-agent.runtime.js");
-    assertCurrent();
     const baselineScore = finalValidation.score;
-    const selected = await runtime.withUpdateRepairEnvironment(params.target, () =>
-      runtime.prepareUpdateRepairInference(signal, Math.max(1, remainingMonotonicMs(deadline))),
-    );
-    assertCurrent();
-    if (!selected.ok) {
-      return stop("unavailable", repairSummary(selected.reason, params.target));
-    }
-    const { route, modelFallbacks } = selected;
-    params.onEvent?.({ type: "route-selected", model: route.model, provider: route.provider });
-    assertCurrent();
-    const started = monotonicNow();
+    let started = monotonicNow();
     const timeoutMs = Math.min(budget.perTurnMs, Math.floor(remainingMonotonicMs(deadline)));
     if (timeoutMs <= 0) {
       return stop("aborted", "wall-clock-budget");
     }
-    params.onEvent?.({
-      type: "turn-started",
-      turn: 1,
-      model: route.model,
-      provider: route.provider,
-    });
-    const turnController = new AbortController();
-    const turnTimer = setTimeout(
-      () => turnController.abort(new Error("per-turn-budget")),
-      timeoutMs,
+    const outcome = await cleanup.run(() =>
+      createLocalUpdateRepairTurn(params.target)({
+        wallClockMs: Math.max(1, remainingMonotonicMs(deadline)),
+        prompt: repairPrompt(params, finalValidation),
+        timeoutMs,
+        maxToolCalls: budget.maxToolCalls,
+        signal,
+        onRoute: (route) => {
+          started = monotonicNow();
+          params.onEvent?.({ type: "route-selected", ...route });
+          params.onEvent?.({ type: "turn-started", turn: 1, ...route });
+        },
+        isCurrent: () => {
+          assertCurrent();
+          return true;
+        },
+      }),
     );
-    const turnSignal = AbortSignal.any([signal, turnController.signal]);
-    let outcome;
-    try {
-      outcome = await cleanup.run(() =>
-        runLocalUpdateRepairTurn({
-          target: params.target,
-          route,
-          modelFallbacks,
-          prompt: repairPrompt(params, finalValidation),
-          timeoutMs,
-          maxToolCalls: budget.maxToolCalls,
-          signal: turnSignal,
-          isCurrent: () => {
-            assertCurrent();
-            return true;
-          },
-        }),
-      );
-    } finally {
-      clearTimeout(turnTimer);
-    }
-    if (outcome.status === "unavailable") {
-      return stop("unavailable", outcome.reason);
+    if (outcome.status !== "completed") {
+      return stop(outcome.status, outcome.reason);
     }
     const attempt: RepairAttempt = {
       turn: 1,
@@ -219,7 +193,7 @@ export async function runUpdateRepairLoop(params: UpdateRepairParams): Promise<U
     if (finalValidation.ok) {
       return stop("repaired");
     }
-    if (turnController.signal.aborted || outcome.timedOut) {
+    if (outcome.timedOut) {
       return stop("aborted", "per-turn-budget");
     }
     if (outcome.toolCalls >= budget.maxToolCalls) {

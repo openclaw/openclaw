@@ -72,7 +72,7 @@ type SessionActionContext = {
   invalidateRunOwnership?: () => void;
   clearLocalRunIds?: () => void;
   rememberSessionKey?: (sessionKey: string) => void | Promise<void>;
-  onSessionSelection?: () => void;
+  onSessionSelection?: (history?: Promise<TuiHistoryLoadResult>) => void | Promise<void>;
   onHistoryLoaded?: () => void;
   onHistoryRetrying?: () => void;
   onHistoryRetryFailed?: () => void;
@@ -409,7 +409,7 @@ export function createSessionActions(context: SessionActionContext) {
       return false;
     }
     clearHistoryRetry(true);
-    onSessionSelection?.();
+    void onSessionSelection?.();
     if (!result?.entry) {
       return false;
     }
@@ -709,12 +709,13 @@ export function createSessionActions(context: SessionActionContext) {
   const setSession = async (rawKey: string, agentId?: string) => {
     const changed = applySessionSelection(resolveSessionSelection(rawKey, agentId));
     state.initialSessionApplied = true;
-    onSessionSelection?.();
-    if (changed || !state.historyLoaded) {
-      await loadHistory();
-    } else {
+    const history = changed || !state.historyLoaded ? loadHistory() : undefined;
+    const selection = onSessionSelection?.(history);
+    if (!history) {
       void rememberSessionKey?.(state.currentSessionKey);
     }
+    await history;
+    await selection;
   };
 
   const abortActive = async (params?: { wholeSession?: boolean }) => {

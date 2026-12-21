@@ -411,7 +411,8 @@ export class OpenClawChannelBridge {
 
   private async handleHelloOk(): Promise<void> {
     try {
-      await this.requestGateway("sessions.subscribe", {});
+      // events_poll forwards every message, including custom-role bodies the roster omits by default.
+      await this.requestGateway("sessions.subscribe", { includeMessageBodies: true });
       this.ready = true;
       this.readiness.resolve();
     } catch (error) {

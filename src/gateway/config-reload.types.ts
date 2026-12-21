@@ -65,6 +65,7 @@ export type GatewayConfigReloaderOptions = {
   }>;
   readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   onConfigCandidateObserved?: () => void;
+  onConfigCandidateFailed?: (persistedHash: string) => void;
   onConfigChange?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void | Promise<void>;
   onConfigApplied?: GatewayConfigReloaderOptions["onConfigChange"];
   onRuntimeConfigCommitted?: (plan: GatewayReloadPlan, nextConfig: OpenClawConfig) => void;

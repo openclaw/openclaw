@@ -27,6 +27,7 @@ import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { databaseFixture } from "../state/database-preflight-fixtures.test-support.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -59,6 +60,7 @@ import {
   registerGitBuildContextTests,
   repository,
   root,
+  useIsolatedGitPath,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
@@ -205,6 +207,24 @@ describe("release preparation", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the fixture Git out of a host launcher's search path after changing directories",
+    async () => {
+      const host = path.join(root, "host");
+      await fs.mkdir(host);
+      await fs.rename(
+        await executable("git-probe", "process.stdout.write(process.env.PATH);"),
+        path.join(host, "git"),
+      );
+      vi.stubEnv("PATH", [bin, path.relative(process.cwd(), host)].join(path.delimiter));
+      await useIsolatedGitPath();
+      expect(process.env.PATH).toBe(bin);
+      const { stdout } = await exec("git", ["--version"], { cwd: root });
+      expect(path.isAbsolute(stdout)).toBe(true);
+      expect(path.resolve(stdout)).toBe(host);
+    },
+  );
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     const target = await repository();
     const pnpm = path.join(root, "pnpm-from-corepack");
@@ -219,28 +239,7 @@ if (args[0] !== 'enable' || args.at(-1) !== 'pnpm') process.exit(5);
 fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-directory') + 1], 'pnpm'));
 `,
     );
-    const [git = ""] = (
-      await exec(process.platform === "win32" ? "where" : "which", ["git"])
-    ).stdout
-      .trim()
-      .split(/\r?\n/u);
-    const gitPath = (process.env.PATH ?? "")
-      .split(path.delimiter)
-      .filter((entry) => entry !== bin)
-      .join(path.delimiter);
-    await executable(
-      "git",
-      `
-const { spawnSync } = require('node:child_process');
-const result = spawnSync(${JSON.stringify(git)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(gitPath)} },
-  stdio: 'inherit',
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);
-`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
     expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
@@ -1202,9 +1201,12 @@ describe("package release conversion", () => {
   });
 
   it.each(["git", "package"] as const)(
-    "refuses an older %s schema before staging",
+    "reports database checks before refusing an older %s schema",
     async (kind) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const fixture = databaseFixture(path.join(root, "state"));
+      vi.stubEnv("OPENCLAW_STATE_DIR", fixture.dir);
+      fixture.agent();
+      fixture.close();
       const schemaVersions = { state: 36, agent: 43 };
       const target = await repository(false, ">=1", false, schemaVersions);
       const runningRoot = kind === "git" ? target.checkout : path.join(root, "global-package");
@@ -1224,15 +1226,25 @@ describe("package release conversion", () => {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
+        const progress: (string | undefined)[] = [];
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
+          onProgress: (record) => {
+            const last = record.steps.at(-1);
+            if (last?.step === "prepare:databases" && last.status === "in_progress") {
+              progress.push(last.detail);
+            }
+          },
         });
+        expect(progress).toEqual([undefined, "1 checked"]);
         expect(outcome).toMatchObject({ status: "failed", reason: "database-schema-preflight" });
-        expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        const runs = await listUpdateRunsAsync();
+        expect(runs).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        expect(runs[0]?.steps.at(-1)?.detail).toBeUndefined();
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         await expect(fs.stat(path.join(runningRoot, ".openclaw-launcher"))).rejects.toMatchObject({
           code: "ENOENT",

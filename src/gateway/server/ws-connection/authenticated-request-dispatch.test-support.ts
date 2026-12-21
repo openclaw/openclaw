@@ -64,8 +64,8 @@ export function createDispatchTestHarness(
   const sentResponses: GatewayTestResponseFrame[] = [];
   const responseWaiters: { id: string; deferred: Deferred<GatewayTestResponseFrame> }[] = [];
   const send = vi.fn<GatewayWsMessageHandlerParams["send"]>(() => ({ kind: "sent" }));
-  const sendForDispatcher = (frame: unknown) => {
-    const response = frame as GatewayTestResponseFrame;
+  const sendForDispatcher = (...args: Parameters<GatewayWsMessageHandlerParams["send"]>) => {
+    const response = args[0] as GatewayTestResponseFrame;
     if (response?.type === "res") {
       sentResponses.push(response);
       for (let index = responseWaiters.length - 1; index >= 0; index -= 1) {
@@ -76,7 +76,7 @@ export function createDispatchTestHarness(
         }
       }
     }
-    return send(frame) ?? ({ kind: "sent" } as const);
+    return send(...args) ?? ({ kind: "sent" } as const);
   };
   const close = vi.fn();
   const setCloseCause = vi.fn();

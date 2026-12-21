@@ -31,6 +31,7 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  phase?: "commentary";
   line?: number;
   sourceText?: string;
   messageId?: string;
@@ -141,6 +142,7 @@ export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name
 export type CliNativeReplyCallbacks = {
   onNativeReply?: (reply: CliNativeReply) => void;
   onNativeReplyRejected?: (externalId: string) => void;
+  onNativeReplyPhase?: (externalIds: readonly string[], phase: "commentary") => void;
 };
 
 export type CliJsonlStreamingParserOptions = CliNativeReplyCallbacks & {

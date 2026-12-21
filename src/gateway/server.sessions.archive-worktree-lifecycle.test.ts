@@ -32,6 +32,7 @@ import {
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { applySessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
@@ -969,7 +970,8 @@ test.each(["expired", "source-missing"] as const)(
       // Model completed physical cleanup: GC correctly defers expiry while the
       // retired checkout remains, which depends on host load and process visibility.
       const parent = path.dirname(worktree.path);
-      for (const name of await fs.readdir(parent)) {
+      const siblings = (await fs.readdir(parent).catch(ignoreMissingPath)) ?? [];
+      for (const name of siblings) {
         if (retiredCheckoutRecordId(name) === worktree.id) {
           await fs.rm(path.join(parent, name), { recursive: true, force: true });
         }

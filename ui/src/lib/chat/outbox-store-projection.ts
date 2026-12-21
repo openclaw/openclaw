@@ -4,8 +4,9 @@ import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { getSafeSessionStorage } from "../../local-storage.ts";
 import { resolveStoredUiConversationIdentity } from "../sessions/session-key.ts";
 import { compareChatQueueOrder } from "./chat-queue-order.ts";
-import type { ChatQueueItem } from "./chat-types.ts";
-import type { DurableChatDraftPresence } from "./composer-draft-store.runtime.ts";
+import type { ChatQueueItem, DurableChatDraftPresence } from "./chat-types.ts";
+import { subscribeDurableComposerDraftChanges } from "./composer-draft-changes.ts";
+import { listDurableChatDraftPresence } from "./composer-draft-store.ts";
 import {
   chatOutboxAttentionOwners,
   outboxOwnerKey,
@@ -55,7 +56,6 @@ export function createStoredChatOutboxReader() {
   let generation = 0;
   let stale = true;
   let loading = false;
-  let durableStore: typeof import("./composer-draft-store.runtime.ts") | undefined;
   let unsubscribeDurable: (() => void) | undefined;
   let unsubscribeTab: (() => void) | undefined;
   let unsubscribeAttention: (() => void) | undefined;
@@ -113,18 +113,11 @@ export function createStoredChatOutboxReader() {
     const loadOwner = owner;
     const loadGeneration = generation;
     try {
-      durableStore ??= await import("./composer-draft-store.runtime.ts");
-      if (!listeners.size) {
-        return;
-      }
-      unsubscribeDurable ??= durableStore.subscribeDurableComposerDraftChanges(() => {
+      unsubscribeDurable ??= subscribeDurableComposerDraftChanges(() => {
         markStale();
         void loadPresence();
       });
-      if (loadGeneration !== generation) {
-        return;
-      }
-      const result = await durableStore.listDurableChatDraftPresence(loadOwner);
+      const result = await listDurableChatDraftPresence(loadOwner);
       if (loadGeneration !== generation) {
         return;
       }
