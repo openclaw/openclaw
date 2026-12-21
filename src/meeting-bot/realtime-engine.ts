@@ -4,6 +4,7 @@ import type { PluginRuntime, RuntimeLogger } from "../plugins/runtime/types.js";
 import type { RealtimeVoiceProviderPlugin } from "../plugins/types.js";
 import type { RealtimeVoiceAgentConsultToolPolicy } from "../talk/agent-consult-tool.js";
 import { isRealtimeVoiceAudioAudible } from "../talk/audio-energy.js";
+import { readInternalRealtimeVoiceProviderApi } from "../talk/provider-internal.js";
 import type { RealtimeVoiceTool, RealtimeVoiceToolCallEvent } from "../talk/provider-types.js";
 import type { RealtimeVoiceSessionHarness } from "../talk/realtime-session-harness.js";
 import { resolveRealtimeVoiceBargeIn } from "../talk/realtime-session-policy.js";
@@ -569,9 +570,15 @@ export async function startMeetingRealtimeEngine(params: {
           `${params.platform.logScope} ${realtimeLogScope} voice bridge failed: ${formatErrorMessage(error)}`,
         );
       },
-      onClose: (reason, cause) => {
-        if (reason === "completed" && cause === "expired" && realtimeReady && !stopped) {
-          resetContinuity(cause);
+      onClose: (reason) => {
+        if (
+          reason === "completed" &&
+          realtimeReady &&
+          !stopped &&
+          bridge &&
+          readInternalRealtimeVoiceProviderApi(resolved.provider)?.isBridgeExpired?.(bridge.bridge)
+        ) {
+          resetContinuity("expired");
           params.logger.info(
             `${params.platform.logScope} ${realtimeLogScope} voice session expired; reconnecting`,
           );

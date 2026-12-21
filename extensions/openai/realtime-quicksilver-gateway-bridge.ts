@@ -181,6 +181,10 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
     return this.teardown("completed", undefined, options?.disposition ?? "detach");
   }
 
+  get expired(): boolean {
+    return this.closeReason === "expired";
+  }
+
   isConnected(): boolean {
     return this.connected && !this.closed;
   }
@@ -582,11 +586,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
       try {
         beforeClose?.();
       } finally {
-        if (this.closeReason === "expired") {
-          this.config.onClose?.("completed", "expired");
-        } else {
-          this.config.onClose?.(this.closeReason);
-        }
+        this.config.onClose?.(this.closeReason === "error" ? "error" : "completed");
       }
     }
   }
