@@ -94,6 +94,7 @@ type Step =
   | "people"
   | "done"
   | "unsupported";
+type Outcome = boolean | { search: string };
 type Options = {
   client: GatewayBrowserClient;
   gateway: ApplicationGateway;
@@ -105,7 +106,8 @@ type Options = {
 };
 export function showRemoteSetupDialog(options: Options) {
   const { client, gateway, revision, basePath } = options;
-  return withPromiseModalHost({ signal: openClawIdFeatureSignal(), value: false }, (modal) => {
+  const signal = openClawIdFeatureSignal();
+  return withPromiseModalHost<Outcome>({ signal, value: false }, (modal) => {
     modal.render(() => {
       const [status, setStatus] = createSignal(options.status);
       const [step, setStep] = createSignal<Step>("progress");
@@ -890,6 +892,7 @@ export function showRemoteSetupDialog(options: Options) {
                       </Show>
                       <ReconnectPeople
                         people={snapshot()}
+                        review={(search) => modal.finish({ search })}
                         busy={busy()}
                         run={run}
                         gateway={gateway}

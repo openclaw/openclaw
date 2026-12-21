@@ -51,7 +51,7 @@ function interrupted(hostname: string | undefined, value?: boolean) {
   }
 }
 export function RemoteSetupBanner() {
-  const { gateway, basePath } = useApplication();
+  const { gateway, basePath, navigate } = useApplication();
   const [offer, setOffer] = createSignal<Offer | null>(null);
   let generation = 0;
   let opened: number | undefined;
@@ -77,13 +77,16 @@ export function RemoteSetupBanner() {
         return;
       }
       const hostname = owner.status.upgrade?.hostname ?? owner.status.link.hostname;
-      await showRemoteSetupDialog({
+      const result = await showRemoteSetupDialog({
         ...owner,
         gateway,
         basePath,
         interrupted: interrupted(hostname),
         attempt: (value) => interrupted(hostname, value),
       });
+      if (typeof result === "object" && current(owner)) {
+        navigate("access", result);
+      }
     } catch {
       if (current(owner)) {
         showToast({ severity: "error", message: t("openclawId.error_setup") });

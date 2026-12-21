@@ -89,6 +89,8 @@ const enOpenClawIdDialogs = {
     remoteInviteError: "Couldn’t create the invitation. Check Access before trying again.",
     remoteShare: "Send this private link to the member.",
     remoteRun: "Run this command on the node.",
+    remoteReview: "Review in Access",
+    remoteJoinPending: "Review the requests below in Access. Compare codes before approving.",
     remoteDismiss: "Dismiss list",
     remoteLater: "Finish later",
     remoteFailed: "Remote access needs attention",

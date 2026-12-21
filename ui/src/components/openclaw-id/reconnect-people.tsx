@@ -6,7 +6,11 @@ import {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { changeMembership, readMembership } from "../../lib/openclaw-id/membership.ts";
+import {
+  changeMembership,
+  joinRequestSearch,
+  readMembership,
+} from "../../lib/openclaw-id/membership.ts";
 import { distinguishMembers, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
@@ -16,11 +20,15 @@ import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { EnrollmentReview } from "./enrollment-dialog.tsx";
 
-type Invitation = { inviteId: string; expiresAtMs: number; value: string };
+type Invitation = { inviteId: string; expiresAtMs: number } & (
+  | { value: string; review?: never }
+  | { review: string; value?: never }
+);
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
 export function ReconnectPeople(props: {
   people: FormerPeople;
   busy: boolean;
+  review: (search: string) => void;
   run: (work: () => Promise<void>) => Promise<void>;
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
@@ -51,30 +59,40 @@ export function ReconnectPeople(props: {
       return Math.max(0, next - Date.now());
     },
   );
-  const readInventory = async () => {
-    const issued = results();
-    const inventory = await readMembership(props.client.request.bind(props.client), {
-      clawId: props.clawId,
-    });
-    if (issued.size && props.current()) {
-      const active = new Set(inventory.invites.map((invite) => invite.inviteId));
-      setResults(
-        (previous) =>
-          new Map(
-            [...previous].filter(
-              ([key, invite]) => issued.get(key) !== invite || active.has(invite.inviteId),
-            ),
-          ),
-      );
+  let inventoryRead = 0;
+  const readInventory = async (issued = results(), clawId = props.clawId) => {
+    const read = ++inventoryRead;
+    const inventory = await readMembership(props.client.request.bind(props.client), { clawId });
+    if (issued.size && props.current() && read === inventoryRead) {
+      const active = new Map(inventory.invites.map((invite) => [invite.inviteId, invite]));
+      setResults((previous) => {
+        const next = new Map(previous);
+        for (const [key, invite] of issued) {
+          if (previous.get(key) !== invite) {
+            continue;
+          }
+          const live = active.get(invite.inviteId);
+          if (!live) {
+            next.delete(key);
+          } else if (live.pending) {
+            next.set(key, {
+              inviteId: live.inviteId,
+              expiresAtMs: live.expiresAtMs,
+              review: joinRequestSearch(live),
+            });
+          }
+        }
+        return next;
+      });
       setError((message) => (message === "openclawId.remoteLiveError" ? undefined : message));
     }
     return inventory;
   };
   createEffect(
-    () => props.people,
-    () => {
-      if (results().size) {
-        void readInventory().catch(() => {
+    () => ({ people: props.people, issued: results(), clawId: props.clawId }),
+    ({ people, issued, clawId }, previous) => {
+      if (issued.size && people !== previous?.people) {
+        void readInventory(issued, clawId).catch(() => {
           if (props.current()) {
             setError("openclawId.remoteLiveError");
           }
@@ -184,6 +202,11 @@ export function ReconnectPeople(props: {
           gateway={props.gateway}
           client={props.client}
           current={() => props.current()}
+          emptyMessage={
+            [...results().values()].some((result) => result.review)
+              ? t("openclawId.remoteJoinPending")
+              : undefined
+          }
         />
       </section>
       <div class="remote-setup__rows" aria-live="polite">
@@ -210,6 +233,8 @@ export function ReconnectPeople(props: {
               "accountId" in person
                 ? `member:${person.accountId}`
                 : `node:${index()}:${person.name}`;
+            const complete = () => person.state === "paired" || person.state === "joined";
+            const review = () => !complete() && results().get(key())?.review;
             const actionable = () => person.state === "not_invited" || person.state === "waiting";
             const unassigned = "accountId" in person && person.role === null;
             const choice = () =>
@@ -239,15 +264,27 @@ export function ReconnectPeople(props: {
                       : t("openclawId.remoteNode")}
                   </small>
                 </div>
-                <span
-                  class={[
-                    "remote-setup__state",
-                    { complete: person.state === "paired" || person.state === "joined" },
-                  ]}
+                <Show
+                  when={review()}
+                  fallback={
+                    <span class={["remote-setup__state", { complete: complete() }]}>
+                      {t(labels[person.state])}
+                    </span>
+                  }
                 >
-                  {t(labels[person.state])}
-                </span>
-                <Show when={actionable()}>
+                  {(search) => (
+                    <button
+                      type="button"
+                      class="btn primary"
+                      aria-label={`${t("openclawId.remoteReview")} · ${"accountId" in person ? person.label : person.name}`}
+                      disabled={props.busy}
+                      onClick={() => props.review(search())}
+                    >
+                      {t("openclawId.remoteReview")}
+                    </button>
+                  )}
+                </Show>
+                <Show when={actionable() && !review()}>
                   <Show
                     when={results().get(key())}
                     fallback={

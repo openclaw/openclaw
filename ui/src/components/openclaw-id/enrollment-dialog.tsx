@@ -36,6 +36,7 @@ export function EnrollmentReview(props: {
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
   current: () => boolean;
+  emptyMessage?: string;
   onClose?: () => void;
 }) {
   let disposed = false;
@@ -48,6 +49,9 @@ export function EnrollmentReview(props: {
   };
   const message = () => {
     const state = view();
+    if (state === "openclawId.enrollmentEmpty" && props.emptyMessage) {
+      return props.emptyMessage;
+    }
     return typeof state === "string" ? t(state) : "";
   };
   const failed = () =>

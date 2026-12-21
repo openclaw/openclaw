@@ -89,7 +89,12 @@ function open(
   inventory?: Promise<{ jobs: [] }>,
 ) {
   let people = initialPeople;
-  const invites: { inviteId: string }[] = [];
+  const invites: {
+    inviteId: string;
+    kind?: string;
+    pending?: { code: string };
+    expiresAtMs?: number;
+  }[] = [];
   let pending: unknown = null;
   const request = vi.fn(async (method, params) => {
     if (method === "openclawId.enrollment.pending") {
@@ -162,11 +167,11 @@ function open(
     invites,
     result,
     h,
-    updatePeople(value: setup.FormerPeople) {
+    updatePeople: (value: setup.FormerPeople) => {
       people = value;
       h.emitEvent("openclawId.people.changed", {});
     },
-    pendingDevice(value: unknown) {
+    pendingDevice: (value: unknown) => {
       pending = value;
       h.emitEvent("openclawId.people.changed", {});
     },
@@ -383,6 +388,35 @@ it("keeps the private link available when dismissed during invitation creation",
   expect(dialog.querySelector("textarea")?.value).toBe("https://studio.example.test/join");
   await click("Finish later");
   expect(await result).toBe(false);
+});
+
+it.each([
+  ["member", "Invite again", "Send this private link"],
+  ["node", "Pair again", "Run this command"],
+])("hands off only the redeemed %s invitation to Access", async (kind, action, share) => {
+  const people: setup.FormerPeople = {
+    ownerDevices: [],
+    members: [{ accountId: "sam", label: "Sam", role: "operator", state: "not_invited" }],
+    nodes: [{ name: "Studio", state: "waiting" }],
+    pendingInvites: 0,
+  };
+  const { request, invites, updatePeople, result } = open(active, active, people);
+  await click(action);
+  await shows(share);
+  const expiresAtMs = Date.now() + 60_000;
+  invites.unshift({ inviteId: "other", kind, pending: { code: "WXYZ-2345" }, expiresAtMs });
+  updatePeople({ ...people, ownerDevices: [{ label: "Phone", state: "waiting" }] });
+  await shows("Phone");
+  expect(document.body.textContent).toContain(share);
+  expect(document.body.textContent).not.toContain("Review in Access");
+  invites[1] = { inviteId: "one", kind, pending: { code: "ABCD-2345" }, expiresAtMs };
+  updatePeople({ ...people });
+  await shows("Review in Access");
+  expect(document.body.textContent).not.toContain("No device is waiting");
+  expect(document.querySelector("textarea")).toBeNull();
+  await click("Review in Access");
+  expect(await result).toEqual({ search: `?request=${kind}%3Aone` });
+  expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
 });
 
 it.each(["expires", "is revoked"])(
