@@ -75,6 +75,9 @@ const unexpected = () => {
 let lifecycleSweeps = 0;
 const sweeper = createSubagentRegistrySweeper({
   runs: subagentRuns,
+  isTerminalTailActive: () => false,
+  captureChildCleanupSource: unexpected,
+  countPendingDescendantRuns: unexpected,
   clearPendingLifecycleError: unexpected,
   sweepPendingLifecycle: () => {
     lifecycleSweeps++;

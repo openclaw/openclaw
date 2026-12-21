@@ -1,6 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import pLimit from "p-limit";
 import { getRuntimeConfig } from "../config/io.js";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -23,93 +23,347 @@ const publicationOwners = new WeakMap<
   ReturnType<typeof createPublicationOwner>
 >();
 
+type PublicationWaiter = {
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+};
+
+type QueuedPublication = {
+  queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[];
+  consume: (read: SessionRowReadView) => unknown;
+  options: SessionRowPreparationOptions | undefined;
+  coalesceKey?: string;
+  sessionKey?: string;
+  onError?: (error: unknown) => void;
+  lifecycleLimited?: boolean;
+  mainThreadTask?: string;
+  tick: number;
+  inContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
+  waiters: PublicationWaiter[];
+};
+
+type QueuedPublicationOptions = {
+  coalesceKey?: string;
+  sessionKey?: string;
+  onError?: (error: unknown) => void;
+  lifecycleLimited?: boolean;
+  mainThreadTask?: string;
+};
+
+function settleWaiters(
+  waiters: readonly PublicationWaiter[],
+  outcome: { ok: true; value: unknown } | { ok: false; error: unknown },
+) {
+  for (const waiter of waiters) {
+    if (outcome.ok) {
+      waiter.resolve(outcome.value);
+    } else {
+      waiter.reject(outcome.error);
+    }
+  }
+}
+
+type LaneKey = string | symbol;
+
+type SessionLane = {
+  entries: QueuedPublication[];
+  head: number;
+  inFlight: boolean;
+};
+
+function peekLane(lane: SessionLane): QueuedPublication | undefined {
+  if (lane.head > 32 && lane.head * 2 >= lane.entries.length) {
+    lane.entries = lane.entries.slice(lane.head);
+    lane.head = 0;
+  }
+  return lane.head < lane.entries.length ? lane.entries[lane.head] : undefined;
+}
+
 function createPublicationOwner(projection: SessionRowProjection) {
-  const limitLifecycle = pLimit(MAX_SESSION_ROW_FACTS_KEYS);
   const pending = new Set<Promise<unknown>>();
   const deferred = Symbol("publication-deferred");
-  let started = 0;
-  let startedAt = 0;
-  let reset: ReturnType<typeof setImmediate> | undefined;
-  let wake: ReturnType<typeof setImmediate> | undefined;
-  const waiting = new Set<() => void>();
+  const lanes = new Map<LaneKey, SessionLane>();
+  const readyLanes = new Set<LaneKey>();
+  const lifecycleBlockedLanes = new Set<LaneKey>();
+  let activeLifecycleCount = 0;
+  let enqueueTick = 0;
+  let tickTimer: ReturnType<typeof setImmediate> | undefined;
+  let turnConsumed = 0;
+  let turnStartedAt = 0;
+  let turnReset: ReturnType<typeof setImmediate> | undefined;
+  let flushTimer: ReturnType<typeof setImmediate> | undefined;
   const track = createPendingPromiseTracker(pending);
-  function wakeNext() {
-    wake ??= setImmediate(() => {
-      wake = undefined;
-      clearImmediate(reset);
-      reset = undefined;
-      const resume = waiting.values().next().value;
-      if (resume) {
-        waiting.delete(resume);
-        resume();
-      }
-      if (waiting.size > 0) {
-        wakeNext();
-      }
-    });
-  }
-  function waitForTurn() {
-    return new Promise<void>((resolve) => {
-      waiting.add(resolve);
-      wakeNext();
-    });
-  }
-  function isTurnBlocked(resumed: boolean) {
-    if (!resumed && (wake || waiting.size > 0)) {
-      return true;
-    }
-    return (
-      reset !== undefined &&
-      (started >= PUBLICATIONS_PER_TURN || performance.now() - startedAt >= PUBLICATION_BUDGET_MS)
-    );
-  }
-  function claimTurn(resumed: boolean) {
-    const now = performance.now();
-    if (!reset) {
-      started = 0;
-      startedAt = now;
-      reset = setImmediate(() => {
-        reset = undefined;
+
+  function ensureEnqueueTick(): number {
+    if (!tickTimer) {
+      tickTimer = setImmediate(() => {
+        tickTimer = undefined;
+        enqueueTick++;
       });
-      reset.unref?.();
+      tickTimer.unref?.();
     }
-    if (
-      (!resumed && (wake || waiting.size > 0)) ||
-      started >= PUBLICATIONS_PER_TURN ||
-      now - startedAt >= PUBLICATION_BUDGET_MS
-    ) {
-      return waitForTurn();
-    }
-    started++;
-    return undefined;
+    return enqueueTick;
   }
-  const rows: Pick<SessionRowProjection, "withPreparedExactRows"> = {
-    withPreparedExactRows(queries, consume, options) {
+
+  function ensureTurnWindow(): number {
+    const now = performance.now();
+    if (!turnReset) {
+      turnConsumed = 0;
+      turnStartedAt = now;
+      turnReset = setImmediate(() => {
+        turnReset = undefined;
+      });
+      turnReset.unref?.();
+    }
+    return now;
+  }
+
+  function isTurnBudgetSpent(now: number): boolean {
+    return turnConsumed >= PUBLICATIONS_PER_TURN || now - turnStartedAt >= PUBLICATION_BUDGET_MS;
+  }
+
+  function scheduleFlush() {
+    flushTimer ??= setImmediate(flush);
+  }
+
+  function classifyLane(laneKey: LaneKey, lane: SessionLane) {
+    if (lane.inFlight) {
+      readyLanes.delete(laneKey);
+      lifecycleBlockedLanes.delete(laneKey);
+      return;
+    }
+    const next = peekLane(lane);
+    if (!next) {
+      readyLanes.delete(laneKey);
+      lifecycleBlockedLanes.delete(laneKey);
+      lanes.delete(laneKey);
+      return;
+    }
+    if (next.lifecycleLimited && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
+      readyLanes.delete(laneKey);
+      if (!lifecycleBlockedLanes.has(laneKey)) {
+        lifecycleBlockedLanes.add(laneKey);
+      }
+      return;
+    }
+    lifecycleBlockedLanes.delete(laneKey);
+    if (!readyLanes.has(laneKey)) {
+      readyLanes.add(laneKey);
+    }
+  }
+
+  function promoteLifecycleBlockedLanes() {
+    let available = MAX_SESSION_ROW_FACTS_KEYS - activeLifecycleCount;
+    while (available > 0 && lifecycleBlockedLanes.size > 0) {
+      const laneKey = lifecycleBlockedLanes.values().next().value;
+      if (laneKey === undefined) {
+        break;
+      }
+      lifecycleBlockedLanes.delete(laneKey);
+      const lane = lanes.get(laneKey);
+      if (lane) {
+        classifyLane(laneKey, lane);
+      }
+      available--;
+    }
+  }
+
+  async function runEntry(
+    laneKey: LaneKey,
+    lane: SessionLane,
+    entry: QueuedPublication,
+  ): Promise<void> {
+    let shouldRequeue = false;
+    try {
+      const value = await entry.inContext(() => {
+        const prepare = () =>
+          projection.withPreparedExactRows(
+            entry.queries,
+            (read) => {
+              const now = ensureTurnWindow();
+              if (turnConsumed > 0 && isTurnBudgetSpent(now)) {
+                return deferred;
+              }
+              turnConsumed++;
+              return entry.consume(read);
+            },
+            entry.options,
+          );
+        return entry.mainThreadTask
+          ? runWithMainThreadTask(entry.mainThreadTask, prepare)
+          : prepare();
+      });
+      if (value === deferred) {
+        shouldRequeue = true;
+      } else {
+        settleWaiters(entry.waiters, { ok: true, value });
+      }
+    } catch (error) {
+      try {
+        entry.onError?.(error);
+      } finally {
+        settleWaiters(entry.waiters, { ok: false, error });
+      }
+    } finally {
+      lane.inFlight = false;
+      if (entry.lifecycleLimited) {
+        activeLifecycleCount--;
+      }
+      if (shouldRequeue) {
+        if (lane.head > 0) {
+          lane.entries[--lane.head] = entry;
+        } else {
+          lane.entries.unshift(entry);
+        }
+      }
+      classifyLane(laneKey, lane);
+      if (entry.lifecycleLimited) {
+        promoteLifecycleBlockedLanes();
+      }
+      if (readyLanes.size > 0) {
+        scheduleFlush();
+      }
+    }
+  }
+
+  function flush() {
+    flushTimer = undefined;
+    clearImmediate(turnReset);
+    turnReset = undefined;
+    const now = ensureTurnWindow();
+    let dispatched = 0;
+    let scanned = 0;
+    while (
+      readyLanes.size > 0 &&
+      dispatched < PUBLICATIONS_PER_TURN &&
+      !isTurnBudgetSpent(scanned === 0 ? now : performance.now())
+    ) {
+      scanned++;
+      const laneKey = readyLanes.values().next().value;
+      if (laneKey === undefined) {
+        break;
+      }
+      readyLanes.delete(laneKey);
+      const lane = lanes.get(laneKey);
+      if (!lane || lane.inFlight) {
+        continue;
+      }
+      const entry = peekLane(lane);
+      if (!entry) {
+        lanes.delete(laneKey);
+        continue;
+      }
+      if (entry.lifecycleLimited && activeLifecycleCount >= MAX_SESSION_ROW_FACTS_KEYS) {
+        lifecycleBlockedLanes.add(laneKey);
+        continue;
+      }
+      lane.head++;
+      if (lane.head >= lane.entries.length) {
+        lane.entries.length = 0;
+        lane.head = 0;
+      }
+      lane.inFlight = true;
+      if (entry.lifecycleLimited) {
+        activeLifecycleCount++;
+      }
+      dispatched++;
+      void track(runEntry(laneKey, lane, entry));
+    }
+    if (readyLanes.size === 0 && lifecycleBlockedLanes.size > 0) {
+      promoteLifecycleBlockedLanes();
+    }
+    if (readyLanes.size > 0) {
+      scheduleFlush();
+    }
+  }
+
+  const rows = {
+    withPreparedExactRows<T>(
+      queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[],
+      consume: (read: SessionRowReadView) => T,
+      options?: SessionRowPreparationOptions,
+      publication?: QueuedPublicationOptions,
+    ): Promise<T> {
+      if (options?.selection) {
+        return track(projection.withPreparedExactRows(queries, consume, options));
+      }
+      const { coalesceKey, sessionKey, onError, lifecycleLimited, mainThreadTask } =
+        publication ?? {};
+      const inContext = AsyncLocalStorage.snapshot();
       return track(
-        (async () => {
-          let resumed = false;
-          for (;;) {
-            if (isTurnBlocked(resumed)) {
-              await waitForTurn();
-              resumed = true;
-              continue;
-            }
-            let yieldUntil: Promise<void> | undefined;
-            const prepared = await projection.withPreparedExactRows(
-              queries,
-              (read) => {
-                yieldUntil = claimTurn(resumed);
-                return yieldUntil ? deferred : consume(read);
-              },
-              options,
-            );
-            if (prepared !== deferred) {
-              return prepared;
-            }
-            await yieldUntil;
-            resumed = true;
+        new Promise<T>((resolve, reject) => {
+          const waiter: PublicationWaiter = {
+            // SAFETY: waiter resolves with the value produced by this entry's own consume callback.
+            resolve: resolve as (value: unknown) => void,
+            reject,
+          };
+          const fullCoalesceKey =
+            coalesceKey !== undefined
+              ? `${options?.includeAncestors ? 1 : 0}:${options?.metadataOnly ? 1 : 0}:${options?.committedAccess ? 1 : 0}\0${coalesceKey}`
+              : undefined;
+          const laneKey: LaneKey = sessionKey ?? Symbol("anon-publication");
+          let lane = lanes.get(laneKey);
+          if (!lane) {
+            lane = { entries: [], head: 0, inFlight: false };
+            lanes.set(laneKey, lane);
           }
-        })(),
+          const tick = ensureEnqueueTick();
+          const tail =
+            lane.head < lane.entries.length ? lane.entries[lane.entries.length - 1] : undefined;
+          if (
+            fullCoalesceKey !== undefined &&
+            sessionKey !== undefined &&
+            tail !== undefined &&
+            tail.coalesceKey === fullCoalesceKey &&
+            tail.tick === tick
+          ) {
+            tail.queries = queries;
+            tail.consume = consume;
+            tail.options = options;
+            tail.onError = onError;
+            tail.lifecycleLimited = lifecycleLimited;
+            tail.mainThreadTask = mainThreadTask;
+            tail.inContext = inContext;
+            tail.waiters.push(waiter);
+            classifyLane(laneKey, lane);
+            if (readyLanes.size > 0) {
+              scheduleFlush();
+            }
+            return;
+          }
+          const entry: QueuedPublication = {
+            queries,
+            consume,
+            options,
+            coalesceKey: fullCoalesceKey,
+            sessionKey,
+            onError,
+            lifecycleLimited,
+            mainThreadTask,
+            tick,
+            inContext,
+            waiters: [waiter],
+          };
+          if (
+            fullCoalesceKey === undefined &&
+            !lane.inFlight &&
+            lane.head >= lane.entries.length &&
+            (!turnReset || !isTurnBudgetSpent(performance.now())) &&
+            (!lifecycleLimited || activeLifecycleCount < MAX_SESSION_ROW_FACTS_KEYS)
+          ) {
+            lane.inFlight = true;
+            if (lifecycleLimited) {
+              activeLifecycleCount++;
+            }
+            void track(runEntry(laneKey, lane, entry));
+            return;
+          }
+          lane.entries.push(entry);
+          classifyLane(laneKey, lane);
+          if (readyLanes.size > 0) {
+            scheduleFlush();
+          }
+        }),
       );
     },
   };
@@ -117,23 +371,34 @@ function createPublicationOwner(projection: SessionRowProjection) {
     rows: {
       ...rows,
       track,
-      prepareLifecycle<T>(prepare: () => Promise<T>) {
-        return track(limitLifecycle(prepare));
-      },
       withReadyRows<T>(
         queries: (config: SessionRowReadView["state"]["cfg"]) => readonly Lookup[],
         consume: (read: SessionRowReadView) => T,
         options?: SessionRowPreparationOptions,
+        publication?: QueuedPublicationOptions,
       ) {
-        return track(withReadySessionRows(rows, queries, consume, options));
+        return track(
+          withReadySessionRows(
+            {
+              withPreparedExactRows: (q, c, o) => rows.withPreparedExactRows(q, c, o, publication),
+            },
+            queries,
+            consume,
+            options,
+          ),
+        );
       },
     },
     async drain() {
       while (pending.size > 0) {
         await Promise.allSettled(pending);
       }
-      clearImmediate(reset);
-      reset = undefined;
+      clearImmediate(flushTimer);
+      flushTimer = undefined;
+      clearImmediate(tickTimer);
+      tickTimer = undefined;
+      clearImmediate(turnReset);
+      turnReset = undefined;
     },
   };
 }
@@ -159,33 +424,41 @@ export async function withPreparedEventRow(
     ancestors?: ReturnType<SessionRowProjection["ancestorRows"]>,
     record?: MaterializedRow,
   ) => void,
+  coalesceKey?: string,
+  onError?: (error: unknown) => void,
+  lifecycleLimited?: boolean,
 ) {
   if (!projection || !query) {
     publish();
     return;
   }
-  await runWithMainThreadTask("gateway:session-event", () =>
-    sessionEventPublicationRows(projection).withReadyRows(
-      () => [query],
-      (read) => {
-        const record = read.describe(query);
-        const ancestors = record ? projection.ancestorRows(record, read) : undefined;
-        const rows = record ? [record, ...(ancestors ?? [])] : [];
-        const children = new Set<string>();
-        for (const row of rows) {
-          for (const group of row.materialized.row.swarm?.groups ?? []) {
-            for (const child of group.children ?? []) {
-              children.add(child.sessionKey);
-            }
+  await sessionEventPublicationRows(projection).withReadyRows(
+    () => [query],
+    (read) => {
+      const record = read.describe(query);
+      const ancestors = record ? projection.ancestorRows(record, read) : undefined;
+      const rows = record ? [record, ...(ancestors ?? [])] : [];
+      const children = new Set<string>();
+      for (const row of rows) {
+        for (const group of row.materialized.row.swarm?.groups ?? []) {
+          for (const child of group.children ?? []) {
+            children.add(child.sessionKey);
           }
         }
-        for (const key of children) {
-          read.selectEntries({ key });
-        }
-        publish(read, ancestors, record);
-      },
-      { includeAncestors: true },
-    ),
+      }
+      for (const key of children) {
+        read.selectEntries({ key });
+      }
+      publish(read, ancestors, record);
+    },
+    { includeAncestors: true },
+    {
+      coalesceKey,
+      sessionKey: `${query.agentId}\0${query.key}`,
+      onError,
+      lifecycleLimited,
+      mainThreadTask: "gateway:session-event",
+    },
   );
 }
 
@@ -194,6 +467,7 @@ export async function withPreparedSessionEventRow(
   sessionKey: string,
   eventAgentId: string | undefined,
   publish: Parameters<typeof withPreparedEventRow>[2],
+  coalesceKey?: string,
 ) {
   if (!projection) {
     publish();
@@ -205,7 +479,12 @@ export async function withPreparedSessionEventRow(
     eventAgentId,
   )?.[1];
   if (routingAgentId) {
-    await withPreparedEventRow(projection, { key: sessionKey, agentId: routingAgentId }, publish);
+    await withPreparedEventRow(
+      projection,
+      { key: sessionKey, agentId: routingAgentId },
+      publish,
+      coalesceKey,
+    );
     return;
   }
   do {

@@ -5,6 +5,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import type { CompletedRequesterReview } from "../announce/subagent-announce-dispatch.js";
 import type { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
 import type { SubagentRunRecord, SubagentSessionEffects } from "./subagent-registry.types.js";
+import type { captureSubagentChildCleanupSource } from "./subagent-session-cleanup.js";
 
 type CaptureSubagentCompletionReply =
   (typeof import("../announce/subagent-announce.js"))["captureSubagentCompletionReply"];
@@ -24,7 +25,11 @@ export type SubagentLifecycleOptions = {
   countPendingDescendantRuns(
     rootSessionKey: string,
     assertCurrent: () => void,
-    options?: { excludeSettledDelivery?: boolean; childSessionKeys?: readonly string[] },
+    options?: {
+      excludeSettledDelivery?: boolean;
+      childSessionKeys?: readonly string[];
+      requesterAgentId?: string;
+    },
   ): Promise<number>;
   getLatestRunForChildSession(
     childSessionKey: string,
@@ -82,8 +87,17 @@ export interface SubagentLifecycleCompletionContext extends SubagentLifecycleCom
   startSubagentAnnounceCleanupFlow(entry: SubagentRunRecord): boolean;
 }
 
+export type SubagentCleanupResume = {
+  timer: ReturnType<typeof setTimeout>;
+  historyGeneration?: number;
+};
+
 export interface SubagentLifecycleCleanupContext extends SubagentLifecycleCommonContext {
-  readonly scheduledResumeTimers: Map<object, ReturnType<typeof setTimeout>>;
+  captureChildCleanupSource(
+    entry: SubagentRunRecord,
+    currentSession: Parameters<typeof captureSubagentChildCleanupSource>[2],
+  ): ReturnType<typeof captureSubagentChildCleanupSource>;
+  readonly scheduledResumeTimers: Map<object, SubagentCleanupResume>;
   readonly cleanupFailureCounts: WeakMap<object, number>;
   readonly cleanupReservations: Set<object>;
   readonly activeCleanupAttempts: Map<object, number>;
@@ -115,6 +129,12 @@ export type RequesterSettleWakeWait = {
 };
 
 export interface SubagentLifecycleWakeContext extends SubagentLifecycleCommonContext {
+  scheduleResume(
+    entry: SubagentRunRecord,
+    delayMs: number,
+    stateContext?: OpenClawStateWorkerContext,
+    options?: { waitForRegistryOutcome?: boolean },
+  ): void;
   readonly activeRequesterSettleWakes: Map<string, RequesterSettleWakeEvaluation>;
   readonly waitingRequesterSettleWakes: Map<string, RequesterSettleWakeWait>;
   resumeAncestorCleanup(settledEntry: SubagentRunRecord): void;

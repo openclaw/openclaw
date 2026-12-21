@@ -54,6 +54,7 @@ export type GatewayWsClient = PluginNodeCapabilityClient & {
   recoveryScope?: string;
   authPolicy?: GatewayAuthPolicy;
   presenceKey?: string;
+  presenceDeferred?: boolean;
   presenceSnapshot?: PresenceDeliverySnapshot;
   includeSessionMessageBodies?: boolean;
   personPresence?: { onlineSince: number; lastActivityAt?: number };

@@ -198,6 +198,7 @@ it
     "chunks-unavailable",
     "wrong-disk-build",
     "missing-middle",
+    "missing-old",
     "unfinished-middle",
     "forced-middle",
     "overlap",
@@ -360,13 +361,17 @@ it
   }
   const reason = Object.hasOwn(reasons, scenario) ? reasons[scenario] : handoff;
   const boots = [
-    [
-      scenario === "wrong-original-pid" ? 99 : 41,
-      1,
-      scenario === "overlap" ? 4 : 2,
-      scenario === "not-planned" ? "clean_stop" : "planned_restart",
-      reason,
-    ],
+    ...(scenario === "missing-old"
+      ? []
+      : [
+          [
+            scenario === "wrong-original-pid" ? 99 : 41,
+            1,
+            scenario === "overlap" ? 4 : 2,
+            scenario === "not-planned" ? "clean_stop" : "planned_restart",
+            reason,
+          ],
+        ]),
     ...(scenario === "missing-middle"
       ? []
       : [
@@ -475,6 +480,30 @@ SH
     expect(result.stderr).not.toContain(published);
     expect(result.stderr).not.toContain(candidate);
   }
+  const linkage = result.stderr
+    .split("\n")
+    .find((line) => line.startsWith("Published-running: rejected "));
+  if (scenario === "missing-middle" || scenario === "missing-old") {
+    expect(linkage).toBe(
+      `Published-running: rejected manager=true invocations=true first-process=true final-process=true boot-roles=${scenario === "missing-middle" ? "old,current" : "middle,current"} stop-pair=false`,
+    );
+  } else if (scenario === "conflicting-link") {
+    expect(linkage).toContain(
+      "first-process=false final-process=true boot-roles=old,other,current",
+    );
+  } else if (scenario === "duplicate-invocation" || scenario === "missing-invocation") {
+    expect(linkage).toContain("invocations=false first-process=false");
+  } else if (scenario === "foreign-manager") {
+    expect(linkage).toContain("manager=false");
+  } else if (scenario === "disk-exact" || scenario === "disk-wrong-job") {
+    expect(linkage).toContain(`stop-pair=${scenario === "disk-exact"}`);
+  } else if (
+    scenario === "one" ||
+    scenario === "supervisor-handoff" ||
+    scenario.endsWith("fallback")
+  ) {
+    expect(linkage).toBeUndefined();
+  }
   const failures: Record<string, string> = {
     unexplained: "reason:unexpected",
     "missing-reason": "reason:missing",
@@ -482,6 +511,7 @@ SH
     "extra-boot": "rows:extra",
     "wrong-disk-build": "disk:mismatch",
     "missing-middle": "rows:missing",
+    "missing-old": "rows:missing",
     "unfinished-middle": "middle-end:missing",
     "forced-middle": "middle-outcome:forced_stop",
     overlap: "old-to-middle:overlap",

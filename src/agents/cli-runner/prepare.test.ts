@@ -1253,16 +1253,14 @@ describe("prepareCliRunContext", () => {
     {
       name: "full guidance for a backend with native file tools",
       nativeToolMode: "always-on" as const,
-      transportsSystemPrompt: true,
       expectedText: "BOOTSTRAP.md below; follow before normal reply.",
     },
     {
       name: "limited guidance for a backend without native file tools",
       nativeToolMode: undefined,
-      transportsSystemPrompt: true,
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
-  ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+  ])("renders $name", async ({ nativeToolMode, expectedText }) => {
     registerTestMemoryPromptBuilder(({ availableTools }) =>
       availableTools.has("write") ? ["Native file save instructions"] : [],
     );
@@ -1278,7 +1276,7 @@ describe("prepareCliRunContext", () => {
       nativeToolMode,
       config: {
         ...createArgBackendConfig("test-cli"),
-        ...(transportsSystemPrompt ? { systemPromptArg: "--system-prompt" } : {}),
+        systemPromptArg: "--system-prompt",
         systemPromptWhen: "first",
       },
     });
