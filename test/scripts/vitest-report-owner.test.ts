@@ -4,7 +4,10 @@ import { afterAll, beforeAll, describe, it, vi, type TestContext } from "vitest"
 import { parseCLI, type CliOptions, type JsonTestResults } from "vitest/node";
 import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import type { VitestReportCapture } from "../../scripts/lib/vitest-report-capture.mts";
-import { canParallelizeVitestOutput } from "../../scripts/lib/vitest-report-owner.mts";
+import {
+  canParallelizeVitestOutput,
+  createVitestReportOwner,
+} from "../../scripts/lib/vitest-report-owner.mts";
 import {
   createVitestWorkerRun,
   type VitestWorkerRun,
@@ -104,6 +107,97 @@ it.for([
   },
 );
 
+it("checks native list destinations before writing", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const cwd = lifetime.createTempDir("native-json-destination-");
+    const output = path.join(cwd, "results.json");
+    fs.writeFileSync(output, "retained output");
+    const invocation = (config: string, destination = output) => ({
+      config,
+      args: ["--config", config, "list", `--json=${destination}`],
+    });
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
+        cwd,
+      ),
+    ).rejects.toThrow("require distinct report destinations");
+    expect(text(output)).toBe("retained output");
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts", path.join(cwd, "other.json"))],
+        cwd,
+      ),
+    ).resolves.toBeNull();
+    await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts")].map(({ config, args }) => ({
+          config,
+          args: [...args, "--help"],
+        })),
+        cwd,
+      ),
+    ).resolves.toBeNull();
+    expect(log).not.toHaveBeenCalled();
+  });
+});
+
+it("rejects report paths through the same directory alias", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const root = lifetime.createTempDir("list-path-alias-");
+    const directory = path.join(root, "reports");
+    const alias = path.join(root, "current");
+    fs.mkdirSync(directory);
+    fs.symlinkSync(directory, alias, "junction");
+    const output = path.join(directory, "result.json");
+    fs.writeFileSync(output, "retained inventory");
+    await expect(
+      createVitestReportOwner(
+        [
+          { config: "first", args: ["list", `--json=${output}`] },
+          { config: "second", args: ["list", `--json=${path.join(alias, "result.json")}`] },
+        ],
+        root,
+      ),
+    ).rejects.toThrow("distinct report destinations");
+    expect(text(output)).toBe("retained inventory");
+  });
+});
+
+it("reserves explicit sibling coverage directories", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const root = lifetime.createTempDir("list-coverage-output-");
+    const output = path.join(root, "coverage", "coverage-final.json");
+    await expect(
+      createVitestReportOwner(
+        [
+          { config: "first", args: ["list", `--json=${output}`] },
+          {
+            config: "second",
+            args: [
+              "run",
+              "--coverage",
+              "--coverage.reporter=json",
+              "--coverage.reportsDirectory=coverage",
+            ],
+          },
+        ],
+        root,
+      ),
+    ).rejects.toThrow("outside sibling coverage report directories");
+    expect(fs.existsSync(output)).toBe(false);
+  });
+});
+
 describe.skipIf(process.platform === "win32")("native multi-invocation report ownership", () => {
   const cacheLifetime = createFixtureLifetime();
   let cacheRoot: string;
@@ -162,6 +256,439 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
     },
   }).concurrent;
+
+  reportTest.for(["list", "bench"])(
+    "samples timing from the executed command: %s",
+    async (command, { expect, reports }) => {
+      const output = path.join(reports.root, "command-timings.json");
+      const result = await reports.run(command === "bench" ? "bench-filter" : "single", {
+        entry: "projects",
+        report: false,
+        nativeArgs: [command],
+        env: { OPENCLAW_TEST_PROJECTS_TIMINGS: "1", OPENCLAW_TEST_PROJECTS_TIMINGS_PATH: output },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      if (command === "bench") {
+        expect(text(reports.root, "reports/executed.jsonl")).toContain("alpha/one");
+      }
+      const configs = fs.existsSync(output) ? JSON.parse(text(output)).configs : {};
+      expect(Object.keys(configs)).toHaveLength(command === "list" ? 0 : 1);
+    },
+  );
+
+  reportTest(
+    "keeps rebuilt validator diagnostics off JSON inventory stdout",
+    async ({ expect, reports }) => {
+      const result = await reports.run("changed-selection", {
+        entry: "projects",
+        report: false,
+        validatorOutput: true,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toContain("[gateway:validators] fixture generated");
+      expect(JSON.parse(result.stdout)).toHaveLength(1);
+    },
+  );
+
+  reportTest.for([false, true])(
+    "keeps execution when a filename filter is list (implicit=%s)",
+    async (implicitRun, { expect, reports }) => {
+      const result = await reports.run("file-list", {
+        report: false,
+        nativeArgs: ["list"],
+        implicitRun,
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(text(reports.root, "reports/executed.jsonl")).toContain("alpha/one");
+    },
+  );
+
+  reportTest(
+    "checks valid list siblings when another invocation is malformed",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/listing.json");
+      fs.writeFileSync(output, "existing report");
+      const result = await reports.run("mixed-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("distinct report destinations");
+      expect(text(output)).toBe("existing report");
+    },
+  );
+
+  reportTest.for([
+    { stdout: false, filter: undefined },
+    { stdout: true, filter: undefined },
+    { stdout: true, filter: "extensions" },
+  ])(
+    "publishes an empty changed JSON inventory (%j)",
+    async ({ stdout, filter }, { expect, reports }) => {
+      const output = path.join(reports.root, "reports/empty-inventory.json");
+      fs.writeFileSync(output, '[{"file":"stale.test.ts"}]');
+      const result = await reports.run("empty-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: [
+          "list",
+          ...(filter ? [filter] : []),
+          "--filesOnly",
+          stdout ? "--json" : `--json=${output}`,
+        ],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(stdout ? result.stdout : text(output))).toEqual([]);
+      expect(result.stderr).toContain("no changed test targets; skipping Vitest");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for([
+    { mode: "changed-selection", filter: undefined, projectFilter: false },
+    { mode: "changed-selection", filter: "unmatched-filter", projectFilter: false },
+    { mode: "changed-selection", filter: "models.set", projectFilter: false },
+    { mode: "changed-package", filter: undefined, projectFilter: false },
+    { mode: "changed-package", filter: "app-sdk", projectFilter: false },
+    { mode: "changed-package", filter: "app-sdk", projectFilter: true },
+  ] as const)(
+    "intersects a changed listing with its native filter: %j",
+    async ({ mode, filter, projectFilter }, { expect, reports }) => {
+      const result = await reports.run(mode, {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: [
+          "list",
+          ...(filter ? [filter] : []),
+          ...(projectFilter ? ["--project", "package-contract"] : []),
+          "--filesOnly",
+          "--json",
+        ],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file))).toEqual(
+        filter === "unmatched-filter"
+          ? []
+          : [
+              path.normalize(
+                mode === "changed-package"
+                  ? "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts"
+                  : "src/commands/models.set.e2e.test.ts",
+              ),
+            ],
+      );
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "keeps an absolute inherited changed file in native listing",
+    async ({ expect, reports }) => {
+      const file = "src/commands/models.set.e2e.test.ts";
+      const includeFile = path.join(reports.root, "absolute-includes.json");
+      fs.writeFileSync(includeFile, JSON.stringify([path.join(reports.root, file)]));
+      const result = await reports.run("changed-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_VITEST_INCLUDE_FILE: includeFile, OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file: selected }) => path.relative(reports.root, selected))).toEqual([
+        path.normalize(file),
+      ]);
+    },
+  );
+
+  reportTest(
+    "keeps native listing filters inside explicit file scope",
+    async ({ expect, reports }) => {
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "unmatched-filter", "--filesOnly", "--json"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual([]);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for([false, true])(
+    "rejects a project filter across mixed E2E configs before listing (watch flag: %s)",
+    async (watch, { expect, reports }) => {
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: [
+          "test/vitest/vitest.e2e.config.ts",
+          "test/vitest/vitest.package-contract.config.ts",
+        ],
+        nativeArgs: [
+          "list",
+          "--project",
+          "package-contract",
+          "--filesOnly",
+          ...(watch ? ["--watch"] : []),
+        ],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Native --project filters require one selected config");
+      expect(result.stdout).toBe("");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "rejects a project filter across mixed E2E files before listing",
+    async ({ expect, reports }) => {
+      const ordinary = "src/commands/models.set.e2e.test.ts";
+      fs.mkdirSync(path.join(reports.root, "src/commands"), { recursive: true });
+      fs.writeFileSync(path.join(reports.root, ordinary), "");
+      const packaged = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: [packaged, ordinary],
+        nativeArgs: ["list", "--project", "package-contract", "--filesOnly"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Native --project filters require one selected config");
+      expect(result.stdout).toBe("");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for(["packages/sdk/**/*.test.*", "packages/sdk/**/app-sdk*"])(
+    "lists an inherited package glob without evaluating the E2E inventory: %s",
+    async (pattern, { expect, reports }) => {
+      const includeFile = path.join(reports.root, "package-includes.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["test/vitest/vitest.package-contract.config.ts"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_VITEST_INCLUDE_FILE: includeFile, OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file))).toEqual([
+        path.normalize("packages/sdk/src/app-sdk-external-boundary.e2e.test.ts"),
+      ]);
+    },
+  );
+
+  reportTest(
+    "lists inherited extension files in one JSON invocation",
+    async ({ expect, reports }) => {
+      const result = await reports.run("chunks", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json"],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file)).toSorted()).toEqual(
+        reportChunkTestFiles.map((file) => path.normalize(file)).toSorted(),
+      );
+    },
+  );
+
+  reportTest(
+    "rejects invalid list arguments before a valid sibling writes",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/retained-list.json");
+      fs.writeFileSync(output, "retained inventory");
+      const result = await reports.run("invalid-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(text(output)).toBe("retained inventory");
+    },
+  );
+
+  reportTest.for(["--unknown-option", "--help"])(
+    "preserves native CLI handling for an empty listing: %s",
+    async (control, { expect, reports }) => {
+      const output = path.join(reports.root, "reports/retained-inventory.json");
+      fs.writeFileSync(output, "retained inventory");
+      const result = await reports.run("empty-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`, control],
+      });
+      expect(result.code, result.stderr).toBe(control === "--help" ? 0 : 1);
+      if (control === "--help") {
+        expect(result.stdout).toContain("Usage:");
+      } else {
+        expect(result.stderr).toContain("Unknown option");
+      }
+      expect(text(output)).toBe("retained inventory");
+    },
+  );
+
+  reportTest.for(["single", "serial"] as const)(
+    "preserves native usage-error status for malformed listing (%s)",
+    async (mode, { expect, reports }) => {
+      const result = await reports.run(mode, {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--config=missing.config.ts"],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest("lists project files without executing tests", async ({ expect, reports }) => {
+    const result = await reports.run("serial", {
+      entry: "projects",
+      report: false,
+      nativeArgs: ["--staticParseConcurrency", "2", "list", "--filesOnly"],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toContain("alpha.test.ts");
+    expect(result.stdout).toContain("beta.test.ts");
+    expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+  });
+
+  reportTest.for([false, true])(
+    "keeps bare JSON listing on stdout without overwriting its selected file (separator=%s)",
+    async (separator, { expect, reports }) => {
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: [
+          "list",
+          "--filesOnly",
+          "--json",
+          ...(separator ? ["--", "src/commands/models.set.e2e.test.ts"] : []),
+        ],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("models.set.e2e.test.ts");
+      expect(
+        fs.readFileSync(path.join(reports.root, "src/commands/models.set.e2e.test.ts")),
+      ).toEqual(result.originalSource);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "keeps a bare JSON flag before the wrapper separator on stdout",
+    async ({ expect, reports }) => {
+      const file = "src/commands/models.set.e2e.test.ts";
+      const result = await reports.run("file-list", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--json"],
+        nativeArgs: ["list", file, "--filesOnly"],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(reports.root, file))).toEqual(result.originalSource);
+      expect(JSON.parse(result.stdout)).toBeDefined();
+    },
+  );
+
+  reportTest(
+    "keeps native usage status for unknown listing options",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json=reports/invalid.json", "--unknown-option"],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Unknown option");
+      expect(fs.existsSync(path.join(reports.root, "reports/invalid.json"))).toBe(false);
+    },
+  );
+
+  reportTest("preserves the direct runner native list separator", async ({ expect, reports }) => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const result = await reports.run("file-list", {
+      implicitRun: true,
+      report: false,
+      nativeArgs: ["--", "list", "--filesOnly", "--json", "--", file],
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toBeDefined();
+    expect(fs.readFileSync(path.join(reports.root, file))).toEqual(result.originalSource);
+    expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+  });
+
+  reportTest(
+    "preserves the existing native list report on a project collision",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/result.json");
+      fs.writeFileSync(output, "retained output");
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json", output],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("require distinct report destinations");
+      expect(text(output)).toBe("retained output");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest("rejects boolean false JSON stdout across projects", async ({ expect, reports }) => {
+    const result = await reports.run("serial", {
+      entry: "projects",
+      report: false,
+      nativeArgs: ["list", "--filesOnly", "--no-json"],
+    });
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.stderr).toContain("JSON stdout requires one project");
+  });
+
+  reportTest(
+    "rejects multiple project JSON stdout streams before launching",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json"],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("JSON stdout requires one project");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "rejects multiple project JSON tag listings before launching",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--listTags=json"],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("JSON stdout requires one project");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
 
   reportTest.for([
     ["serial", "projects", false, "SIGABRT", 134],
@@ -718,7 +1245,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     ["missing without help", ["--pool", "--no-help"], "error", true],
     ["named run version", ["--version"], "tests", true],
     ["negated version", ["--no-version"], "tests", false],
-    ["wrapper consumes separators", ["--", "--help"], "help", true],
+    ["native separator preserves execution", ["--", "--help"], "tests", true],
     ["list tags", ["--listTags"], "native-error", true],
     ["clear cache", ["--clearCache"], "idle", true],
     ["standalone", ["--standalone"], "native-error", true],
@@ -728,7 +1255,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "classifies native report admission: %s",
     ([, nativeArgs, kind], { expect }) => {
       const execution = parseVitestExecutionArgs(["run", ...nativeArgs], parseCLI);
-      expect(execution !== null).toBe(kind === "tests" || nativeArgs[0] === "--");
+      expect(execution !== null).toBe(kind === "tests");
       if (execution) {
         expect(execution.filter).toEqual([]);
       }

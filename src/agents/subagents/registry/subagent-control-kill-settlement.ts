@@ -30,6 +30,7 @@ import {
 } from "./subagent-registry.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentObligationRetired } from "./subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 type SubagentKillClaim = NonNullable<Awaited<ReturnType<typeof claimSubagentRunKill>>>;
 
@@ -37,6 +38,7 @@ type SubagentKillSettlementOwnerParams = {
   currentEntry: () => SubagentRunRecord | undefined;
   isCurrent: () => boolean;
   assertState: () => void;
+  assertCancellationCurrent: () => void;
   targetState: () => SubagentKillTargetState | undefined;
   getClaim: () => SubagentKillClaim | undefined;
   session: SubagentKillSession;
@@ -83,25 +85,40 @@ export function createSubagentKillSettlementOwner(params: SubagentKillSettlement
     }
   };
 
+  const canRetireObligations = (entry: SubagentRunRecord) =>
+    params.isCurrent() &&
+    (isSubagentObligationRetired(entry) ||
+      (params.suppressTaskDelivery === true &&
+        entry.execution.status === "terminal" &&
+        !isSubagentPausedByYield(entry)));
+
   const retireObligations = async (
     result: SubagentRunKillResult,
   ): Promise<SubagentRunKillResult> => {
     const current = params.currentEntry();
-    if (!current || !isSubagentObligationRetired(current)) {
+    if (result.superseded || result.declined || !current || !canRetireObligations(current)) {
       return result;
     }
+    const retiringCompletion = current.endedReason !== SUBAGENT_ENDED_REASON_KILLED;
     try {
-      await retireSubagentObligations(
+      const continuationRetired = await retireSubagentObligations(
         current,
         () => {
+          params.assertState();
+          if (retiringCompletion) {
+            params.assertCancellationCurrent();
+          }
           const selected = getCurrentSubagentRunOwner(subagentRuns, current);
-          if (!selected || !isSubagentObligationRetired(selected)) {
-            throw new Error("Killed subagent row changed before obligation retirement.");
+          if (!selected || !canRetireObligations(selected)) {
+            throw new Error("Subagent row changed before obligation retirement.");
           }
         },
-        { requesterNotified: params.suppressTaskDelivery },
+        {
+          requesterNotified: params.suppressTaskDelivery,
+          retirePendingDelivery: params.suppressTaskDelivery,
+        },
       );
-      return result;
+      return continuationRetired ? { ...result, continuationRetired: true } : result;
     } catch (error) {
       if (hasSqliteWorkerOutcomeUnknown(error)) {
         throw error;

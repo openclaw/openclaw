@@ -9,10 +9,11 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
 import {
-  removeForExpiry,
+  finishRetiredCheckoutForExpiryFixture,
   waitForRetiredCheckoutCleanup,
 } from "../../agents/worktrees/service.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -178,6 +179,18 @@ it.each(["canonical", "projection"] as const)(
 );
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("cleans checkout files with the enclosing projection staging directory", async () => {
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const projection = await prepare();
+  const parent = path.dirname(projection);
+  const stagingRemovals = remove.mock.calls
+    .map(([destination]) => destination)
+    .filter((destination) => destination.startsWith(path.join(parent, ".prepare-")));
+  expect(stagingRemovals.map(path.dirname)).toEqual([parent]);
+  expect((await fs.readdir(parent)).filter((entry) => entry.startsWith(".prepare-"))).toEqual([]);
+  await expectText(projection, "source.txt", "original\n");
+});
 
 it("isolates cold capacity", ({ signal }) => proveColdPreparationCapacityIsolation(owner, signal));
 
@@ -913,8 +926,9 @@ it("reports successful native eviction and restores accepted workspace contents"
 it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
-  const removed = await removeForExpiry(service, owner.worktree);
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
   expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
   const gitWorker = await import("../../infra/git-worker.js");
   using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");

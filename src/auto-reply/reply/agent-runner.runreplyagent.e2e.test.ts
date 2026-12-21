@@ -2630,13 +2630,9 @@ describe("runReplyAgent typing", () => {
       } else {
         expect(typing.startTypingOnText).toHaveBeenCalledWith(typingText);
       }
-      if (expected === undefined) {
-        expect(onToolResult).not.toHaveBeenCalled();
-      } else {
-        expect(onToolResult).toHaveBeenCalledExactlyOnceWith(expected);
-        if (!("text" in expected)) {
-          expect(onToolResult.mock.calls[0]?.[0].text).toBeUndefined();
-        }
+      expect(onToolResult).toHaveBeenCalledExactlyOnceWith(expected);
+      if (!("text" in expected)) {
+        expect(onToolResult.mock.calls[0]?.[0].text).toBeUndefined();
       }
     },
   );

@@ -73,6 +73,13 @@ type TranscriptMirrorResolution =
   | { kind: "blocked"; owner: TranscriptMirrorOwner }
   | { kind: "owner"; owner: TranscriptMirrorOwner };
 
+function matchesTranscriptSessionId(
+  entry: { sessionId: string } | undefined,
+  sessionId: string | undefined,
+): boolean {
+  return sessionId !== undefined && entry?.sessionId === sessionId;
+}
+
 function resolveTranscriptMirrorOwner(
   payloads: readonly ReplyPayload[],
 ): TranscriptMirrorResolution {
@@ -276,7 +283,10 @@ export async function finalizeChatSendDispatchedReplies(
     const useTranscriptMirrorOwner = Boolean(
       transcriptMirrorResolution.kind === "owner" &&
       transcriptMirrorOwner &&
-      requestedTranscriptSession?.entry?.sessionId === transcriptMirrorOwner.expectedSessionId,
+      matchesTranscriptSessionId(
+        requestedTranscriptSession?.entry,
+        transcriptMirrorOwner.expectedSessionId,
+      ),
     );
     if (transcriptMirrorResolution.kind === "owner" && !useTranscriptMirrorOwner) {
       context.logGateway.warn(
@@ -360,6 +370,12 @@ export async function finalizeChatSendDispatchedReplies(
       canAppendAssistantTranscript &&
       (transcriptReply || persistedContentForAppend?.length),
     );
+    const directCommand =
+      params.commandText !== undefined &&
+      params.state === "final" &&
+      !useTranscriptMirrorOwner &&
+      matchesTranscriptSessionId(latestEntry, backingSessionId) &&
+      latestStorePath === session.storePath;
     const commandText = params.commandText;
     const deferCommandTranscript =
       !runtimeOwnsTranscript &&
@@ -430,6 +446,7 @@ export async function finalizeChatSendDispatchedReplies(
                 storePath: committed?.storePath ?? latestStorePath,
                 agentId: committed?.agentId ?? transcriptAgentId,
                 idempotencyKey: clientRunId,
+                ...(directCommand ? { commandRunId: clientRunId } : {}),
                 eventId: deferredReplyEventId,
                 stopReason,
                 ttsSupplement: ttsSupplementMarker,
@@ -501,12 +518,16 @@ export async function finalizeChatSendDispatchedReplies(
           storePath: latestStorePath,
           agentId: transcriptAgentId,
           idempotencyKey: clientRunId,
+          ...(directCommand ? { commandRunId: clientRunId } : {}),
           stopReason,
           ttsSupplement: ttsSupplementMarker,
           ...(contextFreeCommand ? { contextFreeCommand: true } : {}),
           config: cfg,
           onMessageCommitted: retainCommittedChatReplyMedia,
         });
+        if (appended.commandConflict) {
+          throw new Error(appended.error);
+        }
         if (appended.ok) {
           message = broadcastAssistantContent?.length
             ? applyAssistantDeliveryDirectives({

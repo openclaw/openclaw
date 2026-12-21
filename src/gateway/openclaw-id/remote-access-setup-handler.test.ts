@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
 const ISSUER = "https://issuer.example.test/api/auth";
@@ -186,6 +187,7 @@ const service = {
   connectionIdentity: vi.fn(async () => ({ kind: "none" })),
   ownerDeviceCount: vi.fn(async () => 1),
   status: vi.fn(() => ({ state: "on" })),
+  unavailableV2Status: async () => undefined,
 };
 const logGateway = { info: vi.fn(), warn: vi.fn() };
 
@@ -249,9 +251,10 @@ describe("Turn on remote access over a personal sign-in", () => {
       await authority(josh, { action: "prepare", enrollmentCode: "c", name: "lab" }),
     ).toMatchObject({ ok: true });
     const committed = await authority(josh, { ...commitParams, idToken: token });
-    expect(committed).toMatchObject({
-      ok: true,
-      payload: { linked: true, profileLink: "linked", publication: { state: "published" } },
+    expectRpcSuccess(committed, {
+      linked: true,
+      profileLink: "linked",
+      publication: { state: "published" },
     });
     expect(service.checkClawName).toHaveBeenCalledWith("local_operator", expect.anything());
     expect(service.prepareLink).toHaveBeenCalledWith("local_operator", expect.anything());
@@ -312,9 +315,9 @@ describe("Turn on remote access over a personal sign-in", () => {
   it("keeps the claw linked but reports why the profile was not linked", async () => {
     const josh = admin();
     for (const presented of [undefined, idToken({ iss: ISSUER, aud: "control-ui", sub: "x" })]) {
-      expect(await authority(josh, { ...commitParams, idToken: presented })).toMatchObject({
-        ok: true,
-        payload: { linked: true, profileLink: "sign_in_not_held" },
+      expectRpcSuccess(await authority(josh, { ...commitParams, idToken: presented }), {
+        linked: true,
+        profileLink: "sign_in_not_held",
       });
     }
     const graham = { ...member(), connect: admin().connect };
@@ -354,9 +357,9 @@ describe("Turn on remote access over a personal sign-in", () => {
   });
 
   it("links nothing for the loopback operator", async () => {
-    expect(await authority(loopback(), commitParams)).toMatchObject({
-      ok: true,
-      payload: { linked: true, profileLink: null },
+    expectRpcSuccess(await authority(loopback(), commitParams), {
+      linked: true,
+      profileLink: null,
     });
     expect(store.link).not.toHaveBeenCalled();
     expect(logGateway.info).toHaveBeenCalledWith(
@@ -446,9 +449,8 @@ describe("Turn on remote access over a personal sign-in", () => {
     expect(await authority(admin(), { action: "account_link_code", idToken: "t" })).toMatchObject({
       ok: true,
     });
-    expect(await authority(admin(), { action: "publish", enrollmentCode: "c" })).toMatchObject({
-      ok: true,
-      payload: { publication: { state: "published" } },
+    expectRpcSuccess(await authority(admin(), { action: "publish", enrollmentCode: "c" }), {
+      publication: { state: "published" },
     });
     expect(service.publish).toHaveBeenCalledWith("c");
     expect(logGateway.info).toHaveBeenCalledWith(
@@ -460,12 +462,9 @@ describe("Turn on remote access over a personal sign-in", () => {
   });
 
   it("reports who may turn on remote access, and the publication to a personal admin", async () => {
-    expect(await call("openclawId.status", admin(), {})).toMatchObject({
-      ok: true,
-      payload: {
-        remoteAccessSetup: "personal_admin",
-        publication: { state: "failed", code: "needs_link_code" },
-      },
+    expectRpcSuccess(await call("openclawId.status", admin(), {}), {
+      remoteAccessSetup: "personal_admin",
+      publication: { state: "failed", code: "needs_link_code" },
     });
     const graham = await call("openclawId.status", member(), {});
     expect(graham).toMatchObject({ ok: true, payload: { remoteAccessSetup: null } });

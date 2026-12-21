@@ -52,8 +52,9 @@ it("fills an initially short transcript when its first geometry settles without 
   connectPaneTestView(pane);
   document.body.append(pane.element);
   await pane.updateComplete;
-  await vi.dynamicImportSettled();
-  const root = expectDefined(pane.transcript.scrollElement, "mounted transcript scrollport");
+  const root = await vi.waitFor(() =>
+    expectDefined(pane.transcript.scrollElement, "mounted transcript scrollport"),
+  );
   expect(pane.transcript.isPositionSettled).toBe(false);
   expect(historyRequest).not.toHaveBeenCalled();
 

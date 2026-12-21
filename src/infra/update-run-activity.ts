@@ -53,13 +53,17 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
-function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
+export function isPendingUpdateRunActivation(record: UpdateRunRecord): boolean {
+  if (record.phase !== "activating" || recordedUpdateRunDrivers(record).length) {
+    return false;
+  }
   const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  return trial?.phase === "pending" && trial.runId === record.runId;
+}
+
+function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
   const run = (command: string) => `\`${formatCliCommand(`openclaw ${command}`)}\``;
-  return record.phase === "activating" &&
-    !recordedUpdateRunDrivers(record).length &&
-    trial?.phase === "pending" &&
-    trial.runId === record.runId
+  return isPendingUpdateRunActivation(record)
     ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
     : undefined;
 }

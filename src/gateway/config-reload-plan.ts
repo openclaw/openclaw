@@ -3,7 +3,7 @@ import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
+import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
@@ -195,6 +195,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "gateway.controlUi.experimental.audioRecordings",
       "gateway.controlUi.allowedOrigins",
       "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
       "gateway.nodes.browser",
@@ -520,7 +521,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-export function isPluginInstallTimestampPath(path: string): boolean {
+function isPluginInstallTimestampPath(path: string): boolean {
   return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
@@ -554,6 +555,12 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
       if (prevRecord[key] !== nextRecord[key]) {
         noopPaths.push(`plugins.installs.${id}.${key}`);
       }
+    }
+    if (
+      prevRecord.spec !== nextRecord.spec &&
+      artifactKey(prevRecord) === artifactKey(nextRecord)
+    ) {
+      noopPaths.push(`plugins.installs.${id}.spec`);
     }
   }
 
@@ -639,7 +646,12 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const kind = rule?.kind ?? "restart";
+    const v2Authority =
+      matchesReloadPrefix(path, "gateway.openclawId") &&
+      (path === "gateway.openclawId.protocol" ||
+        options.previousConfig?.gateway?.openclawId?.protocol === "v2" ||
+        options.candidateConfig?.gateway?.openclawId?.protocol === "v2");
+    const kind = v2Authority ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&

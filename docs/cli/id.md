@@ -11,7 +11,7 @@ title: "OpenClaw ID"
 
 OpenClaw ID remote access of the Gateway on this machine (an experimental Lab, see
 [Remote access with OpenClaw ID](/concepts/experimental-features#make-a-claw-reachable)).
-Run these commands on the computer that runs the claw: the Gateway accepts `rebind` and
+Run these commands on the computer that runs the claw: the Gateway accepts `rebind`, `reset` and
 `unlink` only from a direct-loopback client, never over the tunnel or another network.
 
 ## Common options
@@ -31,6 +31,10 @@ Shows whether remote access is on, the claw's hostname, its binding number with 
 Discovery has, the connection keys (endpoint key and Gateway key) as short fingerprints,
 and the last publication.
 
+If another copy of this claw is serving remote access, stop the Gateway on the old
+computer. This copy takes over automatically. If the old Gateway stopped without
+releasing its registration, the wait can be up to 5 minutes.
+
 When a key file is missing or holds a different key, status says so:
 
 - `keys_missing`: "Remote access is off: this claw's connection keys are missing from this
@@ -41,6 +45,40 @@ When a key file is missing or holds a different key, status says so:
 The Gateway keeps running for everything on this computer. Only remote access is off, and
 no new key is created on its own: restore the original files under
 `<state dir>/openclaw-id/`, or move the claw to new keys.
+
+## Reset all remote access
+
+On a v2 claw, use **Reset remote access** in the local Control UI account menu or run:
+
+```bash
+openclaw id reset
+openclaw id reset --status
+openclaw id reset --cancel
+```
+
+Review the impact and type the hostname. `--yes` skips typing the hostname, not owner
+approval. On another device, open the displayed URL, sign in with the owner's OpenClaw ID,
+enter the code and compare the counts with the local preview before you save the new
+recovery kit and approve the reset. The approval page estimates how many active jobs
+will pause or continue. **Unknown** means the Gateway couldn't count them. The reset
+signature doesn't cover these estimates.
+
+All OpenClaw ID devices lose access, including yours. Memberships, old kits, invites,
+pending approvals, nodes and ID sessions become invalid. Scheduled work that relies on
+those permissions stops. The address, data and local access stay in place.
+
+`--status` checks once. Running `reset` again follows an active request. You can cancel
+only before the Gateway starts applying the reset. While publication is pending, remote
+access stays closed. After publication, set up a device again with the new kit.
+
+In the local Control UI or on your new device, open **Automations** and review the list
+of automations the reset paused. Choose **Turn all back on** and confirm. Automations
+that were off stay off. The result lists any automations OpenClaw skipped, including
+ones that changed while you reviewed them. Each member must rejoin and review their own
+automations.
+
+The command exits with `0` on completion, `1` on failure or `2` on expiration or
+cancellation. With `--json`, starting requires `--yes` and each update is one JSON line.
 
 ## Move to new keys
 
@@ -116,6 +154,19 @@ A move does not review who has access. If you think a key leaked, also check **Y
 devices** and **People**.
 
 ## Unlink
+
+On v2, choose **Unlink** in your OpenClaw ID account. Sign in again and confirm the
+claw's address. This works even if the computer is offline or you lost both the computer
+and kit. The local **Unlink from OpenClaw ID** menu item opens the same account page.
+`openclaw id unlink` prints the link. `--yes` cannot bypass account confirmation.
+
+The old claw ID is retired. When the Gateway next checks its registration, it stops the
+tunnel and forgets remote access. Local data, settings and automations stay on the
+computer. Work that needed remote access loses that access. The same account can use
+normal setup to reuse the address with a new claw ID. Old devices and invitations no
+longer work. Invite people and pair nodes again.
+
+### Unlink a v1 claw
 
 ```bash
 openclaw id unlink

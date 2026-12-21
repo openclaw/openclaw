@@ -1,5 +1,6 @@
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import {
+  MAX_AUDIO_BYTES,
   MAX_DOCUMENT_BYTES,
   MAX_VIDEO_BYTES,
   mediaKindFromMime,
@@ -13,12 +14,14 @@ import {
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
+import { restoreRecordingIntent } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -133,10 +136,12 @@ export function restoreChatEditorDraft(
   releaseChatAttachmentPayloads(current);
   const attachments: ChatAttachment[] = [];
   let incomplete = result.editorAttachmentsIncomplete;
-  for (const { mimeType, data, fileName } of result.editorAttachments ?? []) {
+  for (const { type, mimeType, data, fileName } of result.editorAttachments ?? []) {
     const kind = mediaKindFromMime(mimeType);
-    const limit =
-      kind === "document"
+    const recording = restoreRecordingIntent(type, mimeType);
+    const limit = recording.recordedAudio
+      ? MAX_AUDIO_BYTES
+      : kind === "document"
         ? MAX_DOCUMENT_BYTES
         : kind === "video"
           ? MAX_VIDEO_BYTES
@@ -152,6 +157,7 @@ export function restoreChatEditorDraft(
     attachments.push({
       id: generateAttachmentId(),
       mimeType,
+      ...recording,
       ...(fileName ? { fileName } : {}),
       dataUrl: `data:${mimeType};base64,${data}`,
     });
@@ -195,6 +201,7 @@ export async function rewindChatHistory(
         .slice(0, Math.max(0, rewindIndex))
         .filter((entry) => !entry.pending)
         .map((entry) => entry.message);
+      clearRetainedReconnectReply(state);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
       await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
     };
@@ -251,6 +258,7 @@ export async function switchChatHistoryBranch(
     if (!viewMatches()) {
       return false;
     }
+    clearRetainedReconnectReply(state);
     resetChatHistoryProjection(state, agentParams.agentId);
     await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
     return viewIsCurrent();

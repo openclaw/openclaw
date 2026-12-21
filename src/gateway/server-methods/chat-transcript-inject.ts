@@ -1,5 +1,6 @@
 import type { HumanMention } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
+import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import { makeZeroUsageSnapshot } from "../../agents/usage.js";
 import { CommandTranscriptDestinationChangedError } from "../../config/sessions/command-transcript-destination-error.js";
 import {
@@ -7,10 +8,13 @@ import {
   type SessionTranscriptTurnPersistOptions,
 } from "../../config/sessions/session-accessor.js";
 import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
-import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  attachSessionTranscriptRunId,
+  readSessionTranscriptRunId,
+} from "../../sessions/transcript-events.js";
 import {
   ASSISTANT_DISPLAY_CONTENT_FIELD,
   projectAssistantDisplayContent,
@@ -26,6 +30,7 @@ export type GatewayInjectedTranscriptAppendResult = {
   messageId?: string;
   message?: Record<string, unknown>;
   replayed?: true;
+  commandConflict?: true;
   skipped?: boolean;
   error?: string;
   destinationChanged?: true;
@@ -54,11 +59,16 @@ function resolveInjectedAssistantContent(params: {
   return [{ type: "text", text: `${labelPrefix}${params.message}` }];
 }
 
-export async function appendInjectedAssistantMessageToTranscript(params: {
+type InjectedTranscriptAppendOptions = Pick<
+  SessionTranscriptTurnPersistOptions,
+  | "assertCurrent"
+  | "config"
+  | "expectedSessionId"
+  | "expectedLifecycleRevision"
+  | "onMessageCommitted"
+> & {
   storePath: string | undefined;
   sessionId: string;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
   sessionKey: string;
   agentId?: string;
   message: string;
@@ -67,6 +77,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   content?: Array<Record<string, unknown>>;
   idempotencyKey?: string;
   eventId?: string;
+  commandRunId?: string;
   stopReason?: "stop" | "aborted";
   abortMeta?: {
     aborted: true;
@@ -79,10 +90,11 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   humanMentions?: readonly HumanMention[];
   notificationHash?: string;
   literal?: true;
-  assertCurrent?: () => void;
-  config?: OpenClawConfig;
-  onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
-}): Promise<GatewayInjectedTranscriptAppendResult> {
+};
+
+export async function appendInjectedAssistantMessageToTranscript(
+  params: InjectedTranscriptAppendOptions,
+): Promise<GatewayInjectedTranscriptAppendResult> {
   if (!params.sessionKey.trim() || !params.sessionId.trim() || !params.storePath) {
     return { ok: false, error: "transcript identity not resolved" };
   }
@@ -168,14 +180,15 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     sessionKey: params.sessionKey,
     ...(params.agentId ? { agentId: params.agentId } : {}),
   };
+  const { config, expectedLifecycleRevision } = params;
   try {
     if (params.abortMeta?.producerSettled) {
       const result = await appendAbortedSessionTranscriptPartial(scope, {
         runId: params.abortMeta.runId,
         message: messageBody,
-        expectedLifecycleRevision: params.expectedLifecycleRevision,
+        expectedLifecycleRevision,
         now,
-        config: params.config,
+        config,
       });
       if (!result.ok) {
         return { ok: false, error: result.error.code };
@@ -190,21 +203,39 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         message: projectAssistantDisplayContent(append.message),
       };
     }
+    const commandMessage = params.commandRunId
+      ? attachSessionTranscriptRunId(messageBody, params.commandRunId)
+      : undefined;
+    let commandConflict = false;
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
-      expectedLifecycleRevision: params.expectedLifecycleRevision,
+      expectedLifecycleRevision,
       updateMode: "inline",
-      onMessageCommitted: params.onMessageCommitted,
+      onMessageCommitted: commandMessage
+        ? (receipt, accept, committed) => {
+            if (!receipt.appended) {
+              const legacy =
+                params.idempotencyKey === params.commandRunId &&
+                !readSessionTranscriptRunId(receipt.message);
+              const candidate = sanitizeTranscriptMessage(legacy ? messageBody : commandMessage);
+              if (!messagesMatchForIdempotentReplay(receipt.message, candidate)) {
+                commandConflict = true;
+                return;
+              }
+            }
+            params.onMessageCommitted?.(receipt, accept, committed);
+          }
+        : params.onMessageCommitted,
       ...(params.abortMeta ? { runId: params.abortMeta.runId } : {}),
       touchSessionEntry: true,
-      ...(params.config ? { config: params.config } : {}),
+      ...(config ? { config } : {}),
       messages: [
         {
-          ...(params.notificationHash
+          ...(params.notificationHash || commandMessage
             ? {
                 message: { role: "assistant", idempotencyKey: params.idempotencyKey },
-                preparation: { prepareMessage: async () => messageBody },
+                preparation: { prepareMessage: async () => commandMessage ?? messageBody },
               }
             : { message: messageBody }),
           ...(params.eventId ? { eventId: params.eventId } : {}),
@@ -223,6 +254,13 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         },
       ],
     });
+    if (commandConflict) {
+      return {
+        ok: false,
+        commandConflict: true,
+        error: "Command reply conflicts with the admitted message.",
+      };
+    }
     if (turn.rejectedReason) {
       return { ok: false, error: turn.rejectedReason };
     }

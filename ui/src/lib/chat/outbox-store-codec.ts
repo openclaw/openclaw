@@ -64,7 +64,8 @@ export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQu
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.routingSessionKey === right.routingSessionKey &&
-    left.sessionId === right.sessionId
+    left.sessionId === right.sessionId &&
+    left.retryLifecycleRevision === right.retryLifecycleRevision
   );
 }
 
@@ -125,6 +126,9 @@ function normalizeChatAttachment(entry: unknown): ChatAttachment | null {
   const restored: ChatAttachment = { id, mimeType };
   if (entry.origin === "paste" || entry.origin === "file") {
     restored.origin = entry.origin;
+  }
+  if (entry.recordedAudio === true) {
+    restored.recordedAudio = true;
   }
   const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
   if (selectionAnnotation) {
@@ -252,6 +256,12 @@ export function normalizeStoredQueueItem(
     }
   }
   const sessionId = normalizeOptionalString(entry.sessionId);
+  if (
+    entry.retryLifecycleRevision === null ||
+    (sessionId && typeof entry.retryLifecycleRevision === "string")
+  ) {
+    item.retryLifecycleRevision = entry.retryLifecycleRevision;
+  }
   if (sessionId) {
     item.sessionId = sessionId;
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
@@ -363,6 +373,7 @@ export function normalizeStoredQueueItem(
   if (
     attempted &&
     item.sendState !== "failed" &&
+    !(entry.sendState === "waiting-idle" && item.retryLifecycleRevision === null) &&
     !item.sessionId &&
     !item.localCommandName &&
     !item.intent
