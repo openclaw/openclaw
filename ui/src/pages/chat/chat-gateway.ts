@@ -109,7 +109,7 @@ function provisionalReply(message: unknown, runId: string) {
 function replaceProvisionalReply(
   messages: unknown[],
   runId: string,
-  replacement: unknown | null,
+  replacement: unknown,
   final = false,
 ) {
   let tail = final ? extractText(replacement)?.trim() : null;
