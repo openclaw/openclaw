@@ -138,8 +138,15 @@ require a Platform key. GPT-Live browser Talk also requires the bundled `openai`
 registered in full mode. A restrictive `plugins.allow` list fails session
 creation with "OpenAI GPT-Live
 browser session broker is unavailable".
-Runtime bounds: 8 concurrent sessions per Gateway and a 30-minute session TTL.
-Browser sessions also use 60-second single-use offer tokens.
+
+GPT-Live Talk sessions last up to **30 minutes** by default. Set
+`talk.realtime.providers.openai.sessionTtlMinutes` to a whole number from 1 to 120
+for browser WebRTC and Gateway relay sessions. Set it to `60` for a one-hour
+limit. An earlier provider expiry still ends the session. Longer calls can use
+more provider quota.
+
+The Gateway allows 8 concurrent sessions. Browser sessions use 60-second
+single-use offer tokens.
 
 The Codex route uses `arbor`, `breeze`, `cove`, `ember`, `juniper`, `maple`,
 `sol`, `spruce`, and `vale`, with `cove` as the default. The public API defaults

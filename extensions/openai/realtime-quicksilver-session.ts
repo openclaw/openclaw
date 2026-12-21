@@ -44,6 +44,7 @@ import {
   isOpenAIGptLiveModel,
   isOpenAIGptLiveApiModel,
   resolveOpenAIQuicksilverVoice,
+  resolveGptLiveSessionTtlMinutes,
 } from "./realtime-quicksilver.js";
 import { assertOpenAIRealtimeAudioOnlyOffer } from "./realtime-sdp-offer.js";
 import {
@@ -53,7 +54,7 @@ import {
 export const OPENAI_QUICKSILVER_OFFER_PATH = "/plugins/openai/realtime/calls";
 
 const OPENAI_QUICKSILVER_PENDING_TTL_MS = 60_000;
-const OPENAI_QUICKSILVER_SESSION_TTL_MS = 30 * 60_000;
+const OPENAI_GA_SESSION_TTL_MS = 30 * 60_000;
 const OPENAI_QUICKSILVER_MAX_SDP_BYTES = 256 * 1024;
 const OPENAI_QUICKSILVER_UPSTREAM_TIMEOUT_MS = 30_000;
 
@@ -86,6 +87,7 @@ type PreparedOpenAIQuicksilverSessionRequest = OpenAIQuicksilverSessionRequest &
 type PendingOffer = {
   auth: OpenAIQuicksilverAuth;
   expiresAt: number;
+  sessionTtlMs: number;
   requestIds: OpenAIQuicksilverRequestIds;
   request: PreparedOpenAIQuicksilverSessionRequest;
   nativeControl?: RealtimeVoiceGatewayControl & {
@@ -225,6 +227,9 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           throw new Error("OpenAI GA realtime session policy model must match the requested model");
         }
       }
+      const sessionTtlMs = isGptLive
+        ? resolveGptLiveSessionTtlMinutes(request.providerConfig.sessionTtlMinutes) * 60_000
+        : OPENAI_GA_SESSION_TTL_MS;
       prunePendingOffers();
       const voice = isGptLive ? resolveOpenAIQuicksilverVoice(model, request.voice) : request.voice;
       const token = randomBytes(32).toString("base64url");
@@ -236,6 +241,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       const offer: PendingOffer = {
         auth,
         expiresAt,
+        sessionTtlMs,
         requestIds: createOpenAIQuicksilverRequestIds(),
         request: { ...request, model, voice },
         nativeControl,
@@ -423,7 +429,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
               hostContext,
             ),
         });
-        activeSessionLease.expireIn(session, OPENAI_QUICKSILVER_SESSION_TTL_MS);
+        activeSessionLease.expireIn(session, offer.sessionTtlMs);
       };
       if (gaSideband && offer.auth.type !== "api-key") {
         throw new Error("OpenAI Realtime Gateway control requires a Platform API key");
@@ -536,10 +542,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
           onSessionStarted: (expiresAt) => {
             if (session && expiresAt !== undefined) {
               const upstreamTtlMs = expiresAt * 1000 - Date.now();
-              activeSessionLease.expireIn(
-                session,
-                Math.min(OPENAI_QUICKSILVER_SESSION_TTL_MS, upstreamTtlMs),
-              );
+              activeSessionLease.expireIn(session, Math.min(offer.sessionTtlMs, upstreamTtlMs));
             }
           },
           ...(nativeControl
@@ -573,7 +576,7 @@ export function createOpenAIQuicksilverBrowserSessionBroker(
       session = session
         ? Object.assign(session, sessionWire)
         : activeSessionLease.adopt(token, sessionWire);
-      activeSessionLease.expireIn(session, OPENAI_QUICKSILVER_SESSION_TTL_MS);
+      activeSessionLease.expireIn(session, offer.sessionTtlMs);
       nativeControl?.bindControl({
         sendUserMessage: (text) => delegations.sendSessionContext(text, "speakable"),
       });

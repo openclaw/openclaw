@@ -82,6 +82,24 @@ function createGaFetch(callId: string) {
 }
 
 describe("GPT-Live offer broker", () => {
+  it.each([
+    { providerConfig: {}, minutes: 30 },
+    { providerConfig: { sessionTtlMinutes: 60 }, minutes: 60 },
+  ])("retires browser Talk at $minutes minutes", async ({ providerConfig, minutes }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { realtime, redeem, runAgentConsult } = makeBroker();
+    const reservation = await reserveSession(realtime, {
+      providerConfig,
+      model: OPAQUE_REALTIME_MODEL,
+      runAgentConsult,
+    });
+    const { socket } = await redeem(reservation.clientSecret);
+    await vi.advanceTimersByTimeAsync(minutes * 60_000 - 1);
+    expect(socket.closed).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(socket.closed).toBe(true);
+  });
+
   it("waits for the GA sideband before returning an audio-only SDP answer and hangs up once", async () => {
     const { promise: sidebandReady, resolve: releaseSideband } = Promise.withResolvers<void>();
     const bridge = makeBridge({ connect: vi.fn(async () => await sidebandReady) });

@@ -416,6 +416,21 @@ describe("talk realtime gateway relay", () => {
     },
   );
 
+  it.each([
+    { providerConfig: {}, minutes: 30 },
+    { providerConfig: { sessionTtlMinutes: 60 }, minutes: 60 },
+  ])("reports the $minutes minute relay deadline", async ({ providerConfig, minutes }) => {
+    const before = Date.now();
+    const session = await createRelay({
+      context: createRelayContext(),
+      provider: captureControlProvider(false, false).provider,
+      providerConfig,
+    });
+    const duration = minutes * 60_000;
+    expect(session.expiresAt).toBeGreaterThanOrEqual(Math.floor((before + duration) / 1000));
+    expect(session.expiresAt).toBeLessThanOrEqual(Math.floor((Date.now() + duration) / 1000));
+  });
+
   it("keeps transcripts as speech and refuses agent operations for a direct relay", async () => {
     const captured = captureControlProvider(false, false);
     const session = await createRelay({

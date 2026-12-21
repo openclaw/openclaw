@@ -53,10 +53,10 @@ import {
 import {
   isOpenAIGptLiveApiModel,
   isOpenAIGptLiveSubscriptionModel,
+  resolveGptLiveSessionTtlMinutes,
 } from "./realtime-quicksilver.js";
 
 const RELAY_SAMPLE_RATE = 24_000;
-const QUICKSILVER_SESSION_TTL_MS = 30 * 60_000;
 const QUICKSILVER_CONNECT_TIMEOUT_MS = 30_000;
 const WEBSOCKET_OPEN = 1;
 
@@ -111,11 +111,14 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private transport: OpenAIQuicksilverGatewayTransport | undefined;
   private readonly audio: OpenAIQuicksilverAudioAdapter;
+  private readonly sessionTtlMs: number;
 
   constructor(
     private readonly config: OpenAIQuicksilverBridgeConfig,
     private readonly runtime: OpenAIRealtimeHost,
   ) {
+    this.sessionTtlMs =
+      resolveGptLiveSessionTtlMinutes(config.providerConfig.sessionTtlMinutes) * 60_000;
     this.audio = new OpenAIQuicksilverAudioAdapter(config);
     this.pendingRawAudio = new OpenAIQuicksilverPendingAudio(
       config.audioFormat?.encoding === "g711_ulaw" ? 40_000 : 240_000,
@@ -234,7 +237,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         throw openAIQuicksilverConnectAbortError(connectSignal);
       }
       if (!this.timer) {
-        this.scheduleExpiry(QUICKSILVER_SESSION_TTL_MS);
+        this.scheduleExpiry(this.sessionTtlMs);
       }
     } catch (error) {
       if (!this.closingPromise) {
@@ -465,7 +468,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
         onSessionStarted: (expiresAt) => {
           if (expiresAt !== undefined) {
             this.scheduleExpiry(
-              Math.min(QUICKSILVER_SESSION_TTL_MS, Math.max(0, expiresAt * 1000 - Date.now())),
+              Math.min(this.sessionTtlMs, Math.max(0, expiresAt * 1000 - Date.now())),
             );
           }
           if (!this.ready) {
