@@ -735,6 +735,19 @@
   padding-bottom: 0;
 }
 
+.security-page__reserved-text {
+  display: grid;
+}
+
+.security-page__reserved-text > span {
+  grid-area: 1 / 1;
+}
+
+.security-page__reserved-text > [data-reserve]::before {
+  content: attr(data-reserve);
+  visibility: hidden;
+}
+
 .security-page__unknown-toggle {
   min-height: var(--settings-touch-control-height, 0px);
 }

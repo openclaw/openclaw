@@ -130,9 +130,7 @@ describe("Security", () => {
       expect(row.querySelector(".settings-status")?.className).toBe(
         warns ? "settings-status settings-status--warn" : undefined,
       );
-      expect(row.querySelector(".settings-row__desc")?.textContent?.trim() || undefined).toBe(
-        detail,
-      );
+      expect(row.querySelector(".settings-row__desc")?.textContent || undefined).toBe(detail);
     },
   );
 
