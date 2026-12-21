@@ -93,6 +93,7 @@ private val openClawDeliveryMirrorKinds =
     "channel-final-suppressed",
     "message-tool-source-reply",
     "cron-direct-delivery-context",
+    "model-fallback",
   )
 
 internal fun ChatMessage.isTranscriptOnlyOpenClawAssistant(): Boolean =
