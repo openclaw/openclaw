@@ -1,5 +1,6 @@
 import { getRenderedMarkdownMathSource } from "../../../components/markdown-math-element.ts";
 import { mathSearchLabel } from "../../../components/markdown-visible-text.ts";
+import { createHighlightPane } from "./chat-search-highlight-pane.ts";
 
 type SearchTarget = Text | HTMLElement;
 type BlockText = {
@@ -253,6 +254,9 @@ function matchesFor(content: BlockText, pattern: RegExp, reveal?: Range): NodeMa
 export function createSearchHighlightMatcher(pattern: RegExp) {
   let pendingMatch: (() => void) | undefined;
   return {
+    createPane(root: HTMLElement, blocks: ReadonlySet<HTMLElement>) {
+      return createHighlightPane(root, blocks, this);
+    },
     onNextMatch(callback: () => void) {
       pendingMatch = callback;
     },
