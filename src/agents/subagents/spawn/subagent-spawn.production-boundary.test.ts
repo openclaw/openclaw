@@ -65,6 +65,7 @@ import {
 import { registerRequestCustodySpawnCases } from "./subagent-spawn.request-custody.test-support.js";
 import { registerYieldedRequesterBatchCase } from "./subagent-spawn.requester-yield.test-support.js";
 import { registerOperatorSpawnRollbackCases } from "./subagent-spawn.rollback.test-support.js";
+import { registerTalkSpawnCases } from "./subagent-spawn.talk.test-support.js";
 import { throwBoundFailures } from "./subagent-spawn.test-helpers.js";
 import { registerToolUsageRankingSpawnCase } from "./subagent-spawn.tool-usage-ranking.test-support.js";
 import { registerManagedWorktreeSpawnCases } from "./subagent-spawn.worktree.test-support.js";
@@ -180,6 +181,7 @@ describe("recursive spawn production boundary", () => {
 
   registerAccessStateSpawnCases(boundSpawnFixture);
   registerAccessRequestSpawnCases(boundSpawnFixture);
+  registerTalkSpawnCases(boundSpawnFixture);
 
   it("admits an isolated descendant with current policy, saved thinking, and the active parent turn model", async () => {
     const runtimeConfig = boundSpawnFixture.config();
