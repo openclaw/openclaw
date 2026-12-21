@@ -150,20 +150,17 @@ export function projectSessionOwnerRunningCounts(
     if (direct?.active && direct.status === "queued") {
       continue;
     }
-    const executing = direct?.active === true;
-    if (executing || (candidate && presentation.working(row))) {
-      include(row, Infinity);
-    }
-    const deadline = executing ? Infinity : registered.get(row.key);
+    const working = Boolean(candidate && presentation.working(row));
+    const deadline = working ? Infinity : registered.get(row.key);
     if (deadline === undefined) {
       continue;
     }
-    if (!executing && registration(row)) {
+    if (working || registration(row)) {
       include(row, deadline);
     }
     const seen = new Set([row]);
     for (const child of seen) {
-      for (const parent of visibleParents(child, child !== row || executing)) {
+      for (const parent of visibleParents(child, child !== row || working)) {
         if (!seen.has(parent)) {
           include(parent, deadline);
           seen.add(parent);
