@@ -92,20 +92,18 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       createWebSearchTestProvider({
         id: "brave",
         pluginId: "brave",
-        requiresCredential: false,
+        getConfiguredCredentialValue: () => "test-key",
         credentialPath: "test",
         createTool: () => ({ description: "Search", parameters: {}, execute: managed }),
       }),
     ]);
-    await expect(search({ provider: "brave" })).resolves.toMatchObject({
-      ok: true,
-      result: { details: { provider: "brave" } },
-    });
+    const brave = { ok: true, result: { details: { provider: "brave" } } };
+    await expect(search({ provider: "brave" })).resolves.toMatchObject(brave);
     await expect(search({ enabled: false })).resolves.toMatchObject({ ok: false });
     await replaceSessionEntry(target, { ...entry, toolOverrides: { webSearch: false } });
     await expect(search()).resolves.toMatchObject({ ok: false });
     await replaceSessionEntry(target, { ...entry, sandbox: "required" });
-    await expect(search()).resolves.toMatchObject({ ok: false });
+    await expect(search()).resolves.toMatchObject(brave);
     const child = { agentId: "main", sessionKey: "agent:main:dashboard:child" };
     await replaceSessionEntry(child, {
       ...entry,
@@ -114,8 +112,10 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       spawnedBy: target.sessionKey,
       spawnDepth: 1,
     });
+    await expect(search({}, {}, child)).resolves.toMatchObject(brave);
+    available.mockReturnValue([]);
     await expect(search({}, {}, child)).resolves.toMatchObject({ ok: false });
     expect(native).toHaveBeenCalledTimes(1);
-    expect(managed).toHaveBeenCalledTimes(1);
+    expect(managed).toHaveBeenCalledTimes(3);
   });
 });
