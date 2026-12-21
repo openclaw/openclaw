@@ -18,7 +18,7 @@ import {
   deferFailedWorktreeRemoval,
   deferWorktreeCleanup,
   retireMissingRegistryWorktree,
-  workspaceByteLimitDeferral,
+  workspaceGcProtection,
   worktreeCleanupProtection,
 } from "./registry-retirement.js";
 import {
@@ -374,9 +374,9 @@ export function createWorktreeGcRemoval(context: {
     if (hasWorktreeUnknownOutcome(initialError)) {
       throw initialError;
     }
-    const byteLimit = workspaceByteLimitDeferral(initialError);
-    if (byteLimit) {
-      progress.protect("idle", record.id, byteLimit.reason);
+    const refusal = workspaceGcProtection(initialError);
+    if (refusal) {
+      progress.protect("idle", record.id, refusal.reason, refusal.detail);
       return;
     }
     const { RejectedLocalWorkspaceResultError, UnstagedWorkspacePathError } =

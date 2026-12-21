@@ -994,6 +994,8 @@ If a checkout's `.git` link points to missing administrative files, OpenClaw pre
 
 ## Snapshots, cleanup, and restore
 
+**Pending merges:** If `pending-merge` blocks a local sandbox archive, finish the original `github_publish` action (`prepare_pr` or `refresh_base`), then retry cleanup.
+
 Registry lookups, pending-slot inspection, and template listings use read-only
 workers so they do not wait in the shared SQLite writer queue. Creation, activity,
 and removal still await their durable writes; an unchanged registry update does

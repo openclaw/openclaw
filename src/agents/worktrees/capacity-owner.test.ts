@@ -6,6 +6,7 @@ import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
 import type { GitWorktreeOperation, WorktreeEvictionReason } from "./git-worktree-operations.js";
 import type { PendingWorktreeSlot } from "./pending-slots.worker.js";
+import { WorktreePendingMergeError } from "./removal-errors.js";
 import { worktreeRunLeaseScope } from "./run-lease-owner.js";
 import { makeWorktreeRecord } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -167,6 +168,23 @@ it("does no Git classification below the cap and stops after freeing the request
   expect((await cleanup(1, progress)).removed).toEqual(["old"]);
   expect(inventory.records.map((item) => item.id)).toEqual(["new"]);
   expect(progress.result.limitsSatisfied).toBe(true);
+});
+
+it("protects a pending merge and frees the next available slot", async () => {
+  inventory.records = [record("merging", 0), record("idle", 1)];
+  inventory.beforeEvict = async (id) => {
+    if (id === "merging") {
+      throw new WorktreePendingMergeError("Workspace integration is pending");
+    }
+  };
+  expect(await cleanup(1)).toMatchObject({
+    removed: ["idle"],
+    failedCount: 0,
+    protectedCount: 1,
+    protectionReasons: { "pending-merge": 1 },
+    limitsSatisfied: true,
+  });
+  expect(inventory.records.map((item) => item.id)).toEqual(["merging"]);
 });
 
 it("does not repeat a failed victim while draining later allocation batches", async () => {
