@@ -23,6 +23,12 @@ describe("normalizeCronFailureSignatureCause", () => {
     expect(cause("sync helper (req=12345678-2222-41d4-a716-446655440000) failed")).toBe(first);
   });
 
+  it("dedupes numeric-first UUIDs whose later groups differ", () => {
+    const first = cause("sync req=12345678-e29b-41d4-a716-446655440000 failed");
+    expect(first).toBe("sync req=<id> failed");
+    expect(cause("sync req=87654321-9dad-41d1-80b4-00c04fd430c8 failed")).toBe(first);
+  });
+
   it("keeps endpoints, status codes, resource ids and late differences distinct", () => {
     const distinct = [
       "Local provider unavailable at http://127.0.0.1:11434",
