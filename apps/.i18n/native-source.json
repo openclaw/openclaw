@@ -4740,6 +4740,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.209bc9f053648621","source":"Enter a valid setup code or gateway address."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.b06b2e4506a628ac","source":"Expanded"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.626239db22d95925","source":"Expires ${duration}"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.7ed89882264ff07b","source":"Expires in ${duration}"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.ed5287fb41f86942","source":"External microphone"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.882ff7d80e99ba5a","source":"Failure Alert"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/SettingsScreens.kt","kind":"ui-call","surface":"android","id":"native.android.1c62b20321fbbd26","source":"Forget"},

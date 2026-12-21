@@ -288,7 +288,7 @@ class ChatCompletedWorkLayoutTest {
         commandText = verbatimText("uptime"),
         allowedDecisions = listOf("allow-once", "allow-always", "deny"),
         createdAtMs = System.currentTimeMillis(),
-        expiresAtMs = null,
+        expiresAtMs = System.currentTimeMillis() + 60_000,
       )
     composeRule.runOnIdle {
       controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"cmd","args":{"command":"uptime"}}}""")
@@ -298,11 +298,13 @@ class ChatCompletedWorkLayoutTest {
     val once = composeRule.onNodeWithText(nativeString("Allow once"))
     val always = composeRule.onNodeWithText(nativeString("Always allow"))
     once.assertIsDisplayed()
+    composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
     always.assertDoesNotExist()
     composeRule.onNodeWithText(nativeString("OpenClaw is working"), useUnmergedTree = true).assertDoesNotExist()
     composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
     always.assertIsDisplayed()
+    composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }

@@ -2848,7 +2848,7 @@ internal fun ChatExecApprovalCard(
         style = ClawTheme.type.section,
         color = ClawTheme.colors.text,
       )
-      approval.expiresAtMs?.let { ApprovalCountdown(it) }
+      approval.expiresAtMs?.let { ApprovalCountdown(it, compact = true) }
     }
     Surface(
       onClick = { details = true },
@@ -2873,7 +2873,7 @@ internal fun ChatExecApprovalCard(
       Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(nativeString("Command approval"), modifier = Modifier.weight(1f), style = ClawTheme.type.title)
-          approval.expiresAtMs?.let { ApprovalCountdown(it) }
+          approval.expiresAtMs?.let { ApprovalCountdown(it, compact = false) }
         }
         ExecApprovalCommandReview(command)
         Text(execApprovalSource(approval), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
@@ -2884,7 +2884,10 @@ internal fun ChatExecApprovalCard(
 }
 
 @Composable
-private fun ApprovalCountdown(expiresAtMs: Long) {
+private fun ApprovalCountdown(
+  expiresAtMs: Long,
+  compact: Boolean,
+) {
   var nowMs by remember(expiresAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
   LaunchedEffect(expiresAtMs) {
     while (nowMs < expiresAtMs) {
@@ -2892,7 +2895,14 @@ private fun ApprovalCountdown(expiresAtMs: Long) {
       nowMs = System.currentTimeMillis()
     }
   }
-  Text(questionCountdown(expiresAtMs, nowMs), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+  val duration = questionCountdown(expiresAtMs, nowMs)
+  val expiry = nativeString("Expires in \${duration}", duration)
+  Text(
+    text = if (compact) duration else expiry,
+    modifier = if (compact) Modifier.clearAndSetSemantics { contentDescription = expiry } else Modifier,
+    style = ClawTheme.type.caption,
+    color = ClawTheme.colors.textMuted,
+  )
 }
 
 @Composable
