@@ -226,18 +226,24 @@ export function readLinkedAncestorIds(
 export const physical = (storePath: string, key: string) => `physical:${storePath}\0${key}`;
 export const logicalSessionRowIdentity = (agentId: string, key: string) =>
   `logical:${agentId}\0${key}`;
+const noDependents: readonly string[] = [];
 export function dependents(
   row: Row,
   byParent: ReadonlyMap<string, Set<string>>,
   referenced?: (reference: string) => Row | undefined,
 ): Iterable<string> {
-  const read = (ref: string) => {
-    const children = byParent.get(ref);
-    return children && (!referenced || referenced(ref) === row) ? children : undefined;
-  };
-  const logical = read(logicalSessionRowIdentity(row.agentId, row.key));
-  const local = read(physical(row.storeTarget.storePath, row.key));
-  return logical && local ? new Set([...logical, ...local]) : (logical ?? local ?? []);
+  const logicalRef = logicalSessionRowIdentity(row.agentId, row.key);
+  const indexed = byParent.get(logicalRef);
+  const logical = indexed && (!referenced || referenced(logicalRef) === row) ? indexed : undefined;
+  if (row.key !== "global" && row.key !== "unknown") {
+    return logical ?? noDependents;
+  }
+  const physicalRef = physical(row.storeTarget.storePath, row.key);
+  const local = byParent.get(physicalRef);
+  if (!local || (referenced && referenced(physicalRef) !== row)) {
+    return logical ?? noDependents;
+  }
+  return logical ? new Set([...logical, ...local]) : local;
 }
 export type RelatedRows = "parents" | "children" | "all";
 
@@ -619,10 +625,23 @@ export function readSessionRowParents(
       parents.add(parentReference(cfg, key, row.agentId, row.storeTarget.storePath, referenced));
     }
   };
-  addParent(storedEntry.parentSessionKey ?? resolveSessionParentSessionKey(row.key));
-  addParent(storedEntry.spawnedBy);
-  for (const run of context.subagentRunsByChildSessionKey.get(row.key) ?? []) {
-    addParent(run.controllerSessionKey || run.requesterSessionKey);
+  const parentKey = storedEntry.parentSessionKey ?? resolveSessionParentSessionKey(row.key);
+  const spawnedBy = storedEntry.spawnedBy;
+  addParent(parentKey);
+  if (spawnedBy !== parentKey) {
+    addParent(spawnedBy);
+  }
+  const runs = context.subagentRunsByChildSessionKey.get(row.key);
+  let seen: Set<string> | undefined;
+  for (const run of runs ?? []) {
+    const key = run.controllerSessionKey || run.requesterSessionKey;
+    if (!key || key === parentKey || key === spawnedBy || seen?.has(key)) {
+      continue;
+    }
+    if (runs && runs.length > 1) {
+      (seen ??= new Set()).add(key);
+    }
+    addParent(key);
   }
   if (parents.size !== row.parents.size) {
     return parents;
