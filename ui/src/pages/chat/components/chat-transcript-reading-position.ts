@@ -246,13 +246,10 @@ export class TranscriptReadingPosition {
     }
     if (resized) {
       this.commitRange();
-      const end = maxTranscriptScrollOffset(element);
-      if (end !== null && end > element.scrollTop) {
-        const delta = end - element.scrollTop;
-        this.scrollTo(end, true);
-        if (streaming) {
-          this.easeGrowth(delta);
-        }
+      const before = element.scrollTop;
+      this.scrollTo("end");
+      if (streaming) {
+        this.easeGrowth(element.scrollTop - before);
       }
     }
     this.reconcile();
@@ -695,18 +692,21 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollTo(target: number, measuring = false): void {
+  private scrollTo(target: number | "end"): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
+    if (target !== "end" && target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    writeTranscriptScroll(element, target, "instant");
+    writeTranscriptScroll(element, target === "end" ? Number.MAX_SAFE_INTEGER : target, "instant");
+    if (target === "end" && element.scrollTop === before) {
+      return;
+    }
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
-    this.host.offsetState.syncNativeOffset?.(measuring);
+    this.host.offsetState.syncNativeOffset?.(target === "end");
   }
 }
