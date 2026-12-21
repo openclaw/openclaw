@@ -160,7 +160,7 @@ describe("resolveSlackThreadContextData", () => {
     const resolveSlackAttachmentContent = vi
       .spyOn(mediaModule, "resolveSlackAttachmentContent")
       .mockResolvedValue({
-        text: "",
+        textByAttachment: new Map(),
         media: starterMedia,
         unavailableMediaCount: 0,
       });

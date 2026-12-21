@@ -75,6 +75,16 @@ it.each(["none", "info", "warning"] as const)(
   },
 );
 
+it("does not report unrun inspections without a Gateway when none were deferred", async () => {
+  const result = updateResult({ durationMs: 0, steps: [doctorStep([])] });
+  const observed = await runPostActivationInspections({
+    root: "/synthetic/candidate",
+    gatewayReady: false,
+    result,
+  });
+  expect(observed).toBe(result);
+});
+
 it("passes selectors as literal arguments and reports checks the target did not run", async () => {
   const root = tempDirs.make("doctor-unrun-selectors-");
   const argvPath = path.join(root, "argv.json");

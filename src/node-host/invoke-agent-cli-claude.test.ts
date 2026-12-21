@@ -140,7 +140,7 @@ function expectSuccessfulRun(result: RunResult | undefined) {
 async function invokeWithNativeAuth(
   source: string,
   inheritedEnv: Record<string, string>,
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
 ) {
   setRuntimeConfigSnapshot({ tools: { exec: { security: "full", ask: "off" } } });
   const { executable, runArgv } = await nativeCliFixture(source);

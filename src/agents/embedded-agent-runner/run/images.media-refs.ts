@@ -1,9 +1,12 @@
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
+import { buildInboundMediaNoteProjection } from "../../../auto-reply/media-note.js";
 import {
+  asOrdinaryAudioUpload,
   isImageMediaFact,
   normalizeMediaFacts,
   type MediaFact,
 } from "../../../media/media-facts.js";
+import { formatAudioTranscriptForAgent } from "../../../shared/audio-transcript.js";
 import { resolveUserPath } from "../../../utils.js";
 
 const URL_SCHEME_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
@@ -60,6 +63,22 @@ export function resolveMediaFactLocalRef(fact: MediaFact): MediaFileRef | undefi
     type: mediaUri ? "media-uri" : "path",
     resolved: resolved.startsWith("~") ? resolveUserPath(resolved) : resolved,
   };
+}
+
+export function audioUploadText(
+  fact: MediaFact,
+  transcripts?: ReadonlyMap<string, string>,
+): string | undefined {
+  const ref = fact.nativeAudio && fact.audioUpload && resolveMediaFactLocalRef(fact);
+  if (!ref || ref.type !== "media-uri") {
+    return undefined;
+  }
+  const transcript = transcripts?.get(ref.raw);
+  return transcript
+    ? formatAudioTranscriptForAgent(transcript)
+    : buildInboundMediaNoteProjection({
+        media: [{ ...asOrdinaryAudioUpload(fact), path: ref.raw, url: ref.raw }],
+      }).text;
 }
 
 export function mediaFactToImageRef(fact: MediaFact, factIndex: number): MediaImageRef | undefined {

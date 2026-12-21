@@ -30,7 +30,7 @@ import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalPending, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { chatHistoryRequests, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
@@ -261,7 +261,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isScopeCurrent: publicationScope
         ? () => this.isConnectionScopeCurrent(publicationScope)
         : undefined,
-      isPresented: () => this.presented,
+      isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
       runActive: hasAbortableSessionRun(state),
       workspaceConflict: Boolean(workspaceConflict),
@@ -395,7 +395,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
-      restoring: Boolean(cachedSession),
+      // Cached rows awaiting their first history commit are a restored frame: paint them now.
+      // A new session's own first turn is not restored; it keeps its arrival motion.
+      restoring:
+        Boolean(cachedSession) ||
+        (!catalogKey &&
+          !state.chatSubmissions?.readInitial(
+            state.sessionKey,
+            state.client,
+            state.currentSessionId,
+          ) &&
+          state.chatMessages.length > 0 &&
+          !chatHistoryRequests(state).acceptedHistory),
       onTranscriptAnnouncementRef: this.registerTranscriptAnnouncement,
       onComposerShellRef: this.registerComposerShell,
       onComposerFloatRef: this.registerComposerFloat,

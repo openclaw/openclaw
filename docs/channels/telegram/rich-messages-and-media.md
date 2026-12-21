@@ -14,9 +14,9 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
 
 <AccordionGroup>
   <Accordion title="Rich message formatting">
-    Outbound text uses standard Telegram HTML messages by default, readable across current clients: bold, italic, links, code, spoilers, quotes — not Bot API 10.3 rich-only blocks (native tables, details, rich media, formulas). Fenced code keeps its literal content and spacing.
+    By default, outbound text uses standard Telegram HTML messages: bold, italic, links, code, spoilers, and quotes.
 
-    Opt into Bot API 10.3 rich messages:
+    Opt into Bot API 10.3 rich messages for headings, tables, details, checklists, rich media, formulas, maps, and collages:
 
 ```json5
 {
@@ -28,24 +28,18 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
 }
 ```
 
-    When enabled, every agent turn delivered to this bot/account (replies, heartbeats, cron announces, and subagent announces) is told rich messages are available, with the supported Markdown + HTML-island authoring contract. Markdown renders as typed Bot API 10.3 rich blocks (headings, tables, details, checklists, rich media, formulas, maps, collages). Media captions still use Telegram HTML captions, capped at 1024 characters.
+    Keep this off unless every client used with the bot can render rich messages. Some current Desktop, Web, Android, and third-party clients show them as unsupported. `/status` shows whether rich messages are on for the current session.
 
-    Rich body text preserves parsed Markdown spaces and newlines. Entities decode once: `&amp;` displays `&`, while `\&amp;` and `&amp;amp;` display literal `&amp;`. Escaped tags such as `&lt;b&gt;` stay visible text. Unsupported HTML stays visible without suppressing Markdown formatting inside it.
-
-    Model text stays away from Telegram's rich-Markdown sigils, so currency like `$400-600K` is not parsed as math. Long rich text splits automatically across Telegram's limits. Tables over the 20-column limit fall back to a code block. A table followed by a quote, list, heading, code block, or paragraph stays a separate block; tables authored inside a quote or list stay inside that container.
-
-    Default: off, for client compatibility — some current Desktop, Web, Android, and third-party clients render accepted rich messages as unsupported. Keep this off unless every client used with the bot can render them. `/status` shows whether the current session has rich messages on or off.
-
-    With rich messages off, tight numbered Markdown lists keep indented bullet children attached to their parent. Caller-authored HTML escapes literal `<` characters, and a supported start tag without a matching end tag (such as `<b>` mentioned in prose) stays visible as text instead of making Telegram reject the message.
-
-    Link previews are on by default. `channels.telegram.linkPreview: false` disables automatic entity detection for rich text. Bare URLs stay tappable, except URLs containing `&`, which stay plain; use a labeled Markdown link for those.
-
-    `<tg-time unix="1647531900" format="wDT">22:45 tomorrow</tg-time>` becomes a native rich date-time shown in the reader's time zone and language: `r` relative, `w` weekday, `d`/`D` short/long date, `t`/`T` short/long time; without `format` the text shows as-is. `unix` is in seconds and must fit Telegram's 32-bit time (up to 2038-01-19). Telegram rejects dates more than about three years ahead, and such a message falls back to plain text. The tag text is the fallback for clients that cannot format the date, so formatting inside a valid tag is dropped. A tag with a missing or invalid `unix` or `format` is sent as its ordinary content.
+    - Media captions still use Telegram HTML, capped at 1024 characters. Rich lists in captions become marker lines, and asides become blockquotes.
+    - Long text splits automatically. Tables over 20 columns become code blocks.
+    - Unsupported or unclosed HTML stays visible as text. Entities decode once: `&amp;` displays `&`, and `&amp;amp;` displays literal `&amp;`.
+    - `channels.telegram.linkPreview: false` disables link previews and automatic entity detection for rich text. Use a labeled Markdown link for URLs containing `&`, which are otherwise not tappable.
+    - `<tg-time unix="1647531900" format="wDT">22:45 tomorrow</tg-time>` shows a date in the reader's time zone and language. Formats: `r` relative, `w` weekday, `d`/`D` short/long date, `t`/`T` short/long time. `unix` is in seconds, up to 2038-01-19. Telegram rejects dates more than about three years ahead, and the message falls back to plain text. Clients that cannot format the date show the tag text.
 
   </Accordion>
 
   <Accordion title="Inline buttons">
-    Configure inline keyboard scope, globally or per account:
+    Set the scope globally or per account (`channels.telegram.accounts.<id>.capabilities`):
 
 ```json5
 {
@@ -54,25 +48,21 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
       capabilities: {
         inlineButtons: "allowlist",
       },
-      accounts: {
-        main: {
-          capabilities: {
-            inlineButtons: "allowlist",
-          },
-        },
-      },
     },
   },
 }
 ```
 
-    Scopes: `off`, `dm`, `group`, `all`, `allowlist` (default). Legacy `capabilities: ["inlineButtons"]` maps to `"all"`. An account with `capabilities: []` inherits the channel capabilities. Use `capabilities: { inlineButtons: "off" }` to disable inline buttons explicitly.
+    | Scope                                   | Effect                                                              |
+    | --------------------------------------- | ------------------------------------------------------------------- |
+    | `off`                                   | No inline buttons                                                   |
+    | `dm`, `group`                           | Buttons only in that chat type                                      |
+    | `all`                                   | Buttons everywhere. Legacy `capabilities: ["inlineButtons"]` maps here |
+    | `allowlist` (default)                   | Clicks require an authorized sender                                 |
 
-    `ask_user` uses these native controls for one single-select question. Choices use one row each, and **Other…** opens Telegram's reply input.
+    An account with `capabilities: []` inherits the channel setting. Buttons also need the `message` tool allowed by [tool policy](/gateway/config-tools/tool-policy) and `channels.telegram.actions.sendMessage` enabled. `ask_user` uses these buttons for one single-select question; **Other…** opens Telegram's reply input.
 
-    Availability follows the layered [tool policy](/gateway/config-tools/tool-policy). A Telegram account must be configured and enabled, the `message` tool must be allowed for the run, and `channels.telegram.actions.sendMessage` must not be disabled. For button-bearing sends, `inlineButtons: "off"` blocks the controls, while `"dm"` and `"group"` restrict the target chat type. Callback clicks are authorized separately by Telegram access policy; `"allowlist"` applies the configured sender authorization.
-
-    Shared `message` tool example:
+    Example:
 
 ```json5
 {
@@ -95,69 +85,31 @@ How OpenClaw formats rich Telegram messages and sends buttons, polls, approvals,
 }
 ```
 
-    Mini App button (private chats between a user and the bot only):
+    For a Mini App button, use `action: { type: "web-app", url: "https://example.com/app" }`. These work only in private chats between a user and the bot.
 
-```json5
-{
-  action: "send",
-  channel: "telegram",
-  to: "123456789",
-  message: "Open app:",
-  presentation: {
-    blocks: [
-      {
-        type: "buttons",
-        buttons: [
-          {
-            label: "Launch",
-            action: { type: "web-app", url: "https://example.com/app" },
-          },
-        ],
-      },
-    ],
-  },
-}
-```
-
-    Buttons with `disabled: true` never send a callback to the agent. With `richMessages` on, they render as Telegram disabled buttons. With `richMessages` off, the label moves to the message text instead, because older clients show a whole message containing a disabled button as unsupported.
-
-    Callback values from `message` actions (send, edit, and replies) that no plugin interactive handler claims reach the agent as text: `callback_data: <value>`, including after a Gateway restart. A value that starts with `/` stays data and does not run as a command; use `action: { type: "command" }` for a command button. A callback value can be at most 62 UTF-8 bytes (Telegram's 64-byte `callback_data` limit minus 2 bytes OpenClaw uses). Other typed callback controls belong to the plugin that sent them; when no handler claims a tap, Telegram removes the controls and replies "This action is no longer available."
-
-    Agent messages created from button clicks use the time OpenClaw received the click, not the original card's send time.
+    - Buttons with `disabled: true` never trigger a callback. With `richMessages` off, the label moves into the message text.
+    - Clicks no plugin handles reach the agent as `callback_data: <value>`. A value that starts with `/` does not run as a command; use `action: { type: "command" }` for that.
+    - A callback value can be at most 62 UTF-8 bytes.
+    - When the plugin that sent a control no longer handles it, Telegram removes the controls and replies "This action is no longer available."
 
   </Accordion>
 
   <Accordion title="Telegram message actions for agents and automation">
-    Actions:
+    | Action (alias)                     | Parameters                                                                          |
+    | ---------------------------------- | ----------------------------------------------------------------------------------- |
+    | `sendMessage` (`send`)             | `to`, `content`, optional `mediaUrl`, `replyToMessageId`, `messageThreadId`         |
+    | `react`                            | `chatId`, `messageId`, `emoji`                                                      |
+    | `emoji-list`                       | optional `chatId`, `limit`                                                          |
+    | `deleteMessage` (`delete`)         | `chatId`, `messageId`                                                               |
+    | `editMessage` (`edit`)             | `chatId`, `messageId`, plus `content`, `caption`, or a button `presentation`        |
+    | `createForumTopic` (`topic-create`) | `chatId`, `name`, optional `iconColor`, `iconCustomEmojiId`                        |
+    | `sticker`, `sticker-search`        | See [Stickers](#stickers)                                                           |
 
-    - `sendMessage` (`to`, `content`, optional `mediaUrl`, `replyToMessageId`, `messageThreadId`)
-    - `react` (`chatId`, `messageId`, `emoji`)
-    - `emoji-list` (optional `chatId`, `limit`)
-    - `deleteMessage` (`chatId`, `messageId`)
-    - `editMessage` (`chatId`, `messageId`, plus `content`, `caption`, or a button `presentation`)
-    - `createForumTopic` (`chatId`, `name`, optional `iconColor`, `iconCustomEmojiId`)
+    To keep buttons when editing text, send the new `content` with the complete `presentation`.
 
-    `editMessage` has no copy of the previous keyboard. To keep a known keyboard when editing text, send the new `content` with the complete `presentation`, including every button and its action. To update only the keyboard, send `chatId`, `messageId`, and the button `presentation`.
+    Set a gate under `channels.telegram.actions` to `false` to disable it: `sendMessage` (also disables polls), `poll`, `deleteMessage`, `reactions` (covers `react` and `emoji-list`), `editMessage`, `createForumTopic`, and `editForumTopic`. `sticker` is off by default; set it to `true` to enable it.
 
-    Ergonomic aliases: `send`, `react`, `delete`, `edit`, `sticker`, `sticker-search`, `topic-create`.
-
-    Gating: `channels.telegram.actions.sendMessage`, `poll`, `deleteMessage`, `reactions`, `editMessage`, `createForumTopic`, and `editForumTopic` are enabled by default; set one to `false` to disable it. Poll creation requires both `sendMessage` and `poll`. `sticker` is disabled by default and must be enabled explicitly. `reactions` controls both `react` and `emoji-list`. Sends use the config and secrets snapshot from the last startup or reload, so `SecretRef` values are not re-resolved per send.
-
-    Use `emoji-list` to inspect reactions in the current trusted chat and account. Agents cannot inspect another chat; direct operators may provide a different `chatId`. `limit` defaults to and cannot exceed 100:
-
-```json
-{
-  "ok": true,
-  "emojis": [
-    { "name": "👍", "identifier": "👍" },
-    { "identifier": "5368324170671202286", "type": "custom_emoji" }
-  ]
-}
-```
-
-    Pass a Unicode identifier or numeric custom emoji identifier directly to `react`. Chats without reaction restrictions return the known standard Telegram reactions and a `note` explaining that all standard reactions are allowed. When Telegram rejects a reaction, the error includes a short sample of allowed reactions when the lookup succeeds.
-
-    Reaction removal semantics: [/tools/reactions](/tools/reactions).
+    `emoji-list` returns the reactions allowed in the current chat; pass an entry's `identifier` to `react`. `limit` defaults to and cannot exceed 100. Agents cannot inspect another chat; direct operators may provide a different `chatId`. For removal, see [/tools/reactions](/tools/reactions).
 
   </Accordion>
 
@@ -172,33 +124,37 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
   --poll-duration-seconds 300 --poll-public
 ```
 
-    Telegram-only poll flags: `--poll-duration-seconds` (5-604800; up to seven days), `--poll-anonymous`, `--poll-public`, `--thread-id` (or a `:topic:` target). `--poll-option` repeats 2-12 times (Telegram's option cap).
-
-    Telegram send also supports `--presentation` with `buttons` blocks for inline keyboards (when `channels.telegram.capabilities.inlineButtons` allows it), `--pin` or `--delivery '{"pin":true}'` to request pinned delivery when the bot can pin in that chat, and `--force-document` to send outbound images, GIFs, and videos as documents instead of compressed/animated/video uploads.
-
-    Message-tool sends accept `effectId` (alias `effect`) for Telegram message effects: a numeric Bot API `message_effect_id`. The effect applies once per send, on its first message (for location sends, on the location itself). Effects are forwarded only for known private chats; other targets and non-numeric effect names send without an effect.
-
-    Action gating: `channels.telegram.actions.sendMessage=false` disables all outbound messages including polls; `channels.telegram.actions.poll=false` disables poll creation while leaving regular sends enabled.
+    | Option                                          | Effect                                                                                      |
+    | ----------------------------------------------- | ------------------------------------------------------------------------------------------- |
+    | `--poll-option`                                 | Repeat 2-12 times                                                                           |
+    | `--poll-duration-seconds`                       | 5-604800 (up to seven days)                                                                 |
+    | `--poll-anonymous`, `--poll-public`             | Voter visibility                                                                            |
+    | `--thread-id`                                   | Forum topic (or use a `:topic:` target)                                                     |
+    | `--presentation` with `buttons` blocks          | Inline keyboard on a send, when `channels.telegram.capabilities.inlineButtons` allows it    |
+    | `--pin` or `--delivery '{"pin":true}'`          | Pin the sent message when the bot can pin                                                   |
+    | `--force-document`                              | Send images, GIFs, and videos as documents                                                  |
+    | `effectId` (alias `effect`), message tool only  | Numeric Bot API `message_effect_id`, applied to the first message in private chats          |
 
   </Accordion>
 
   <Accordion title="Exec approvals in Telegram">
-    Telegram supports exec approvals in approver DMs and can optionally post prompts in the originating chat or topic. Approvers must be numeric Telegram user IDs.
+    Approvers get exec approval prompts by DM, and optionally in the originating chat or topic. Keys under `channels.telegram.execApprovals`:
 
-    - `channels.telegram.execApprovals.enabled` (`"auto"` enables when at least one approver is resolvable)
-    - `channels.telegram.execApprovals.approvers` (falls back to numeric owner IDs from `commands.ownerAllowFrom`)
-    - `channels.telegram.execApprovals.target`: `dm` (default) | `channel` | `both`
-    - `agentFilter`, `sessionFilter`
+    | Key                            | Meaning                                                                                  |
+    | ------------------------------ | ---------------------------------------------------------------------------------------- |
+    | `enabled`                      | `"auto"` enables when at least one approver is resolvable                                |
+    | `approvers`                    | Numeric Telegram user IDs; falls back to numeric IDs from `commands.ownerAllowFrom`      |
+    | `target`                       | `dm` (default), `channel`, or `both`                                                     |
+    | `agentFilter`, `sessionFilter` | Limit which requests Telegram handles                                                    |
 
-    `channels.telegram.allowFrom`, `groupAllowFrom`, and `defaultTo` control who can talk to the bot and where it sends normal replies — they do not make someone an exec approver. DM pairing approval sets `commands.ownerAllowFrom` only with the CLI's `--owner` flag or the Control UI's explicit owner checkbox, and only when no command owner exists yet. One-owner setups can then use that owner without duplicating IDs under `execApprovals.approvers`.
+    <Warning>
+    Channel delivery shows the command text in the chat. Enable `channel` or `both` only in trusted groups and topics.
+    </Warning>
 
-    If an already-approved sender lacks owner access, the refusal from an owner-only command shows the exact command to set `commands.ownerAllowFrom`. Do not reuse the consumed pairing code.
-
-    Channel delivery shows the command text in the chat; only enable `channel` or `both` in trusted groups/topics. In a forum topic, the approval prompt and follow-up stay in that topic. Exec approvals expire after 30 minutes by default.
-
-    Delegated OpenClaw change approvals return their final result to the requesting chat or topic, even when the approval card was sent to an approver DM.
-
-    Inline approval buttons also require `channels.telegram.capabilities.inlineButtons` to allow the target surface (`dm`, `group`, or `all`). Approval IDs prefixed with `plugin:` resolve through plugin approvals; others resolve through exec approvals first.
+    - `channels.telegram.allowFrom`, `groupAllowFrom`, and `defaultTo` do not make someone an approver.
+    - Pairing approval sets `commands.ownerAllowFrom` only with the CLI's `--owner` flag or the Control UI's owner checkbox, and only when no command owner exists yet. If a paired sender lacks owner access, the refusal shows the command to set it.
+    - Exec approvals expire after 30 minutes by default.
+    - Approval buttons also need `channels.telegram.capabilities.inlineButtons` to allow the target chat type.
 
     See [Exec approvals](/tools/exec-approvals).
 
@@ -217,14 +173,13 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 }
 ```
 
-    Default: off, for client compatibility. Older Telegram clients cannot render widgets, so keep this off unless every client used with the bot is current. The setting also works per account (`channels.telegram.accounts.<id>.widgets`). `/status` shows whether widgets are on. While it is off, `show_widget` uses the normal widget surfaces and taps on earlier widgets are dropped. Private bot chat topics are supported, and widget requests return to the originating topic. Groups, channels, and channel direct-message topics always use the normal widget surfaces.
+    Keep this off unless every Telegram client used with the bot is current; older clients cannot render widgets. The setting also works per account (`channels.telegram.accounts.<id>.widgets`), and `/status` shows it. Private bot chat topics are supported. Groups and channels always use the normal widget surfaces.
 
-    - **No network.** Widgets run in Telegram's sandbox without CDNs, libraries, or remote images. The agent draws charts with inline SVG or canvas and inlines images as `data:` URLs.
-    - **Limits.** 32 KB of HTML and 4 KB after compression. There are no text inputs; widgets use buttons.
-    - **Trial run.** Before sending, OpenClaw runs the widget once in a sandbox and taps every enabled button. Script errors, endless loops, removed elements, unsupported CSS (`vh`, `sticky`, scrolling, `color-mix()`), network use, element and CSS-rule limits, and `request()` outside a tap go back to the agent to fix before the widget is sent. Approximate findings (more than 16 translucent or shadowed elements, `undefined`/`NaN` on screen) are passed to the agent as notes while the widget is still sent. Widgets that use web APIs the trial run does not model, such as `URL`, are sent unchecked.
-    - **Taps.** A widget that calls `TelegramWidget.request(data)` reaches the agent as `widget_request: <data>`. The agent answers by calling `show_widget` with only the new `state` (at most 1,024 bytes), which updates the tapped widget in place. New widget code always sends a new message, and a typed message always starts a new one.
-    - **Refused delivery.** The production Bot API can refuse widgets for ordinary bots, even in private chats, with `INPUT_MEDIA_WIDGET_NOT_ALLOWED`. The agent then gets the Telegram error and answers in plain text. The `widgets` setting stays as you set it.
-    - **Rate limits.** Widget code cannot send `/` or `!` commands. Each widget gets at most 10 requests per minute, and the same request text reaches the agent once per minute.
+    - **No network.** Widgets cannot load CDNs, libraries, or remote images. Use inline SVG or canvas and `data:` URLs.
+    - **Limits.** 32 KB of HTML and 4 KB after compression, no text inputs, and at most 10 requests per minute per widget. Widget code cannot send `/` or `!` commands.
+    - **Trial run.** OpenClaw tests the widget in a sandbox first and returns errors to the agent to fix.
+    - **Taps.** `TelegramWidget.request(data)` reaches the agent as `widget_request: <data>`. The agent updates the widget in place by calling `show_widget` with only a new `state` (at most 1,024 bytes).
+    - **Refused delivery.** The production Bot API can refuse widgets for ordinary bots with `INPUT_MEDIA_WIDGET_NOT_ALLOWED`. The agent then answers in plain text.
 
   </Accordion>
 </AccordionGroup>
@@ -235,7 +190,7 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
   <Accordion title="Photo albums, audio, video, and stickers">
     ### Photo albums
 
-    Send multiple image attachments in one `message` tool call. OpenClaw groups consecutive photos into Telegram albums of up to 10 images, in their original order. Automatic replies with multiple photos use the same grouping. A single photo, including a final remainder of one, is sent separately.
+    Send multiple image attachments in one `message` tool call. OpenClaw groups photos into albums of up to 10, in order.
 
 ```json5
 {
@@ -250,15 +205,11 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 }
 ```
 
-    The caption goes on the first photo. Text that exceeds the caption limit follows the album as a separate message. Photos sent as documents, other media types, and messages with inline buttons are sent separately.
-
-    Media captions use Telegram HTML rather than rich message blocks. Rich lists become separate marker lines (including nested lists and checkboxes), and asides become blockquotes. Caption edits use the same rendering.
+    The caption goes on the first photo; text over the caption limit follows as a separate message. Documents, other media types, and messages with inline buttons are sent separately.
 
     ### Audio messages
 
-    Telegram distinguishes voice notes from audio files. Default: audio-file behavior; tag `[[audio_as_voice]]` in the agent reply to force a voice-note send. Inbound voice-note transcripts reach the agent quoted under a machine-transcription label, with the same sender and authority as a typed message; mention detection uses the raw transcript so mention-gated voice messages keep working.
-
-    When `ffprobe` is installed, OpenClaw includes the duration for OGG/Opus, MP3, and M4A uploads so Telegram can display it. If duration probing fails, the upload proceeds without duration metadata.
+    Audio is sent as a file by default. Use `asVoice: true`, or the `[[audio_as_voice]]` tag in an agent reply, to send a voice note. Inbound voice notes reach the agent as labeled transcripts, and mention detection uses the transcript.
 
 ```json5
 {
@@ -272,7 +223,7 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
     ### Video messages
 
-    Telegram distinguishes video files from video notes. Video notes do not support captions; provided message text sends separately.
+    Use `asVideoNote: true` for a video note. Video notes have no captions; message text is sent separately.
 
 ```json5
 {
@@ -286,7 +237,7 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
     ### Locations and venues
 
-    Use the `send` action with one standalone `location` object. Coordinates send a native pin; adding both `name` and `address` sends a native venue card. Location sends cannot be combined with message text or media.
+    Send one `location` object, without message text or media. Coordinates send a pin; adding both `name` and `address` sends a venue card.
 
 ```json5
 {
@@ -305,11 +256,7 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
     ### Stickers
 
-    Inbound: static WEBP is downloaded and processed (placeholder `<media:sticker>`). When sticker media is unavailable, including animated TGS and video WEBM, OpenClaw uses the sticker's emoji as the message text, or `<media:sticker>` if there is no emoji. Cached descriptions take precedence over this fallback.
-
-    Sticker context fields: `Sticker.emoji`, `Sticker.setName`, `Sticker.fileId`, `Sticker.fileUniqueId`, `Sticker.cachedDescription`. Descriptions are cached to reduce repeated vision calls.
-
-    Sticker descriptions use `agents.defaults.imageModel` before automatic image-model selection. The description uses one selected model and does not try the configured fallback list. A failed description is not cached; general media analysis can still run separately with its normal fallback handling.
+    Inbound static WEBP stickers are described with `agents.defaults.imageModel` (or an automatically selected image model), and descriptions are cached. Animated TGS and video WEBM stickers arrive as their emoji, or `<media:sticker>` if there is none. Context fields: `Sticker.emoji`, `Sticker.setName`, `Sticker.fileId`, `Sticker.fileUniqueId`, `Sticker.cachedDescription`.
 
     Enable sticker actions:
 
@@ -352,6 +299,8 @@ openclaw message poll --channel telegram --target -1001234567890:topic:42 \
 
 ### Inbound attachments that fail to download
 
-A message's attachments (all photos of an album, all items of a forwarded burst) share two minutes for Telegram's `getFile` lookups and downloads, and replied-to media gets two more. For an explicitly configured loopback `apiRoot` with `trustedLocalFileRoots`, each `getFile` request has a 150-second deadline, and attachments and replied-to media each have a separate 630-second batch budget for lookups and downloads. The public Bot API and other configurations, including loopback without trusted roots, keep the usual 30-second `getFile` deadline and two-minute budget per batch.
+By default, each Telegram `getFile` request has 30 seconds. Attachments in one message, album, or forwarded burst share two minutes for lookups and downloads. Replied-to media gets a separate two minutes.
 
-If an attachment fails or runs out of time, OpenClaw still delivers the message: the agent sees the text with `[media unavailable: download failed]`, and the chat gets "⚠️ Failed to download media. Please try again." Later messages in the same chat or topic are not held behind the failed attachment, and the other photos of an album still arrive. A message interrupted by a Gateway shutdown is replayed after restart.
+If you set a loopback `apiRoot` and configure `trustedLocalFileRoots`, each `getFile` request has 150 seconds. Attachments and replied-to media each get a separate 630-second budget. A loopback URL alone keeps the defaults.
+
+If a download fails or times out, the agent still receives the text with `[media unavailable: download failed]`. The chat gets "⚠️ Failed to download media. Please try again." Other photos in the album and later messages can still arrive. Send the failed attachment again to retry. If the Gateway shuts down during processing, it replays the interrupted message after restart.

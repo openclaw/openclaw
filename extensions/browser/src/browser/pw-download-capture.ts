@@ -11,6 +11,12 @@ type BrowserDownloadCaptureState = {
   downloadWaiterDepth: number;
 };
 
+export type PendingBrowserDownload = {
+  download: Download;
+  saved: Promise<BrowserDownloadResult>;
+  claimed?: boolean;
+};
+
 type BrowserDownloadPage = {
   on(event: "download", handler: (download: Download) => void): unknown;
   on(event: "close", handler: () => void): unknown;
@@ -19,7 +25,8 @@ type BrowserDownloadPage = {
 };
 
 export type BrowserDownloadCaptureOptions = {
-  beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+  beforeSave?: (download: BrowserDownloadCandidate, signal?: AbortSignal) => Promise<void> | void;
+  pendingDownload?: PendingBrowserDownload;
   cancelOnBeforeSaveError?: (error: unknown) => boolean;
   mode?: "passive" | "explicit";
   outputPath?: string;
@@ -45,9 +52,13 @@ export async function saveBrowserDownload(
     suggestedFilename,
   };
   try {
-    await opts.beforeSave?.(candidate);
+    if (opts.pendingDownload) {
+      await opts.beforeSave?.(candidate, opts.signal);
+    } else {
+      await opts.beforeSave?.(candidate);
+    }
   } catch (error) {
-    if (!opts.signal?.aborted && opts.cancelOnBeforeSaveError?.(error)) {
+    if (!opts.pendingDownload && !opts.signal?.aborted && opts.cancelOnBeforeSaveError?.(error)) {
       await download.cancel().catch(() => {});
     }
     throw error;
@@ -55,6 +66,16 @@ export async function saveBrowserDownload(
   opts.signal?.throwIfAborted();
   const requestedPath = readNonBlankString(opts.outputPath);
   const implicitRoot = opts.outputRoot ?? DEFAULT_DOWNLOAD_DIR;
+  if (
+    opts.pendingDownload &&
+    !requestedPath &&
+    path.resolve(implicitRoot) === path.resolve(DEFAULT_DOWNLOAD_DIR)
+  ) {
+    const result = await opts.pendingDownload.saved;
+    opts.signal?.throwIfAborted();
+    onReadyToPublish?.();
+    return result;
+  }
   const managedPath = requestedPath || buildManagedDownloadPath(implicitRoot, suggestedFilename);
   const savedPath = await writeExternalFileWithinOutputRoot({
     rootDir: requestedPath ? opts.outputRoot : implicitRoot,
@@ -65,7 +86,7 @@ export async function saveBrowserDownload(
       onReadyToPublish?.();
     },
   }).catch((error: unknown) => {
-    if (!opts.signal?.aborted) {
+    if (!opts.pendingDownload && !opts.signal?.aborted) {
       void download.cancel().catch(() => {});
     }
     throw error;
@@ -135,9 +156,9 @@ export function createDownloadCaptureForPage(
       if (done) {
         return;
       }
-      activeDownload = download;
+      activeDownload = opts.pendingDownload ? undefined : download;
       releaseWaiter();
-      void saveBrowserDownload(activeDownload, { ...opts, signal: operation.signal }, () => {
+      void saveBrowserDownload(download, { ...opts, signal: operation.signal }, () => {
         opts.signal?.removeEventListener("abort", abort);
         retireDeadline();
       })
@@ -160,6 +181,8 @@ export function createDownloadCaptureForPage(
     opts.signal?.addEventListener("abort", abort, { once: true });
     if (opts.signal?.aborted) {
       abort();
+    } else if (opts.pendingDownload) {
+      handler(opts.pendingDownload.download);
     }
   });
 

@@ -15,7 +15,11 @@ Run `openclaw automations --help` for the full command surface. See [Automations
 </Tip>
 
 <Note>
-With `operator.write`, owners can run, edit, pause, resume or remove their jobs. Creation and managing other jobs require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
+Verified owners with `operator.write` can edit, pause, resume, run, and delete their jobs. Shared profiles don't prove ownership. Creating jobs and managing others' jobs require `operator.admin`.
+
+Command jobs, on-exit jobs, and Gateway-hosted streams require `operator.admin` for executable changes, enabling, and manual runs. Owners can pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations).
+
+CLI scratch commands request `operator.admin`. Direct owner scratch writes require `operator.write`.
 </Note>
 
 Every automation subcommand accepts the shared Gateway connection options. Use
@@ -72,9 +76,9 @@ openclaw automations create "*/15 * * * *" \
 
 `--command <shell>` stores the Gateway host's shell: `argv: ["sh", "-lc", <shell>]` on macOS and Linux, or `argv: ["cmd.exe", "/d", "/s", "/c", <shell>]` on Windows, where the command uses `cmd.exe` syntax such as `%VAR%`. If the Gateway cannot report its platform, the command fails and asks for `--command-argv`. A Windows job that fails with `spawn sh ENOENT` has a stored `sh -lc` argv; rerun `openclaw cron edit <job-id> --command <shell>` to store the Windows shell. Use `--command-argv '["node","scripts/report.mjs"]'` for exact argv execution. Command jobs capture stdout/stderr, record normal run history, and route output through the same `announce`, `webhook`, or `none` delivery modes as isolated jobs. A command that prints only `NO_REPLY` is suppressed.
 
-`automations add|edit --display-name <name>` sets a label shown in list and
-detail views instead of the stable name.
-`automations edit <job-id> --clear-display-name` removes it. Do not combine the two.
+`automations add|edit --display-name <name>` labels list and detail views.
+For on-exit and Gateway-hosted stream prompts, a non-admin owner's `--name` changes only this label.
+Run `automations edit <job-id> --clear-display-name` separately to remove it.
 
 ## Schedule types
 
@@ -220,13 +224,17 @@ They cannot be set and cleared in the same command.
 
 Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit. The same applies to `cron.update` edits of `delivery.failureDestination.to` with `threadId`.
 
+When a failure alert inherits the announcement chat, moving to another chat with `--to` or `--clear-to` replaces the failure topic with the new announcement topic, even while announcements are off. Changing the announcement topic in the same chat keeps the separate failure topic. Naming a chat for the first time also resets the inherited failure topic, so pass `--failure-alert-thread-id` in the same edit to keep a separate one.
+
+An explicitly selected failure topic requests a direct alert. After a move, the alert goes directly to the new chat even if the recipient encodes the topic or has no topic. A conversation-owned job without an explicit failure destination still requests repair first.
+
 Failure notifications resolve in this order:
 
 1. Route fields in the job's `failureAlert` object.
 2. `delivery.failureDestination` on the job, layered over the global destination fields on `cron.failureAlert` (`mode`, `channel`, `to`, `accountId`). `openclaw doctor --fix` merges a legacy `cron.failureDestination` block into them.
 3. The job's primary announce target (when neither of the above resolves to a concrete destination).
 
-Jobs with one of those routes send a failure notice from the first failure, with a 1-hour cooldown; the same unresolved failure repeats at most daily. Owned jobs send it to their owner conversation's agent, which fixes the problem or tells you. A per-job or global `failureAlert` object turns on and tunes the policy even without a route. `failureAlert: false` disables execution and required-delivery failure alerts for the job. Global `enabled: false` disables inheritance unless the job has its own `failureAlert`. `delivery.bestEffort: true` suppresses inherited/default execution alerts, but not an explicit per-job policy. Terminal one-shot failures bypass `after`. Operator cancellations and runs ended by a Gateway restart stay quiet. A failed run never disables a job.
+Jobs with one of those routes send a failure notice from the first failure, with a 1-hour cooldown; the same unresolved failure repeats at most daily. Owned jobs send it to their owner conversation's agent, which fixes the problem or tells you. A per-job or global `failureAlert` object turns on and tunes the policy even without a route. `failureAlert: false` disables execution and required-delivery failure alerts for the job. Global `enabled: false` disables inheritance unless the job has its own `failureAlert`. `delivery.bestEffort: true` suppresses inherited/default execution alerts, but not an explicit per-job policy. Terminal one-shot failures bypass `after`. Operator cancellations and runs ended by a Gateway restart stay quiet. For failures that stop an automation, see [Disabled automations](/automation/cron-jobs/delivery#retired-models-and-disabled-jobs).
 
 Repeated failures with the same cause count as one incident, across Gateway restarts. A changed cause or destination can notify after the cooldown. A successful run clears the incident silently; skipped runs and unknown delivery outcomes do not.
 
