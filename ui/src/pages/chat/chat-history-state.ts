@@ -13,7 +13,7 @@ import type {
   ChatHistoryResult,
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
-import { clearChatPendingInputs } from "./chat-pending-inputs.ts";
+import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -56,6 +56,7 @@ type ChatHistoryLoadState =
       connectionEpoch: number;
       key: string;
       sessions: ChatHistorySessions;
+      idleAppendSequence?: number;
       request: Promise<ObservedChatHistoryResult | undefined>;
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
@@ -74,10 +75,19 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      backgroundRuns?: ChatHistoryResult["backgroundRuns"];
       deltaCursor?: string;
       sessionId?: string | null;
     }
   | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
+
+type CommittedChatHistory = Extract<ChatHistoryLoadState, { phase: "committed" }>;
+
+export type ChatRefreshSendTarget = {
+  history: CommittedChatHistory;
+  leaf: string | null | undefined;
+  refreshing: boolean;
+};
 
 type ChatHistoryPaneRequests = {
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
@@ -103,7 +113,9 @@ type ChatHistoryPaneRequests = {
     ChatHistoryConnection & { sessionKey: string; agentId?: string }
   >;
   historyLoad: ChatHistoryLoadState;
-  acceptedHistory: Extract<ChatHistoryLoadState, { phase: "committed" }> | undefined;
+  acceptedHistory: CommittedChatHistory | undefined;
+  sendTarget?: CommittedChatHistory;
+  branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
 };
 
@@ -245,6 +257,10 @@ export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState)
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
     requests.acceptedHistory = load;
+    const target = requests.sendTarget;
+    if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
+      requests.sendTarget = load;
+    }
   }
   if (wasLoading !== isChatHistoryLoading(load)) {
     state.transcriptLoadingChanged?.();
@@ -312,9 +328,95 @@ export function getAcceptedChatHistorySessionId(state: ChatState) {
   return sessionId && sessionId === state.currentSessionId ? sessionId : undefined;
 }
 
+export function matchesChatSendTarget(state: ChatState, target: CommittedChatHistory) {
+  return (
+    target.sessionId === state.currentSessionId &&
+    matchesHistoryConnection(state, target) &&
+    matchesChatHistoryTarget(state, target.sessionKey, target.requestAgentId)
+  );
+}
+
+function displayedSendLeaf(state: ChatState) {
+  if (state.chatDisplayedLeafEntryId) {
+    return state.chatDisplayedLeafEntryId;
+  }
+  return state.chatMessages.length ||
+    state.chatHistoryPagination?.hasMore ||
+    state.chatHistoryPagination?.totalMessages
+    ? undefined
+    : null;
+}
+
+export function pendingChatBranchChange(state: ChatState) {
+  const changes = chatHistoryRequests(state).branchChanges;
+  if (changes) {
+    for (const change of changes) {
+      if (change.isCurrent()) {
+        return change.ready;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarget | undefined {
+  if (!state.connected) {
+    return undefined;
+  }
+  const load = getChatHistoryLoadState(state);
+  const established = load.phase === "committed" && !state.chatLoading;
+  if (!established && (load.phase !== "in-flight" || load.startup)) {
+    return undefined;
+  }
+  const accepted = getAcceptedPaneHistory(state);
+  const history = chatHistoryRequests(state).sendTarget;
+  if (!accepted?.sessionId || accepted.sessionId !== state.currentSessionId) {
+    return undefined;
+  }
+  const pending = getChatPendingInputs(state);
+  const leaf = displayedSendLeaf(state);
+  if (
+    !history ||
+    leaf === undefined ||
+    (accepted.sessionInfo?.activeLeafEntryId ?? null) !== leaf ||
+    pending?.page.total ||
+    pending?.queuedCount
+  ) {
+    return state.chatLoading ? { history: accepted, leaf: undefined, refreshing: true } : undefined;
+  }
+  return {
+    history,
+    leaf,
+    refreshing: state.chatLoading || Boolean(pendingChatBranchChange(state)),
+  };
+}
+
+export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefreshSendTarget) {
+  if (!target || !state.connected || !matchesChatSendTarget(state, target.history)) {
+    return undefined;
+  }
+  const history = chatHistoryRequests(state).sendTarget;
+  if (!history) {
+    return undefined;
+  }
+  if (state.chatLoading && getChatRefreshSendTarget(state)?.leaf === undefined) {
+    return undefined;
+  }
+  return target.leaf == null || (target.refreshing && history !== target.history)
+    ? displayedSendLeaf(state)
+    : target.leaf;
+}
+
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function chatBackgroundRuns(state: ChatState) {
+  const accepted = getAcceptedPaneHistory(state);
+  return state.currentSessionId && state.currentSessionId === accepted?.sessionId
+    ? accepted.backgroundRuns
+    : undefined;
 }
 
 export function getAcceptedChatRetryTarget(host: ChatState) {
@@ -439,6 +541,7 @@ export function resetChatHistoryProjection(
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;
+  delete requests.sendTarget;
   requests.acceptedHistory = undefined;
   requests.retireOlderPages?.();
   state.chatHistoryPagination = { hasMore: false };

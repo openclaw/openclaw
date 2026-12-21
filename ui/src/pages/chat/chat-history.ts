@@ -29,6 +29,7 @@ type LoadChatHistoryOptions = {
   supersedeInFlight?: boolean | "append";
   fresh?: boolean;
   startup?: boolean;
+  reconcileBeforeSend?: boolean;
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
@@ -120,6 +121,19 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
+  if (
+    opts.reconcileBeforeSend ||
+    startup ||
+    opts.fresh ||
+    creationPending ||
+    inputRunIds.length ||
+    requests.windowReset?.isCurrent() ||
+    previous.phase === "failed" ||
+    previous.phase === "pending-connection" ||
+    previous.phase === "pending-presentation"
+  ) {
+    delete requests.sendTarget;
+  }
   if (previous.phase === "in-flight") {
     const inFlight = previous;
     if (inFlight.refresh) {
@@ -139,6 +153,7 @@ export async function loadChatHistory(
     }
     const refresh = {
       startup: startup || inFlight.startup,
+      reconcileBeforeSend: !requests.sendTarget,
       deferBranches: opts.deferBranches === true,
       fresh: opts.fresh === true,
       version: requests.historyVersion,
@@ -152,7 +167,16 @@ export async function loadChatHistory(
       ) {
         return undefined;
       }
-      return loadChatHistory(state, refresh);
+      const pending = loadChatHistory(state, refresh);
+      const next = requests.historyLoad;
+      if (
+        requests.sendTarget &&
+        next.phase === "in-flight" &&
+        inFlight.idleAppendSequence !== undefined
+      ) {
+        next.idleAppendSequence = inFlight.idleAppendSequence;
+      }
+      return pending;
     });
     inFlight.refresh = refresh;
     return refresh.promise;
@@ -183,6 +207,7 @@ export async function loadChatHistory(
           sessionKey,
           requestAgentId,
           sessionInfo: result.sessionInfo,
+          backgroundRuns: result.backgroundRuns,
           deltaCursor: result.deltaCursor,
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
@@ -263,6 +288,7 @@ export type ChatEventPayload = {
   agentId?: string;
   state: "status" | "delta" | "final" | "aborted" | "error";
   phase?: ChatRunStartupPhase;
+  canMoveToBackground?: boolean;
   waitReason?: "response" | "slot";
   retry?: NonNullable<Extract<ChatEvent, { state: "status" }>["retry"]>;
   message?: unknown;

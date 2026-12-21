@@ -76,13 +76,6 @@ export const SessionsCreateParamsSchema = closedObject({
         "Fork through the parent's last completed assistant message; requires fork=true.",
     }),
   ),
-  backgroundRunId: Type.Optional(
-    Type.String({
-      minLength: 1,
-      description:
-        "Keep this request and its answer in the parent and link to it from this fork. Requires forkFrom=last-completed.",
-    }),
-  ),
   emitCommandHooks: Type.Optional(Type.Boolean()),
   succeedsParent: Type.Optional(
     Type.Boolean({

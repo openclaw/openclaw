@@ -10,6 +10,7 @@ import { acquireSessionActorStorage } from "../../config/sessions/session-actor-
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { chatVideoUploadLimit } from "../chat-attachment-policy.js";
+import { handleChatBackground } from "./chat-background.js";
 import { chatHistoryHandlers } from "./chat-history-handler.js";
 import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import { chatMessageGetHandlers } from "./chat-message-get-handler.js";
@@ -21,6 +22,7 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { assertValidParams } from "./validation.js";
 
 export const chatHandlers: GatewayRequestHandlers = {
+  "chat.background": handleChatBackground,
   ...chatHistoryHandlers,
   "chat.videoUpload": async ({ params, client, context, respond }) => {
     const { sessionKey, agentId, idempotencyKey, size, index } = params;

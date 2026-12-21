@@ -3,7 +3,9 @@ import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import * as drafts from "./composer-draft-store.runtime.ts";
+import * as draftReads from "./composer-draft-store.ts";
 import {
+  draftRecordKey,
   openControlUiDatabase,
   requestResult,
   transactionComplete,
@@ -35,7 +37,7 @@ function projection() {
   const reader = createStoredChatOutboxReader();
   const changes = subscribe(reader);
   const host = state();
-  const list = vi.spyOn(drafts, "listDurableChatDraftPresence");
+  const list = vi.spyOn(draftReads, "listDurableChatDraftPresence");
   const read = () => reader.read(host);
   const has = (name: string) => read().hasSessionDraft(key(name));
   const silentLoad = async (count: number, summary: ReturnType<typeof read>) => {
@@ -318,7 +320,7 @@ it("merges revision fences and all tab input kinds while excluding Incognito key
 
 it("does not open IndexedDB without subscribers or a ready recovery owner", async () => {
   const open = vi.spyOn(indexedDB, "open");
-  const list = vi.spyOn(drafts, "listDurableChatDraftPresence");
+  const list = vi.spyOn(draftReads, "listDurableChatDraftPresence");
   const reader = createStoredChatOutboxReader();
   reader.read(state());
   const other = createStoredChatOutboxReader();
@@ -513,9 +515,14 @@ describe("durable draft records", () => {
       ];
       for (const { name, ...draft } of draftInputs) {
         await writeDraft(name, draft);
+        const initial = await draftReads.readInitialChatDraft(draftRecordKey(scope(name)));
+        expect(initial).toMatchObject({ status: "found", draft });
       }
       const retired = await drafts.retireDurableComposerDraft(scope("retired"), 10);
       assert(retired.status === "persisted", "Draft retirement failed");
+      expect(await draftReads.readInitialChatDraft(draftRecordKey(scope("retired")))).toEqual(
+        await drafts.readDurableComposerDraft(scope("retired")),
+      );
       await seedRecords(
         storedRecord(scope("other-owner").scopeKey, {
           ownerKey: JSON.stringify([owner.gatewayOwner, "principal-b"]),

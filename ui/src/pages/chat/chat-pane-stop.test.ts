@@ -9,10 +9,11 @@ import { createTestSessionCapability } from "../../lib/sessions/session-capabili
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
-import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
+import { handleAbortChat, hasDirectSessionRun, replayPendingChatAbort } from "./run-lifecycle.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
   return { ...createSessionsListResult(), sessions };
@@ -87,108 +88,6 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
   return { pane, state, session, client, request, callbacks, disconnect, reconnect, onDenied };
 }
 
-it("keeps both requests and targets only the chosen background run after a second move", async () => {
-  const { observeMovedTurns } = await import("./chat-moved-turn.runtime.ts");
-  const south: GatewaySessionRow = {
-    key: "agent:main:dashboard:south",
-    sessionId: "south",
-    kind: "direct",
-    status: "running",
-    hasActiveRun: true,
-    activeRunIds: ["south-run"],
-  };
-  const harbor: GatewaySessionRow = {
-    ...south,
-    key: "agent:main:dashboard:harbor",
-    sessionId: "harbor",
-    activeRunIds: ["harbor-run"],
-    workflowContinuation: true,
-    movedRunId: "south-run",
-    backgroundRequest: "Check south",
-    backgroundStatus: "running",
-    forkSource: { sessionKey: south.key, sessionId: "south" },
-  };
-  const source = { sessionKey: harbor.key, sessionId: "harbor" };
-  const request = vi.fn(async (_method: string, _params?: unknown) => ({ aborted: true }));
-  const copy: GatewaySessionRow = {
-    key: "agent:main:dashboard:current",
-    kind: "direct",
-    workflowContinuation: true,
-    forkSource: source,
-    movedRunId: "harbor-run",
-    backgroundRequest: "Check harbor",
-    backgroundStatus: "running",
-  };
-  const sessions = createSessionCapabilityFixture({
-    describe: async () => ({ session: south }),
-    observeRow: () => ({
-      row: south,
-      sessionId: "south",
-      isCurrent: () => true,
-      hasObserved: true,
-      captureReconcile: () => () => ({ status: "current", row: south }),
-      dispose: () => {},
-    }),
-  });
-  const { pane, state } = createTestChatPane({
-    client: createTestGatewayClient(request),
-    sessions,
-  });
-  state.chatRunId = "foreground";
-  const observer = observeMovedTurns(
-    pane.context,
-    state,
-    source,
-    "main",
-    () => true,
-    () => copy,
-    () => harbor,
-  );
-  onTestFinished(() => observer.stop());
-  expect(state.backgroundWorkflows?.map((task) => task.request)).toEqual([
-    "Check south",
-    "Check harbor",
-  ]);
-  expect(request).not.toHaveBeenCalled();
-  const snapshot = pane.context.gateway.snapshot;
-  const access = vi.spyOn(pane.context.gateway, "snapshot", "get").mockReturnValue({
-    ...snapshot,
-    hello: sessionMutationGatewayHello(["operator.read"]),
-  });
-  observer.refresh();
-  expect(state.backgroundWorkflows?.some((task) => task.stop)).toBe(false);
-  access.mockRestore();
-  observer.refresh();
-  const stop = state.backgroundWorkflows?.[1]?.stop;
-  await stop?.();
-  expect(request).toHaveBeenCalledWith("sessions.abort", {
-    key: harbor.key,
-    agentId: "main",
-    runId: "harbor-run",
-  });
-  expect(state.chatRunId).toBe("foreground");
-  request.mockClear();
-  copy.movedRunId = undefined;
-  copy.backgroundStatus = "killed";
-  harbor.activeRunIds = ["replacement"];
-  observer.refresh();
-  await stop?.();
-  expect(request).not.toHaveBeenCalled();
-  expect(state.backgroundWorkflows).toMatchObject([
-    { status: "running", stop: expect.any(Function) },
-    { status: "killed", stop: undefined },
-  ]);
-  harbor.backgroundStatus = "done";
-  harbor.movedRunId = undefined;
-  south.activeRunIds = ["another-request"];
-  observer.refresh();
-  expect(state.backgroundWorkflows?.[0]).toMatchObject({
-    request: "Check south",
-    status: "done",
-    stop: undefined,
-  });
-});
-
 describe("chat pane compact intent", () => {
   it("dispatches through the existing command owner only with current admin access", async () => {
     const fixture = createStopFixture(["operator.admin"]);
@@ -224,6 +123,60 @@ describe("chat pane compact intent", () => {
 });
 
 describe("chat pane Stop intent", () => {
+  it("keeps the draft and stops only the moved request while another reply streams", async () => {
+    const { state, session, callbacks, reconnect, request } = createStopFixture();
+    reconnect(["operator.write"], ["chat.background", "chat.abort", "sessions.abort"]);
+    state.currentSessionId = session.sessionId;
+    const runId = "original-run";
+    const target = { sessionKey: session.key, sessionId: session.sessionId, runId };
+    const backgroundRuns = [{ runId, label: "Count boxes" }];
+    request.mockImplementation(async (method) => {
+      if (method === "chat.background") {
+        return { moved: true, runs: backgroundRuns };
+      }
+      if (method === "chat.history") {
+        const later = state.chatRunId === "later-run";
+        return {
+          sessionInfo: {
+            ...session,
+            hasActiveRun: later,
+            activeRunIds: later ? ["later-run"] : [],
+          },
+          messages: [],
+          backgroundRuns: later ? undefined : backgroundRuns,
+        };
+      }
+      return { aborted: true };
+    });
+    handleChatGatewayEvent(state, {
+      sessionKey: session.key,
+      runId,
+      state: "status",
+      phase: "starting_model",
+      canMoveToBackground: true,
+    });
+    await callbacks().onRunInBackground?.();
+    expect(request).toHaveBeenCalledWith("chat.background", target);
+    expect(state.chatRunId).toBeNull();
+    expect(hasDirectSessionRun(state)).toBe(false);
+    expect(state.chatMessage).toBe("keep this draft");
+    expect(callbacks().backgroundRuns).toEqual(backgroundRuns);
+    state.chatRunId = "later-run";
+    state.chatStream = "Answer in progress";
+    await state.handleSendChat("/stop");
+    expect(request).toHaveBeenCalledWith("chat.abort", {
+      sessionKey: session.key,
+      runId: "later-run",
+      userInitiated: true,
+    });
+    expect(request).not.toHaveBeenCalledWith("sessions.abort", expect.anything());
+    await callbacks().onStopBackground?.(runId);
+    expect(request).toHaveBeenCalledWith("chat.abort", { ...target, userInitiated: true });
+    expect(callbacks().backgroundRuns).toBeUndefined();
+    expect(state.chatRunId).toBe("later-run");
+    expect(state.chatStream).toBe("Answer in progress");
+  });
+
   it("stops the session like /stop even with a local run and keeps the draft", async () => {
     const fixture = createStopFixture();
     fixture.callbacks().onAbort?.();

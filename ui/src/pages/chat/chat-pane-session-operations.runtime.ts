@@ -161,16 +161,6 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
-  carryChatDraft(context, paneId, nextSessionKey, state);
-  return true;
-}
-
-export function carryChatDraft(
-  context: ApplicationContext,
-  paneId: string,
-  nextSessionKey: string,
-  state: ChatPageHost,
-) {
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
     draft: state.chatMessage,
@@ -180,4 +170,5 @@ export function carryChatDraft(
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
   });
+  return true;
 }

@@ -138,7 +138,7 @@ export type SidebarSessionNavigationState = {
   routeOnlyRow?: GatewaySessionRow;
   highlightCurrentSession: boolean;
   selectionForSession: (
-    row: Pick<SidebarRecentSession, "key" | "agentId" | "incognito" | "backgroundChatKey">,
+    row: Pick<SidebarRecentSession, "key" | "agentId" | "incognito">,
   ) => Pick<SidebarRecentSession, "active" | "visuallyActive" | "hasComposerDraft">;
   toSidebarSession: (row: SessionRow, isChild?: boolean) => SidebarRecentSession;
 };
@@ -184,14 +184,8 @@ export function buildSidebarSessionNavigationState(input: {
   });
   const matchesSession = createUiSessionRowMatcher(sessionDefaults, navigation.currentSessionKey);
   const selectionForSession: SidebarSessionNavigationState["selectionForSession"] = (row) => ({
-    active:
-      row.key === navigation.activeRowKey ||
-      (row.backgroundChatKey !== undefined && row.backgroundChatKey === navigation.activeRowKey),
-    visuallyActive:
-      input.highlightCurrentSession &&
-      (row.key === navigation.currentSessionKey ||
-        (row.backgroundChatKey !== undefined &&
-          row.backgroundChatKey === navigation.currentSessionKey)),
+    active: row.key === navigation.activeRowKey,
+    visuallyActive: input.highlightCurrentSession && row.key === navigation.currentSessionKey,
     hasComposerDraft:
       row.incognito !== true &&
       input.hasSessionDraft(row.key) &&
@@ -261,7 +255,6 @@ export function buildSidebarSessionNavigationState(input: {
           isRunVisuallyActive,
           gatewayHasActiveRun: row.hasActiveRun,
           backgroundProcessCount: row.backgroundProcessCount,
-          backgroundChatKey: row.backgroundChatKey,
           yieldWaitReasons: row.archived ? undefined : row.yieldWaitReasons,
           subagentRunState: row.subagentRunState,
           hasActiveSubagentRun: row.hasActiveSubagentRun,
@@ -329,7 +322,7 @@ export function buildSidebarSessionNavigationState(input: {
           observerDigest: row.observerDigest,
           parentSessionKey: row.parentSessionKey,
           spawnedBy: row.spawnedBy,
-          forkSource: row.workflowContinuation ? undefined : row.forkSource,
+          forkSource: row.forkSource,
           status: row.status,
           lastRunError: row.lastRunError,
           createdAt: row.createdAt,

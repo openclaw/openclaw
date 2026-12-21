@@ -231,7 +231,6 @@ function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
   const memberOwners = readExecRequestOwners(member.options) ?? [];
   return (
     first.options.sourceRunId === member.options.sourceRunId &&
-    first.options.execWaiterRunId === member.options.execWaiterRunId &&
     first.options.execResultStored === member.options.execResultStored &&
     owners.size === new Set(memberOwners).size &&
     memberOwners.every((owner) => owners.has(owner)) &&

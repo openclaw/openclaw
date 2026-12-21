@@ -6,16 +6,13 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import "../../../components/tooltip.ts";
 import "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../../lib/reactive/theme-branding.ts";
-import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import type { ChatSubagentWait, HandoffSessionLinks } from "../chat-subagent-wait.ts";
-import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
 import { outputTokensLabel, WorkingBrandGlyph } from "./chat-working-indicator-branding.tsx";
 import { selectWorkingClawSurprise } from "./chat-working-indicator-surprise.ts";
@@ -24,7 +21,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 type ReadingIndicator = Extract<ChatItem, { kind: "reading-indicator" }>;
-type ChatWorkingIndicatorOptions = Pick<MessageRenderOptions, "backgroundAction"> & {
+type ChatWorkingIndicatorOptions = {
   bubbleMode?: boolean;
   bubbleActivityActive?: boolean;
   mascot?: ThemeMascot;
@@ -45,45 +42,6 @@ type WorkingProps = { part: ReadingIndicator; options: ChatWorkingIndicatorOptio
 
 const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
-
-export function ChatBackgroundAction(props: Pick<MessageRenderOptions, "backgroundAction">) {
-  const available = () => {
-    const action = props.backgroundAction;
-    if (!action) {
-      return undefined;
-    }
-    const deadline = (action.startedAt ?? 0) + 2_000;
-    return deadline <= Date.now() || deadline <= readVisibleTime(1_000) ? action : undefined;
-  };
-  return (
-    <Show when={available()}>
-      {(action) => (
-        <openclaw-tooltip
-          prop:content={t(
-            action().kind === "new"
-              ? "chat.toolCards.finishHere"
-              : action().kind === "command"
-                ? "chat.toolCards.backgroundCommandHint"
-                : "chat.toolCards.backgroundHint",
-          )}
-        >
-          <button
-            class="btn btn--xs chat-activity-group__background"
-            type="button"
-            onClick={() => action().run()}
-          >
-            <Icon name={action().kind === "new" ? "plus" : "workingClaw"} />
-            {t(
-              action().kind === "new"
-                ? "chat.toolCards.openNewChat"
-                : "chat.toolCards.runInBackground",
-            )}
-          </button>
-        </openclaw-tooltip>
-      )}
-    </Show>
-  );
-}
 
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
@@ -219,9 +177,6 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
           </Show>
         </span>
       </Show>
-      <Show when={!props.options.bubbleMode || props.options.waitingSubagents?.sessions.length}>
-        <ChatBackgroundAction backgroundAction={props.options.backgroundAction} />
-      </Show>
     </div>
   );
 }
@@ -291,7 +246,6 @@ export function ChatWorkingIndicator(props: WorkingProps) {
             <WorkingStatus {...props} branding={branding.read()} />
           </div>
         </details>
-        <ChatBackgroundAction backgroundAction={props.options.backgroundAction} />
       </Show>
     </Show>
   );

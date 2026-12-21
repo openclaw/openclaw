@@ -25,7 +25,6 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
-  taskLink?: { action: string; open: () => void };
   allowTextRecovery?: boolean;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
@@ -290,18 +289,6 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
       </Show>
-      <Show when={props.taskLink}>
-        {(link) => (
-          <button
-            type="button"
-            class="chat-inline-disclosure chat-notice__task-link"
-            onClick={() => link().open()}
-          >
-            {link().action}
-            <Icon name="chevronRight" />
-          </button>
-        )}
-      </Show>
       <Show when={props.item.retiredPendingInput}>
         {(retired) => (
           <Show when={props.recovery?.onDismissPendingInput}>
@@ -333,7 +320,6 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         <OrdinaryNotice
           item={props.item}
           recovery={props.recovery}
-          taskLink={props.taskLink}
           modelCatalog={props.modelCatalog}
         />
       }

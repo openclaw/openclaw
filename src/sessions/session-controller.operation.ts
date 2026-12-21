@@ -25,6 +25,10 @@ import {
 } from "./reply-operation-state.js";
 import { noteReplyOperationSourceReply } from "./reply-operation-steered-input.js";
 import {
+  getBackgroundSessionAttachment,
+  getBackgroundSessionOperation,
+} from "./session-controller.background.js";
+import {
   flushReplyOperationAfterClear,
   registerFollowupAdmissionBarrier,
   startReplyOperationSuccessorBarriers,
@@ -57,6 +61,7 @@ import {
   getAttachedBackend,
   getOperationBackendRunIds,
   hasReplyOperationExecutionStarted,
+  isCurrentSessionControllerOperation,
   isReplyOperationAbortable,
   addSessionControllerEntryAlias,
   operationsByUpstreamAbortSignal,
@@ -112,7 +117,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   });
   let backendReady = createDeferredCore();
   const notifyBackendReady = () => {
-    if (state.phase === "running" && owner.attachment?.backend) {
+    if (state.phase === "running" && getAttachedBackend(operation)) {
       backendReady.resolve();
     }
   };
@@ -226,7 +231,10 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
           const phase = state.phase;
           phaseWait = watchdog.beginWait({
             kind: effect === "maintenance-wait" ? "deferred_maintenance" : "global_capacity",
-            isCurrent: () => owner.active === operation && !state.result && state.phase === phase,
+            isCurrent: () =>
+              isCurrentSessionControllerOperation(operation) &&
+              !state.result &&
+              state.phase === phase,
           });
         } else {
           watchdog.progress("semantic", replyOperationWaitReasons[effect]);
@@ -466,7 +474,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       return state.result?.kind === "yielded" ? completedResult : state.result;
     },
     get admissionRetired() {
-      return state.cleared;
+      return state.cleared || getBackgroundSessionOperation(operation) !== undefined;
     },
     retireAdmissionAfterFencing,
     get abortFrozen() {
@@ -641,8 +649,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       }
     },
     detachBackend(handle) {
-      const attachment = owner.attachment;
-      if (owner.active === operation && attachment?.backend?.handle === handle) {
+      const attachment = getBackgroundSessionAttachment(operation) ?? owner.attachment;
+      if (attachment?.operation === operation && attachment.backend?.handle === handle) {
         backendReady.resolve();
         if (!ended() && !state.abortFrozen && !state.cleared) {
           backendReady = createDeferredCore();

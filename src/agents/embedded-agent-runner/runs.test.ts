@@ -17,6 +17,7 @@ import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { resetDiagnosticSessionStateForTest } from "../../logging/diagnostic-session-state.js";
 import { recoverStuckDiagnosticSession } from "../../logging/diagnostic-stuck-session-recovery.runtime.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
+import { moveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { type ReplyOperation, createReplyOperation } from "../../sessions/session-controller.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -398,6 +399,38 @@ describe("embedded run ownership", () => {
     );
     expect(identity?.abort()).toBe(false);
     unused(firstAbort, secondAbort);
+  });
+
+  it("separates Stop and writer ownership after moving a request to the background", async () => {
+    const abort = vi.fn();
+    const first = {
+      ...createRunHandle({ runId: "first", abort }),
+      moveToBackground: () => true,
+    };
+    const moved = setActiveEmbeddedRun(sessionId, first, sessionKey, sessionKey);
+    expect(moveSessionOperationToBackground(moved, "first", "Inventory")).toBe(true);
+    expect(resolveRunByFile(sessionKey)).toBeUndefined();
+    const second = createRunHandle({ runId: "second" });
+    const current = setActiveEmbeddedRun(sessionId, second, sessionKey, sessionKey);
+    const { claimAgentSessionWriter } = await import("./run/session-bootstrap.js");
+    await expect(
+      claimAgentSessionWriter({
+        sessionKey,
+        sessionId,
+        runId: "first",
+        replyOperation: moved,
+        prompt: "Inventory",
+        workspaceDir: "/workspace",
+        timeoutMs: 30_000,
+      }),
+    ).rejects.toThrow("session writer claim changed");
+    expect(resolveActiveEmbeddedRunOwnerByRunId("first")?.stop()).toBe("aborted");
+    expect(abort).toHaveBeenCalledOnce();
+    clearActiveEmbeddedRun(sessionId, first);
+    moved.complete();
+    expect(resolveActiveEmbeddedRunOwnerByRunId("first")).toBeUndefined();
+    expect(current.abortSignal.aborted).toBe(false);
+    expect(resolveActiveEmbeddedRunOwner(sessionId)?.runId).toBe("second");
   });
 
   it("joins the original producer after replacement even if the observer releases", async () => {

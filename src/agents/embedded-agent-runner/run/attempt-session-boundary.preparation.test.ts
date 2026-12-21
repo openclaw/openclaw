@@ -22,18 +22,28 @@ it("freezes foreign input exclusion across reload and provider conversion", asyn
     timestamp: 1,
     idempotencyKey: "foreign:user",
   };
-  const activeSession = { agent: { state: { messages: [foreign] } }, subscribe: () => () => {} };
-
-  const reconcile = await prepareForeignPendingUserTurns({ getSessionTarget: () => target });
+  const moved = { ...foreign, idempotencyKey: "background:user" };
+  const next = { ...foreign, idempotencyKey: "next:user" };
+  const activeSession = {
+    agent: { state: { messages: [foreign, moved, next] } },
+    subscribe: () => () => {},
+  };
+  const reconcile = await prepareForeignPendingUserTurns(
+    { getSessionTarget: () => target },
+    undefined,
+    ["background"],
+  );
   entries.set("foreign-entry", "foreign:user");
-  expect((await reconcile?.(activeSession, undefined))?.ownsEntry("foreign-entry")).toBe(true);
-  expect(activeSession.agent.state.messages).toEqual([]);
+  const first = await reconcile?.(activeSession, next.idempotencyKey);
+  expect(first?.ownsEntry("foreign-entry")).toBe(true);
+  expect(first?.ownsEntry("moved-entry", moved.idempotencyKey)).toBe(true);
+  expect(activeSession.agent.state.messages).toEqual([next]);
   entries.clear();
   activeSession.agent.state.messages = [foreign];
   const frozen = await reconcile?.(activeSession, undefined);
   expect(activeSession.agent.state.messages).toEqual([]);
   expect(frozen?.ownsEntry("foreign-entry")).toBe(true);
   const calls = reads.mock.calls.length;
-  expect(frozen?.omitInput([foreign])).toEqual([]);
+  expect(frozen?.omitInput([foreign, moved, next])).toEqual([next]);
   expect(reads).toHaveBeenCalledTimes(calls);
 });

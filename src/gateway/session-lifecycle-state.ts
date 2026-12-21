@@ -1,14 +1,13 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
-import {
-  getSubagentRunsForRequesterSession,
-  subagentRuns,
-} from "../agents/subagents/registry/subagent-registry-memory.js";
-import { isRequesterSettleWakeForRun } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
+import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import {
   matchesProviderReviewWriter,
+  projectLifecycleFailure,
   resolveLifecyclePhase,
+  resolveSessionLifecycleTerminal,
   type LifecycleEventLike,
   type LifecyclePhase,
   type SessionLifecyclePatchEffects,
@@ -29,8 +28,8 @@ import {
   retainAgentDeletionTerminalWrite,
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
-import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -72,9 +71,14 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     return async () => {};
   }
   const runId = params.event.runId;
-  const startContext = phase === "start" && runId ? getAgentRunContext(runId) : undefined;
+  const clientRunId = params.clientRunId ?? params.event.clientRunId;
+  const sourceId = clientRunId ?? runId;
+  const background = sourceId ? getRpcSource(sourceId)?.adapter.background : undefined;
+  const guarded =
+    background && runId ? { ...params, background: { ...background, runId } } : params;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
+    !background &&
     !(
       runId &&
       isCronOwnedRestartRun(getAgentRunContext(runId)) &&
@@ -82,7 +86,6 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     )
       ? true
       : undefined;
-  const clientRunId = params.clientRunId ?? params.event.clientRunId;
   const operation = resumeOnShutdown
     ? ((runId ? findSessionControllerOperationByRunId(runId) : undefined) ??
       (clientRunId ? findSessionControllerOperationByRunId(clientRunId) : undefined))
@@ -109,14 +112,12 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     const sessionEntry = await prepared;
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
-        params,
+        guarded,
         phase,
         sessionEntry,
         config,
         resumeOnShutdown,
         restartOperatorSource,
-        startContext?.restartSourceRunId,
-        startContext?.execWaiterRunId ?? startContext?.execSourceRunId,
       );
     } catch (error) {
       if (
@@ -131,7 +132,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
             },
             persist: (assertCommitAllowed) =>
               persistPreparedGatewaySessionLifecycleEvent(
-                { ...params, assertCommitAllowed },
+                { ...guarded, assertCommitAllowed },
                 phase,
                 sessionEntry,
                 config,
@@ -148,14 +149,14 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
 }
 
 async function persistPreparedGatewaySessionLifecycleEvent(
-  params: GatewaySessionLifecycleEventParams,
+  params: GatewaySessionLifecycleEventParams & {
+    background?: GatewaySessionLifecycleEventParams["expectedWriter"];
+  },
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
-  restartSourceRunId?: string,
-  execSourceRunId?: string,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -167,38 +168,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     omitErrorMessage: true,
   };
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
-  const moved = previousEntry.$backgroundTurn;
-  let yieldSourceRunId = execSourceRunId;
   if (
     startedRunId &&
-    !yieldSourceRunId &&
-    moved &&
-    moved.status === undefined &&
-    moved.sourceId === previousEntry.sessionId
-  ) {
-    for (const child of getSubagentRunsForRequesterSession(sessionEntry.canonicalKey)) {
-      const wake = child.requesterSettleWake;
-      if (
-        wake?.requesterYieldBatch &&
-        !wake.pauseNotice &&
-        wake.requesterRunId === (moved.executionRunId ?? moved.runId) &&
-        isRequesterSettleWakeForRun({
-          entry: child,
-          runId: startedRunId,
-          requesterSessionKey: sessionEntry.canonicalKey,
-          requesterAgentId: sessionEntry.agentId,
-          runsById: subagentRuns,
-        })
-      ) {
-        yieldSourceRunId = wake.requesterRunId;
-        break;
-      }
-    }
-  }
-  if (
-    startedRunId &&
-    !yieldSourceRunId &&
-    !(restartSourceRunId && moved?.status === "interrupted") &&
     previousEntry.lifecycleRunId === startedRunId &&
     previousEntry.status === undefined &&
     previousEntry.endedAt === undefined &&
@@ -278,10 +249,8 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
           gatewayShutdown: resumeOnShutdown,
           restartOperatorSource,
-          restartSourceRunId,
-          yieldSourceRunId,
           visibleActivityAt,
-          expectedWriter: params.expectedWriter,
+          expectedWriter: params.expectedWriter ?? params.background,
           providerReview: providerReview
             ? {
                 target: providerReview.target,
@@ -327,45 +296,24 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
-  if (persisted && effects?.backgroundChatKey) {
-    emitSessionLifecycleEvent({
-      sessionKey: effects.backgroundChatKey,
-      agentId: sessionEntry.agentId,
-      reason: "updated",
-      scope: "runtime",
-    });
+  const { background } = params;
+  const entry = background ?? persisted;
+  let failedRun = effects?.failedRun;
+  if (!failedRun && background && isSameSessionOccurrence(background, previousEntry)) {
+    const { terminal, status } = resolveSessionLifecycleTerminal(params.event);
+    failedRun = projectLifecycleFailure(params.event, background.runId, status, terminal);
   }
-  const { failedRun } = effects ?? {};
-  if (persisted && failedRun && params.recordFailureNotice !== false) {
-    const {
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
-    } = failedRun;
+  if (entry && failedRun && params.recordFailureNotice !== false) {
     const receipt = {
       target: {
         agentId: sessionEntry.agentId,
         storePath: sessionEntry.storePath,
         sessionKey: sessionEntry.canonicalKey,
-        sessionId: persisted.sessionId,
-        expectedLifecycleRevision: persisted.lifecycleRevision,
-        expectedWriterRunId: persisted.activeWriterRunId,
+        sessionId: entry.sessionId,
+        expectedLifecycleRevision: entry.lifecycleRevision,
+        expectedWriterRunId: background ? undefined : persisted?.activeWriterRunId,
       },
-      runId,
-      error,
-      errorKind,
-      sessionRefreshRequired,
-      suppressErrorNotice,
-      notice,
-      desktopNotice,
-      summaryAsTitle,
-      errorObservation,
+      ...failedRun,
       assertCommitAllowed: params.assertCommitAllowed,
     };
     await measureDiagnosticsTimelineSpan(

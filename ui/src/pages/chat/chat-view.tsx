@@ -3,11 +3,11 @@ import type { Component } from "solid-js";
 import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -60,13 +60,11 @@ import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 import { TemplateSetupComposer } from "./template-setup-composer.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
-registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
-const ChatBackgroundTasks = lazy(() => import("./components/chat-background-tasks.tsx"), {
-  export: "ChatBackgroundTasks",
-});
+const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"));
+const BackgroundRequests = lazy(() => import("./components/chat-background-requests.tsx"));
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -98,8 +96,9 @@ function ChatFooterContent(
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
   const parentPresented = useContext(ContentPresentation);
-  const pullRequestSessionKey = () =>
+  const sessionArtifactKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const gateway = input.application && projectGateway(input.application.gateway);
   const pullRequestRows = () => ({
     pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
     branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
@@ -108,31 +107,21 @@ function ChatFooterContent(
   });
   return (
     <>
-      <Show when={input.props.returnToChat}>
-        {(key) => (
-          <div>
-            <button
-              type="button"
-              class="btn btn--sm"
-              onClick={() => input.props.onSessionSelect?.(key())}
-            >
-              <Icon name="arrowLeft" />
-              {t("chat.toolCards.backToChat")}
-            </button>
-          </div>
-        )}
+      <Show when={input.props.onRunInBackground || input.props.backgroundRuns?.length}>
+        <ChatLazyBoundary>
+          <BackgroundRequests chat={input.props} />
+        </ChatLazyBoundary>
       </Show>
       <Show
         when={
-          input.props.selectedSession?.backgroundProcessCount ||
-          input.props.backgroundWorkflows?.some((task) => task.runId || task.backgroundProcessCount)
+          input.presented &&
+          parentPresented() &&
+          gateway &&
+          isBrowserPanelAvailable(gateway.read().snapshot)
         }
       >
         <ChatLazyBoundary>
-          <ChatBackgroundTasks
-            props={input.props}
-            presented={input.presented && parentPresented()}
-          />
+          <BrowserSignIn chat={input.props} sessionKey={sessionArtifactKey()} />
         </ChatLazyBoundary>
       </Show>
       <Show when={pendingInputs()?.error}>
@@ -170,7 +159,7 @@ function ChatFooterContent(
       <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
         <ChatImportBoundary
           identity={[
-            pullRequestSessionKey(),
+            sessionArtifactKey(),
             input.props.pullRequestsSessionId,
             input.props.pullRequestsGateway,
           ]}
@@ -186,7 +175,7 @@ function ChatFooterContent(
             {...pullRequestRows()}
             gateway={input.props.pullRequestsGateway}
             sessionId={input.props.pullRequestsSessionId}
-            sessionKey={pullRequestSessionKey()}
+            sessionKey={sessionArtifactKey()}
             presented={input.props.presented ?? true}
             status={input.props.pullRequestsStatus ?? "ready"}
             onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}

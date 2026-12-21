@@ -67,7 +67,10 @@ import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import { createChatRunState } from "./server-chat-state.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
-import { captureRpcTargetForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
+import {
+  captureRpcTargetForTest,
+  registerActiveRpcSourceForTest,
+} from "./server-methods/rpc-source-fixtures.test-support.js";
 import { buildGatewaySessionSnapshot } from "./session-event-payload.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 import {
@@ -962,6 +965,62 @@ describe("durable pre-reply run failure", () => {
       });
       expect(visible.at(-1)).not.toHaveProperty("details.error");
       expect(report?.content).toBe("Your request couldn't be completed.");
+    });
+  });
+
+  it.each([
+    {
+      name: "specific failure",
+      data: {
+        errorNotice: "Choose another model.",
+        desktopErrorNotice: "Change the model.",
+        errorObservation: { provider: "openai", failoverReason: "model_not_found" },
+      },
+      content: "Choose another model.",
+      details: {
+        desktopNotice: "Change the model.",
+        cause: { provider: "openai", failoverReason: "model_not_found" },
+      },
+    },
+    { name: "suppressed failure", data: { suppressErrorNotice: true }, display: false },
+    {
+      name: "timeout",
+      data: { phase: "end", aborted: true, stopReason: "timeout", error: undefined },
+      content: renderAssistantRequestFailureCopy({ reason: "timeout" }),
+    },
+  ])("records a background $name once and preserves the foreground writer", async (sample) => {
+    const { data, content, details, display = true } = sample;
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      await seed();
+      const foreground = loadSessionEntry(target);
+      assert(foreground);
+      const moved = "background-run";
+      await registerActiveRpcSourceForTest(
+        moved,
+        {
+          kind: "chat-send",
+          background: {
+            sessionId: target.sessionId,
+            lifecycleRevision: foreground.lifecycleRevision,
+          },
+        },
+        target,
+      );
+      const failure = {
+        ...target,
+        event: { ...event, runId: moved, data: { ...event.data, ...data } },
+      };
+      await persistGatewaySessionLifecycleEvent(failure);
+      await persistGatewaySessionLifecycleEvent(failure);
+      expect(await reports()).toMatchObject([
+        { display, ...(content && { content }), details: { runId: moved, ...details } },
+      ]);
+      expect(loadSessionEntry(target)).toMatchObject({
+        activeWriterRunId: runId,
+        lifecycleRunId: runId,
+        goal: foreground.goal,
+      });
     });
   });
 

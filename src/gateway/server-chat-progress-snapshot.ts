@@ -232,9 +232,7 @@ export function updateChatRunProgressSnapshot(
   const toolCallId = typeof data.toolCallId === "string" ? data.toolCallId.trim() : "";
   const review = asNullableRecord(data.review) ?? undefined;
   const reviewId = typeof review?.id === "string" ? review.id.trim() : "";
-  const isCommandWait = event.stream === "run_status" && phase === "waiting_for_command";
-  const isStartupStatus =
-    isCommandWait || (event.stream === "run_status" && STARTUP_PHASES.has(phase));
+  const isStartupStatus = event.stream === "run_status" && STARTUP_PHASES.has(phase);
   const isModelWait =
     event.stream === "run_status" &&
     (phase === "waiting_for_model" ||
@@ -326,7 +324,6 @@ export function updateChatRunProgressSnapshot(
     );
   const isSummaryProgress =
     isApprovalStatus ||
-    isCommandWait ||
     isModelWait ||
     isToolPreparation ||
     isTool ||

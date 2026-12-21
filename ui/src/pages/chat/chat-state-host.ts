@@ -119,17 +119,6 @@ export type ChatPageHost = ChatHost &
     fallbackStatus: FallbackStatus | null;
     chatContextHandoff: ChatContextHandoff | null;
     observerDigest: SessionObserverDigest | null;
-    backgroundWorkflows?: {
-      sessionKey: string;
-      sessionId: string;
-      agentId: string;
-      backgroundProcessCount?: number;
-      request?: string;
-      status?: import("../../api/types.ts").GatewaySessionRow["status"] | "approval";
-      runId?: string;
-      afterEntryId?: string;
-      stop?: () => Promise<void>;
-    }[];
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
     waitingApprovalResolvedIds: Set<string>;

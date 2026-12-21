@@ -5,6 +5,11 @@ import { en } from "./en.ts";
 
 const enChatSession = {
   chat: {
+    background: {
+      action: "Run in background",
+      request: "Request {number}",
+      unavailable: "This request can’t run in the background right now.",
+    },
     settingErrors: {
       model: "Couldn’t change the model. Try again. {error}",
       thinking: "Couldn’t change effort. Try again. {error}",
@@ -215,7 +220,6 @@ const enChatSession = {
     },
     pendingInputs: {
       sendNow: "Send now",
-      steerBlocked: "Waiting for the current step to finish",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

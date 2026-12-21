@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { getBackgroundOwnerLane } from "../../../process/background-work.js";
+import { captureMainLaneTransfer } from "../../../process/command-queue.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { AsyncContext } from "../../../shared/async-context.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
@@ -11,10 +13,22 @@ type CapacityWait = {
 
 type CapacityOwner = {
   active: boolean;
+  transfer?: ReturnType<typeof captureMainLaneTransfer>;
   outside?: <T>(operation: () => Promise<T>) => Promise<T>;
 };
 
 const capacityOwner = new AsyncContext<CapacityOwner>(Symbol("executionCapacityOwner"));
+
+export function backgroundChatLane() {
+  return getBackgroundOwnerLane("chat", { concurrent: true });
+}
+
+export function prepareBackgroundCapacityMove() {
+  const owner = capacityOwner.getStore();
+  const transfer = (detach?: () => boolean) =>
+    owner?.active === true && owner.transfer?.(backgroundChatLane(), detach) === true;
+  return { available: () => transfer(), move: (detach: () => boolean) => transfer(detach) };
+}
 
 export async function withReleasableExecutionCapacity<T>(
   enqueue: CommandQueueEnqueueFn,
@@ -53,6 +67,7 @@ export async function withReleasableExecutionCapacity<T>(
       const result = await enqueue(async () => {
         suspended = createDeferredCore<CapacityWait>();
         owner.active = true;
+        owner.transfer = captureMainLaneTransfer();
         running ??= capacityOwner.run(owner, async () => task());
         pending?.resume();
         return await Promise.race([
@@ -73,6 +88,7 @@ export async function withReleasableExecutionCapacity<T>(
     throw error;
   } finally {
     owner.active = false;
+    owner.transfer = undefined;
     owner.outside = undefined;
   }
 }

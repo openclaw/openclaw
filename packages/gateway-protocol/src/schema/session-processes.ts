@@ -12,7 +12,6 @@ export const SESSION_PROCESSES_MAX_BYTES = 48 * 1024;
 export const SessionProcessSummarySchema = closedObject({
   processId: NonEmptyString,
   instanceId: NonEmptyString,
-  directCommand: Type.Optional(Type.Literal(true)),
   name: Type.String({ maxLength: SESSION_PROCESS_NAME_MAX_CHARS }),
   status: stringLiteralUnion(["running", "completed", "failed", "killed"]),
   startedAt: Type.Number(),
@@ -38,12 +37,6 @@ export const SessionsProcessesListResultSchema = closedObject({
   truncated: Type.Boolean(),
 });
 export type SessionsProcessesListResult = Static<typeof SessionsProcessesListResultSchema>;
-
-export const SessionsProcessesBackgroundParamsSchema = closedObject({
-  ...SessionsProcessesListParamsSchema.properties,
-  sessionId: NonEmptyString,
-  runId: NonEmptyString,
-});
 
 export const SessionsProcessesStopParamsSchema = closedObject({
   ...SessionsProcessesListParamsSchema.properties,

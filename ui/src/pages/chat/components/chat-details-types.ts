@@ -16,11 +16,7 @@ import type { ChatPullRequestsProps } from "./chat-pull-request-shared.tsx";
 import type { ChatSessionSharingState } from "./chat-session-sharing-shared.tsx";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
-export type ChatProcessShowRequest = {
-  instanceId: string | null;
-  fromDetails: boolean;
-  sourceSessionKey?: string;
-};
+export type ChatProcessShowRequest = { instanceId: string | null; fromDetails: boolean };
 
 type ChatDetailsWorkspace = { root: string | null; label: string | null; branch?: string };
 
@@ -119,7 +115,7 @@ export type ChatDetailsProps = ChatSessionProgressProps &
     pullRequestsStatus?: ControlUiSessionPullRequestSnapshot["status"];
     onOpenSessionDiff?: () => void;
     onOpenWorkspace?: () => void;
-    onOpenProcesses?: (instanceId?: string, sourceSessionKey?: string) => void;
+    onOpenProcesses?: (instanceId?: string) => void;
     onCompact?: () => void | Promise<unknown>;
     onDismissPullRequest?: ChatPullRequestsProps["onDismiss"];
     onDismissPullRequestsBranch?: (branch: ControlUiSessionBranch) => void;

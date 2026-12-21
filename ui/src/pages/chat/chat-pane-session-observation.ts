@@ -1,6 +1,5 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
-import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -44,12 +43,6 @@ import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.t
 import { getChatSessionProjection } from "./history-merge.ts";
 import { replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
-
-function observedParentKey(row: GatewaySessionRow | null | undefined) {
-  return row?.workflowContinuation && row.forkSource
-    ? row.forkSource.sessionKey
-    : resolveUiSessionPlacementParentKey(row);
-}
 
 function applyObservedChatSessionRow(
   state: ChatPageHost,
@@ -150,20 +143,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
 
   protected displayedParentSession(row: GatewaySessionRow | undefined) {
     const parent = this.observedParentSessionRow();
-    if (row?.workflowContinuation) {
-      const sessions = this.state?.sessionsResult?.sessions ?? [];
-      let origin = parent ?? undefined;
-      const seen = new Set([row.key]);
-      while (origin?.workflowContinuation && !seen.has(origin.key)) {
-        seen.add(origin.key);
-        const source = origin.forkSource;
-        origin = sessions.find(
-          (candidate) =>
-            candidate.key === source?.sessionKey && candidate.sessionId === source.sessionId,
-        );
-      }
-      return resolveChatPaneParentSession(origin, sessions);
-    }
     const current = resolveChatPaneParentSession(row, parent ? [parent] : []);
     if (current || this.parentSessionObservation?.observation?.hasObserved) {
       return current;
@@ -365,7 +344,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
   } | null = null;
 
   private parentSessionObservation: {
-    workflow?: { refresh: () => void; stop: () => void };
     retryFailedRead: () => void;
     matchesPane: () => boolean;
     observation: SessionRowObservation | null;
@@ -393,13 +371,12 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     if (previous) {
       this.publishParentRow?.();
     }
-    previous?.workflow?.stop();
   }
 
   private synchronizeParentSessionObservation() {
     const state = this.state;
     const selected = this.resourceSessionObservation();
-    const key = observedParentKey(selected?.row);
+    const key = resolveUiSessionPlacementParentKey(selected?.row);
     if (
       !state?.connected ||
       !selected ||
@@ -412,7 +389,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const previous = this.parentSessionObservation;
     if (previous?.matchesPane() && previous.observation?.isCurrent()) {
       previous.retryFailedRead();
-      previous.workflow?.refresh();
       return;
     }
     this.retireParentSessionObservation();
@@ -422,7 +398,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       return;
     }
     const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
-    const { workflowContinuation, forkSource, sessionId: copyId } = selected.row ?? {};
     const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
@@ -430,9 +405,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.connected &&
         state.client === client &&
         this.resourceSessionObservation() === selected &&
-        selected.row?.sessionId === copyId &&
-        selected.row?.workflowContinuation === workflowContinuation &&
-        observedParentKey(selected.row) === key,
+        resolveUiSessionPlacementParentKey(selected.row) === key,
       observation: null,
     };
     const current = () => this.parentSessionObservation === binding && binding.matchesPane();
@@ -453,7 +426,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         }
         this.cacheSessionState();
         this.publishParentRow?.();
-        binding.workflow?.refresh();
         if (
           !notification?.eventPending &&
           binding.observation &&
@@ -476,32 +448,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     } else {
       this.cacheSessionState();
       this.publishParentRow?.();
-      if (
-        workflowContinuation &&
-        forkSource &&
-        areUiSessionKeysEquivalent(forkSource.sessionKey, key)
-      ) {
-        void retryControlUiImport(() => import("./chat-moved-turn.runtime.ts")).then(
-          ({ observeMovedTurns }) => {
-            if (current()) {
-              binding.workflow = observeMovedTurns(
-                this.context,
-                state,
-                forkSource,
-                agentId,
-                current,
-                () => selected.row,
-                () => this.observedParentSessionRow(),
-              );
-            }
-          },
-          (error: unknown) => {
-            if (current()) {
-              this.publishHeaderError(error);
-            }
-          },
-        );
-      }
       refresh.refresh();
     }
   }

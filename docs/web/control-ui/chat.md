@@ -199,20 +199,6 @@ In completed dashboard turns answered by OpenAI models, commentary, reasoning, a
 
 Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Each row previews its latest output; expand it for details. For running Codex commands, **View captured beginning** opens output retained before the 10,000-character capture limit. The preference stays in this browser. If the trail cannot load, turn it off and on to retry.
 
-### Run in background
-
-To ask another question while OpenClaw works, choose **Run in background** next to the active command or reply. It appears after a short wait. You can also use the chat menu or search for **Run in background** with **Ctrl/Cmd+K**. If the palette opens in **Compose**, press **Tab** to switch to **Search**.
-
-The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you.
-
-- Select a task to see its progress or **Review** to open an approval. **Stop** cancels that task. If OpenClaw is waiting for a command and **Stop** is missing, choose **View progress** and open **Processes** to stop the command. Stopping cannot undo completed changes.
-- For a shell command you started directly, select the running command to see its output. Open **Processes** for recent results. If the output is cut short, send `!poll` in the same chat after the command finishes to read the retained output before starting another command. A [restart](/gateway/background-process#lost-background-commands) can interrupt background commands.
-- The task stays where you moved it in the conversation. Choose **View result** to read its answer or **View details** to see why it stopped. **Back to chat** returns you to your other messages.
-- To return later, search **Sessions** for the chat title. Search messages for words from the original request or answer to open that exchange directly.
-- If the chat only offers **Open new chat**, the task finishes in the original chat.
-
-Moving an assistant request requires permission to fork the chat. Your conversation continues from the last completed reply. The original request and its answer stay together behind the task link. Opening it requires access to the original chat. A restart can interrupt a running task.
-
 ### Subagents and handoffs
 
 - While subagents run, the working indicator shows their count, such as **3 subagents running**. Select it to open the **Subagents** panel. Under the reply, each unfinished subagent has a row with its current activity; select it to open the subagent.
@@ -453,7 +439,7 @@ For GitHub sessions, **Details → Pull requests** lists PRs for the session's w
 
 **Subagents** lists child sessions, including swarm workers. Selecting one opens its view-only transcript with **Stop**.
 
-**Processes** lists the conversation's background exec commands with status, elapsed time, and exit codes. Select one to read its output tail; **Stop** terminates that process. **Details → Processes** previews running commands.
+**Processes** shows background commands, status, elapsed time, and exit codes. Select a command for recent output or **Stop**. **Details → Processes** previews running commands.
 
 ## Hosted embeds
 
@@ -501,27 +487,32 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 
 ## Stop and abort
 
-- **Stop** keeps your draft. Like `/stop`, it stops the turn and its sub-agents but keeps accepted follow-ups. Older Gateways may clear the queue.
-- You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
-- Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
-- If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
-- Plain text `stop` is a normal message.
+- **Stop** and `/stop` stop the current turn and its subagents, keeping your draft and accepted follow-ups. Older Gateways may clear the queue. Plain `stop` sends a message.
+- You can stop your work from any device while you control the chat. Owning or joining it doesn't grant control over others' work.
+- **Stop** pauses queued messages. Choose **Resume** or **Clear paused**. Failed messages keep **Retry** and **Discard**. New messages send normally or show **Queued** alongside **Paused** messages.
+- If [subagents](/tools/subagents#stopping) fail to stop, check `/subagents list` and ask the agent to retry.
+
+### Run in background
+
+When available, choose **Run in background** above the composer to keep chatting while the agent works. The answer appears in this chat, ready for follow-up questions.
+
+Reloading shows ongoing requests. Choose **Stop** beside the request you want to cancel. To stop an independent shell command, open **Processes**.
 
 ### Follow-ups while the agent is working
 
-Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
+**Queue** sends messages in order after the reply. **Steer** sends a correction after the current step. If it needs a separate turn, it goes first after the reply.
 
-Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
+Set the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. If **Enter** sends, **Cmd/Ctrl+Enter** switches actions once.
 
-With a **Can send** invitation, messages wait their turn. You can’t steer the running reply.
+With a **Can send** invitation, you can queue messages but can't steer.
 
-Above the composer, choose **Steer** on a queued message, the pencil to edit, or the handle to reorder. You can also double-click to edit or use the arrow keys to reorder.
+Above the composer, choose **Steer** on a queued message. Edit with the pencil or double-click. Reorder with the handle or arrow keys.
 
 <a id="send-and-history-semantics" />
 
 ## Delivery and Gateway API
 
-- Messages show **Sending…** until acknowledged, **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages that start a turn appear at full brightness right away. A follow-up sent during a turn stays dimmed until the agent receives it. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` is rebuilt from the durable transcript and strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

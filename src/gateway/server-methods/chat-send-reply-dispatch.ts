@@ -641,11 +641,18 @@ export function createChatSendReplyDispatch(params: {
     deliver: (payload, info) => deliverInput({ kind: "raw", payload }, info),
     deliverPrepared: (plan, info) => deliverInput({ kind: "prepared", plan }, info),
   };
-  const finalizeAgentMediaTranscript = async () => {
+  const finalizeAgentMediaTranscript = async (background?: boolean) => {
     const latestPayloadByKey = new Map<string, ReplyDispatchOperation>();
     for (const { input } of deliveredReplies) {
       const payload = readChatSendReplyPayload(input);
       if (!needsAgentMediaTranscriptFinalization(payload)) {
+        continue;
+      }
+      if (
+        background &&
+        !getReplyPayloadMetadata(payload)?.assistantTranscriptSource?.committedMessageId &&
+        !buildTtsSupplementTranscriptMarker(payload)
+      ) {
         continue;
       }
       latestPayloadByKey.set(agentMediaTranscriptKey(payload), input);
@@ -661,7 +668,7 @@ export function createChatSendReplyDispatch(params: {
     }
   };
   const runAgentMediaTranscript = async <T>(
-    admission: { run: (operation: () => Promise<T>) => Promise<T> },
+    admission: { run: (operation: () => Promise<T>) => Promise<T>; readonly background?: boolean },
     operation: () => Promise<T>,
   ): Promise<T> => {
     return await admission.run(async () => {
@@ -676,7 +683,7 @@ export function createChatSendReplyDispatch(params: {
         ) {
           assistantTranscriptRewriteState.generation = commentaryRewrite.generation;
         }
-        await finalizeAgentMediaTranscript();
+        await finalizeAgentMediaTranscript(admission.background);
       }
     });
   };

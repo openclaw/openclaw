@@ -59,12 +59,6 @@ it.each([
         });
       };
       const listed = await dispatch("sessions.processes.list", { key });
-      const backgrounded = await dispatch("sessions.processes.background", {
-        key,
-        sessionId: "session-process-test",
-        runId: "stale",
-      });
-      expect(backgrounded.mock.calls[0]?.[0]).toBe(allowed);
       const stopped = await dispatch("sessions.processes.stop", {
         key,
         sessionId: "session-process-test",
@@ -73,7 +67,6 @@ it.each([
       });
       expect(stopped.mock.calls[0]?.[0]).toBe(allowed);
       if (allowed) {
-        expect(backgrounded).toHaveBeenCalledWith(true, { requested: false });
         expect(stopped).toHaveBeenCalledWith(true, { requested: false });
       }
       expect(record.cancellationRequested).toBeUndefined();
@@ -182,20 +175,6 @@ it.each([true, false])(
         expect(JSON.stringify(listed.mock.calls[0]?.[2])).toContain(
           "remote process owner is unavailable",
         );
-        const command = await import("../../auto-reply/reply/bash-command.js");
-        const release = vi.spyOn(command, "backgroundBashChatCommand").mockReturnValue(true);
-        const moved = await request("sessions.processes.background", {
-          key,
-          sessionId,
-          runId: "first",
-        });
-        expect(moved).toHaveBeenCalledWith(true, { requested: true });
-        expect(release).toHaveBeenCalledWith({
-          sessionKey: key,
-          sessionId,
-          agentId: "main",
-          runId: "first",
-        });
         return;
       }
       expect(listed).toHaveBeenCalledWith(

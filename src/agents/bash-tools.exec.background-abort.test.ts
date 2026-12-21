@@ -177,32 +177,6 @@ afterEach(async () => {
   await resetCodeModeTestState();
 });
 
-test("a direct command can release its foreground wait once and keep the same process", async () => {
-  const scopeKey = "chat:bash";
-  const released: boolean[] = [];
-  const tool = createLazyExecTool({
-    host: "gateway",
-    security: "full",
-    ask: "off",
-    scopeKey,
-    notifyOnExit: false,
-    onForegroundWait: (background) => released.push(background(), background()),
-  });
-  try {
-    const result = await tool.execute("chat-bash", { ...command, yieldMs: 30_000 });
-    const id = runningSession(resultDetails(result));
-    expect(released).toEqual([true, false]);
-    expect([...supervisorMockState.finish.keys()]).toEqual([id]);
-    expect(getSession(id)?.backgrounded).toBe(true);
-    expect(supervisorMockState.cancelled).toEqual([]);
-  } finally {
-    for (const finish of supervisorMockState.finish.values()) {
-      finish();
-    }
-    await waitForExecScope(scopeKey);
-  }
-});
-
 test("a new message ends a foreground exec wait and leaves the command running", async () => {
   const owner = identity("steer-now", "agent:main:steer-now", "steer-now-session");
   const runAbort = new AbortController();

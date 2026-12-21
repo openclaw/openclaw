@@ -79,8 +79,6 @@ export type CreatedGatewaySession = {
   entry: SessionEntry;
   storePath: string;
   isNew: boolean;
-  backgroundAfterEntryId?: string;
-  previousBackgroundKey?: string;
 };
 
 type TrustedInitialSessionEntry = {
@@ -170,13 +168,6 @@ export type CreateGatewaySessionParams = {
   worktree?: boolean;
   fork?: boolean;
   forkFrom?: "last-completed";
-  backgroundTurn?: {
-    runId: string;
-    bind: (
-      copy: CreatedGatewaySession,
-      pending: InternalSessionEntry,
-    ) => Promise<InternalSessionEntry>;
-  };
   activeParentFork?: { requesterSessionKey: string; assertCurrent?: () => void };
   preparedModelSelection?: { ref: ModelRef; assertCurrent?: () => void };
   preparedPermissionSelection?: {

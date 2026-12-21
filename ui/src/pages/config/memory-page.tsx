@@ -19,6 +19,7 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
 import {
   currentConfigObject,
+  markConfigAwaitingApply,
   resolveEditableSnapshotConfig,
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -31,6 +32,7 @@ import { projectAgentSelection, projectGateway } from "../../lib/reactive/applic
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
@@ -598,13 +600,16 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           baseHash,
           raw: JSON.stringify({ plugins: { slots: { memory } } }),
         });
-        return { hash, applied: true };
+        return { hash, status: "applied" } as const;
       } catch (error) {
         const receipt = persistedConfigReceipt(error);
         if (!receipt) {
           throw error;
         }
-        return { hash: receipt.ack.hash, applied: false };
+        return {
+          hash: receipt.ack.hash,
+          status: receipt.deferred ? "deferred" : "failed",
+        } as const;
       }
     };
     try {
@@ -638,6 +643,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           }
           const previous = resolveMemoryEngineSelection(config);
           const saved = await patchSettings(client, snapshot.hash, "knowledge");
+          if (saved.status === "deferred" && current()) {
+            markConfigAwaitingApply(application.runtimeConfig.state);
+          }
           return { ...saved, restore: previous.kind === "pinned" ? previous.pluginId : null };
         },
         { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
@@ -645,8 +653,37 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (!value) {
         return;
       }
+      let applied = value.status === "applied";
+      if (value.status === "deferred" && current()) {
+        const { runtimeConfig } = application;
+        const pending = () =>
+          runtimeConfig.state.configNeedsApply && !runtimeConfig.state.configSnapshot?.applyFailed;
+        if (pending()) {
+          const settled = Promise.withResolvers<void>();
+          const stop = listen(operation.signal, "abort", () => settled.resolve());
+          const unsubscribe = runtimeConfig.subscribe(() => {
+            if (!pending()) {
+              settled.resolve();
+            }
+          });
+          try {
+            await settled.promise;
+          } finally {
+            unsubscribe();
+            stop();
+          }
+        }
+        const config = resolveEditableSnapshotConfig(runtimeConfig.state.configSnapshot);
+        if (
+          current() &&
+          (!config || selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge")
+        ) {
+          return;
+        }
+        applied = !runtimeConfig.state.configNeedsApply;
+      }
       let reason: string | undefined;
-      if (value.applied) {
+      if (applied && current()) {
         try {
           await application.plugins.refresh();
           await runControlUiPluginAction({
@@ -687,7 +724,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
           (client) => patchSettings(client, value.hash, value.restore),
         );
         failure = t(
-          restored.value.applied
+          restored.value.status === "applied"
             ? "memoryPage.upgrade.restored"
             : "memoryPage.upgrade.restorePending",
           { reason },
@@ -817,16 +854,18 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
                 </div>
               </div>
             </Show>
-            <ControlUiSettingsPresentation
-              application={application}
-              placement={{ section: "memory", panel: "overview" }}
-              readSnapshot={() => readSettingsSnapshot("overview")}
-              subscribe={subscribeSettings}
-              navigate={navigateTab}
-              refreshAgents={() => {
-                void application.agents.ensureList();
-              }}
-            />
+            <Show when={!switching()}>
+              <ControlUiSettingsPresentation
+                application={application}
+                placement={{ section: "memory", panel: "overview" }}
+                readSnapshot={() => readSettingsSnapshot("overview")}
+                subscribe={subscribeSettings}
+                navigate={navigateTab}
+                refreshAgents={() => {
+                  void application.agents.ensureList();
+                }}
+              />
+            </Show>
           </div>
         }
         memories={

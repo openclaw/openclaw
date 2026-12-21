@@ -1,10 +1,11 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -18,6 +19,7 @@ import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js"
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
@@ -86,14 +88,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  // Internal events (exec completions, woken system events) are ordinary session turns:
-  // the session mailbox orders them, then they share `main` at normal priority.
-  const runLane = turn.followupRun.run.scheduledAutomation
+  const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const runLane = queuedRun.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution &&
-        turn.followupRun.run.inputProvenance?.sourceTool === "restart"
+    : eventExecution && queuedRun.inputProvenance?.sourceTool === "restart"
       ? CommandLane.RestartRecovery
-      : CommandLane.Main;
+      : (eventExecution?.handoffLane ?? CommandLane.Main);
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
@@ -126,8 +131,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const queuedRun = turn.followupRun.run;
-  const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
@@ -143,10 +146,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     });
   const explicitCli =
     trigger === "user" &&
-    (effectiveRun.modelOverrideSource === "user" ||
-      speedEntry?.agentRuntimeOverrideSource === "user" ||
-      params.liveModelSwitchRuntimeEntry !== undefined) &&
-    resolveRunEntryCliRuntime({
+    isExplicitCliSelection({
+      modelOverrideSource: effectiveRun.modelOverrideSource,
+      runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
+        ? "user"
+        : speedEntry?.agentRuntimeOverrideSource,
       config: runtimeConfig,
       provider: effectiveRun.provider,
       model: effectiveRun.model,
@@ -154,7 +158,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       authProfileId: effectiveRun.authProfileId,
       sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
       pinnedHarnessId,
-    }).useCliExecution;
+    });
   const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       goalUsage: params.state.goalUsage,
@@ -242,6 +246,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         });
       },
       runCandidate: async (provider, model, runOptions) => {
+        if (getBackgroundSessionOperation(turn.replyOperation)) {
+          throw new SessionTranscriptWriterClaimReboundError();
+        }
         bindReplyFallbackSteeringRoute({
           operation: turn.replyOperation,
           provenance: runOptions.modelRoutingProvenance,

@@ -65,6 +65,7 @@ import {
   createEmbeddedAttemptDeferredLifecycleOwner,
   type EmbeddedAttemptDeferredLifecycleOwner,
 } from "./deferred-lifecycle-owner.js";
+import { prepareBackgroundCapacityMove } from "./execution-capacity.js";
 import {
   resolveFinalAssistantRawText,
   resolveFinalAssistantVisibleText,
@@ -632,9 +633,23 @@ function prepareStream(
   } satisfies NonNullable<AttemptStreamQueueHandle["messageInjectionV2"]>;
   const canApplyPermissionMode = () =>
     admission.accepting && !input.runAbortController.signal.aborted && isCurrentRegistration();
+  const backgroundCapacity = prepareBackgroundCapacityMove();
+  const canMoveToBackground = () =>
+    isSteeringAdmissionOpen() &&
+    isCurrentRegistration() &&
+    activeQueueAdmissions === 0 &&
+    !activeSession.agent.hasQueuedMessages() &&
+    !subscription.isCompacting() &&
+    input.background?.available() === true &&
+    backgroundCapacity.available();
   const queueHandle: AttemptStreamQueueHandle = {
     kind: "embedded",
     runId: attempt.runId,
+    canMoveToBackground,
+    moveToBackground: () =>
+      input.background !== undefined &&
+      canMoveToBackground() &&
+      backgroundCapacity.move(input.background.detach),
     permissionChangeOwner: attempt.permissionChange?.owner,
     diagnosticOwner: input.diagnosticOwner,
     closeDiagnostics: () => closeDiagnosticEmbeddedRunOwner(input.diagnosticOwner),

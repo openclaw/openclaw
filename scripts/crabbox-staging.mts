@@ -31,6 +31,7 @@ import {
   flushDescriptor as syncFile,
   flushDirectory as syncDirectory,
   preserveCrabboxArtifacts,
+  sameInventory,
   verifyPreservedCrabboxArtifacts,
   type CrabboxArtifactEvidence,
   type CrabboxArtifactIdentity,
@@ -1071,7 +1072,10 @@ function claimIdleMirror(syncRoot: string, key: string, expectedId?: string) {
           disposal = saveDisposal(syncRoot, readDisposal(syncRoot, current.id));
           return;
         }
-        const generations = recoveryMetadata(current.root, join(current.root, "payload", "source"));
+        const { generations } = recoveryMetadata(
+          current.root,
+          join(current.root, "payload", "source"),
+        );
         const payload = join(current.root, "payload");
         if (!receipt.mirror?.disposing || lstatSync(payload, { throwIfNoEntry: false })) {
           assertIdentity(payload, receipt.payloadIdentity);
@@ -1415,7 +1419,7 @@ export function createMirrorStaging(
       return undefined;
     }
     assertIdentity(join(root, "payload"), receipt.payloadIdentity);
-    const generations = recoveryMetadata(root, join(root, "payload", "source"));
+    const { generations } = recoveryMetadata(root, join(root, "payload", "source"));
     const adopted: Receipt = {
       ...receipt,
       ownerPid: process.pid,
@@ -1587,7 +1591,7 @@ function writerClosureRecorded(root: string, generation: string) {
   }
 }
 
-function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtifactEvidence) {
+function recoveryMetadata(root: string, source: string, recorded?: CrabboxArtifactEvidence) {
   const names = readdirSync(root).toSorted();
   if (names.length > 68) {
     throw new Error("staging has too many metadata generations; inspect it before recovery");
@@ -1595,7 +1599,8 @@ function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtif
   const known = new Set([receiptName, manifestName, "payload", "recovery.lock"]);
   const sourceIdentity = lstatSync(source, { throwIfNoEntry: false })
     ? identity(source)
-    : artifacts?.sourceIdentity;
+    : recorded?.sourceIdentity;
+  let artifacts = recorded;
   const generations: string[] = [];
   const receipt = readReceipt(root);
   const mirror = receipt.mirror;
@@ -1623,23 +1628,24 @@ function recoveryMetadata(root: string, source: string, artifacts?: CrabboxArtif
       }
       continue;
     }
-    const match = /^artifacts-([a-f0-9]{64})\.json$/u.exec(name);
+    const digest = /^artifacts-([a-f0-9]{64})\.json$/u.exec(name)?.[1];
+    const record = digest && readArtifactRecord(root, digest);
     if (
-      !match ||
+      !record ||
       !sourceIdentity ||
-      !sameIdentity(
-        sourceIdentity,
-        readArtifactRecord(root, match[1]!).sourceIdentity,
-        receiptDeadline(receipt),
-      )
+      !sameIdentity(sourceIdentity, record.sourceIdentity, receiptDeadline(receipt))
     ) {
       throw new Error(
         "staging has an unknown or replaced metadata sibling; preserve it before recovery",
       );
     }
+    if (artifacts && digest !== receipt.artifactManifest) {
+      sameInventory(record.entries, artifacts.entries);
+    }
+    artifacts ??= record;
     generations.push(name);
   }
-  return generations;
+  return { generations, artifacts };
 }
 
 type StagingStatus = {
@@ -2310,53 +2316,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
     if (receipt.artifactManifest) {
       manifest = { ...manifest, artifacts: readArtifactRecord(root, receipt.artifactManifest) };
     }
-    recoveryMetadata(root, source, manifest.artifacts);
-    if (receipt.users === "settled") {
-      try {
-        if (!manifest.artifacts) {
-          throw new Error("Diagnostic preservation was not recorded.");
-        }
-        verifyPreservedCrabboxArtifacts(
-          source,
-          manifest.artifacts,
-          receipt.state === "removing",
-          receiptDeadline(receipt),
-        );
-      } catch (error) {
-        if (options.dryRun || receipt.state === "removing") {
-          throw error;
-        }
-        if (!receipt.repositoryIdentity) {
-          throw new Error(
-            "Original repository identity is unavailable; preserve diagnostics manually.",
-            { cause: error },
-          );
-        }
-        assertCurrentReceipt();
-        const artifacts = preserveCrabboxArtifacts(
-          source,
-          receipt.repository,
-          receipt.repositoryIdentity,
-          receiptDeadline(receipt),
-        );
-        if (!artifacts?.durable) {
-          throw new Error("Durable diagnostic preservation could not be established.", {
-            cause: error,
-          });
-        }
-        manifest = { ...manifest, artifacts };
-        const saved = writeArtifactRecord(root, artifacts);
-        if (!saved.durable) {
-          throw new Error("Durable artifact evidence could not be recorded.", { cause: error });
-        }
-        saveReceipt({
-          ...receipt,
-          artifactManifest: saved.digest,
-          state: "preserved",
-          hold: undefined,
-        });
-      }
-    }
+    const { artifacts: previous } = recoveryMetadata(root, source, manifest.artifacts);
     const retainedOutputs: Entry[] = [];
     const outputFiles: FrozenSource["files"] = [];
     const outputDirectories: string[] = [];
@@ -2365,7 +2325,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       lstatSync(join(root, "payload"), { throwIfNoEntry: false })
     ) {
       const sealed = new Set(manifest.entries.map((entry) => entry.path));
-      const actual = inventory(join(root, "payload"), new Map(), Boolean(manifest.artifacts));
+      const actual = inventory(join(root, "payload"), new Map(), true);
       for (const entry of actual) {
         if (
           sealed.has(entry.path) ||
@@ -2406,6 +2366,62 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         reason: witness.reason,
       };
     }
+    if (receipt.users === "settled") {
+      try {
+        if (!manifest.artifacts) {
+          throw new Error("Diagnostic preservation was not recorded.");
+        }
+        verifyPreservedCrabboxArtifacts(
+          source,
+          manifest.artifacts,
+          receipt.state === "removing",
+          receiptDeadline(receipt),
+        );
+      } catch (error) {
+        if (options.dryRun || receipt.state === "removing") {
+          throw error;
+        }
+        if (!receipt.repositoryIdentity) {
+          throw new Error(
+            "Original repository identity is unavailable; preserve diagnostics manually.",
+            { cause: error },
+          );
+        }
+        assertCurrentReceipt();
+        const original = lstatSync(receipt.repository, { bigint: true, throwIfNoEntry: false });
+        const deadline = receiptDeadline(receipt);
+        const originalPresent =
+          original?.isDirectory() &&
+          sameIdentity(
+            identity(receipt.repository, original),
+            receipt.repositoryIdentity,
+            deadline,
+          );
+        const artifacts = preserveCrabboxArtifacts(
+          source,
+          originalPresent ? receipt.repository : witness.witness.gitDir,
+          originalPresent ? receipt.repositoryIdentity : undefined,
+          deadline,
+          previous,
+        );
+        if (!artifacts?.durable) {
+          throw new Error("Durable diagnostic preservation could not be established.", {
+            cause: error,
+          });
+        }
+        manifest = { ...manifest, artifacts };
+        const saved = writeArtifactRecord(root, artifacts);
+        if (!saved.durable) {
+          throw new Error("Durable artifact evidence could not be recorded.", { cause: error });
+        }
+        saveReceipt({
+          ...receipt,
+          artifactManifest: saved.digest,
+          state: "preserved",
+          hold: undefined,
+        });
+      }
+    }
     await checkClaims();
     await checkUsers(receipt, Boolean(releaseMirror));
     options.signal?.throwIfAborted();
@@ -2418,7 +2434,7 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
         receiptDeadline(receipt),
       );
     }
-    const generations = recoveryMetadata(root, source, manifest.artifacts);
+    const { generations } = recoveryMetadata(root, source, manifest.artifacts);
     await witness.revalidate();
     if (options.dryRun) {
       witness.assertCurrent();

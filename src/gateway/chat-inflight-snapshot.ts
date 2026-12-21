@@ -5,6 +5,7 @@ import type { ChatRunPlanSnapshot, ChatRunState } from "./server-chat-state.js";
 
 export type InFlightRunSnapshot = NativeReplySnapshot & {
   runId: string;
+  canMoveToBackground?: true;
   textThroughEventSeq?: number;
   textFromMessage?: number | number[];
   startedAt?: number;
@@ -15,6 +16,7 @@ export type InFlightRunSnapshot = NativeReplySnapshot & {
 export function projectInFlightRunSnapshot(params: {
   chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs">;
   runId: string;
+  canMoveToBackground?: true;
   startedAtMs?: number;
   captureEventSeq?: (group?: AbortSignal) => number | undefined;
 }): InFlightRunSnapshot {
@@ -35,6 +37,7 @@ export function projectInFlightRunSnapshot(params: {
   );
   return {
     runId: params.runId,
+    ...(params.canMoveToBackground ? { canMoveToBackground: true } : {}),
     ...(nativeReplies?.size ? { [nativeReplySource]: nativeReplies } : {}),
     text: projected.suppress ? "" : projected.text,
     ...(textThroughEventSeq === undefined ? {} : { textThroughEventSeq }),

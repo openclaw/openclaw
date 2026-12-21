@@ -511,8 +511,6 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       closeOnSelect: false,
     };
   }
-  const leadingAction = (entry: MenuEntry) =>
-    entry.id === "quick:background" || entry.id === "quick:open-split-view";
   function root(): MenuEntry[] {
     if (props.paneTitle !== undefined) {
       return [
@@ -578,7 +576,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
             ),
           ]
         : []),
-      ...quickActions().filter(leadingAction),
+      ...quickActions().filter((entry) => entry.id === "quick:open-split-view"),
       group("view", t("chat.view.menu"), "eye"),
       ...(props.versions &&
       (!props.versions.hidden || versionsOpen() || inputs.compactView === "versions")
@@ -588,7 +586,7 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
       ...view.primary(),
       primaryDivider,
       ...view.organization(),
-      ...quickActions().filter((entry) => !leadingAction(entry)),
+      ...quickActions().filter((entry) => entry.id !== "quick:open-split-view"),
       organizationDivider,
       ...view.advanced(),
     ];

@@ -33,8 +33,6 @@ export type SessionLifecyclePatchInput = {
   lifecycleRevision?: string;
   exactCronRun: boolean;
   gatewayShutdown?: true;
-  restartSourceRunId?: string;
-  yieldSourceRunId?: string;
   restartOperatorSource?: NonNullable<SessionEntry["resumeAfterRestart"]>["operatorSource"];
   providerReview?: SessionLifecycleProviderReview;
   visibleActivityAt?: number;
@@ -48,7 +46,6 @@ export type SessionLifecyclePatchInput = {
 };
 
 export type SessionLifecyclePatchEffects = {
-  backgroundChatKey?: string;
   failedRun?: {
     runId: string;
     error: unknown;
@@ -107,11 +104,7 @@ type LifecycleSessionShape = Pick<
 
 type PersistedLifecycleSessionShape = Pick<
   SessionEntry,
-  | keyof LifecycleSessionShape
-  | "status"
-  | "lifecycleRunId"
-  | "lifecycleRestartScope"
-  | "$backgroundTurn"
+  keyof LifecycleSessionShape | "status" | "lifecycleRunId" | "lifecycleRestartScope"
 >;
 
 type GatewaySessionLifecycleSnapshot = Partial<
@@ -215,6 +208,30 @@ export function resolveSessionLifecycleTerminal(event: LifecycleEventLike) {
   return { terminal, status };
 }
 
+export function projectLifecycleFailure(
+  { data }: LifecycleEventLike,
+  runId: string | undefined,
+  status: SessionEntry["status"],
+  terminal: AgentRunTerminalOutcome | undefined,
+): SessionLifecyclePatchEffects["failedRun"] {
+  if (!runId || (status !== "failed" && status !== "timeout")) {
+    return undefined;
+  }
+  return {
+    runId,
+    errorObservation: data?.errorObservation,
+    ...(data?.sessionRefreshRequired === true ? { sessionRefreshRequired: true } : {}),
+    suppressErrorNotice: data?.suppressErrorNotice === true,
+    errorKind: data?.errorKind === "state_contention" ? "state_contention" : undefined,
+    error: terminal?.error ?? (status === "timeout" ? "Run timed out" : undefined),
+    ...(typeof data?.errorNotice === "string" ? { notice: data.errorNotice } : {}),
+    ...(data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
+    ...(typeof data?.desktopErrorNotice === "string"
+      ? { desktopNotice: data.desktopErrorNotice }
+      : {}),
+  };
+}
+
 export function deriveSessionLifecycleSnapshot(params: {
   session?: Partial<Pick<SessionEntry, keyof LifecycleSessionShape>> | null;
   event: LifecycleEventLike;
@@ -286,29 +303,15 @@ export function derivePersistedSessionLifecyclePatch(params: {
     lastRunError: params.lastRunError,
   });
   const clientRunId = normalizeLifecycleRunId(params.event.clientRunId) ?? runId;
-  const moved = params.entry?.$backgroundTurn;
-  const settled = snapshot.status !== undefined;
   return {
     ...snapshot,
-    ...(settled &&
-    moved &&
-    moved.status === undefined &&
-    snapshot.endedAt !== undefined &&
-    ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
-      ? {
-          $backgroundTurn: {
-            ...moved,
-            status: params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status,
-          },
-        }
-      : {}),
     ...(phase === "start"
       ? {
           lifecycleRunId: runId,
           lifecycleRestartScope: resolveRestartResumeScope(),
           lastRunId: undefined,
         }
-      : settled
+      : snapshot.status && resolveSettledLifecycleTerminalOutcome(params.event)
         ? { lifecycleRunId: undefined, lastRunId: clientRunId }
         : {}),
   };
@@ -379,7 +382,6 @@ export function projectSessionLifecyclePatch(
   }
   const { providerReview, lifecycleRevision, exactCronRun } = params;
   const owningSessionId = params.event.sessionId || undefined;
-  const effects: SessionLifecyclePatchEffects = {};
   if (providerReview && !matchesProviderReviewWriter(entry, providerReview)) {
     return { patch: null };
   }
@@ -445,28 +447,6 @@ export function projectSessionLifecyclePatch(
       currentLifecycleGeneration: params.currentLifecycleGeneration,
       lastRunError: params.lastRunError,
     });
-  const moved = entry.$backgroundTurn;
-  if (
-    phase === "start" &&
-    eventRunId &&
-    moved?.sourceId === entry.sessionId &&
-    ((moved.status === "interrupted" &&
-      params.restartSourceRunId &&
-      (params.restartSourceRunId === moved.runId ||
-        params.restartSourceRunId === moved.executionRunId)) ||
-      (moved.status === undefined &&
-        params.yieldSourceRunId === (moved.executionRunId ?? moved.runId)))
-  ) {
-    patch.$backgroundTurn = {
-      ...moved,
-      runId: eventClientRunId ?? eventRunId,
-      executionRunId: eventRunId,
-      status: undefined,
-    };
-  }
-  if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
-    effects.backgroundChatKey = patch.$backgroundTurn.key;
-  }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
   }
@@ -514,34 +494,9 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource,
     });
   }
-  if (
-    (phase === "error" || phase === "end") &&
-    eventRunId &&
-    (patch.status === "failed" || patch.status === "timeout")
-  ) {
-    effects.failedRun = {
-      runId: eventRunId,
-      errorObservation: params.event.data?.errorObservation,
-      ...(params.event.data?.sessionRefreshRequired === true
-        ? { sessionRefreshRequired: true }
-        : {}),
-      suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
-      errorKind:
-        params.event.data?.errorKind === "state_contention" ? "state_contention" : undefined,
-      error:
-        resolveTerminalOutcome(params.event).error ??
-        (patch.status === "timeout" ? "Run timed out" : undefined),
-      ...(typeof params.event.data?.errorNotice === "string"
-        ? { notice: params.event.data.errorNotice }
-        : {}),
-      ...(params.event.data?.summaryAsTitle === true ? { summaryAsTitle: true } : {}),
-      ...(typeof params.event.data?.desktopErrorNotice === "string"
-        ? { desktopNotice: params.event.data.desktopErrorNotice }
-        : {}),
-    };
-  }
+  const failedRun = projectLifecycleFailure(params.event, eventRunId, patch.status, terminal);
   return {
     patch: Object.keys(patch).length > 0 ? patch : null,
-    effects: effects.failedRun || effects.backgroundChatKey ? effects : undefined,
+    effects: failedRun ? { failedRun } : undefined,
   };
 }

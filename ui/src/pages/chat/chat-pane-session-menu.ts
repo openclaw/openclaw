@@ -1,4 +1,3 @@
-import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
@@ -16,20 +15,14 @@ import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
-import { resolveChannelSessionInfo } from "../../lib/session-display.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { resolveSessionRenamePatch, resolveSessionRenameValue } from "../../lib/session-rename.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { workflowContinuationFor, workflowContinuations } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
-  isSubagentSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
 import { readSystemInfo } from "../../lib/system-info.ts";
-import { newSessionSearch } from "../new-session/location.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
@@ -63,155 +56,6 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
         ? (created.displayName ?? "")
         : undefined,
     );
-  }
-
-  protected canForkHeaderSession(row: GatewaySessionRow): boolean {
-    return this.state !== undefined && !this.state.sessionsLoading && !row.modelSelectionLocked;
-  }
-
-  protected foregroundChatKey(selectedSession: GatewaySessionRow | undefined) {
-    if (selectedSession?.backgroundRunId) {
-      return selectedSession.backgroundChatKey;
-    }
-    let returnToChat: string | undefined;
-    if (selectedSession?.childSessions?.length) {
-      const copies = workflowContinuations(this.state?.sessionsResult?.sessions ?? []);
-      let row = selectedSession;
-      while (row.sessionId) {
-        const next = workflowContinuationFor(row, copies);
-        if (!next) {
-          break;
-        }
-        copies.delete(row.sessionId);
-        row = next;
-        returnToChat = next.key;
-      }
-    }
-    return returnToChat;
-  }
-
-  private backgroundTarget() {
-    const state = this.state;
-    if (!state?.connected || state.sessionsLoading || parseCatalogSessionKey(state.sessionKey)) {
-      return undefined;
-    }
-    const row = selectedChatSessionRow(state);
-    if (
-      !row?.sessionId ||
-      row.archived ||
-      row.backgroundRunId ||
-      row.spawnedBy ||
-      row.classification === "subagent" ||
-      isSubagentSessionKey(row.key)
-    ) {
-      return undefined;
-    }
-    const runId =
-      state.chatRunId ??
-      (isSessionRunStateActive(row) && row.activeRunIds?.length === 1
-        ? row.activeRunIds[0]
-        : undefined);
-    const startup = state.chatRunStartup;
-    if (!runId || state.chatRunStatus?.runId === runId || startup?.runId !== runId) {
-      return undefined;
-    }
-    const snapshot = this.context.gateway.snapshot;
-    const params = {
-      key: row.key,
-      agentId: resolveChatAgentId(state),
-      sessionId: row.sessionId,
-      runId,
-    };
-    const startedAt = state.chatStreamStartedAt ?? row.startedAt;
-    if (startup.state === "status" && startup.phase === "waiting_for_command") {
-      const access = readSessionMethodAccess(snapshot, {
-        method: "sessions.processes.background",
-        requiredScope: "operator.write",
-        sessionScope: true,
-        session: row,
-        params,
-      });
-      return access.allowed ? ({ kind: "command", params, startedAt } as const) : undefined;
-    }
-    if (
-      startup.state === "status" &&
-      startup.phase !== "preparing_context" &&
-      startup.phase !== "starting_model" &&
-      startup.phase !== "waiting_for_model" &&
-      startup.phase !== "answer" &&
-      startup.phase !== "retrying" &&
-      startup.phase !== "fallback"
-    ) {
-      return undefined;
-    }
-    if (this.foregroundChatKey(row)) {
-      return undefined;
-    }
-    const mainKey = resolveUiConfiguredMainKey({
-      agentsList: this.context.agents.state.agentsList,
-      hello: snapshot.hello,
-    });
-    const separate =
-      row.incognito ||
-      isIncognitoSessionKey(row.key) ||
-      row.modelSelectionLocked ||
-      row.channel ||
-      row.createdVia === "channel" ||
-      resolveChannelSessionInfo(row.key).channelSession ||
-      !canArchiveSessionRow(row, mainKey);
-    const access = readSessionMethodAccess(snapshot, {
-      method: "sessions.create",
-      sessionScope: true,
-      session: separate ? undefined : row,
-      params: separate
-        ? {}
-        : {
-            parentSessionKey: row.key,
-            fork: true,
-            forkFrom: "last-completed",
-            backgroundRunId: runId,
-          },
-    });
-    if (!access.allowed) {
-      return undefined;
-    }
-    return { kind: separate ? "new" : "move", params, startedAt } as const;
-  }
-
-  readBackgroundAction() {
-    const target = this.backgroundTarget();
-    if (!target) {
-      return undefined;
-    }
-    const { kind, params, startedAt } = target;
-    const generation = this.connectionGeneration;
-    return {
-      kind,
-      startedAt,
-      run: () => {
-        const current = this.backgroundTarget();
-        if (
-          generation !== this.connectionGeneration ||
-          current?.kind !== kind ||
-          current.params.sessionId !== params.sessionId ||
-          current.params.runId !== params.runId ||
-          current.params.agentId !== params.agentId ||
-          current.params.key !== params.key
-        ) {
-          return;
-        }
-        if (kind === "command") {
-          const owner = this.headerOutcomeOwner;
-          void this.context.gateway.snapshot.client
-            ?.request("sessions.processes.background", params)
-            .catch((error: unknown) => this.publishHeaderError(error, owner));
-        } else if (kind === "new") {
-          this.context.navigate("new-session", { search: newSessionSearch(params.agentId) });
-        } else {
-          void this.forkConversation(undefined, params.runId);
-        }
-      },
-    };
   }
 
   canArchiveHeaderSession(row: GatewaySessionRow): boolean {
@@ -323,17 +167,14 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     return result.command;
   }
 
-  async forkConversation(
-    title?: string,
-    backgroundRunId?: string,
-  ): Promise<ChatCommandDispatchResult> {
+  async forkConversation(title?: string): Promise<ChatCommandDispatchResult> {
     const state = this.state;
     const row = state && selectedChatSessionRow(state);
-    if (!row || !this.canForkHeaderSession(row)) {
+    if (!state || !row || state.sessionsLoading || row.modelSelectionLocked === true) {
       this.publishHeaderError(t("common.refresh"));
       return "failed";
     }
-    return this.runSessionShortcut(row, { kind: "fork", title, backgroundRunId });
+    return this.runSessionShortcut(row, { kind: "fork", title });
   }
 
   private async runSessionShortcut(
@@ -363,19 +204,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
       return result === "completed" ? "completed" : result === "stale" ? "cancelled" : "failed";
     } catch (error) {
       if (action.kind === "fork") {
-        if (!action.backgroundRunId) {
-          throw error;
-        }
-        if (
-          !state ||
-          this.state !== state ||
-          state.currentSessionId !== admission.fork?.sessionId ||
-          resolveChatAgentId(state) !== admission.fork?.agentId ||
-          !areUiSessionKeysEquivalent(state.sessionKey, row.key) ||
-          scope.signal.aborted
-        ) {
-          return "failed";
-        }
+        throw error;
       }
       if (this.isHeaderSessionActionCurrent(scope, owner)) {
         this.publishHeaderError(error, owner);

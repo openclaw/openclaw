@@ -3,7 +3,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { SidebarSessionMutationScope } from "../../components/app-sidebar-session-types.ts";
 import type { SessionManagementAction } from "../../components/session-menu-actions.ts";
-import type { ChatPaneConnectionScope, PaneSessionChangeOptions } from "./chat-pane-shared.ts";
+import type { ChatPaneConnectionScope } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
@@ -22,7 +22,7 @@ export type ContinueInTerminalDialogState = {
 
 export type HeaderMenuAction =
   | Exclude<SessionManagementAction, { kind: "fork" }>
-  | { kind: "fork"; title?: string; backgroundRunId?: string }
+  | { kind: "fork"; title?: string }
   | { kind: "continue-in-terminal" }
   | { kind: "move-to-project" }
   | { kind: "stop-cloud-worker" }
@@ -68,11 +68,7 @@ type ChatHeaderSessionActionOwner = {
   publishHeaderError(error: unknown, owner?: string): void;
   presented: boolean;
   paneId: string;
-  onPaneSessionChange?: (
-    paneId: string,
-    nextSessionKey: string,
-    options?: PaneSessionChangeOptions,
-  ) => boolean | void;
+  onPaneSessionChange?: (paneId: string, nextSessionKey: string) => boolean | void;
   headerSessionDraftAbortController: AbortController;
   resolveHeaderSessionTitle(row: GatewaySessionRow | undefined): string;
   isHeaderSessionActionCurrent(scope: SidebarSessionMutationScope, owner: string): boolean;

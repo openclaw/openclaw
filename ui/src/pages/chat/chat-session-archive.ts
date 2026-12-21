@@ -4,16 +4,12 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 export function setSelectedChatSessionArchived(state: ChatPageHost, archived: boolean): void {
   state.selectedChatSessionArchived = archived;
   if (archived) {
-    clearSessionDraft(state);
+    releaseChatAttachmentPayloads(state.chatAttachments);
+    state.chatMessage = "";
+    state.chatMentions = [];
+    state.chatGoalDraftMode = null;
+    state.chatReplyTarget = null;
+    state.chatAttachments = [];
+    state.composerDraftChanged?.();
   }
-}
-
-export function clearSessionDraft(state: ChatPageHost) {
-  releaseChatAttachmentPayloads(state.chatAttachments);
-  state.chatMessage = "";
-  state.chatMentions = [];
-  state.chatGoalDraftMode = null;
-  state.chatReplyTarget = null;
-  state.chatAttachments = [];
-  state.composerDraftChanged?.();
 }

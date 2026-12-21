@@ -7,7 +7,6 @@ import {
   type RouteId,
 } from "../app-route-paths.ts";
 import { messageSearchDestination } from "../lib/sessions/message-search-destination.ts";
-import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -30,19 +29,6 @@ export function pageDestination(
         basePath,
         fallbackAgentId: props.defaultAgentId,
         mainKey: props.mainKey,
-      }),
-    };
-  }
-  if (item.session?.backgroundChatKey) {
-    return {
-      routeId: "chat" as const,
-      ...sessionNavigationTarget({
-        face: "chat",
-        sessionKey: item.session.backgroundChatKey,
-        fallbackAgentId: props.defaultAgentId,
-        mainKey: props.mainKey,
-        basePath,
-        exactKey: true,
       }),
     };
   }
@@ -70,11 +56,6 @@ export function pageDestination(
 
 export function selectItem(item: CommandPaletteItem, props: CommandPaletteProps) {
   if (props.draft.submitting || props.searchDebouncing) {
-    return;
-  }
-  if (item.onActivate) {
-    props.onToggle();
-    item.onActivate();
     return;
   }
   if (item.action === "nav:new-session") {

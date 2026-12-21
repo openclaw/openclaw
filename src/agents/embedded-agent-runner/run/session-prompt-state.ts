@@ -8,6 +8,7 @@ import type { ContextEngineSessionTarget } from "../../../context-engine/types.j
 import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
+import { getBackgroundSessionOperation } from "../../../sessions/session-controller.background.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { CustomMessage } from "../../sessions/messages.js";
@@ -291,6 +292,9 @@ export async function createEmbeddedRunSessionPromptState(input: {
         : withContext();
     },
     recordOutputLimitNotice: async (toolCallId: string | undefined) => {
+      if (getBackgroundSessionOperation(params.replyOperation)) {
+        return;
+      }
       const note: CustomMessage = {
         role: "custom",
         customType: "incomplete-tool-call",

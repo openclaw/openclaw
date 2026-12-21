@@ -5,6 +5,7 @@ import {
 } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { waitForSessionTranscriptProjection } from "../../config/sessions/session-transcript-reconcile.js";
 import { acquireCronRootTranscriptLease } from "../../config/sessions/transcript-lease.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import {
@@ -28,6 +29,7 @@ import {
   withPluginRuntimeGenerationScope,
 } from "../../plugins/runtime/generation-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import {
   AsyncWorkScope,
   captureAsyncWorkTracker,
@@ -690,6 +692,45 @@ async function runEmbeddedAgentForSession(
           }
         }
         refresh.mergeTerminalReceipt(result);
+        const background = getBackgroundSessionOperation(params.replyOperation);
+        if (
+          background &&
+          !failed &&
+          !result.meta.aborted &&
+          !result.meta.yielded &&
+          !result.meta.continuationPending
+        ) {
+          const payloads = result.payloads?.filter(
+            (payload) =>
+              !payload.isError &&
+              !payload.isReasoning &&
+              !payload.isCommentary &&
+              !payload.isStatusNotice,
+          );
+          if (payloads?.length) {
+            const { commitBackgroundPayloadsToSession } =
+              await import("../../sessions/background-result-payloads.js");
+            const committed = await runWithoutOwnedSessionTranscriptWrites(() =>
+              commitBackgroundPayloadsToSession({
+                config: params.config ?? EMPTY_EMBEDDED_AGENT_CONFIG,
+                agentId: runSessionTarget.agentId,
+                sessionKey: runSessionTarget.sessionKey,
+                expectedSession: {
+                  sessionId: runSessionTarget.sessionId,
+                  replyToId: background.replyToId,
+                  lifecycleRevision: params.sessionTarget?.expectedLifecycleRevision,
+                },
+                payloads,
+                idempotencyKey: `chat:background:${background.runId}`,
+                signal: callerAbortSignal,
+                assertCurrent: laneController.assertCurrent,
+              }),
+            );
+            if (!committed.ok) {
+              throw new Error(committed.reason);
+            }
+          }
+        }
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined

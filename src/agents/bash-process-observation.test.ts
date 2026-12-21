@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { stopSessionExecProcesses } from "./bash-process-control.js";
 import {
   prepareBackgroundProcessActivity,
   readBackgroundProcessActivity,
@@ -9,7 +8,6 @@ import {
 import {
   addSession,
   appendOutput,
-  clearFinishedSessionsForScopes,
   deleteSession,
   markBackgrounded,
   markExited,
@@ -25,10 +23,9 @@ afterEach(() => {
   cancel.mockClear();
 });
 const scope = { scopeKeys: ["agent:main:owner"], agentId: "main" };
-const seed = (id: string, scopeKey = scope.scopeKeys[0], sessionKey?: string) => {
+const seed = (id: string, scopeKey = scope.scopeKeys[0]) => {
   const session = createProcessSessionFixture({ id, backgrounded: true, startedAt: 1 });
   session.scopeKey = scopeKey;
-  session.sessionKey = sessionKey;
   session.agentId = "main";
   session.processActivity = { resultSettled: false, lastOutputAtMs: session.startedAt };
   addSession(session);
@@ -87,45 +84,6 @@ it("keeps the observed incarnation through completion and refuses a same-slug su
       },
     ),
   ).toEqual({ requested: false });
-});
-
-it("keeps command controls and cleanup with the launching chat even on a shared global key", async () => {
-  const owner = { agentId: "main", scopeKeys: ["global"] };
-  const other = { agentId: "research", scopeKeys: ["global"] };
-  const direct = seed("direct", "chat:bash", "global");
-  const research = seed("other", "chat:bash:global", "global");
-  research.agentId = other.agentId;
-  seed("agent", "global");
-  const rows = readBackgroundProcesses(owner).processes;
-  expect(rows).toHaveLength(2);
-  const commands = rows.filter((row) => row.directCommand);
-  expect(commands.map((row) => row.processId)).toEqual(["direct"]);
-  expect(prepareBackgroundProcessActivity()(other).count).toBe(1);
-  expect(stopBackgroundProcess(scope, commands[0]!)).toEqual({ requested: false });
-  expect(stopBackgroundProcess(other, commands[0]!)).toEqual({ requested: false });
-  const stopping = stopSessionExecProcesses(other.scopeKeys, () => {}, undefined, other.agentId);
-  expect(cancel).toHaveBeenCalledExactlyOnceWith(research.id, "manual-cancel");
-  markExited(research, null, "SIGTERM", "failed", "manual-cancel");
-  await stopping;
-  delete research.sessionKey;
-  cancel.mockClear();
-  expect(stopBackgroundProcess(owner, commands[0]!)).toEqual({ requested: true });
-  expect(cancel).toHaveBeenCalledExactlyOnceWith(direct.id, "manual-cancel");
-  appendOutput(direct, "stdout", "Partial output");
-  markExited(direct, null, "SIGTERM", "failed", "manual-cancel");
-  delete direct.sessionKey;
-  expect(readBackgroundProcesses(other).processes).toHaveLength(1);
-  clearFinishedSessionsForScopes(other.scopeKeys, other.agentId);
-  expect(readBackgroundProcesses(other).processes).toHaveLength(0);
-  expect(readBackgroundProcesses(owner).processes).toContainEqual(
-    expect.objectContaining({
-      instanceId: commands[0]!.instanceId,
-      tail: "Partial output",
-      status: "killed",
-    }),
-  );
-  clearFinishedSessionsForScopes(owner.scopeKeys, owner.agentId);
-  expect(readBackgroundProcesses(owner).processes).toHaveLength(1);
 });
 
 it("bounds encoded output and rows without consuming agent output or crossing global agent scope", () => {

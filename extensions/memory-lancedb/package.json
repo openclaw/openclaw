@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/memory-lancedb",
-  "version": "2026.12.15",
+  "version": "2026.12.16",
   "description": "OpenClaw LanceDB-backed long-term memory plugin with auto-recall, auto-capture, and vector search.",
   "repository": {
     "type": "git",
@@ -36,10 +36,10 @@
       "minHostVersion": ">=2026.5.31"
     },
     "compat": {
-      "pluginApi": ">=2026.12.15"
+      "pluginApi": ">=2026.12.16"
     },
     "build": {
-      "openclawVersion": "2026.12.15",
+      "openclawVersion": "2026.12.16",
       "workerEntries": [
         "./memory-stats.worker.ts"
       ]

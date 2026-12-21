@@ -10,6 +10,7 @@ import {
   readSessionIdentitySnapshot,
   writeSessionEntry,
 } from "./session-accessor.sqlite-entry-store.js";
+import { readCommittedShellReceipts } from "./session-accessor.sqlite-transcript-identity.js";
 import { assertCanonicalSqliteSessionKeysCurrent } from "./session-canonical-key.js";
 import type { SessionEntryPatchWriteIntent } from "./session-entry-patch-operation.js";
 import type { SessionEntryPatchGuard } from "./session-entry-patch.types.js";
@@ -84,7 +85,13 @@ export function writeSessionEntryPatchInDatabase(
       conversation,
     );
   }
-  if (!params.next) {
+  const required = params.requiredShellReceipts;
+  if (
+    !params.next ||
+    (required &&
+      readCommittedShellReceipts(database, params.writeBase.sessionId, required).size !==
+        required.length)
+  ) {
     return { applied: false, entry: structuredClone(params.writeBase) };
   }
   const previous = new Map(fresh.map((row) => [row.sessionKey, row.entry]));

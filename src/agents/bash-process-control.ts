@@ -7,8 +7,10 @@ import {
   type ExecRequestIdentity,
   type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
+import { resolveSystemEventQueueKey } from "../infra/system-event-ownership.js";
 import {
   consumeSelectedSystemEventEntries,
+  hasSystemEventWakeCapacity,
   peekExecRequestSystemEventEntries,
 } from "../infra/system-events.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
@@ -16,9 +18,9 @@ import { forgetReleasedProcesses } from "../process/supervisor/released-processe
 import type { ReleasedProcess } from "../process/supervisor/types.js";
 import {
   removeNotifyOnExit,
+  getExecYieldResume,
   getSession,
   listExecSessionsForCancellation,
-  matchesSessionProcessScope,
   markCancellationRequested,
   markExecSessionReleased,
   retireExecExitWakes,
@@ -26,6 +28,23 @@ import {
   waitForExecScope,
   type ProcessSession,
 } from "./bash-process-registry.js";
+
+export function isExecExitWakeQueueFull(session: ProcessSession): boolean {
+  const target = session.notifySessionTarget;
+  if (!target?.sessionKey || !target.agentId) {
+    return false;
+  }
+  // A yield can still need the queue. Only an in-place receiver bypasses it.
+  const resume = getExecYieldResume(session);
+  if (resume && (session.exitWakeAfterYield || resume.awaited.has(session))) {
+    return false;
+  }
+  const key = resolveSystemEventQueueKey(target.sessionKey, target.agentId);
+  return !hasSystemEventWakeCapacity(key, {
+    readOnly: true,
+    releasingId: session.stallNotice?.id,
+  });
+}
 
 export function isBackgroundExecCancellable(
   session: ProcessSession | undefined,
@@ -235,13 +254,13 @@ export async function stopSessionExecProcesses(
   scopeKeys: Iterable<string>,
   assertCurrent: () => void,
   startedBy = Number.POSITIVE_INFINITY,
-  agentId?: string,
 ): Promise<void> {
   const keys = new Set(scopeKeys);
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>
-        matchesSessionProcessScope(session, keys, agentId) &&
+        session.scopeKey !== undefined &&
+        keys.has(session.scopeKey) &&
         session.startedAt <= startedBy &&
         (!session.exited || session.finalizing),
     ),

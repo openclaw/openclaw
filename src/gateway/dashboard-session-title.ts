@@ -32,7 +32,6 @@ import type { ChatAttachment } from "./chat-attachments.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
-  resolveBackgroundContinuation,
   resolveExplicitSessionName,
   sessionTitleRequests,
 } from "./session-title-state.js";
@@ -528,15 +527,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const entry = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
     if (entry?.sessionId !== params.sessionId || hasExplicitSessionName(entry)) {
       return false;
-    }
-    if (entry.forkSource && !memory) {
-      const parent = await readSessionEntryReadOnlyInWorker({
-        ...scope,
-        sessionKey: entry.forkSource.sessionKey,
-      });
-      if (resolveBackgroundContinuation(parent, sessionKey, entry)) {
-        return false;
-      }
     }
     markStarted();
     const skillCommands = await prepareTitleSkillCommands({

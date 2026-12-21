@@ -1,3 +1,4 @@
+import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -25,7 +26,12 @@ import {
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
-import { getAcceptedChatHistorySession, isChatSessionProvenAbsent } from "./chat-history-state.ts";
+import {
+  chatBackgroundRuns,
+  getAcceptedChatHistorySession,
+  isChatSessionProvenAbsent,
+} from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -45,6 +51,7 @@ import {
 } from "./components/chat-model-account-control.ts";
 import type { ChatPermissionPickerProps } from "./components/chat-permission-picker.tsx";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
+import { chatStopScope } from "./run-lifecycle.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 
 registerModelControlsEnglish();
@@ -53,7 +60,14 @@ type SessionActionAccess = ReturnType<typeof readChatSessionActionAccess>;
 type SessionAction = keyof SessionActionAccess;
 type SessionActionCallbacks = Pick<
   ChatProps,
-  "onAbort" | "onCompact" | "onForkMessage" | "onRewindMessage" | "onQueueCopy"
+  | "onAbort"
+  | "onCompact"
+  | "onForkMessage"
+  | "onRewindMessage"
+  | "onQueueCopy"
+  | "backgroundRuns"
+  | "onRunInBackground"
+  | "onStopBackground"
 >;
 
 type PendingPermissionChange = {
@@ -551,6 +565,8 @@ export function createChatPaneSessionActionCallbacks(params: {
   const sessionId = selectedSession?.sessionId;
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
+  const backgroundRuns = chatBackgroundRuns(state);
+  const background = backgroundRuns?.[0];
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
@@ -584,7 +600,7 @@ export function createChatPaneSessionActionCallbacks(params: {
       isSubagentSessionKey(sessionKey) ||
       !isGatewayCapabilityAdvertised(snapshot, "session-abort-keeps-queue")
         ? undefined
-        : "session";
+        : chatStopScope(state);
     const access = readChatSessionActionAccess(snapshot, Boolean(runId) && !stopScope, {
       session,
       runId,
@@ -610,7 +626,56 @@ export function createChatPaneSessionActionCallbacks(params: {
     params.onDenied(current.reason);
     return false;
   };
+  const canRequest = (method: "chat.background" | "chat.abort", id: string) =>
+    !params.sessionParticipationBlocked &&
+    readSessionMethodAccess(params.getSnapshot(), {
+      method,
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session: selectedChatSessionRow(state),
+      params: { sessionKey, sessionId, runId: id, agentId },
+    }).allowed;
+  const request = async (method: "chat.background" | "chat.abort", id: string) => {
+    if (!client || !sessionId || !ownsActionTarget() || !canRequest(method, id)) {
+      return;
+    }
+    const target = { sessionKey, sessionId, runId: id, ...(agentId ? { agentId } : {}) };
+    try {
+      if (method === "chat.background") {
+        const result = await client.request<ChatBackgroundResult>(method, target);
+        if (!result.moved && ownsActionTarget()) {
+          params.onDenied(t("chat.background.unavailable"));
+        }
+      } else {
+        await client.request(method, { ...target, userInitiated: true });
+      }
+    } catch (error) {
+      if (ownsActionTarget()) {
+        state.setRecoverableChatError(formatUiError(error), error);
+      }
+    }
+    if (ownsActionTarget()) {
+      await loadChatHistory(state, { deferBranches: true });
+    }
+  };
   return {
+    backgroundRuns,
+    onRunInBackground:
+      runId &&
+      sessionId &&
+      state.chatBackgroundReadyRunId === runId &&
+      !selectedSession?.archived &&
+      canRequest("chat.background", runId)
+        ? () => request("chat.background", runId)
+        : undefined,
+    onStopBackground:
+      sessionId && background && canRequest("chat.abort", background.runId)
+        ? async (id) => {
+            if (chatBackgroundRuns(state)?.some((run) => run.runId === id)) {
+              await request("chat.abort", id);
+            }
+          }
+        : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
         kind: "copy",

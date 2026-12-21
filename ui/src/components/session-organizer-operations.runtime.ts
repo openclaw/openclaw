@@ -462,7 +462,7 @@ export async function createChildSession(
   deps: SessionActionHost,
   session: SessionActionRow,
   scope: SidebarSessionMutationScope,
-  options: { fork: boolean; title?: string; backgroundRunId?: string },
+  options: { fork: boolean; title?: string },
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -474,16 +474,9 @@ export async function createChildSession(
     ...(options.fork
       ? {
           fork: true,
-          ...(options.backgroundRunId
-            ? {
-                forkFrom: "last-completed" as const,
-                backgroundRunId: options.backgroundRunId,
-                ...(session.category ? { category: session.category } : {}),
-                ...(session.label.trim() ? { displayName: session.label.trim() } : {}),
-              }
-            : (session.gatewayHasActiveRun ?? session.hasActiveRun)
-              ? { forkFrom: "last-completed" as const }
-              : {}),
+          ...((session.gatewayHasActiveRun ?? session.hasActiveRun)
+            ? { forkFrom: "last-completed" as const }
+            : {}),
         }
       : {}),
     agentId,
@@ -499,18 +492,9 @@ export async function createChildSession(
     return "failed";
   }
   try {
-    const created = options.backgroundRunId
-      ? await scope.sessions.createResult(createParams, { signal: scope.signal })
-      : null;
-    const key = options.backgroundRunId
-      ? created?.key
-      : await scope.sessions.create(createParams, { signal: scope.signal });
+    const key = await scope.sessions.create(createParams, { signal: scope.signal });
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return "stale";
-    }
-    if (created?.initialRun?.status === "rejected") {
-      deps.sessionData.publishSessionMutationError(scope, created.initialRun.error);
-      return "failed";
     }
     if (key) {
       deps.selectSession(key);

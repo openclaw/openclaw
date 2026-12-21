@@ -499,53 +499,6 @@ describe("transcript projection", () => {
     };
   }
 
-  it("offers one move after a short wait and follows the visible step of the same request", async () => {
-    const move = vi.fn();
-    const props = threadProps(
-      "move-request",
-      "agent:main:dashboard:active",
-      [msg("user", "Inspect the workspace", 10_000)],
-      {
-        runId: "active",
-        runActive: true,
-        runWorking: true,
-        stream: "",
-        streamStartedAt: 10_000,
-        backgroundAction: { kind: "move", run: move, startedAt: 10_000 },
-      },
-    );
-    const view = drawThread(props);
-    const buttons = () =>
-      view.container.querySelectorAll<HTMLButtonElement>(".chat-activity-group__background");
-    view.draw();
-    await view.settle();
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(buttons()).toHaveLength(0);
-    await vi.advanceTimersByTimeAsync(500);
-    await waitForSolid(() => expect(buttons()).toHaveLength(1));
-    expect(buttons()[0]?.closest(".chat-working-indicator")).not.toBeNull();
-
-    props.messages = [...props.messages, activityMessage("Inspect files", 12_000)];
-    props.showToolCalls = true;
-    view.draw();
-    await view.settle();
-    await vi.dynamicImportSettled();
-    await waitForSolid(() => expect(buttons()[0]?.closest(".chat-activity-group")).toBeTruthy());
-    expect(buttons()).toHaveLength(1);
-    buttons()[0]!.click();
-    expect(move).toHaveBeenCalledTimes(1);
-    props.showToolCalls = false;
-    view.draw();
-    await waitForSolid(() => expect(buttons()[0]?.closest(".chat-working-indicator")).toBeTruthy());
-    expect(buttons()).toHaveLength(1);
-    props.runWorking = false;
-    props.runFinalizing = true;
-    props.stream = "The first result";
-    view.draw();
-    await waitForSolid(() => expect(view.query(".chat-bubble.streaming")).not.toBeNull());
-    expect(buttons()).toHaveLength(1);
-  });
-
   it("moves live activity to the current eligible group after replacement and run changes", async () => {
     const first = activityMessage("Earlier operation", 2);
     const latest = activityMessage("Latest operation", 4);

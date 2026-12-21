@@ -19,7 +19,7 @@ import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx"
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
 import type { ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
-import { ChatBackgroundAction, ChatWorkingIndicator } from "./chat-working-indicator.tsx";
+import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 
 const ChatQuestionSummary = lazy(() => import("./chat-question-summary.tsx"), {
   export: "ChatQuestionSummary",
@@ -38,7 +38,6 @@ export type StreamGroupOptions = MessageRenderOptions & {
   branding?: ThemeBranding;
   bubbleMode?: boolean;
   bubbleActivityActive?: boolean;
-  streamingBackgroundAction?: MessageRenderOptions["backgroundAction"];
   firstBubbleKey?: string | null;
   onReply?: (target: ChatReplyTarget) => void;
   onOpenSidebar?: (content: SidebarContent) => void;
@@ -124,7 +123,6 @@ export function StreamPartView(props: {
             part={part()}
             options={{
               bubbleMode: props.options.bubbleMode,
-              backgroundAction: props.options.backgroundAction,
               bubbleActivityActive: props.options.bubbleActivityActive,
               mascot: props.options.branding?.mascot,
               workingIndicator: props.options.branding?.workingIndicator,
@@ -149,9 +147,6 @@ export function StreamPartView(props: {
   return (
     <Show when={stream()} fallback={<NonstreamPart />}>
       <StreamingMessage part={stream} options={props.options} />
-      <Show when={stream()?.isStreaming && props.options.streamingBackgroundAction}>
-        {(action) => <ChatBackgroundAction backgroundAction={action()} />}
-      </Show>
     </Show>
   );
 }

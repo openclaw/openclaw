@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SessionEntry } from "../config/sessions.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
-import { sqliteSessionEntriesEqual } from "../config/sessions/session-accessor.sqlite-entry-equality.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
 import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -46,15 +45,19 @@ export async function completeGatewaySessionCreation(
             memory.authority,
           )
         : await readSessionEntryReadOnlyInWorker(scope, commitGuard);
-      const matches =
-        params.backgroundTurn && !memory ? sqliteSessionEntriesEqual : isDeepStrictEqual;
-      if (!stored?.initializationPending || !matches(stored, expectedEntry)) {
+      if (
+        !stored ||
+        !isDeepStrictEqual(stored, expectedEntry) ||
+        stored.initializationPending !== true
+      ) {
         return unavailableSessionRequest("atomic session initialization lost its owner");
       }
       await params.afterCreate(initializingSession);
-      const finalized = params.backgroundTurn
-        ? await params.backgroundTurn.bind(initializingSession, stored)
-        : await finalizeSessionCreateTarget(initializingSession, expectedEntry, params.commitGuard);
+      const finalized = await finalizeSessionCreateTarget(
+        initializingSession,
+        expectedEntry,
+        params.commitGuard,
+      );
       return {
         ...result,
         entry: projectPublicSessionEntry(finalized),

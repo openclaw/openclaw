@@ -37,6 +37,7 @@ import {
 import { WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE } from "../../../gateway/worker-environments/workspace-conflicts.js";
 import { readOwnNestedToolActivity } from "../../../sessions/nested-tool-activity.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { buildRunUserTurnIdempotencyKey } from "../../../sessions/user-turn-transcript.metadata.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../../shared/model-fallback-notice.js";
 import {
@@ -586,7 +587,7 @@ export function reconcilePrePersistedCurrentUserTurn(params: {
 }
 
 type ForeignPendingUserTurns = {
-  ownsEntry: (entryId: string) => boolean;
+  ownsEntry: (entryId: string, idempotencyKey?: string) => boolean;
   omitInput: (messages: AgentMessage[]) => AgentMessage[];
 };
 
@@ -606,6 +607,7 @@ function readUserIdempotencyKey(message: AgentMessage): string | undefined {
 export async function prepareForeignPendingUserTurns(
   sessionManager: { getSessionTarget: () => SessionManagerPersistenceTarget | undefined },
   signal?: AbortSignal,
+  backgroundRunIds: readonly string[] = [],
 ): Promise<
   | ((
       activeSession: ForeignPendingUserTurnSession,
@@ -638,7 +640,7 @@ export async function prepareForeignPendingUserTurns(
     for (const [id, key] of liveEntries) {
       entries.set(id, key);
     }
-    if (!entries.size) {
+    if (!entries.size && !backgroundRunIds.length) {
       return undefined;
     }
     if (!observing) {
@@ -651,13 +653,22 @@ export async function prepareForeignPendingUserTurns(
         }
       });
     }
-    const keys = new Set([...entries.values()].filter((key) => key !== currentUserIdempotencyKey));
+    const keys = new Set([
+      ...entries.values(),
+      ...backgroundRunIds.map(buildRunUserTurnIdempotencyKey),
+    ]);
+    if (currentUserIdempotencyKey) {
+      keys.delete(currentUserIdempotencyKey);
+    }
     const omitInput = (messages: AgentMessage[]) =>
       messages.filter((message) => {
         const key = readUserIdempotencyKey(message);
         return !key || !keys.has(key) || adopted.has(key);
       });
     activeSession.agent.state.messages = omitInput(activeSession.agent.state.messages);
-    return { ownsEntry: (entryId) => entries.has(entryId), omitInput };
+    return {
+      ownsEntry: (entryId, key) => entries.has(entryId) || (key !== undefined && keys.has(key)),
+      omitInput,
+    };
   };
 }

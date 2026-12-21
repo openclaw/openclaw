@@ -1,4 +1,8 @@
-import { resolveRecordedRequester } from "../registry/subagent-child-owner-match.js";
+import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
+import {
+  createSubagentReadRequesterResolver,
+  resolveRecordedRequester,
+} from "../registry/subagent-child-owner-match.js";
 import { getCurrentSubagentRunOwner, subagentRuns } from "../registry/subagent-registry-memory.js";
 import { buildScopedSubagentRunReadIndexFromRuns } from "../registry/subagent-registry-queries.js";
 import {
@@ -39,9 +43,12 @@ export function createRequesterDescendantReader(params: {
     if (!isCurrent()) {
       return undefined;
     }
-    const runs = getSubagentSessionListRunsSnapshotForSessions(subagentRuns, [
-      params.requesterSessionKey,
-    ]);
+    const cfg = getRuntimeConfigSnapshot({ capture: true });
+    const runs = getSubagentSessionListRunsSnapshotForSessions(
+      subagentRuns,
+      [params.requesterSessionKey],
+      { cfg, requesterAgentId: params.requesterAgentId },
+    );
     for (const runId of runs.keys()) {
       const live = subagentRuns.get(runId);
       if (live) {
@@ -54,6 +61,7 @@ export function createRequesterDescendantReader(params: {
       params.requesterAgentId,
       params.requesterStorePath,
       params.rootRunIds,
+      cfg ? { resolveRequesterAgentId: createSubagentReadRequesterResolver(cfg) } : undefined,
     );
     const unsettled = index.hasDescendantRunAwaitingSettle(
       params.requesterSessionKey,

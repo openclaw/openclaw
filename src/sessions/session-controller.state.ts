@@ -14,6 +14,12 @@ import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.j
 import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
+  clearBackgroundSessionOperation,
+  currentSessionOperation,
+  getBackgroundSessionAttachment,
+  wakeSessionForeground,
+} from "./session-controller.background.js";
+import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   AmbiguousSessionControllerError,
   ReplyRunAlreadyActiveError,
@@ -52,8 +58,7 @@ export type {
 export { waitForReplyBarrierSettlement } from "./session-controller.settlement.js";
 
 export function readSessionControllerOperationState(operation: ReplyOperation | undefined) {
-  const active = operation && controllerStorage.controllerEntryByOperation.get(operation)?.active;
-  return active && active === operation ? active[sessionControllerOperationState] : undefined;
+  return operation && currentSessionOperation(operation)?.[sessionControllerOperationState];
 }
 
 export function findSessionControllerEntries(
@@ -265,11 +270,22 @@ export function getSessionControllerOperation(
   }
   return operations[0];
 }
+export function* activeOperationsForEntry(
+  entry: SessionControllerEntry,
+): IterableIterator<ReplyOperation> {
+  if (entry.active) {
+    yield entry.active;
+  }
+  for (const operation of entry.lifecycle?.operations ?? []) {
+    if (getBackgroundSessionAttachment(operation)) {
+      yield operation;
+    }
+  }
+}
+
 export function* activeSessionOperations(): IterableIterator<ReplyOperation> {
   for (const entry of controllerStorage.sessionControllers.values()) {
-    if (entry.active) {
-      yield entry.active;
-    }
+    yield* activeOperationsForEntry(entry);
   }
 }
 
@@ -352,14 +368,7 @@ export function notifyReplyRunEnded(entry: SessionControllerEntry): void {
   for (const observation of entry.observations) {
     observation.changed = true;
   }
-  if (!entry.active) {
-    const waiters = entry.waiters;
-    entry.waiters = new Set();
-    for (const waiter of waiters) {
-      waiter.finish(true);
-    }
-  }
-  entry.mailbox?.wake();
+  wakeSessionForeground(entry);
   pruneSessionControllerEntry(entry);
 }
 
@@ -420,7 +429,7 @@ export function getAttachedBackendAttachment(operation: ReplyOperation) {
   const entry = controllerStorage.controllerEntryByOperation.get(operation);
   return entry?.active === operation && entry.attachment?.operation === operation
     ? entry.attachment.backend
-    : undefined;
+    : getBackgroundSessionAttachment(operation)?.backend;
 }
 
 export function getAttachedBackend(operation: ReplyOperation): ReplyBackendHandle | undefined {
@@ -544,6 +553,10 @@ export function clearReplyRunState(params: {
 }): void {
   const entry = getSessionControllerEntryForOperation(params.operation);
   if (!isCurrentSessionControllerOperation(params.operation)) {
+    return;
+  }
+  if (clearBackgroundSessionOperation(params.operation)) {
+    notifyGatewayWorkMetricsChanged(entry.aliases);
     return;
   }
   for (const observation of entry.observations) {

@@ -2,7 +2,10 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
-import { shellCallResultKey } from "../config/sessions/transcript-shell-receipt.js";
+import {
+  readShellResultObservation,
+  shellCallResultKey,
+} from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -44,6 +47,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { withSessionManagerAppend } from "./sessions/session-manager-append-admission.js";
+import { sessionManagerCaptureCustomMessageWrite } from "./sessions/session-manager-entries.js";
 import { prepareSessionManagerSync } from "./sessions/session-manager-incognito-scope.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
 import {
@@ -71,6 +75,7 @@ type UserMessagePersistedCallback = (
 ) => void | Promise<void>;
 type MessageWriteContext = {
   runId?: string;
+  pendingShellCalls?: Set<string>;
   assistantErrorTranscript?: AssistantErrorTranscript;
   suppressTranscriptOnlyAssistantPersistence?: boolean;
   nextUserMessagePersistence: NextUserMessagePersistence;
@@ -351,8 +356,16 @@ export function installSessionToolResultGuard(
     if (committedMessageSeq !== undefined) {
       transcriptSeqByEntryId.set(entryId, committedMessageSeq);
     }
+    const shell = readShellResultObservation(acknowledgementSource);
+    if (shell && shell.runId === context.runId) {
+      if (!shell.resultKey) {
+        (context.pendingShellCalls ??= new Set()).add(shell.key);
+      } else if (Reflect.get(message, "idempotencyKey") === shell.resultKey) {
+        context.pendingShellCalls?.delete(shell.key);
+      }
+    }
     acknowledgeInternalToolResult(acknowledgementSource);
-    if (assistantSource && appended) {
+    if (assistantSource && appended && sessionTarget) {
       assistantSource.committedMessageId = entryId;
       assistantSource.committedMessageSeq =
         messageSeq ?? (anchor ? anchor.activeMessagePosition + 1 : null);
@@ -430,6 +443,20 @@ export function installSessionToolResultGuard(
     return result?.message
       ? { message: result.message, changed: true }
       : { message: msg, changed: false };
+  };
+
+  sessionManager[sessionManagerCaptureCustomMessageWrite] = () => {
+    const context = captureMessageContext();
+    if (!context.beforeMessageWriteHook) {
+      return undefined;
+    }
+    return (message) => {
+      const prepared = applyBeforeWriteHook(message, context)?.message;
+      if (prepared && prepared.role !== "custom") {
+        throw new Error("before_message_write cannot change a custom message role");
+      }
+      return prepared;
+    };
   };
 
   function* flushPendingToolResultsOperation(
@@ -633,10 +660,14 @@ export function installSessionToolResultGuard(
   sessionManager.appendCompactionAsync = guardedAppendCompactionAsync;
 
   return {
-    hasPendingToolResults: () => pending.size > 0,
+    hasPendingToolResults: () =>
+      pending.size > 0 || Boolean(captureMessageContext().pendingShellCalls?.size),
     flushPendingToolResults,
     flushPendingToolResultsAsync,
-    clearPendingToolResults: () => pending.clear(),
+    clearPendingToolResults: () => {
+      pending.clear();
+      captureMessageContext().pendingShellCalls?.clear();
+    },
     getPendingIds: () => Array.from(pending.keys()),
   };
 }

@@ -3,7 +3,12 @@ import { admitSessionShellCall } from "../../../config/sessions/session-shell-ca
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { resolveAgentIdFromSessionKey } from "../../../routing/session-key.js";
 import {
-  getSessionControllerEntryForOperation,
+  backgroundSessionRunIds,
+  getBackgroundSessionOperation,
+  getSessionOperationClaim,
+} from "../../../sessions/session-controller.background.js";
+import {
+  assertSessionControllerOperation,
   isCurrentSessionControllerOperation,
 } from "../../../sessions/session-controller.identity.js";
 import { isIncognitoSessionKey } from "../../../shared/incognito-session-key.js";
@@ -80,7 +85,7 @@ export function createShellCallAdmission(
     ) {
       return undefined;
     }
-    const claim = getSessionControllerEntryForOperation(replyOperation).mailbox?.claim;
+    const claim = getSessionOperationClaim(replyOperation);
     if (claim?.operation !== replyOperation || claim.released || claim.releaseRequested) {
       return undefined;
     }
@@ -139,6 +144,27 @@ export function createShellCallAdmission(
       ),
     };
   };
-  return (callId: string) =>
-    admitSessionShellCall({ target, fallbackFence, runId, callId, captureNotice });
+  return async (callId: string) => {
+    const moved = getBackgroundSessionOperation(replyOperation);
+    if (moved && replyOperation) {
+      assertSessionControllerOperation(replyOperation);
+    }
+    const receipt = await admitSessionShellCall({
+      target,
+      fallbackFence,
+      runId,
+      callId,
+      captureNotice,
+      backgroundRunIds: backgroundSessionRunIds(replyOperation),
+      assertBackgroundOwner:
+        moved && replyOperation
+          ? () => assertSessionControllerOperation(replyOperation)
+          : undefined,
+    });
+    if (moved && replyOperation) {
+      assertSessionControllerOperation(replyOperation);
+      return { ...receipt, recordBackgroundOutcome: receipt.recordDeferredOutcome };
+    }
+    return receipt;
+  };
 }

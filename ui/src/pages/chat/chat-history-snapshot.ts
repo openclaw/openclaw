@@ -1,6 +1,7 @@
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import type { ChatBackgroundListResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
@@ -29,6 +30,7 @@ import {
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 
 export type ChatHistoryResult = {
+  backgroundRuns?: ChatBackgroundListResult["runs"];
   stateRevision?: ChatHistoryState["stateRevision"];
   activity?: ChatHistoryActivity[];
   pendingInputs?: ChatPendingInputsPage;
@@ -51,6 +53,7 @@ export type ChatHistoryResult = {
   metadata?: Partial<ChatMetadataResult>;
   inFlightRun?: {
     runId: string;
+    canMoveToBackground?: boolean;
     text?: string;
     textThroughEventSeq?: number;
     textFromMessage?: number | number[];

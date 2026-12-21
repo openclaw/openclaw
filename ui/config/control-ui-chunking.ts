@@ -230,14 +230,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/mcp-app-launch.ts":
     case "ui/src/lib/sessions/session-create-params.ts":
       return "deferred-ui-support";
-    case "ui/src/pages/chat/composer-capability-catalog.ts":
-    case "ui/src/lib/config/mcp-servers.ts":
-    case "ui/src/lib/config-setting-id.ts":
-    case "src/config/patch-replace-paths.ts":
-    case "src/infra/plain-object.ts":
-    case "src/infra/prototype-keys.ts":
-    case "ui/src/plugins/control-ui-actions.ts":
-    case "ui/src/lib/platform-label.ts":
     case "ui/src/lib/page-request.ts":
     case "ui/src/lib/checkout-snapshot.ts":
     case "ui/src/lib/worktrees/create-worktree.ts":
@@ -538,9 +530,11 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
               }
               if (route === "shared") {
+                modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
+                modules.add("ui/src/lib/platform-label.ts");
                 modules.add("ui/src/lib/config/config-mutation-runner.ts");
                 modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
@@ -552,6 +546,11 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
+                modules.add("ui/src/pages/chat/composer-capability-catalog.ts");
+                modules.add("ui/src/lib/config/mcp-servers.ts");
+                modules.add("src/config/patch-replace-paths.ts");
+                modules.add("src/infra/plain-object.ts");
+                modules.add("src/infra/prototype-keys.ts");
               }
               return {
                 name: `control-ui-boot-${route}`,

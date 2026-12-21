@@ -339,28 +339,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
 
-  it("does not name an active continuation from its first follow-up", async () => {
-    const forkSource = { sessionKey: "agent:main:dashboard:kyoto", sessionId: "original" };
-    const entry = { ...baseEntry, forkSource };
-    const params = { ...titleParams(entry), userMessage: "What is eight times eight?" };
-    const parent = {
-      ...forkSource,
-      $backgroundTurn: {
-        sourceId: forkSource.sessionId,
-        key: params.sessionKey,
-        sessionId: entry.sessionId,
-        runId: "itinerary",
-      },
-    };
-    mocks.load.mockImplementation(({ sessionKey }: { sessionKey: string }) =>
-      sessionKey === forkSource.sessionKey ? parent : entry,
-    );
-    await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(false);
-    expect(mocks.generate).not.toHaveBeenCalled();
-    parent.$backgroundTurn.key = "agent:main:dashboard:another";
-    await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(true);
-  });
-
   it("retries a historical session from the transcript's first user message", async () => {
     const entry = { ...baseEntry, systemSent: true };
     const transcript = createDeferredCore<{

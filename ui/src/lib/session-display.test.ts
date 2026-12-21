@@ -5,7 +5,6 @@ import {
   isSessionTitlePending,
   resolveChannelSessionInfo,
   resolveSessionDisplayName,
-  resolveSessionTitleText,
   resolveSessionWorkContext,
   resolveSessionWorkSubtitle,
 } from "./session-display.ts";
@@ -43,21 +42,6 @@ it("renames the same dashboard title displayed after naming settles", () => {
 });
 
 describe("resolveSessionDisplayName", () => {
-  it("keeps the background request visible until the original chat gets its title", () => {
-    const key = "agent:main:dashboard:current";
-    const row = {
-      workflowContinuation: true,
-      derivedTitle: "Check the warehouse",
-      backgroundRequest: "Count the pallets",
-      titlePending: true,
-    };
-    expect(isSessionTitlePending(key, row)).toBe(false);
-    expect(resolveSessionDisplayName(key, row)).toBe("Check the warehouse");
-    expect(resolveSessionTitleText(key, row)).toBeUndefined();
-    expect(resolveSessionTitleText(key, { ...row, titlePending: false })).toBeUndefined();
-    expect(resolveSessionDisplayName(key, { ...row, displayName: "Inventory" })).toBe("Inventory");
-  });
-
   it.each(["Subagent [worker]:"])("treats translated prefix %s as literal text", (prefix) => {
     using _ = vi.spyOn(i18n, "t").mockReturnValue(prefix);
     const key = "agent:main:subagent:worker";

@@ -516,56 +516,6 @@ it.each(["active", "paused", "delete", "stop"] as const)(
   },
 );
 
-it("settles a moved request after it yields and its child stops", async () => {
-  const script = startChildModel([onlyChildTask]);
-  const entered = createDeferred();
-  const release = createDeferred();
-  const parentRunId = "moved-parent";
-  const parentSessionKey = `agent:main:${parentRunId}`;
-  await withProof(
-    {
-      async handle(...args) {
-        if (args[0].includes(parentPrompt)) {
-          entered.resolve();
-          await release.promise;
-        }
-        return script.handle(...args);
-      },
-      release: release.resolve,
-    },
-    parentRunId,
-    async (client) => {
-      await startParentTurn(client, parentRunId);
-      await entered.promise;
-      const copy = await client.request<{ key: string }>("sessions.create", {
-        parentSessionKey,
-        fork: true,
-        forkFrom: "last-completed",
-        backgroundRunId: parentRunId,
-      });
-      const read = () => client.request("sessions.describe", { key: copy.key });
-      await expect(read()).resolves.toMatchObject({ session: { movedRunId: parentRunId } });
-      release.resolve();
-      const [child] = await script.children;
-      await script.childrenStarted;
-      await waitForAgent(client, parentRunId);
-      await waitForRun(
-        child!.runId,
-        (row) => row.requesterSettleWake?.requesterYieldBatch === true,
-      );
-      await abortChild(client, child!);
-      await script.continued;
-      await vi.waitFor(
-        () =>
-          expect(read()).resolves.toMatchObject({
-            session: { backgroundStatus: "done" },
-          }),
-        { timeout: 15_000 },
-      );
-    },
-  );
-});
-
 it.each([
   { ending: "child stop", continuations: 1 },
   { ending: "active child stop", continuations: 1 },

@@ -2,7 +2,6 @@ import type { SessionsListParams } from "../../packages/gateway-protocol/src/ind
 import { SESSION_ROWS_DELTA_PREFIX } from "../../packages/gateway-protocol/src/session-row-fields.js";
 import { prepareBackgroundProcessActivity } from "../agents/bash-process-observation.js";
 import { intersectSessionPermissionModes } from "../agents/session-permission-mode.js";
-import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { personalSessionPinRank } from "../config/sessions/session-pin-policy.js";
 import { resolveProjectedAgentRunModel } from "../infra/agent-run-registry.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
@@ -65,12 +64,7 @@ import {
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
-import {
-  hasExplicitSessionName,
-  isTitlePending,
-  resolveBackgroundContinuation,
-  resolveExplicitSessionName,
-} from "./session-title-state.js";
+import { isTitlePending } from "./session-title-state.js";
 import {
   matchesSessionArchiveFilter,
   prepareGatewaySessionBackgroundProcessScope,
@@ -331,28 +325,6 @@ export function prepareProjectedSessionPresentation(
       agentId ?? (owner?.ok ? owner.agentId : undefined),
       storePath,
     );
-  };
-  const backgroundParent = (child: records.EntryRow) => {
-    const fork = child.entry.forkSource;
-    if (!fork || child.privateSource || isIncognitoSessionKey(fork.sessionKey)) {
-      return undefined;
-    }
-    for (const parent of projection.selectEntries({ key: fork.sessionKey })) {
-      if (
-        parent.agentId !== child.agentId ||
-        parent.storeTarget.storePath !== child.storeTarget.storePath
-      ) {
-        continue;
-      }
-      const turn = resolveBackgroundContinuation(parent.entry, child.key, child.entry);
-      if (
-        turn &&
-        canReadLinkedEntry(parent.key, parent.entry, parent.agentId, parent.storeTarget.storePath)
-      ) {
-        return { parent, turn };
-      }
-    }
-    return undefined;
   };
   let executingCandidates: ReadonlySet<string> | undefined;
   const executionCandidates = () =>
@@ -782,62 +754,6 @@ export function prepareProjectedSessionPresentation(
       }
     }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    let backgroundRunId: string | undefined;
-    let backgroundChatKey: string | undefined;
-    if (record.entry.$backgroundTurn && !record.privateSource) {
-      const visited = new Set([record.key]);
-      let source: records.EntryRow = record;
-      while (source.entry.$backgroundTurn) {
-        const link = source.entry.$backgroundTurn;
-        if (
-          link.sourceId !== source.entry.sessionId ||
-          visited.has(link.key) ||
-          isIncognitoSessionKey(link.key)
-        ) {
-          break;
-        }
-        const copy = projection
-          .selectEntries({ key: link.key })
-          .find(
-            (candidate) =>
-              candidate.agentId === record.agentId &&
-              candidate.storeTarget.storePath === record.storeTarget.storePath &&
-              isSameSessionOccurrence(link, candidate.entry),
-          );
-        if (source === record && (copy || link.status === undefined)) {
-          backgroundRunId = link.runId;
-        }
-        if (
-          !copy ||
-          (copy.entry.archivedAt !== undefined) !== (record.entry.archivedAt !== undefined) ||
-          !canReadLinkedEntry(copy.key, copy.entry, copy.agentId, copy.storeTarget.storePath)
-        ) {
-          break;
-        }
-        backgroundChatKey = copy.key;
-        visited.add(copy.key);
-        source = copy;
-      }
-    }
-    const incoming = backgroundParent(record);
-    const continuation = incoming?.turn;
-    const useParentTitle = incoming && !hasExplicitSessionName(record.entry);
-    let parentTitle: string | undefined;
-    let firstRequest: string | undefined;
-    if (useParentTitle) {
-      let link: ReturnType<typeof backgroundParent> = incoming;
-      const visited = new Set([record.key]);
-      while (link && !visited.has(link.parent.key)) {
-        parentTitle = resolveExplicitSessionName(link.parent.entry);
-        if (parentTitle) {
-          break;
-        }
-        firstRequest = link.turn.request ?? firstRequest;
-        visited.add(link.parent.key);
-        link = backgroundParent(link.parent);
-      }
-    }
-    const movedRunId = continuation?.status === undefined ? continuation?.runId : undefined;
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
@@ -854,16 +770,7 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts[14] = movedRunId;
-    recipientFacts[15] = backgroundRunId;
-    recipientFacts[16] = continuation?.runId;
-    recipientFacts[17] = continuation?.afterEntryId;
-    recipientFacts[18] = continuation?.request;
-    recipientFacts[19] = continuation?.status;
-    recipientFacts[20] = backgroundChatKey;
-    recipientFacts[21] = parentTitle;
-    recipientFacts[22] = firstRequest;
-    recipientFacts.length = 23;
+    recipientFacts.length = 14;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -887,23 +794,6 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
-    if (backgroundRunId) {
-      row.backgroundRunId = backgroundRunId;
-      row.backgroundChatKey = backgroundChatKey;
-    }
-    if (continuation) {
-      if (useParentTitle) {
-        row.displayName = parentTitle;
-        row.derivedTitle = parentTitle ? undefined : firstRequest;
-      }
-      row.workflowContinuation = true;
-      row.backgroundAfterEntryId = continuation.afterEntryId;
-      row.backgroundRequest = continuation.request;
-      row.backgroundStatus = movedRunId ? "running" : continuation.status;
-      if (movedRunId) {
-        row.movedRunId = movedRunId;
-      }
-    }
     if (hideParent) {
       delete row.sidebarParentKey;
       row.sidebarParentHidden = true;

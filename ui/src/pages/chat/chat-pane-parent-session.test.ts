@@ -64,29 +64,6 @@ function family(incognito: boolean, displayName = "Release prep — café 雪", 
   return { parent, child };
 }
 
-it("keeps the original task available when its chat is moved in the sidebar", async () => {
-  const { parent, child } = family(false);
-  const copy: GatewaySessionRow = {
-    ...child,
-    sidebarRoot: true,
-    workflowContinuation: true,
-    movedRunId: "check",
-    backgroundRequest: "Check inventory",
-    backgroundStatus: "running",
-    forkSource: { sessionKey: parent.key, sessionId: "parent" },
-  };
-  const harness = createMountedPanes([parent, copy], "main");
-  const { pane, changed } = await mountChild(harness, copy.key);
-  await vi.dynamicImportSettled();
-  expect(pane.state.backgroundWorkflows?.[0]?.sessionKey).toBe(parent.key);
-  changed({ ...copy, updatedAt: 2, sidebarRoot: false, sidebarParentKey: "agent:main:other" });
-  await vi.dynamicImportSettled();
-  expect(pane.state.backgroundWorkflows?.[0]).toMatchObject({
-    sessionKey: parent.key,
-    runId: "check",
-  });
-});
-
 it.each([false, true])(
   "keeps the parent breadcrumb across roster refresh (incognito: %s)",
   async (incognito) => {

@@ -16,6 +16,7 @@ import {
 } from "../../logging/diagnostic-run-activity.js";
 import { diagnosticLogger as diag, logSessionStateChange } from "../../logging/diagnostic.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
+import { getBackgroundSessionOperation } from "../../sessions/session-controller.background.js";
 import type {
   SessionControllerEntry,
   ReplyBackendHandle,
@@ -145,6 +146,7 @@ export function markActiveEmbeddedRunAbandoned(params: {
     !sessionId ||
     !attachment ||
     attachment.sessionId !== sessionId ||
+    getBackgroundSessionOperation(attachment.operation) ||
     !isCurrentEmbeddedRunAttachment(attachment)
   ) {
     return false;
@@ -214,7 +216,12 @@ function revokeCompletionClaim(sessionId: string, runId?: string, target?: Sessi
     const matchesOwner = target
       ? owner && completionTargetsMatch(owner, target)
       : !claim.target && claim.sessionId === sessionId;
-    if (matchesOwner && (runId === undefined || claim.runId === runId)) {
+    if (
+      matchesOwner &&
+      (runId === undefined
+        ? !getBackgroundSessionOperation(claim.operation)
+        : claim.runId === runId)
+    ) {
       claim.settleRegistration(undefined);
       EMBEDDED_RUN_COMPLETION_CLAIMS.delete(claim);
     }
@@ -581,9 +588,10 @@ export function resolveActiveEmbeddedRunBySessionFile(
   sessionFile: string,
 ): ActiveEmbeddedRunAttachment | undefined {
   const normalizedSessionFile = normalizeSessionFileRegistryKey(sessionFile);
-  return normalizedSessionFile
+  const attachment = normalizedSessionFile
     ? ACTIVE_EMBEDDED_RUNS_BY_FILE.get(normalizedSessionFile)
     : undefined;
+  return getBackgroundSessionOperation(attachment?.operation) ? undefined : attachment;
 }
 
 /** The user prompt the session's current run is working on. */
@@ -864,7 +872,7 @@ export function attachActiveEmbeddedRun(
         ? getActiveAgentRunDelegatedAuthority(operationalRunInstance)
         : undefined,
     onHumanInputResolved: () => {
-      if (operation && getActiveNativeAttempt(sessionId) === handle) {
+      if (operation && getControllerEmbeddedAttachment(operation)?.handle === handle) {
         operation.recordActivity();
       }
       markDiagnosticRunProgress({ sessionId, sessionKey, reason: "human_input:resolved" });
@@ -890,10 +898,7 @@ export function attachActiveEmbeddedRun(
       kind: "runtime_owned",
       releaseStartsSemanticWindow: true,
       isCurrent: () => {
-        if (
-          getEmbeddedRunAttachment(handle) !== attachment ||
-          (operation && getSessionControllerEntryForOperation(operation).attachment !== attachment)
-        ) {
+        if (!isCurrentEmbeddedRunAttachment(attachment)) {
           return false;
         }
         toolAuthority?.assertActive();
@@ -938,7 +943,7 @@ export function attachActiveEmbeddedRun(
     const matchesOwner = owner
       ? completionTarget && completionTargetsMatch(owner, completionTarget)
       : completionClaim.sessionId === sessionId;
-    if (!matchesOwner) {
+    if (!matchesOwner || getBackgroundSessionOperation(completionClaim.operation)) {
       continue;
     }
     const matchesSession =

@@ -27,6 +27,7 @@ import {
   getGatewayContextResolver,
 } from "../../../plugins/runtime/gateway-context-binding.js";
 import * as gatewayAdmission from "../../../process/gateway-work-admission.js";
+import { onSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import * as sessionStateNotices from "../../../sessions/session-state-notices.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { clearOpenClawDatabaseQuarantine } from "../../../state/openclaw-quarantine-store.js";
@@ -875,6 +876,48 @@ it("keeps an acknowledged row and notifies readers when its custody callback fai
     stop();
   }
 });
+
+it.each(["projection", "persistence"] as const)(
+  "dispatches a committed collector event when a %s observer fails",
+  async (phase) => {
+    await register(
+      entry("collector-observer", {
+        collect: true,
+        swarmRequesterSessionKey: "global",
+        requesterAgentId: "ops",
+        groupId: "collector-group",
+        execution: { status: "queued" },
+      }),
+    );
+    const observed = vi.fn();
+    const stopEvents = onSessionLifecycleEvent(observed);
+    let failed = false;
+    const stopObserver = subscribeSubagentRunChanges(phase, () => {
+      if (!failed) {
+        failed = true;
+        throw new Error("collector observer failed");
+      }
+    });
+    try {
+      await change("collector-observer", {
+        execution: { status: "running", startedAt: 2 },
+      });
+      expect(stored("collector-observer")?.execution.status).toBe("running");
+      expect(observed).toHaveBeenCalledExactlyOnceWith({
+        sessionKey: "global",
+        agentId: "ops",
+        reason: "swarm",
+        scope: "runtime",
+      });
+      await restore();
+      await change("collector-observer", { label: "same lifecycle" });
+      expect(observed).toHaveBeenCalledOnce();
+    } finally {
+      stopObserver();
+      stopEvents();
+    }
+  },
+);
 
 it.each(["before ACK", "inside failing callback"] as const)(
   "keeps an old-source commit from notifying a replacement database (%s)",

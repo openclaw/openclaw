@@ -1,6 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
-import type { ShellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
+import {
+  shellCallResultKey,
+  type ShellCallReceipt,
+} from "../config/sessions/transcript-shell-receipt.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { captureDiagnosticToolExecutionAwaiting } from "../infra/diagnostic-tool-execution-liveness.js";
 import {
@@ -77,7 +80,12 @@ import {
   resolveExecTimeoutDefaults,
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
-import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
+import {
+  bindShellProcess,
+  hasObservedExit,
+  isShellCleanupCertain,
+  markShellCallResult,
+} from "./shell-call-receipt.js";
 import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-capabilities.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
@@ -87,11 +95,22 @@ import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
-function waitForExecOutcome(outcome: ExecProcessHandle["promise"]) {
+function waitForExecOutcome(
+  run: ExecProcessHandle,
+  record: ShellCallReceipt["recordBackgroundOutcome"],
+) {
   return runInDetachedAsyncContext(() => {
     const backgrounded = createDeferredCore<{ status: "backgrounded" }>();
     const result = Promise.race([
-      outcome.then((value) => ({ status: "settled" as const, outcome: value })),
+      run.promise.then((outcome) => {
+        const settled = { status: "settled" as const, outcome };
+        return record &&
+          !outcome.timedOut &&
+          isShellCleanupCertain(run.session) &&
+          hasObservedExit(outcome)
+          ? record({ kind: "exited", exitCode: outcome.exitCode }).then(() => settled)
+          : settled;
+      }),
       backgrounded.promise,
     ]);
     return { backgrounded, result };
@@ -434,11 +453,27 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             });
           }
         }
-        return markShellCallResult(
+        const marked = markShellCallResult(
           attachExecApprovalReview(result, approvalReview),
           receipt,
           session,
         );
+        const details = marked.details;
+        if (
+          !session &&
+          receipt?.recordBackgroundOutcome &&
+          (details.status === "completed" || details.status === "failed") &&
+          shellCallResultKey(marked, receipt.runId, toolCallId)
+        ) {
+          return receipt
+            .recordBackgroundOutcome(
+              details.reason || details.exitCode === null
+                ? { kind: "not-dispatched" }
+                : { kind: "exited", exitCode: details.exitCode },
+            )
+            .then(() => marked);
+        }
+        return marked;
       };
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
@@ -746,17 +781,16 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       let yieldTimer: NodeJS.Timeout | null = null;
       let registeredAbortSignal: AbortSignal | null = null;
       let toolAborted = false;
-      const { backgrounded, result } = waitForExecOutcome(run.promise);
+      const { backgrounded, result } = waitForExecOutcome(run, receipt?.recordBackgroundOutcome);
 
       const onYieldNow = () => {
         if (yielded || toolAborted || run.session.finalizing || run.session.exited) {
-          return false;
+          return;
         }
         yielded = true;
         run.disableUpdates();
         markBackgrounded(run.session);
         backgrounded.resolve({ status: "backgrounded" });
-        return true;
       };
 
       const onAbortSignal = () => {
@@ -822,7 +856,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               onYieldNow,
               Math.min(yieldWindow, returnAfterMs ?? yieldWindow),
             );
-            defaults?.onForegroundWait?.(onYieldNow);
           }
         }
         const completed = await result;

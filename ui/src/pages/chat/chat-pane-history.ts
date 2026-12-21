@@ -1,5 +1,4 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { CommandPaletteItem } from "../../components/command-palette-catalog-search.ts";
 import {
   COMMAND_PALETTE_TARGET_EVENT,
   type CommandPaletteTargetDetail,
@@ -176,7 +175,11 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
     const historyLoad = getChatHistoryLoadState(state);
     const startup = historyLoad.phase === "failed" && historyLoad.startup;
-    const historyRead = loadChatHistory(state, { startup, supersedeInFlight: true });
+    const historyRead = loadChatHistory(state, {
+      startup,
+      supersedeInFlight: true,
+      reconcileBeforeSend: options?.replaceSession,
+    });
     void refreshPageChat(state, {
       historyLoad: historyRead,
       awaitHistory: true,
@@ -592,8 +595,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     state.handleChatDraftChange(command.endsWith(" ") ? command : `${command} `);
   };
 
-  protected abstract readCommandPaletteAction(): CommandPaletteItem | undefined;
-
   protected announceCommandPaletteTarget(
     onSlashCommand: CommandPaletteTargetDetail["onSlashCommand"],
   ) {
@@ -604,7 +605,6 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         detail: {
           owner: this.element,
           onSlashCommand,
-          readChatAction: () => this.readCommandPaletteAction(),
         },
       }),
     );

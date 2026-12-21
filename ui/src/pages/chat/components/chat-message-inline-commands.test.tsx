@@ -49,36 +49,6 @@ function mountActivity() {
   return { container, view };
 }
 
-it("offers the same workflow action for disclosed and inline commands", async () => {
-  const { container, view } = mountActivity();
-  const groups = fixture([operation("check", "exec", { command: "printf checked" })]);
-  const move = vi.fn();
-  for (const inlineCommands of [undefined, await inlineCommandPresentation()]) {
-    view.render(groups, {
-      showReasoning: false,
-      runActive: true,
-      activityRunId: "inline-run",
-      inlineCommands,
-      backgroundAction: { kind: "move", run: move },
-    });
-    await settleToolBridges(container);
-    const buttons = container.querySelectorAll<HTMLButtonElement>(
-      ".chat-activity-group__background",
-    );
-    expect(buttons).toHaveLength(1);
-    buttons[0]!.click();
-  }
-  expect(move).toHaveBeenCalledTimes(2);
-  view.render(groups, {
-    showReasoning: false,
-    runActive: true,
-    activityRunId: "next-run",
-    backgroundAction: { kind: "move", run: move },
-  });
-  await settleToolBridges(container);
-  expect(container.querySelector(".chat-activity-group__background")).toBeNull();
-});
-
 it("exposes commands and exploration while preserving native edit groups and disclosure identities", async () => {
   const { container, view } = mountActivity();
   const groups = fixture([

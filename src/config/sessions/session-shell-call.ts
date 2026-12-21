@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { applySessionEntryOperation } from "./session-accessor.sqlite-entry.js";
-import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
 import type { PendingSessionShellCalls } from "./session-restart-resume-scope.js";
-import { sessionEntryCommitGuardOptions } from "./session-source-authority.js";
-import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
+import {
+  composeSessionSourceAssertion,
+  sessionEntryCommitGuardOptions,
+} from "./session-source-authority.js";
 import type { DeferredShellOutcome } from "./transcript-shell-receipt.js";
 import { shellCallReceipt } from "./transcript-shell-receipt.js";
 import type { SessionTranscriptWriteTarget } from "./transcript-write-context-store.js";
@@ -22,6 +23,8 @@ export async function admitSessionShellCall(params: {
     storePath: string;
   };
   fallbackFence?: SessionTranscriptWriteTarget;
+  assertBackgroundOwner?: () => void;
+  backgroundRunIds?: readonly string[];
   runId: string;
   callId: string;
   captureNotice: () => Promise<PendingSessionShellCalls["notice"]>;
@@ -39,17 +42,25 @@ export async function admitSessionShellCall(params: {
     );
   }
   const receipt = shellCallReceipt(runId, callId);
-  const assertCurrent = captureOwnedTranscriptWriteAssertion(target);
+  const transcript = captureOwnedTranscriptWriteAssertion(target);
+  const assertCurrent = params.assertBackgroundOwner
+    ? composeSessionSourceAssertion([transcript, params.assertBackgroundOwner])
+    : transcript;
+  assertCurrent();
+  if (params.assertBackgroundOwner && writer !== runId) {
+    throw new Error("The background request no longer owns this shell command.");
+  }
   const expected = {
     sessionId: target.sessionId,
     lifecycleRevision: fence.expectedLifecycleRevision,
-    activeWriterRunId: writer,
+    ...(params.assertBackgroundOwner ? {} : { activeWriterRunId: writer }),
   };
   const row = await applySessionEntryOperation(
     target,
     {
       kind: "shell-call",
       runId,
+      backgroundRunIds: params.backgroundRunIds,
       call: { callId, key: receipt.key },
       notice: await captureNotice(),
       expected,
@@ -65,7 +76,7 @@ export async function admitSessionShellCall(params: {
   if (
     row?.sessionId !== expected.sessionId ||
     row.lifecycleRevision !== expected.lifecycleRevision ||
-    row.activeWriterRunId !== writer ||
+    (!params.assertBackgroundOwner && row.activeWriterRunId !== writer) ||
     row.pendingShellCalls?.runId !== runId ||
     !row.pendingShellCalls.calls.some((call) => call.key === receipt.key)
   ) {
@@ -78,24 +89,13 @@ export async function admitSessionShellCall(params: {
     ...receipt,
     recordDeferredOutcome: async (outcome: DeferredShellOutcome) => {
       try {
-        const current = await readSessionEntryReadOnlyInWorker(target);
-        if (
-          !current?.pendingShellCalls ||
-          current.pendingShellCalls.runId !== runId ||
-          !current.pendingShellCalls.calls.some((call) => call.key === receipt.key)
-        ) {
-          return;
-        }
         const { persistSessionTranscriptTurn } = await import("./session-accessor.js");
         observationKey ??= `${receipt.key}/${randomUUID()}`;
         await persistSessionTranscriptTurn(target, {
           runId,
           expectedSessionId: target.sessionId,
           expectedLifecycleRevision: expected.lifecycleRevision ?? null,
-          expectedSessionState: {
-            ...buildSessionTranscriptTurnExpectedState(current),
-            pendingShellCall: { runId, key: receipt.key },
-          },
+          expectedSessionState: { pendingShellCall: { runId, key: receipt.key } },
           touchSessionEntry: false,
           updateMode: "none",
           messages: [

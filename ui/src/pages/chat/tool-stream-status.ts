@@ -342,15 +342,20 @@ function handleLifecycleApprovalEvent(host: ToolStreamHost, payload: AgentEventP
 }
 
 export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayload): boolean {
+  if (payload.runId === host.chatRunId && payload.stream === "run_status") {
+    if (payload.data.phase === "preparing_tool" || payload.data.canMoveToBackground === false) {
+      host.chatBackgroundReadyRunId = undefined;
+    } else if (payload.data.canMoveToBackground === true) {
+      host.chatBackgroundReadyRunId = payload.runId;
+    }
+  }
   if (payload.stream === "run_status" && payload.data.phase === "preparing_tool") {
     reconcileChatRunStartup(host, { state: "activity", runId: payload.runId, seq: payload.seq });
     return true;
   }
   if (
     payload.stream === "run_status" &&
-    (payload.data.phase === "waiting_for_model" ||
-      payload.data.phase === "waiting_for_command" ||
-      payload.data.phase === "starting_model")
+    (payload.data.phase === "waiting_for_model" || payload.data.phase === "starting_model")
   ) {
     reconcileChatRunStartup(host, {
       state: "status",

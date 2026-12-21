@@ -1,5 +1,9 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  prioritizeChatReconnect,
+  queueBackgroundRead,
+} from "../../app/connection-bootstrap-reconnect.test-support.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -58,17 +62,9 @@ it("holds optional reconnect reads until the recovered answer is painted", async
   });
   admitAndSubscribe(host);
   const client = host.client!;
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(host.sessionKey);
-  coordinator.setForegroundPane(host, {
-    sessionKey: host.sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
+  const coordinator = prioritizeChatReconnect(host, client, {
     replyRunId: () => reconnectChatRunId(host),
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   host.connectionEpoch += 1;
   coordinator.synchronize({ client, connected: true });
@@ -78,8 +74,7 @@ it("holds optional reconnect reads until the recovered answer is painted", async
   };
   host.transcriptLoadingChanged = reconcile;
   onTestFinished(subscribeChatOutboxQueue(host, reconcile));
-  const inventory = vi.fn(async () => {});
-  const background = coordinator.run("inventory", inventory, { background: true });
+  const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
   const reading = loadChatHistory(host, { startup: true });
   await resumeStoredChatOutboxes(host);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
@@ -154,25 +149,17 @@ it.each(["id", "sequence", "wrong key", "wrong role", "uncommitted"] as const)(
     });
     admitAndSubscribe(host);
     const client = host.client!;
-    const coordinator = createConnectionBootstrapCoordinator();
-    onTestFinished(() => coordinator.reset());
-    coordinator.setForegroundRoute(sessionKey);
-    coordinator.setForegroundPane(host, {
+    const coordinator = prioritizeChatReconnect(host, client, {
       sessionKey,
-      client,
-      ready: true,
-      replyHost: host,
       replyRunId: () => reconnectChatRunId(host),
     });
-    coordinator.prioritizeReconnect(client);
     host.connected = true;
     host.connectionEpoch += 1;
     coordinator.synchronize({ client, connected: true });
     const reconcile = () => coordinator.reconcileReply(host);
     onTestFinished(subscribeChatOutboxQueue(host, reconcile));
     host.transcriptLoadingChanged = reconcile;
-    const inventory = vi.fn(async () => {});
-    const background = coordinator.run("inventory", inventory, { background: true });
+    const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
     await loadChatHistory(host, { startup: true, deferBranches: true });
     expect(requestCalls(host.request, "chat.startup")).toHaveLength(1);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
@@ -204,17 +191,10 @@ it("keeps the reply hold when a recovered in-flight run consumes the sending row
   });
   admitAndSubscribe(host);
   const client = host.client!;
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(sessionKey);
-  coordinator.setForegroundPane(host, {
+  const coordinator = prioritizeChatReconnect(host, client, {
     sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
     replyRunId: () => reconnectChatRunId(host),
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   host.connectionEpoch += 1;
   coordinator.synchronize({ client, connected: true });
@@ -224,8 +204,7 @@ it("keeps the reply hold when a recovered in-flight run consumes the sending row
   };
   host.transcriptLoadingChanged = reconcile;
   onTestFinished(subscribeChatOutboxQueue(host, reconcile));
-  const inventory = vi.fn(async () => {});
-  const background = coordinator.run("inventory", inventory, { background: true });
+  const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
   const reading = loadChatHistory(host, { startup: true });
   const replay = resumeStoredChatOutboxes(host);
   const consumed: ChatHistoryResult = {
@@ -297,8 +276,7 @@ it.each(["resume", "account change", "navigation", "discard"] as const)(
     host.connected = true;
     host.connectionEpoch += 1;
     coordinator.synchronize({ client, connected: true });
-    const read = vi.fn(async () => {});
-    const background = coordinator.run("inventory", read, { background: true });
+    const { read, background } = queueBackgroundRead(coordinator, "inventory");
     syncChatSending(host);
     expect(host.chatQueue).toEqual([]);
     expect(read).not.toHaveBeenCalled();
@@ -473,8 +451,7 @@ it("keeps background reads behind an acknowledged outbox send without blocking S
   host.connected = true;
   host.connectionEpoch += 1;
   coordinator.synchronize({ client, connected: true });
-  const read = vi.fn(async () => {});
-  const background = coordinator.run("inventory", read, { background: true });
+  const { read, background } = queueBackgroundRead(coordinator, "inventory");
   await resumeStoredChatOutboxes(host);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   expect(host.chatQueue).toEqual([]);
@@ -628,8 +605,7 @@ it.each(["waiting-idle", "waiting-reconnect"] as const)(
     });
     coordinator.prioritizeReconnect(client);
     coordinator.synchronize({ client, connected: true });
-    const read = vi.fn(async () => {});
-    const refresh = coordinator.run("roster", read, { background: true });
+    const { read, background: refresh } = queueBackgroundRead(coordinator, "roster");
     expect(read).not.toHaveBeenCalled();
     row.hasActiveRun = false;
     coordinator.reconcileReply(host);

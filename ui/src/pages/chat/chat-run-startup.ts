@@ -1,4 +1,4 @@
-import type { ChatRunStartupPhase as GatewayChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
+import type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
 import type { WorkerEnvironmentStartStatus } from "../../../../packages/gateway-protocol/src/schema/environments.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { t } from "../../i18n/index.ts";
@@ -9,7 +9,7 @@ registerChatComposerEnglish();
 
 registerNewSessionRuntimeEnglish();
 
-export type ChatRunStartupPhase = GatewayChatRunStartupPhase | "waiting_for_command";
+export type { ChatRunStartupPhase } from "../../../../packages/gateway-protocol/src/index.js";
 
 export type ChatRunStartupState =
   | {
@@ -54,10 +54,9 @@ export function reconcileChatRunStartup(
   if (current?.runId === next.runId) {
     const nextIsStatus = next.state === "status";
     const currentIsStatus = current.state === "status";
-    const isWaitTransition =
+    const isModelWaitTransition =
       nextIsStatus &&
-      (next.phase === "waiting_for_command" ||
-        next.phase === "waiting_for_model" ||
+      (next.phase === "waiting_for_model" ||
         (next.phase === "starting_model" &&
           currentIsStatus &&
           current.phase === "waiting_for_model"));
@@ -73,7 +72,7 @@ export function reconcileChatRunStartup(
       (nextIsStatus &&
         next.phase !== "finishing" &&
         next.phase !== "answer" &&
-        !isWaitTransition &&
+        !isModelWaitTransition &&
         !isChatRunRecoveryStatus(next) &&
         (!currentIsStatus || current.phase === "answer")) ||
       (currentIsStatus &&
@@ -117,7 +116,6 @@ const STARTUP_LABEL_KEYS = {
   preparing_context: "chat.startupStatus.preparingContext",
   memory_flushing: "chat.startupStatus.memoryFlushing",
   starting_model: "chat.startupStatus.startingModel",
-  waiting_for_command: "chat.startupStatus.waitingForCommand",
   waiting_for_model: "chat.startupStatus.waitingForLocalModel",
 } as const satisfies Record<ChatRunStartupPhase, Parameters<typeof t>[0]>;
 

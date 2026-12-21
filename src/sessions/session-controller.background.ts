@@ -1,0 +1,138 @@
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import {
+  sessionControllerOperationState,
+  type EmbeddedRunAttachment,
+  type ReplyOperation,
+  type SessionControllerEntry,
+  type SessionControllerMailboxClaim,
+  type SessionControllerOperation,
+} from "./session-controller.contracts.js";
+import { controllerEntryByOperation, sessionControllers } from "./session-controller.storage.js";
+
+type BackgroundOperation = {
+  run: Readonly<{ runId: string; label: string; replyToId?: string }>;
+  live?: {
+    operation: SessionControllerOperation;
+    attachment: EmbeddedRunAttachment;
+    claim?: SessionControllerMailboxClaim;
+  };
+};
+
+const background = resolveGlobalSingleton(
+  Symbol.for("openclaw.backgroundSessionOperations"),
+  () => new WeakMap<ReplyOperation, BackgroundOperation>(),
+);
+
+export function getBackgroundSessionOperation(operation?: ReplyOperation) {
+  return operation && background.get(operation)?.run;
+}
+
+export function backgroundSessionRunIds(operation?: ReplyOperation): string[] {
+  const entry = operation && controllerEntryByOperation.get(operation);
+  const ids: string[] = [];
+  for (const candidate of entry?.lifecycle?.operations ?? []) {
+    const moved = background.get(candidate);
+    if (moved?.live && candidate.sessionId === operation?.sessionId) {
+      ids.push(moved.run.runId);
+      const backend = moved.live.attachment.handle.runId;
+      if (backend && backend !== moved.run.runId) {
+        ids.push(backend);
+      }
+    }
+  }
+  return ids;
+}
+
+export function getBackgroundSessionAttachment(operation?: ReplyOperation) {
+  return operation && background.get(operation)?.live?.attachment;
+}
+
+export function getSessionOperationClaim(operation: ReplyOperation) {
+  const claim = controllerEntryByOperation.get(operation)?.mailbox?.claim;
+  return claim?.operation === operation ? claim : background.get(operation)?.live?.claim;
+}
+
+export function currentSessionOperation(operation: ReplyOperation) {
+  const entry = controllerEntryByOperation.get(operation);
+  if (!entry || sessionControllers.get(entry.id) !== entry) {
+    return undefined;
+  }
+  return entry.active === operation ? entry.active : background.get(operation)?.live?.operation;
+}
+
+export function clearBackgroundSessionOperation(operation: ReplyOperation): boolean {
+  const moved = background.get(operation);
+  if (!moved) {
+    return false;
+  }
+  moved.live = undefined;
+  return true;
+}
+
+export function wakeSessionForeground(entry: SessionControllerEntry) {
+  if (!entry.active) {
+    const waiters = entry.waiters;
+    entry.waiters = new Set();
+    for (const waiter of waiters) {
+      waiter.finish(true);
+    }
+  }
+  entry.mailbox?.wake();
+}
+
+function foregroundAttempt(operation: ReplyOperation) {
+  const entry = controllerEntryByOperation.get(operation);
+  const active = entry?.active;
+  const attachment = entry?.attachment;
+  if (
+    !entry ||
+    sessionControllers.get(entry.id) !== entry ||
+    !active ||
+    active !== operation ||
+    active[sessionControllerOperationState].phase !== "running" ||
+    active.abortSignal.aborted ||
+    active.abortFrozen ||
+    !attachment ||
+    !("handle" in attachment) ||
+    attachment.operation !== active ||
+    attachment.sessionId !== active.sessionId
+  ) {
+    return undefined;
+  }
+  return { entry, active, attachment };
+}
+
+export function canMoveSessionOperationToBackground(operation?: ReplyOperation): boolean {
+  return (
+    operation !== undefined &&
+    foregroundAttempt(operation)?.attachment.handle.canMoveToBackground?.() === true
+  );
+}
+
+export function moveSessionOperationToBackground(
+  operation: ReplyOperation,
+  runId: string,
+  label: string,
+  replyToId?: string,
+): boolean {
+  const attempt = foregroundAttempt(operation);
+  if (!attempt?.attachment.handle.moveToBackground?.()) {
+    return false;
+  }
+  const { entry, active, attachment } = attempt;
+  const claim = getSessionOperationClaim(operation);
+  background.set(operation, {
+    run: { runId, label, replyToId },
+    live: { operation: active, attachment, claim },
+  });
+  entry.active = undefined;
+  entry.attachment = undefined;
+  entry.sourceTurnId = undefined;
+  if (claim) {
+    claim.mailbox.claim = undefined;
+  }
+  wakeSessionForeground(entry);
+  notifyGatewayWorkMetricsChanged(entry.aliases);
+  return true;
+}

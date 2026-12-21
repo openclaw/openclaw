@@ -11,6 +11,7 @@ import {
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
+import { backgroundSessionRunIds } from "../../../sessions/session-controller.background.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
 import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
@@ -241,7 +242,11 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const foreignStartedAt = Date.now();
   const reconcileForeign = preserveExactPrompt
     ? undefined
-    : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal);
+    : await prepareForeignPendingUserTurns(
+        sessionManager,
+        input.abortSignal,
+        backgroundSessionRunIds(attempt.replyOperation),
+      );
   if (!preserveExactPrompt) {
     recordPrepWait?.("stream-setup.foreign-pending-user-turns", foreignStartedAt);
   }
@@ -334,7 +339,12 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           isRestartInput &&
           orphanProvenance?.kind === "inter_session" &&
           orphanProvenance.sourceTool === "subagent_settle";
-        const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
+        const foreignOrphan =
+          candidate &&
+          foreignInputs?.ownsEntry(
+            candidate.messageEntry.id,
+            candidate.messageEntry.message.idempotencyKey,
+          );
         if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
           return undefined;
         }

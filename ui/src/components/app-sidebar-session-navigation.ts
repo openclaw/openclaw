@@ -74,6 +74,7 @@ import {
   visibleSidebarSessionCatalogs,
   sidebarSessionSnoozeWakeRows,
 } from "./app-sidebar-session-snooze-visibility.ts";
+import type { SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
 import {
   loadStoredHiddenSessionCatalogIds,
   loadStoredSidebarProjectGroups,
@@ -330,6 +331,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   private readonly rowProjection = new SidebarSessionRowProjection();
+  readonly sidebarSessionNodes: SidebarSessionNodeCache = new WeakMap();
   readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
@@ -445,10 +447,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   sidebarSessionHref(session: SidebarRecentSession): string {
     return sessionNavigationTarget({
       face: resolveSessionPreferredFace(session),
-      sessionKey: session.backgroundChatKey ?? session.key,
+      sessionKey: session.key,
       fallbackAgentId: this.sessionNavigationAgentId(session),
       basePath: this.context.basePath,
-      row: session.backgroundChatKey ? undefined : session,
+      row: session,
       mainKey: this.sessionMainKey(),
       preferenceDerivedFace: true,
     }).href;
@@ -459,13 +461,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   readonly selectSession = (
-    requestedKey: string,
+    sessionKey: string,
     mainAgentId?: string,
     resolvedRow?: SidebarRecentSession,
   ) => {
-    const sessionKey = resolvedRow?.backgroundChatKey ?? requestedKey;
-    const row =
-      resolvedRow?.key === sessionKey ? resolvedRow : this.findSidebarSessionByKey(sessionKey);
+    const row = resolvedRow ?? this.findSidebarSessionByKey(sessionKey);
     const mainChat = mainAgentId !== undefined && this.sidebarAgentsMode === "roster";
     const face = mainChat ? "chat" : resolveSessionPreferredFace(row);
     const agentId = mainAgentId ?? this.sessionNavigationAgentId(row ?? { key: sessionKey });
@@ -885,21 +885,43 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     this.invalidate();
   }
 
-  agentUnreadCount(agentId: string): number {
+  agentUnreadCount(
+    agentId: string,
+    ids: readonly string[] | null = this.sessionData.chipUnreadAgentIds ?? null,
+    expanded?: string,
+  ): number {
     const normalized = normalizeAgentId(agentId);
-    const ids = this.sessionData.chipUnreadAgentIds;
-    if (ids && normalized !== this.expandedAgentId()) {
+    if (ids && normalized !== (expanded ?? this.expandedAgentId())) {
       return Number(ids.includes(normalized));
     }
-    const rows = this.selectedAgentSessionResult(normalized)?.sessions ?? [];
-    return this.sessionProjection.agentUnreadCount(normalized, rows, this);
+    return this.sessionRowUnreadCount(normalized);
+  }
+
+  private sessionRowUnreadCount(agentId: string): number {
+    const rows = this.selectedAgentSessionResult(agentId)?.sessions ?? [];
+    return this.sessionProjection.agentUnreadCount(agentId, rows, this);
   }
 
   otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean {
     // A pending chat can change the displayed chip before the expanded agent changes.
     const active = this.expandedAgentId();
-    return agents.some(
-      ({ id }) => normalizeAgentId(id) !== active && this.agentUnreadCount(id) > 0,
-    );
+    // Read once at the first eligible agent. A missing snapshot uses rows, while [] is final.
+    let ids: readonly string[] | null | undefined;
+    for (const { id } of agents) {
+      const agentId = normalizeAgentId(id);
+      if (agentId === active) {
+        continue;
+      }
+      if (ids === undefined) {
+        ids = this.sessionData.chipUnreadAgentIds ?? null;
+        if (ids?.length === 0) {
+          return false;
+        }
+      }
+      if (ids ? ids.includes(agentId) : this.sessionRowUnreadCount(agentId) > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 }

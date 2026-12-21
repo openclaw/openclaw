@@ -1,4 +1,5 @@
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
@@ -7,7 +8,6 @@ import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
-import { workflowContinuationFor, workflowContinuations } from "../lib/sessions/navigation.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
@@ -74,7 +74,10 @@ export function buildCommandPaletteSessionItems(params: {
   ) =>
     Number(right.exact) - Number(left.exact) ||
     (right.row.updatedAt ?? 0) - (left.row.updatedAt ?? 0);
-  const transcriptHits = Map.groupBy(transcriptResult?.results ?? [], (hit) => hit.sessionKey);
+  const transcriptHitByKey = indexFirstByKey(
+    transcriptResult?.results ?? [],
+    (hit) => hit.sessionKey,
+  );
   const rowsByKey = new Map(visibleRows.map((row) => [row.key, row] as const));
   const transcriptTitles = new Map<string, string>();
   for (const { derivedTitle, ...row } of transcriptResult?.sessions ?? []) {
@@ -89,9 +92,7 @@ export function buildCommandPaletteSessionItems(params: {
       transcriptTitles.set(row.key, derivedTitle);
     }
   }
-  const rows = [...rowsByKey.values()];
-  const copies = workflowContinuations(rows);
-  const ranked = rows
+  const ranked = [...rowsByKey.values()]
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
       const titles = [label, row.label, row.subject];
@@ -110,24 +111,19 @@ export function buildCommandPaletteSessionItems(params: {
         ],
         [row.category],
       );
-      const next = workflowContinuationFor(row, copies);
-      const found = !next && (title.found || details.found);
-      const inherited = next && transcriptHits.get(next.key);
-      const transcriptHit = transcriptHits
-        .get(row.key)
-        ?.find((hit) => !inherited?.some((copy) => copy.messageId === hit.messageId));
+      const found = title.found || details.found;
+      const transcriptHit = transcriptHitByKey.get(row.key);
       return {
         row,
         label,
-        exact: !next && (title.exact || details.exact),
-        titleMatch: !next && title.found,
-        listed: !next && visibleKeys.has(row.key),
+        exact: title.exact || details.exact,
+        titleMatch: title.found,
         found,
         inMessages: Boolean(transcriptHit) && !found,
         transcriptHit,
       };
     })
-    .filter(({ listed, found, transcriptHit }) => listed || found || transcriptHit)
+    .filter(({ row, found, transcriptHit }) => visibleKeys.has(row.key) || found || transcriptHit)
     .toSorted(
       (left, right) =>
         Number(left.inMessages) - Number(right.inMessages) ||
@@ -168,10 +164,8 @@ export function buildCommandPaletteSessionItems(params: {
             : undefined,
       };
     });
-  const archivedRows = (params.archivedRows ?? []).filter((row) => !rowsByKey.has(row.key));
-  const archivedCopies = workflowContinuations(archivedRows);
-  const archived = archivedRows
-    .filter((row) => !workflowContinuationFor(row, archivedCopies))
+  const archived = (params.archivedRows ?? [])
+    .filter((row) => !rowsByKey.has(row.key))
     .map((row) => {
       const label = resolveSessionDisplayName(row.key, row);
       const titles = [label, row.label, row.subject];

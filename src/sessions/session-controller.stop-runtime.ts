@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
+import { getBackgroundSessionOperation } from "./session-controller.background.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   replyRunInterruptTargetOperation,
@@ -34,19 +35,21 @@ export function captureSessionControllerInterruptBefore(
       ? { targets: [input.target] }
       : { inputs: input.mailbox.entries, operations: [input.mailbox.owner.active] },
   );
-  const operations = new Set(
-    scoped.operations.filter((operation) => operation !== input.claim?.operation),
+  const operations = [
+    ...scoped.operations,
+    ...scoped.activeInputs.flatMap((selected) => selected.claim?.operation ?? []),
+  ].filter(
+    (operation) =>
+      operation !== input.claim?.operation && !getBackgroundSessionOperation(operation),
   );
-  for (const selected of scoped.activeInputs) {
-    if (selected !== input && selected.claim?.operation) {
-      operations.add(selected.claim.operation);
-    }
-  }
-  if (operations.size) {
+  if (operations.length) {
     return captureSessionControllerStop({ operations });
   }
   const inputs = scoped.inputs.filter(
-    (selected) => selected.mailbox === input.mailbox && selected.sequence < input.sequence,
+    (selected) =>
+      selected.mailbox === input.mailbox &&
+      selected.sequence < input.sequence &&
+      !getBackgroundSessionOperation(selected.claim?.operation),
   );
   return inputs.length ? captureSessionControllerStop({ inputs }) : undefined;
 }
@@ -85,7 +88,10 @@ export function supersedeReplyRunByRunId(runId: string, beforeCancel: () => void
     if (normalizeOptionalString(backend?.runId) !== expectedRunId) {
       continue;
     }
-    if (hasReplyBackendStopped(expectedRunId, backend)) {
+    if (
+      getBackgroundSessionOperation(operation) ||
+      hasReplyBackendStopped(expectedRunId, backend)
+    ) {
       return false;
     }
     return stopSession({

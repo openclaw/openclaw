@@ -518,7 +518,6 @@ function* createMessageToolSteps(
               args: params,
               cfg,
               channel: scope.channel,
-              accountId,
               agentId: resolvedAgentId,
               ownSessionKeys: [options?.agentSessionKey, options?.runSessionKey],
               sessionsSend: sessionsSendCallable ? options?.sessionsSend : undefined,

@@ -42,88 +42,6 @@ function expectFooterContext(container: Element, surface: Element) {
   expect(surface.compareDocumentPosition(input)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
-async function sizeTranscript(transcript: ReturnType<typeof createTestTranscript>, height = 600) {
-  const viewport = await waitForSolid(() =>
-    expectDefined(transcript.scrollElement, "transcript viewport"),
-  );
-  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: height });
-  for (const observer of resizeObservers) {
-    observer.emitTarget(viewport, 800, height);
-  }
-}
-
-it("prioritizes approvals while keeping results in move order between chat exchanges", async () => {
-  const onOpenSessionLink = vi.fn();
-  const task = (site: string) => ({
-    agentId: "main",
-    sessionId: site,
-    sessionKey: "agent:main:dashboard:" + site,
-    request: "Check " + site,
-    runId: site,
-    status: "running" as const,
-  });
-  const east = task("East");
-  const north = { ...task("North"), afterEntryId: "answer" };
-  const south = { ...task("South"), afterEntryId: "answer" };
-  const harbor = {
-    ...task("Harbor"),
-    request: "",
-    status: "approval" as const,
-    afterEntryId: "answer",
-    stop: vi.fn(),
-  };
-  const transcript = createTestTranscript();
-  const props = {
-    transcript,
-    sessionKey: "agent:main:dashboard:latest",
-    messages: [
-      nativeMessage("user", "How many boxes?", 1000, { id: "question", runId: "first" }),
-      nativeMessage("assistant", "Six boxes.", 2000, { id: "answer", runId: "first" }),
-      nativeMessage("user", "Six times seven?", 3000, { id: "later", runId: "second" }),
-      nativeMessage("assistant", "Forty-two.", 4000, { id: "reply", runId: "second" }),
-    ],
-    onOpenSessionLink,
-  };
-  const container = renderChatView({ ...props, backgroundWorkflows: [east, north, south, harbor] });
-  await sizeTranscript(transcript, 1000);
-  const rows = () => container.querySelectorAll(".chat-background-task");
-  const history = () => container.querySelector(".chat-thread")?.textContent;
-  await waitForSolid(() =>
-    expect(history()).toMatch(
-      /Check East.*How many boxes.*Six boxes.*Check North.*Check South.*Six times seven.*Forty-two/s,
-    ),
-  );
-  await waitForSolid(() => expect(rows()).toHaveLength(2));
-  expect(rows()[0]?.textContent).toContain("Needs approval");
-  expect(history()).toContain("Task 4");
-  expect(rows()[0]?.querySelector('[aria-label="Stop Task 4"]')).not.toBeNull();
-  rows()[0]?.querySelector("button")?.click();
-  expect(onOpenSessionLink).toHaveBeenCalledWith({
-    sessionKey: harbor.sessionKey,
-    agentId: "main",
-  });
-  const completed = { ...north, status: "done" as const, runId: undefined };
-  renderChatInto(container, { ...props, backgroundWorkflows: [east, completed, south, harbor] });
-  await waitForSolid(() =>
-    expect(history()).toMatch(
-      /Six boxes.*Check North.*View result.*Check South.*Six times seven.*Forty-two/s,
-    ),
-  );
-  container
-    .querySelector<HTMLButtonElement>(".chat-background-tasks [aria-expanded=false]")
-    ?.click();
-  await waitForSolid(() => expect(rows()).toHaveLength(3));
-  const result = expectDefined(
-    container.querySelector<HTMLButtonElement>(".chat-notice__task-link"),
-    "result link",
-  );
-  result.click();
-  expect(onOpenSessionLink).toHaveBeenLastCalledWith({
-    sessionKey: completed.sessionKey,
-    agentId: "main",
-  });
-});
-
 it("leaves ordinary turn history and the draft intact without delegated-work rows", async () => {
   const sessionKey = "agent:main:parent";
   const childKey = "agent:main:subagent:worker";
@@ -205,7 +123,13 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
     draft: "Keep the draft while progress arrives",
   };
   const container = renderChatView(props);
-  await sizeTranscript(transcript);
+  const viewport = await waitForSolid(() =>
+    expectDefined(transcript.scrollElement, "transcript viewport"),
+  );
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
+  for (const observer of resizeObservers) {
+    observer.emitTarget(viewport, 800, 600);
+  }
   const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   container.querySelector<HTMLAnchorElement>(".chat-composer-skip-link")!.click();
   await vi.dynamicImportSettled();
@@ -235,6 +159,43 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
   expect(container.querySelector("textarea")).toBe(textarea);
   expect(textarea.value).toBe(props.draft);
   expect(document.activeElement).toBe(textarea);
+});
+
+it("keeps the draft and targets the chosen request when two replies run in the background", async () => {
+  const props = { transcript: createTestTranscript(), draft: "What closes at six?" };
+  const move = vi.fn(async () => {});
+  const stop = vi.fn(async () => {});
+  const container = renderChatView({ ...props, onRunInBackground: move });
+  const draft = container.querySelector<HTMLTextAreaElement>("textarea")!;
+  const action = await waitForSolid(() =>
+    expectDefined(
+      Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "Run in background",
+      ),
+      "Move a running reply",
+    ),
+  );
+  expectFooterContext(container, action);
+  action.click();
+  expect(move).toHaveBeenCalledOnce();
+  renderChatInto(container, {
+    ...props,
+    backgroundRuns: [
+      { runId: "first", label: "North inventory" },
+      { runId: "second", label: "South inventory" },
+    ],
+    onStopBackground: stop,
+  });
+  const south = await waitForSolid(() =>
+    expectDefined(
+      container.querySelector<HTMLButtonElement>('button[aria-label="Stop South inventory"]'),
+      "Stop the second request",
+    ),
+  );
+  south.click();
+  expect(stop).toHaveBeenCalledExactlyOnceWith("second");
+  expect(container.querySelector("textarea")).toBe(draft);
+  expect(draft.value).toBe(props.draft);
 });
 
 it("places inline approval above the composer and enforces its grant projection", async () => {

@@ -218,12 +218,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     return reconcileWaitingApprovalsFromSnapshot(state, queue);
   }
 
-  protected projectConversationAttention(
-    state: ChatPageHost,
-    agentId: string,
-    visible: boolean,
-    tasks: ChatPageHost["backgroundWorkflows"],
-  ) {
+  protected projectConversationAttention(state: ChatPageHost, agentId: string, visible: boolean) {
     const matchesConversation = (request: {
       sessionKey?: string | null;
       agentId?: string | null;
@@ -244,19 +239,6 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       gatewayQuestionPrompts: this.questionProjection.prompts,
       gatewayQuestionSources: this.questionProjection.sources,
       inlineApproval,
-      backgroundWorkflows:
-        visible && snapshot?.approvalQueue.length
-          ? tasks?.map((task) =>
-              task.runId &&
-              snapshot.approvalQueue.some(
-                ({ sourceSessionKey, request }) =>
-                  (sourceSessionKey ?? request.sessionKey) === task.sessionKey &&
-                  (!request.agentId || request.agentId === task.agentId),
-              )
-                ? { ...task, status: "approval" as const }
-                : task,
-            )
-          : tasks,
       participantApproval: visible
         ? currentParticipantSessionApproval(
             state,

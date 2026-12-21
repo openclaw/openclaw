@@ -18,7 +18,6 @@ import { isCloudWorkerPlacementState } from "../../components/session-row-badge-
 import { t } from "../../i18n/index.ts";
 import { requestCheckoutSnapshot } from "../../lib/checkout-snapshot.ts";
 import { openEditor } from "../../lib/editor-links.ts";
-import { resolveSessionTitleText } from "../../lib/session-display.ts";
 import { collectKnownSessionGroups } from "../../lib/sessions/grouping.ts";
 import {
   areUiSessionKeysEquivalent,
@@ -35,9 +34,7 @@ import type {
   HeaderMenuAction,
   HeaderSessionOperation,
 } from "./chat-pane-session-menu-contract.ts";
-import { carryChatDraft } from "./chat-pane-session-operations.runtime.ts";
 import { runHeaderSessionOperation } from "./chat-pane-session-operations.ts";
-import { clearSessionDraft } from "./chat-session-archive.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
@@ -359,10 +356,7 @@ export async function runHeaderSessionMutation(
   }
   try {
     const toActionSession = (actionRow: GatewaySessionRow) => {
-      const label =
-        action.kind === "fork" && action.backgroundRunId
-          ? (resolveSessionTitleText(actionRow.key, actionRow) ?? "")
-          : owner.resolveHeaderSessionTitle(actionRow);
+      const label = owner.resolveHeaderSessionTitle(actionRow);
       return {
         key: actionRow.key,
         sessionId: actionRow.sessionId,
@@ -425,15 +419,7 @@ export async function runHeaderSessionMutation(
           );
           scope.context.navigation.update({ sidebarEntries });
         },
-        selectSession: (key) => {
-          if (action.kind !== "fork" || !action.backgroundRunId || !fork) {
-            return owner.onPaneSessionChange?.(owner.paneId, key);
-          }
-          if (owner.onPaneSessionChange?.(owner.paneId, key, { replace: true }) !== false) {
-            carryChatDraft(owner.context, owner.paneId, key, fork.state);
-            clearSessionDraft(fork.state);
-          }
-        },
+        selectSession: (key) => owner.onPaneSessionChange?.(owner.paneId, key),
         sidebarSessionStatusFilter: () => "active",
         knownSessionGroups: () =>
           collectKnownSessionGroups(

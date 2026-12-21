@@ -5,16 +5,25 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, describe, expect, it } from "vitest";
 import { convertToLlm } from "../../packages/agent-core/src/harness/messages.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../test/helpers/user-message.js";
+import {
+  bindShellResultObservation,
+  shellCallReceipt,
+} from "../config/sessions/transcript-shell-receipt.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawReadTool } from "./agent-tools.read.js";
 import { buildExecForegroundResult } from "./bash-tools.exec-support.js";
 import { createPromptCacheRequestObserver } from "./embedded-agent-runner/prompt-cache-request-observer.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import { sessionManagerAppendPromptContext } from "./sessions/model-prompt-projection-append.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
+import { withSessionManagerWrite } from "./sessions/session-manager-write-admission.js";
 import { createReadTool } from "./sessions/tools/read.js";
+import { markShellCallResult } from "./shell-call-receipt.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { sanitizeTranscriptMessage } from "./transcript-sanitize.js";
@@ -52,6 +61,118 @@ function resultText(sm: SessionManager) {
 }
 
 describe("installSessionToolResultGuard", () => {
+  it("rejects released custom-message writers before invoking hooks", async () => {
+    let hookRan = false;
+    const { sm } = setup({
+      beforeMessageWriteHook: () => {
+        hookRan = true;
+        return { block: true };
+      },
+    });
+    sm[sessionManagerReleaseTranscript]();
+    expect(() => sm.appendCustomMessageEntry("context", "private", false)).toThrow("released");
+    await expect(sm.appendCustomMessageEntryAsync("context", "private", false)).rejects.toThrow(
+      "released",
+    );
+    await expect(
+      sm[sessionManagerAppendPromptContext](
+        {
+          role: "custom",
+          customType: "context",
+          content: "private",
+          display: false,
+          timestamp: 1,
+        },
+        async () => undefined,
+      ),
+    ).rejects.toThrow("released");
+    expect(hookRan).toBe(false);
+  });
+
+  it("captures custom JSON before queued writes without write hooks", async () => {
+    const { sm } = setup();
+    const serialized = { content: "serialized", details: "saved" };
+    const content = [
+      {
+        type: "text" as const,
+        text: "original",
+        toJSON: () => ({ type: "text", text: serialized.content }),
+      },
+    ];
+    const gate = createDeferred();
+    const held = withSessionManagerWrite(sm, () => gate.promise);
+    try {
+      const append: Promise<string> = sm.appendCustomMessageEntryAsync("context", content, false, {
+        toJSON: () => ({ text: serialized.details }),
+      });
+      serialized.content = "changed";
+      serialized.details = "changed";
+      gate.resolve();
+      await Promise.all([held, append]);
+    } finally {
+      gate.resolve();
+      await held;
+    }
+    expect(sm.buildSessionContext().messages).toEqual([
+      expect.objectContaining({
+        content: [{ type: "text", text: "serialized" }],
+        details: { text: "saved" },
+      }),
+    ]);
+  });
+
+  it.each(["appendCustomMessageEntry", "appendCustomMessageEntryAsync"] as const)(
+    "redacts or blocks custom transcript writes through %s",
+    async (append) => {
+      const { sm } = setup({
+        beforeMessageWriteHook: ({ message }) => {
+          if (message.role !== "custom") {
+            return undefined;
+          }
+          return message.content === "blocked"
+            ? { block: true }
+            : {
+                message: {
+                  ...message,
+                  customType:
+                    message.customType === "openclaw.system-update"
+                      ? "redacted-context"
+                      : message.customType,
+                  content: "redacted",
+                  details: { text: "redacted" },
+                },
+              };
+        },
+      });
+      expect(await sm[append]("context", "blocked", false, { text: "private" })).toBe("");
+      expect(sm.getEntries()).toEqual([]);
+      expect(sm.getLeafId()).toBeNull();
+      const entryId = await sm[append]("context", "private", false, { text: "private" });
+      expect(entryId).toBeTruthy();
+      expect(sm.getEntries()[0]?.id).toBe(entryId);
+      expect(await sm[append]("context", "blocked", false)).toBe("");
+      expect(sm.getLeafId()).toBe(entryId);
+      expect(sm.buildSessionContext().messages).toEqual([
+        expect.objectContaining({
+          role: "custom",
+          customType: "context",
+          content: "redacted",
+          details: { text: "redacted" },
+        }),
+      ]);
+      await sm[append]("openclaw.system-update", "private", false, {
+        kind: "runtime-context",
+        turnScoped: true,
+        replay: "append",
+      });
+      expect(sm.buildSessionContext().messages.at(-1)).toMatchObject({
+        customType: "openclaw.system-update",
+        content: "redacted",
+        details: { text: "redacted", kind: "runtime-context", turnScoped: true, replay: "append" },
+      });
+    },
+  );
+
   it.each(["assistant", "toolResult"] as const)(
     "publishes %s ownership before projection without adopting transcript-only edits",
     (role) => {
@@ -237,6 +358,32 @@ describe("installSessionToolResultGuard", () => {
     const persisted = roles(sm, ["assistant", "toolResult", "toolResult", "assistant"]);
     expect(persisted[2]).toMatchObject({ toolCallId: "call_b", isError: true });
     expect(guard.getPendingIds()).toEqual([]);
+  });
+
+  it("keeps a yielded exec pending until its poll result is saved", async () => {
+    const runId = "inventory";
+    const { sm, guard } = setup({ runId });
+    const sessionId = "stock";
+    const receipt = shellCallReceipt(runId, "call_1");
+    await sm.appendMessageAsync(call("call_1", "exec"));
+    await sm.appendMessageAsync(
+      markShellCallResult(
+        { ...result("Counting", "exec"), details: { status: "running", sessionId, startedAt: 1 } },
+        receipt,
+      ),
+    );
+    expect(guard.hasPendingToolResults()).toBe(true);
+    await sm.appendMessageAsync(call("poll", "process"));
+    await sm.appendMessageAsync(
+      bindShellResultObservation(
+        {
+          ...makeTextToolResult("poll", "process", "214", false, 2),
+          details: { status: "completed", sessionId, exitCode: 0 },
+        },
+        { ...receipt, callId: "poll" },
+      ),
+    );
+    expect(guard.hasPendingToolResults()).toBe(false);
   });
 
   it("does not synthesize older pending results before a new assistant tool-call turn", () => {

@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { withOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
@@ -172,6 +173,14 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         ? toolSearchConfig.mode
         : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
+  // A saved coordinator chat may still list sessions_send without revisionOf.
+  const offersWorkerRevision = uncompactedEffectiveTools.some(
+    (tool) =>
+      tool.name === "sessions_send" &&
+      "properties" in tool.parameters &&
+      isRecord(tool.parameters.properties) &&
+      Object.hasOwn(tool.parameters.properties, "revisionOf"),
+  );
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
     model: attempt.modelId,
@@ -180,7 +189,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     baseUrl: attempt.model.baseUrl,
     personalProfile: attempt.sessionUserProfileId,
     harness: attempt.agentHarnessRuntimeOverride ?? attempt.agentHarnessId ?? "openclaw",
-    surface: offersProjectMove ? `${toolSurface}:project-move` : toolSurface,
+    surface: `${toolSurface}${offersProjectMove ? ":project-move" : ""}${offersWorkerRevision ? ":worker-review" : ""}`,
   });
   const rankingEnabled =
     usesSystemPromptSeries &&

@@ -422,8 +422,7 @@ div.chat-thread:where(.chat-thread--annotations) {
   }
 }
 
-.chat-pane__header-leading:has(.session-title-placeholder)
-  .chat-header-session-menu__trigger:not(.chat-header-session-menu__trigger--background) {
+.chat-pane__header-leading:has(.session-title-placeholder) .chat-header-session-menu__trigger {
   visibility: hidden;
 }
 

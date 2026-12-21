@@ -13,14 +13,14 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 
 ## Operator helper methods
 
-- `commands.list` (`operator.read`) fetches the runtime command inventory for
-  an agent.
-  - `agentId` is optional; omit it to read the default agent workspace.
-  - `projectId` is optional and only valid without `sessionKey`. It previews
-    the skills of a registered project selected before a session exists. The
-    Gateway reads that project's `skills/` and `.agents/skills/` only when the
-    client could create a session there for the agent, including sandbox
-    containment; otherwise the agent catalog is returned unchanged.
+- `commands.list` (`operator.read`) lists an agent's commands.
+  - Omit `agentId` for the default agent's workspace.
+  - An existing `sessionKey` uses pinned skills. Otherwise the menu previews
+    the authenticated caller's enabled personal and shared Library defaults.
+  - Use `projectId` only without `sessionKey`. It previews a registered
+    project's `skills/` and `.agents/skills/` only if the client can create
+    a session there for this agent under sandbox rules. Otherwise the agent
+    catalog stays unchanged.
   - `scope` controls which surface the primary `name` targets: `text` returns
     the primary text command token without the leading `/`; `native` and the
     default `both` path return provider-aware native names when available.

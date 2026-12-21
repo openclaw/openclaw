@@ -32,11 +32,6 @@ import {
   resolveRequesterProjectByGitUrl,
 } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
-import {
-  bindBackgroundTurn,
-  findBackgroundableTurn,
-  type BackgroundTurn,
-} from "../session-background-turn.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
 import { resolveSessionCreateCatalogSelectionError } from "../session-create-model-selection.js";
@@ -54,7 +49,6 @@ import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
   resolveSessionCreateAgentId,
 } from "../session-request-agent.js";
-import { hasExplicitSessionName, sessionTitleRequests } from "../session-title-state.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
   sessionWorktreeSetupRequest,
@@ -293,37 +287,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
-    let backgroundTurn: BackgroundTurn | undefined;
-    if (p.backgroundRunId) {
-      if (
-        !parentSessionKey ||
-        p.fork !== true ||
-        p.forkFrom !== "last-completed" ||
-        p.emitCommandHooks === true ||
-        p.succeedsParent === true ||
-        hasInitialTurn
-      ) {
-        return respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          "backgroundRunId requires parentSessionKey, fork=true, forkFrom=last-completed and no initial turn",
-        );
-      }
-      backgroundTurn = findBackgroundableTurn(
-        cfg,
-        parentSessionKey,
-        p.backgroundRunId,
-        undefined,
-        context.chatRunState,
-      );
-      if (!backgroundTurn) {
-        return respondError(
-          respond,
-          ErrorCodes.INVALID_REQUEST,
-          "This request can’t run in the background.",
-        );
-      }
-    }
     const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
@@ -700,21 +663,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       worktree: p.worktree,
       fork: p.fork,
       forkFrom: p.forkFrom,
-      atomicInitialization: backgroundTurn ? true : undefined,
-      backgroundTurn: backgroundTurn
-        ? {
-            runId: backgroundTurn.executionRunId ?? backgroundTurn.runId,
-            bind: (copy, pending) =>
-              bindBackgroundTurn({
-                turn: backgroundTurn,
-                chatRuns: context.chatRunState,
-                cfg,
-                copy,
-                pending,
-                assertCurrent: assertSessionCreateCurrent,
-              }),
-          }
-        : undefined,
       ...resolveSessionCreateSpawnContext({
         client,
         creation: sessionCreation,
@@ -814,9 +762,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           session,
           Boolean(committedPublicShare),
         );
-        if (backgroundTurn) {
-          return;
-        }
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -858,38 +803,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     if (!created.ok) {
-      if (backgroundTurn && created.initializationRolledBack) {
-        return respondError(
-          respond,
-          ErrorCodes.UNAVAILABLE,
-          "Couldn’t move the request. Check the original chat for the result.",
-        );
-      }
       return respond(false, undefined, created.error);
     }
     if (created.postCommit.status === "failed") {
       runError = errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(created.postCommit.error));
-    } else if (backgroundTurn && committedChild && created.entry.forkSource) {
-      const pending = sessionTitleRequests.get({
-        storePath: committedChild.chat.storePath,
-        sessionKey: created.entry.forkSource.sessionKey,
-        sessionId: created.entry.forkSource.sessionId,
-      });
-      if (pending && !hasExplicitSessionName(created.entry)) {
-        const target = {
-          sessionKey: created.key,
-          sessionId: created.entry.sessionId,
-          agentId: created.agentId,
-        };
-        void sessionTitleRequests.run(
-          { ...target, storePath: committedChild.chat.storePath },
-          (started) => {
-            started();
-            return pending;
-          },
-          () => emitSessionTitleChanged(context, target),
-        );
-      }
     }
     const createdWorktree = preparedWorktree?.worktree
       ? {
@@ -899,13 +816,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         }
       : undefined;
     const responseEntry = sessionEntryForkedFromParent(created.entry)
-      ? {
-          ...created.entry,
-          forkedFromParent: true as const,
-          ...(backgroundTurn
-            ? { movedRunId: backgroundTurn.runId, workflowContinuation: true as const }
-            : {}),
-        }
+      ? { ...created.entry, forkedFromParent: true as const }
       : created.entry;
     const freshSession = !created.resetExisting;
     const runStarted =

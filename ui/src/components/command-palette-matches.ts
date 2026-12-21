@@ -4,9 +4,11 @@ import {
   filterCommandPaletteItems,
   getStaticCommandPaletteCatalogItems,
   mergeCommandPaletteItems,
-  type CommandPaletteItem,
 } from "./command-palette-catalog-search.ts";
-import type { CommandPaletteState, PaletteFilter } from "./command-palette-state.ts";
+import { matchesFilter } from "./command-palette-contract.ts";
+import type { CommandPaletteState } from "./command-palette-state.ts";
+
+export { matchesFilter } from "./command-palette-contract.ts";
 
 type Snapshot = ReturnType<CommandPaletteState["readProps"]>;
 
@@ -25,11 +27,6 @@ function prepare<Inputs extends readonly unknown[], Result>(
     previous = { inputs: next, value };
     return value;
   };
-}
-
-export function matchesFilter(item: CommandPaletteItem, filter: PaletteFilter) {
-  const category = item.category === "archived" ? "chats" : item.category;
-  return filter === "all" || category === (filter === "sessions" ? "chats" : "messages");
 }
 
 export function createPaletteResults() {
@@ -61,7 +58,6 @@ export function createPaletteResults() {
         s.custodianAvailable,
         s.primaryModelSearch,
         s.mode,
-        s.mode === "search" && s.searchQuery ? s.readChatAction?.() : undefined,
       ] as const,
     ([
       query,
@@ -71,13 +67,12 @@ export function createPaletteResults() {
       custodianAvailable,
       primaryModelSearch,
       mode,
-      chatAction,
     ]) =>
       mode === "compose"
         ? null
         : filterCommandPaletteItems({
             query,
-            catalogItems: chatAction ? [chatAction, ...catalogItems] : catalogItems,
+            catalogItems,
             includeSlashCommands,
             desktopAvailable,
             custodianAvailable,

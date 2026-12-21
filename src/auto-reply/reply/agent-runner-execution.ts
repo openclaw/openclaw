@@ -41,6 +41,7 @@ import {
   isCronExecutionInputProvenance,
   internalTurnRunProjection,
 } from "../../sessions/input-provenance.js";
+import { canMoveSessionOperationToBackground } from "../../sessions/session-controller.background.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.js";
 import {
   ERROR_DETAILS_SEPARATOR,
@@ -143,6 +144,10 @@ async function executeAgentTurnInternalLoop(
     run: FollowupRun["run"],
     err: LiveSessionModelSwitchError,
   ): void => {
+    if (run.hasSessionModelOverride) {
+      run.modelOverrideSource = "user";
+    }
+    delete run.hasAutoFallbackProvenance;
     run.provider = err.provider;
     run.model = err.model;
     run.authProfileId = err.authProfileId;
@@ -187,13 +192,6 @@ async function executeAgentTurnInternalLoop(
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
-      execWaiterRunId: params.followupRun.run.internalEventExecution?.execWaiterRunId,
-      restartSourceRunId:
-        effectiveRun.internalEventExecution &&
-        effectiveRun.inputProvenance?.kind === "internal_system" &&
-        effectiveRun.inputProvenance.sourceTool === "restart"
-          ? effectiveRun.inputProvenance.runId
-          : undefined,
     });
     bindAgentRunTerminalWriteSettlement(preparedRunAdmission.operationalRunInstance);
   }
@@ -337,7 +335,12 @@ async function executeAgentTurnInternalLoop(
         phase: info.phase,
       });
       const startupPhase = resolveRunStartupPhase(info.phase);
-      if (startupPhase && startupPhase !== lastRunStartupPhase) {
+      if (
+        startupPhase &&
+        (startupPhase !== lastRunStartupPhase ||
+          (info.phase === "model_call_started" &&
+            canMoveSessionOperationToBackground(params.replyOperation)))
+      ) {
         lastRunStartupPhase = startupPhase;
         emitAgentRunStatusEvent({ runId, phase: startupPhase });
       }

@@ -1,21 +1,6 @@
 import type { PreparedSessionSourceAuthority } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 
-export const CHAT_BASH_SCOPE_KEY = "chat:bash";
-
-type ProcessScope = { scopeKey?: string; sessionKey?: string };
-
-export function isDirectChatCommand(session: ProcessScope) {
-  return (
-    session.scopeKey === CHAT_BASH_SCOPE_KEY ||
-    session.scopeKey?.startsWith(`${CHAT_BASH_SCOPE_KEY}:`) === true
-  );
-}
-
-export function processObservationKey(session: ProcessScope) {
-  return isDirectChatCommand(session) ? session.sessionKey : session.scopeKey;
-}
-
 export function resolveProcessToolScopeKey(params: {
   scopeKey?: string;
   sessionKey?: string;

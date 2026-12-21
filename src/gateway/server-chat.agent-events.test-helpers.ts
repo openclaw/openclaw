@@ -90,9 +90,9 @@ export async function createHistoryEventHandler(context: GatewayRequestContext) 
     createSessionEventSubscriberRegistry,
     createSessionMessageSubscriberRegistry,
   } = await import("./server-chat.js");
-  const terminalTracking = createGatewayTerminalTracking({
-    getScopedRpcSource: (runId) => getRpcSourceForGateway(runId, context.resolveGatewayContext),
-  });
+  const getScopedRpcSource = (runId: string) =>
+    getRpcSourceForGateway(runId, context.resolveGatewayContext);
+  const terminalTracking = createGatewayTerminalTracking({ getScopedRpcSource });
   return createAgentEventHandler({
     broadcast: context.broadcast,
     broadcastToConnIds: context.broadcastToConnIds,
@@ -100,6 +100,7 @@ export async function createHistoryEventHandler(context: GatewayRequestContext) 
     nodeSendToSession: context.nodeSendToSession,
     agentRunSeq: context.agentRunSeq,
     chatRunState: context.chatRunState,
+    resolveChatRunSource: getScopedRpcSource,
     resolveSessionKeyForRun: () => "main",
     clearAgentRunContext: vi.fn(),
     toolEventRecipients: context.chatRunState.toolEventRecipients,

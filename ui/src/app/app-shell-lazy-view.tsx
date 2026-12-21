@@ -1,7 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, Errored, lazy, Loading, Show } from "solid-js";
 import type { RouteId } from "../app-routes.ts";
-import type { CommandPaletteTargetDetail } from "../components/command-palette-contract.ts";
 import type { LazyElementState } from "../components/solid/lazy-view-error.tsx";
 import { t } from "../lib/reactive/i18n.ts";
 import type { DebugOverlayFrameHost } from "../pages/debug/debug-overlay-frame.ts";
@@ -35,7 +34,6 @@ export interface ShellLazyOverlayHost
   readonly elements: ShellOwnedElements;
   readonly shellNavigation: ShellNavigationCapability;
   readonly commandPaletteLoading: CommandPaletteLoadingState;
-  readonly commandPaletteTarget?: CommandPaletteTargetDetail;
   closePendingPalette(): void;
   handleCommandPaletteSlashCommand(command: string): void;
 }
@@ -87,10 +85,6 @@ export function ShellLazyOverlays(props: {
             onSelectSession={(sessionKey: string) =>
               props.host.shellNavigation.selectChatSession(sessionKey)
             }
-            readChatAction={() => {
-              const target = props.host.commandPaletteTarget;
-              return target?.owner.isConnected ? target.readChatAction?.() : undefined;
-            }}
             onSlashCommand={(command: string) =>
               props.host.handleCommandPaletteSlashCommand(command)
             }

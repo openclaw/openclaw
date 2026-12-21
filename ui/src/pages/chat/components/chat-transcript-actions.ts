@@ -29,7 +29,6 @@ export function createTranscriptActions(
     onOpenSubagent: props.onOpenSubagent
       ? (key) => context.actions?.onOpenSubagent?.(key)
       : undefined,
-    backgroundAction: props.backgroundAction,
     onOpenSubagents: props.onOpenSubagents
       ? (focus) => context.actions?.onOpenSubagents?.(focus)
       : undefined,
@@ -100,8 +99,6 @@ export function createTranscriptActions(
       Boolean(props.onOpenSessionLink),
       Boolean(props.onOpenSubagent),
       Boolean(props.onOpenSubagents),
-      props.backgroundAction?.kind,
-      props.backgroundAction?.startedAt,
       Boolean(props.onRewindMessage),
       Boolean(props.onFocusComposer),
     ],

@@ -1,0 +1,25 @@
+.chat-background-action {
+  align-self: flex-end;
+}
+
+.chat-background-task {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 6px 3px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  font-size: 12px;
+  word-spacing: 1px;
+
+  & bdi {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+}

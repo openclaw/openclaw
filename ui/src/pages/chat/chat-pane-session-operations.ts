@@ -177,11 +177,7 @@ export async function runHeaderSessionOperation(
       await assignSessionOwner(host, session, action.owner, scope);
       break;
     case "fork":
-      return createChildSession(host, session, scope, {
-        fork: true,
-        title: action.title,
-        backgroundRunId: action.backgroundRunId,
-      });
+      return createChildSession(host, session, scope, { fork: true, title: action.title });
     case "move-to-top-level":
       await promoteSession(host, session, scope);
       break;
