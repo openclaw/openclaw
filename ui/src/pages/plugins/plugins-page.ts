@@ -518,7 +518,15 @@ export function createPluginsPage(options: {
     ) {
       return;
     }
+    const url = new URL(window.location.href);
+    if (url.pathname !== location.pathname || url.search !== location.search) {
+      return;
+    }
     consumedLink = location;
+    // Keep the loading route in memory, but never let reload or Back replay
+    // an activation or session creation while its response is pending.
+    url.searchParams.delete("tryPrompt");
+    window.history.replaceState(window.history.state, "", url);
     void promptLaunch.consumePublishedLink(location, activeRoutePluginId()).finally(() => {
       const current = context.router.getState().location;
       if (
@@ -529,9 +537,7 @@ export function createPluginsPage(options: {
       ) {
         return;
       }
-      const params = new URLSearchParams(location.search);
-      params.delete("tryPrompt");
-      context.replace("plugins", { ...location, search: params.size ? `?${params}` : "" });
+      context.replace("plugins", { ...location, search: url.search });
     });
   }
 

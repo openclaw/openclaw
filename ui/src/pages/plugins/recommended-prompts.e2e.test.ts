@@ -211,6 +211,31 @@ describeControlUiE2e("recommended plugin prompts (mock Gateway boundary)", () =>
       await context.close();
     }
   });
+  it("consumes the desktop example before creating a chat so reload cannot replay it", async () => {
+    const context = await newContext();
+    const page = await context.newPage();
+    const gateway = await installMockGateway(page, {
+      featureMethods: methods,
+      methodResponses: { ...responses(), "plugins.list": inventory([installed]) },
+    });
+    try {
+      await page.goto(new URL(catalogPath, server.baseUrl).href);
+      await recommendation(page).first().waitFor();
+      await gateway.deferNext("sessions.create");
+      const url = new URL(tryPath(prompts[0]), page.url());
+      await evaluateControlUiContext(page, (app, location) => app.navigate("plugins", location), {
+        pathname: url.pathname,
+        search: url.search,
+      });
+      await gateway.waitForRequest("sessions.create");
+      expect(new URL(page.url()).searchParams.has("tryPrompt")).toBe(false);
+      await page.reload();
+      await recommendation(page).first().waitFor();
+      expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
+    } finally {
+      await context.close();
+    }
+  });
   it("opens the exact published example from the desktop handoff without sending", async () => {
     const context = await newContext();
     const page = await context.newPage();
