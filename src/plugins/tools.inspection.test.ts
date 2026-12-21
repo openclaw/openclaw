@@ -12,13 +12,14 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { loadGatewayStartupPluginPlan } from "./gateway-startup-plugin-loader.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest } from "./runtime.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 import { resolvePluginRuntimeLoadContext } from "./runtime/load-context.resolve.js";
-import { acquirePluginToolInspectionRegistry } from "./tools.js";
+import { acquirePluginToolInspectionRegistry, resolvePluginTools } from "./tools.js";
 import { readToolTestEvents } from "./tools.test-support.js";
 import { resolvePluginWebSearchProviders } from "./web-search-providers.runtime.js";
 
@@ -35,9 +36,10 @@ function writeToolPlugin(params: {
   workspaceAccess?: boolean | "execute";
   factoryReadsWorkspace?: boolean;
   webSearchProviderId?: string;
+  authSignalProvider?: string;
 }): string {
   const toolName = `${params.id}_tool`;
-  const { webSearchProviderId } = params;
+  const { webSearchProviderId, authSignalProvider } = params;
   fs.mkdirSync(params.root, { recursive: true });
   const writeJson = (name: string, value: unknown) =>
     fs.writeFileSync(path.join(params.root, name), JSON.stringify(value));
@@ -52,6 +54,15 @@ function writeToolPlugin(params: {
       tools: [toolName],
       ...(webSearchProviderId ? { webSearchProviders: [webSearchProviderId.trim()] } : {}),
     },
+    ...(authSignalProvider
+      ? {
+          toolMetadata: {
+            [toolName]: {
+              authSignals: [{ provider: authSignalProvider }],
+            },
+          },
+        }
+      : {}),
     configSchema: { type: "object", additionalProperties: false },
   });
   fs.writeFileSync(
@@ -412,3 +423,43 @@ it.each(["a-first", "z-second"])(
     });
   },
 );
+
+it("omits unavailable auth-gated contracts.tools plugins from Gateway startup and lazy-loads them when runtime auth makes them available", async () => {
+  await withInspectionState(async (state) => {
+    const events = state.path("lazy-tool-events.jsonl");
+    const pluginPath = writeToolPlugin({
+      root: state.path("plugins", "lazy-tool"),
+      id: "lazy-tool",
+      events,
+      authSignalProvider: "lazy-provider",
+    });
+    const config: OpenClawConfig = {
+      plugins: {
+        ...pluginConfig([pluginPath], ["lazy-tool"]),
+        entries: { "lazy-tool": { enabled: true } },
+      },
+    };
+    const plan = loadGatewayStartupPluginPlan({
+      config,
+      workspaceDir: state.workspaceDir,
+      env: process.env,
+    });
+    expect(plan.pluginIds).not.toContain("lazy-tool");
+    expect(readEvents(events)).toEqual([]);
+
+    const withoutAuth = resolvePluginTools({
+      context: { config, workspaceDir: state.workspaceDir },
+      env: process.env,
+    });
+    expect(withoutAuth).toEqual([]);
+    expect(readEvents(events)).toEqual([]);
+
+    const withAuth = resolvePluginTools({
+      context: { config, workspaceDir: state.workspaceDir },
+      env: process.env,
+      hasAuthForProvider: (providerId) => providerId === "lazy-provider",
+    });
+    expect(withAuth.map((tool) => tool.name)).toContain("lazy-tool_tool");
+    expect(readEvents(events, "register").map(({ plugin }) => plugin)).toEqual(["lazy-tool"]);
+  });
+});

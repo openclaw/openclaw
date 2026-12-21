@@ -1,3 +1,5 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
@@ -42,6 +44,33 @@ import type { PluginRegistrySnapshot } from "./plugin-registry-snapshot.js";
 import { collectConfiguredStorageProviderIds } from "./storage-provider-manifest.js";
 import { collectConfiguredWorkerProviderIds } from "./worker-provider-config.js";
 import { normalizeWorkerProviderIds } from "./worker-provider-id.js";
+
+function collectConfiguredAuthProviderIds(config: OpenClawConfig): ReadonlySet<string> {
+  const providerIds = new Set<string>();
+  const profiles = config.auth?.profiles;
+  if (isRecord(profiles)) {
+    for (const profile of Object.values(profiles)) {
+      if (isRecord(profile) && typeof profile.provider === "string") {
+        const normalized = normalizeProviderId(profile.provider);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  const providers = config.models?.providers;
+  if (isRecord(providers)) {
+    for (const [providerId, provider] of Object.entries(providers)) {
+      if (isRecord(provider) && provider.apiKey) {
+        const normalized = normalizeProviderId(providerId);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  return providerIds;
+}
 
 function resolveChannelPluginIdsFromRegistry(params: {
   manifestRegistry: PluginManifestRegistry;
@@ -119,6 +148,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       activationSourceConfig,
       params.manifestRegistry,
     ),
+    configuredAuthProviderIds: collectConfiguredAuthProviderIds(activationSourceConfig),
     configuredGenerationProviderIds: collectConfiguredGenerationProviderIds(activationSourceConfig),
     configuredVoiceProviderIds: collectConfiguredVoiceProviderIds(activationSourceConfig),
     configuredMemoryEmbeddingProviderIds:
