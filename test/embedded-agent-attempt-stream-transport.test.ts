@@ -715,23 +715,31 @@ describe("prepareEmbeddedAttemptTransport", () => {
       workspaceDir: "/workspace",
       config: {},
     });
+    const text = { ...route, name: "Fixture", input: ["text" as const] };
     const stale = {
       ...generation.preparedModelRuntime.modelCatalog,
-      entries: [{ ...route, name: "Fixture", input: ["text" as const] }],
+      entries: [text],
     };
     const sound = { ...route, name: "Fixture", input: ["text" as const, "audio" as const] };
-    for (const [row, expected] of [
-      [stale.entries[0], false],
+    const native = { ...sound, nativeRuntime: "native" };
+    for (const [row, expected, host] of [
+      [text, false],
       [sound, true],
       [undefined, false],
       [sound, true],
       [{ ...sound, baseUrl: "https://proxy.invalid/v1" }, false],
       [{ ...sound, api: "openai-responses" }, false],
-      [{ ...sound, nativeRuntime: "native" }, false],
-      [stale.entries[0], false],
+      [native, false],
+      [{ ...text, nativeRuntime: "native" }, true, sound],
+      [native, false, text],
+      [text, false],
     ] as const) {
       const { input, session, model, getProviderOptions } = createMediaTransportFixture(route.id);
-      const current = { ...stale, entries: row ? [row] : [] };
+      const current = {
+        ...stale,
+        entries: row ? [row] : [],
+        routeVariants: row && host ? [row, host] : [],
+      };
       Object.assign(model, route, { input: ["text"] });
       Object.assign(input.attempt, {
         provider: route.provider,

@@ -549,7 +549,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const providerInput = resolveAttemptProviderInput(
     attempt.model,
     attempt.config,
-    (runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog)?.entries,
+    runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog,
   );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
