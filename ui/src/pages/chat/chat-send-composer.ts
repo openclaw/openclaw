@@ -26,7 +26,7 @@ import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { resetChatInputHistoryNavigation } from "./input-history.ts";
+import { activeChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -81,15 +81,15 @@ export function clearSubmittedComposerState(
   ) {
     return {};
   }
-  host.chatMessage = "";
-  host.chatMentions = [];
+  const recall = activeChatInputRecall(host);
+  const draft = recall && recall.index >= 0 ? recall.draft : undefined;
+  handleChatDraftChange(host, draft?.chatMessage ?? "", draft?.chatMentions ?? []);
   host.chatReplyTarget = null;
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
     retainsAttachment(retainAttachments, attachment),
   );
   releaseChatAttachmentPayloads(consumed);
-  resetChatInputHistoryNavigation(host);
   host.composerDraftChanged?.();
   return {
     retainedAttachments: retainAttachments,
