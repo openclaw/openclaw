@@ -14,6 +14,7 @@ import { theme } from "../../packages/terminal-core/src/theme.js";
 import { captureRuntimeConfigAsyncReader, mutateConfigFileWithRetry } from "../config/config.js";
 import { isLoopbackHost } from "../gateway/net.js";
 import { formatErrorMessage, readErrorCause } from "../infra/errors.js";
+import { formatCliFailureLines } from "./failure-output.js";
 import { cancelUnreadResponseBody, readResponseWithLimit } from "../infra/http-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
@@ -47,6 +48,7 @@ type ConnectCommandOptions = {
   displayName?: string;
   commands?: string[];
   allCommands?: boolean;
+  debug?: boolean;
 };
 
 type PairingSetupPayload = ReturnType<typeof decodePairingSetupCode>;
@@ -239,6 +241,7 @@ export function registerConnectCli(program: Command): void {
     .option("--target-file <path>", "Read the connect target from a private file and remove it")
     .option("--display-name <name>", "Override the node display name")
     .option("--discovery-url <url>", "Discovery API origin for an openclaw-node invitation")
+    .option("--debug", "Show stack traces and nested error details on startup failure", false)
     .addHelpText(
       "after",
       () =>
@@ -377,7 +380,12 @@ export function registerConnectCli(program: Command): void {
           force: true,
         });
       } catch (error) {
-        defaultRuntime.error(error instanceof Error ? error.message : String(error));
+        for (const line of formatCliFailureLines({
+          title: "OpenClaw failed to connect.",
+          error,
+        })) {
+          defaultRuntime.error(line);
+        }
         defaultRuntime.exit(1);
       }
     });
