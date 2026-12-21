@@ -39,6 +39,7 @@ async function openPickerByTouch(page: Page) {
   await expect.poll(() => trigger.getAttribute("aria-disabled")).toBe("false");
   await waitForLayoutSettled(page, ".agent-chat__input [data-chat-model-select]");
   await trigger.tap();
+  await picker.locator('.chat-picker-overlay[data-phase="open"]').waitFor();
   const toggle = picker.locator('[data-chat-model-provider-toggle="openai"]');
   await toggle.waitFor({ state: "visible" });
   return { picker, toggle };
