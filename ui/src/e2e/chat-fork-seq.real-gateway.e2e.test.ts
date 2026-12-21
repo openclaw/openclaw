@@ -332,10 +332,16 @@ describe("edit and regenerate publication order through a real Gateway", () => {
                   const published = live.filter((frame) => frame.messageId === entry.id);
                   expect(published.length, `live frame for ${entry.text}`).toBeGreaterThan(0);
                   for (const frame of published) {
-                    expect(frame.messageSeq ?? entry.seq, `live seq for ${entry.text}`).toBe(
-                      entry.seq,
-                    );
+                    for (const seq of [frame.messageSeq, frame.seq]) {
+                      if (seq !== undefined) {
+                        expect(seq, `live seq for ${entry.text}`).toBe(entry.seq);
+                      }
+                    }
                   }
+                  expect(
+                    published.some((frame) => frame.messageSeq !== undefined),
+                    `a live seq for ${entry.text}`,
+                  ).toBe(true);
                 }
                 const reply = settled.at(-1)!;
                 expect(live.findLast((frame) => frame.messageId === reply.id)).toMatchObject({

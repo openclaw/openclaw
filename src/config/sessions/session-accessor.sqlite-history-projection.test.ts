@@ -346,9 +346,24 @@ it("stamps plain appends after warmup without a visible boundary query", async (
       seqs.push(appended.anchor?.displaySeq);
       parentId = id;
     }
+    expect(boundaryQueries).toEqual([]);
+    await appendTranscriptEvent(target, {
+      type: "compaction",
+      id: "control-compaction",
+      parentId,
+      summary: "control",
+      firstKeptEntryId: parentId,
+      tokensBefore: 1,
+    });
+    const control = await appendTranscriptMessage(target, {
+      eventId: "control-message",
+      parentId: "control-compaction",
+      message: { role: "user", content: "control" },
+    });
+    expect(control.anchor?.displaySeq).toBeDefined();
+    expect(boundaryQueries.length).toBeGreaterThan(0);
   } finally {
     spies.forEach((spy) => spy.mockRestore());
   }
-  expect(boundaryQueries).toEqual([]);
   expect(seqs).toEqual(seqs.map((_, index) => warm.anchor!.displaySeq! + index + 1));
 });
