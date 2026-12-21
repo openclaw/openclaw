@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import { prepareChannelIngressEvent } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   createChannelIngressMonitor,
   DEFAULT_INGRESS_ADOPTION_STALL_MS,
@@ -364,6 +365,21 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
         await prepareTelegramWidgetQueryContextAsync({ update, accountId: params.accountId });
       }
       return inspect(update, context);
+    },
+    // Opt in to before_channel_ingress before the durable spool row is written,
+    // so a registered policy also sees updates that DM or group access would
+    // later refuse. Admission re-inspects a transformed value and rejects a
+    // changed update identity or lane.
+    prepareAdmission: async (update, { signal }) => {
+      const prepared = await prepareChannelIngressEvent(update, {
+        channelId: "telegram",
+        accountId: params.accountId,
+        signal,
+      });
+      if (!prepared) {
+        return undefined;
+      }
+      return { raw: prepared.event, assertCurrent: prepared.assertCurrent };
     },
     reuseAdmissionFactsForFreshClaims: true,
     payload: {
