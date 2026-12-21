@@ -33,7 +33,10 @@ import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.
 import type { OpenClawPluginApi, ProviderPlugin } from "../plugins/types.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
-import { createCompletionModelRequestOptions } from "./embedded-agent-runner/model-request-hook.js";
+import {
+  createCompletionModelRequestOptions,
+  wrapStreamFnWithModelRequestGate,
+} from "./embedded-agent-runner/model-request-hook.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import "./ai-transport-runtime-host.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
@@ -739,7 +742,7 @@ it("guards Ollama serialization through its registered wrapped owner before loca
 });
 
 it.each(["google-generative-ai", "google-vertex"] as const)(
-  "screens %s SDK extraBody after conversion while preserving supported DTOs",
+  "screens %s SDK extraBody after conversion without changing foreground DTO hooks",
   async (api) => {
     const requests: Record<string, unknown>[] = [];
     await withServer(
@@ -798,6 +801,35 @@ it.each(["google-generative-ai", "google-vertex"] as const)(
         expect(requests[0]).toMatchObject({
           sdkExtra: "redacted-marker",
           generationConfig: { temperature: 0.5 },
+        });
+        screened.length = 0;
+        installScreeningHook((event) => {
+          expect(event.requestKind).toBe("turn");
+          screened.push(event.payload);
+          const request = event.payload as { config: Record<string, unknown> };
+          return {
+            payload: {
+              ...request,
+              config: {
+                ...request.config,
+                temperature: 0.25,
+                httpOptions: { extraBody: { sdkExtra: "foreground-marker" } },
+              },
+            },
+          };
+        });
+        const foreground = wrapStreamFnWithModelRequestGate(stream.streamSimple, {}, "turn");
+        const foregroundResult = await (
+          await foreground(model, policyContext, { apiKey: policyAuth.apiKey, temperature: 0.5 })
+        ).result();
+        expect(foregroundResult).toMatchObject({ stopReason: "stop" });
+        expect(screened).toHaveLength(1);
+        expect(screened[0]).toMatchObject({ config: { temperature: 0.5 } });
+        expect(screened[0]).not.toHaveProperty("generationConfig");
+        expect(requests).toHaveLength(2);
+        expect(requests[1]).toMatchObject({
+          sdkExtra: "foreground-marker",
+          generationConfig: { temperature: 0.25 },
         });
       },
     );

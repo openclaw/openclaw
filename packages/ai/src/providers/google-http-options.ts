@@ -2,7 +2,10 @@ import { type HttpOptions, ResourceScope } from "@google/genai";
 import { omitNullRequestHeaders, type ModelRequestHeaders } from "@openclaw/llm-core";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
 import { buildManagedModelFetch } from "../transports/host-policy.js";
-import { prepareFinalModelRequestJson } from "../transports/model-request-body.js";
+import {
+  getModelRequestPolicyGuard,
+  prepareFinalModelRequestJson,
+} from "../transports/model-request-body.js";
 import { mergeTransportHeaders } from "../transports/transport-stream-shared.js";
 import type { Model } from "../types.js";
 
@@ -15,7 +18,9 @@ export function buildGoogleHttpOptions(
   const httpOptions: HttpOptions = {};
   const fetcher = buildManagedModelFetch(model);
   if (fetcher) {
-    const finalJson = prepareFinalModelRequestJson(options);
+    const finalJson = getModelRequestPolicyGuard(options)
+      ? prepareFinalModelRequestJson(options)
+      : undefined;
     httpOptions.fetch = finalJson
       ? async (input, init) =>
           fetcher(input, {
