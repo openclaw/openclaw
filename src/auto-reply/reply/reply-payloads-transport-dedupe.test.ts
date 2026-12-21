@@ -1,4 +1,9 @@
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import {
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+} from "../../agents/embedded-agent-messaging-extraction.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -39,6 +44,42 @@ beforeEach(() => {
   );
 });
 afterEach(() => resetPluginRuntimeStateForTest());
+
+it.each([
+  ["~bus", "~bus/1234", "~bus/1.234"],
+  ["club:0v1.abcde", "~bus/1234", "~bus/1.234"],
+  ["chat/~nec/general", "1234", "1234"],
+] as const)("tracks quote-only Tlon tool delivery to %s", async (target, replyTo, root) => {
+  const pending = extractMessagingToolSend("message", {
+    action: "send",
+    channel: "tlon",
+    target,
+    replyTo,
+    message: "The completed answer.",
+  });
+  if (!pending) {
+    throw new Error("Missing Tlon send evidence");
+  }
+  expect(pending.threadId).toBe(root);
+  const sent = extractMessagingToolSendResult(pending, {
+    details: {
+      messageDelivery: { status: "settled", partialDelivery: false, createdThreadIds: [root] },
+    },
+  });
+  expect(sent.threadId).toBe(root);
+  expect(sent.threadImplicit).toBeUndefined();
+  const other = target.startsWith("chat/") ? "2345" : "~bus/2345";
+  for (const quote of [replyTo, other, undefined]) {
+    await expectRemaining("tlon", "all", {
+      origin: `tlon:${target}`,
+      to: expectDefined(sent.to, "Tlon recipient"),
+      threadId: sent.threadId,
+      threadImplicit: sent.threadImplicit,
+      quote,
+      count: quote === replyTo ? 0 : 1,
+    });
+  }
+});
 
 it.each([
   ["DM same root", "~bus", undefined, "~bus/1234", "~bus/1.234", 0],

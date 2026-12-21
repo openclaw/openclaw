@@ -169,8 +169,9 @@ export const tlonPlugin = createChatChannelPlugin<
     threading: {
       threadAddressing: "message",
       deliveryThreadIds: { send: (args) => resolveTlonActionTarget(args)?.root },
+      // Tool completion also projects rejected sends. Keep validation in deliveryThreadIds.send.
       resolveAutoThreadId: ({ to, replyToId }) =>
-        resolveTlonActionTarget({ to, replyTo: replyToId })?.root,
+        resolveTlonReplyTransport({ to, replyToId, replyToIsExplicit: true })?.replyToId,
       operations: {
         reply: {
           action: "send",

@@ -264,8 +264,11 @@ export function extractMessagingToolSend(
       ? threading?.resolveReplyTransport?.({
           cfg: options?.config ?? {},
           accountId: resolvedAccountId,
+          to,
           threadId,
+          // Completion reads the caller's quote, before dispatch resolves a native thread.
           replyToId: outboundReplyToId,
+          replyToIsExplicit: true,
         })
       : undefined;
     const transportThreadId = normalizeOptionalStringifiedId(replyTransport?.threadId);

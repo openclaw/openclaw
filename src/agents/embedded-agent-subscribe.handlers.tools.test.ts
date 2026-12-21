@@ -2,12 +2,14 @@ import type { AgentEvent } from "openclaw/plugin-sdk/agent-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   onAgentEvent as registerAgentEventListener,
   resetAgentEventsForTest,
 } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { createTestAdmittedRunContext } from "./admitted-run-context.test-support.js";
 import {
@@ -1718,6 +1720,37 @@ describe("handleToolExecutionEnd derived tool events", () => {
 describe("messaging tool media URL tracking", () => {
   afterEach(() => {
     setActivePluginRegistry(createTestRegistry());
+  });
+
+  it("finishes a failed Tlon quote without giving it delivery credit", async () => {
+    const { tlonPlugin } = await loadBundledPluginFacade<{ tlonPlugin: ChannelPlugin }>({
+      pluginId: "tlon",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "tlon", plugin: tlonPlugin, source: "test" }]),
+    );
+    const { ctx } = createTestContext();
+    Object.assign(ctx.params, {
+      messageChannel: "tlon",
+      currentChannelId: "~bus",
+      currentMessagingTarget: "~bus",
+      currentThreadId: "~bus/1.234",
+    });
+    const error = "Invalid Tlon root post ID";
+    await executeTool(ctx, {
+      toolName: "message",
+      toolCallId: "failed-quote",
+      args: { action: "send", target: "~bus", replyTo: "~bus/1.23", message: "unposted" },
+      isError: true,
+      result: resultWithDetails({ status: "error", error }),
+    });
+    expect(ctx.state.lastToolError).toMatchObject({ toolName: "message", error });
+    expect(ctx.state.itemActiveIds.size).toBe(0);
+    expect(ctx.state.itemStartedCount).toBe(1);
+    expect(ctx.state.itemCompletedCount).toBe(1);
+    expect(ctx.state.messagingToolSentTargets).toEqual([]);
+    expect(ctx.state.messagingToolSentTexts).toEqual([]);
   });
 
   it("keeps the suppressed adapter thread independent from scoped session identity", async () => {

@@ -202,6 +202,9 @@ it.each([
   }
   const inline = expectDefined(tlonPlugin.threading?.resolveAutoThreadId, "Tlon inline reply");
   expect(inline({ cfg, to: target })).toBeUndefined();
+  expect(inline({ cfg, to: target, replyToId: "~nec/1.23" })).toBe("~nec/1.23");
+  expect(inline({ cfg, to: "not/a/target", replyToId: "~nec/1234" })).toBeUndefined();
+  expect(() => select({ to: "not/a/target", replyTo: "~nec/1234" })).toThrow(/Invalid Tlon target/);
   for (const replyTo of ["1234", "1.234"]) {
     expect(select({ to: target, replyTo })).toBeUndefined();
     expect(inline({ cfg, to: target, replyToId: replyTo })).toBeUndefined();
