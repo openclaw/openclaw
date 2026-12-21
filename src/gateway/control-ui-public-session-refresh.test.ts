@@ -99,7 +99,7 @@ function fixture(
     );
   fetch.mockResolvedValue(response(200));
   let resized: () => void = () => {};
-  runInNewContext(document.querySelector("script")!.textContent!, {
+  runInNewContext(document.body.querySelector("script")!.textContent!, {
     document,
     window,
     fetch,

@@ -376,6 +376,48 @@ export function sidebarRowsInputs(
   ];
 }
 
+/**
+ * Every global input of the sidebar structural pass (SidebarAgentRowsStructure): scope,
+ * filters, grouping, sort, main keys and saved pins. Rows, their archive and deletion state
+ * and the Gateway pin clock stay out; the structure rechecks those per row. Child-window state (loaded, failed) is
+ * read live by isChildSessionVisible on every tree pass, so it stays out too.
+ */
+export function sidebarStructureInputs(
+  host: SidebarProjectionHost,
+  navigationState: SidebarSessionNavigationState,
+  selected: string,
+  agentIds: readonly string[] | undefined,
+) {
+  const data = host.sessionData;
+  const context = host.sessionDataContext;
+  const sortMode = host.effectiveSessionSortMode();
+  const owners =
+    sortMode === "people"
+      ? (host.rosterSessionSource?.result ?? data.resultForAgent(selected))?.owners
+      : undefined;
+  return [
+    context,
+    context?.agents.state.agentsList,
+    context?.gateway.snapshot.hello,
+    host.sidebarAgentsMode === "roster" && host.rosterSessionSource !== null,
+    data.sessionsAgentId,
+    selected,
+    agentIds?.join("\n"),
+    navigationState.selectedAgentId,
+    navigationState.routeSessionKey,
+    navigationState.activeRowKey,
+    host.sessionsStatusFilter,
+    host.sessionsShowCron,
+    host.sessionsShowSystem,
+    host.sessionInvolvingMeFilterActive,
+    host.effectiveSessionsGrouping(),
+    sortMode,
+    host.sessionProjection.createdOrderRevision,
+    owners?.map((owner) => `${owner.id}\0${owner.label ?? ""}`).join("\n"),
+    host.sidebarEntries,
+  ];
+}
+
 export function memoizedSidebarHome(
   memo: SidebarProjectionMemo<SidebarHomeSession>,
   host: SidebarProjectionHost,

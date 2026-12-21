@@ -24,6 +24,63 @@ async function directory() {
   return root;
 }
 
+it.runIf(process.platform !== "win32").each([
+  {
+    name: "candidate signal",
+    code: 'require("node:fs").writeSync(2, "partial"); process.kill(process.pid, "SIGTERM")',
+    exitCode: 1,
+    diagnostic: "partial\ncandidate process terminated by signal SIGTERM\n",
+  },
+  {
+    name: "transport signal",
+    code: 'require("node:fs").writeSync(2, "partial"); process.kill(process.ppid, "SIGKILL"); process.exit(0)',
+    exitCode: 1,
+    diagnostic: "partial\ncandidate transport terminated by signal SIGKILL\n",
+  },
+  { name: "numeric exit", code: "process.exit(23)", exitCode: 23, diagnostic: "" },
+])("preserves $name diagnostics through direct and wrapped commands", async (testCase) => {
+  const root = await directory();
+  const tempRoot = path.join(root, "runtime");
+  const outputDir = path.join(root, "output");
+  await Promise.all([tempRoot, outputDir].map((dir) => fs.mkdir(dir)));
+  const transport = await createQaPerformanceTransport({
+    outputDir,
+    imports: [],
+    onProcessSpawn: () => {},
+    transport: {
+      prefix: ["/usr/bin/env"],
+      binary: nodeExecPath,
+      cwd: root,
+      env: { HOME: root, PATH: "/usr/bin:/bin" },
+      gatewayProxy: ["unused"],
+      cleanupProxy: ["unused"],
+    },
+  });
+  cleanups.push(() => transport!.stop());
+  const args = ["--eval", testCase.code];
+  const env = { OPENCLAW_QA_TEMP_ROOT: tempRoot };
+  const result = await transport!.run(nodeExecPath, args, env, root);
+  const lifetime = new QaGatewayChildLifecycle();
+  cleanups.push(() => lifetime.stop());
+  const command = transport!.wrapCommand({ executablePath: nodeExecPath, argsPrefix: args });
+  const error = await runQaGatewayCliCommand({
+    lifetime,
+    executablePath: command.executablePath,
+    argsPrefix: command.argsPrefix!,
+    args: [],
+    cwd: root,
+    env,
+  }).catch((caught: unknown) => caught);
+
+  expect(result).toEqual({ code: testCase.exitCode, stdout: "", stderr: testCase.diagnostic });
+  if (!(error instanceof Error)) {
+    throw new Error("expected wrapped command failure");
+  }
+  expect(error.message).toContain(
+    `OpenClaw CLI exited ${testCase.exitCode}: ${testCase.diagnostic}`.trim(),
+  );
+});
+
 it(
   "projects bootstrap stdin, fixture writes, imports and profiles through a real target CLI",
   { timeout: 30_000 },

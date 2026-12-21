@@ -70,7 +70,7 @@ docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	32
-docs/gateway/config-gateway.md	43
+docs/gateway/config-gateway.md	42
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	90
 docs/gateway/diagnostics.md	45
