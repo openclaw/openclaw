@@ -95,25 +95,11 @@ async function dictationTab(tabRevision: number, chatMessage = "") {
   return { state, persistence };
 }
 
-it("appends to the newer tab draft when the reconciliation transaction aborts", async () => {
-  const { state, persistence } = await dictationTab(50, "Local draft");
-  const scope = persistence.durableScope!;
-  await draftApi.writeDurableComposerDraft(
-    scope,
-    { revision: 10, text: "Older durable draft", attachments: [] },
-    { expectedRevision: 0, writeId: "older" },
-  );
-  await draftApi.updatePendingComposerDictation(scope, { add: "pending", isCurrent: () => true });
+function abortReconciliation(scopeKey: string) {
   const put = IDBObjectStore.prototype.put;
-  let interrupted = false;
   IDBObjectStore.prototype.put = function (value, key) {
-    if (
-      !interrupted &&
-      this.name === "composerDrafts" &&
-      value.scopeKey === scope.scopeKey &&
-      value.revision === 50
-    ) {
-      interrupted = true;
+    if (this.name === "composerDrafts" && value.scopeKey === scopeKey && value.revision === 50) {
+      IDBObjectStore.prototype.put = put;
       this.transaction.abort();
       throw new DOMException("Interrupted draft write", "AbortError");
     }
@@ -122,28 +108,48 @@ it("appends to the newer tab draft when the reconciliation transaction aborts", 
   onTestFinished(() => {
     IDBObjectStore.prototype.put = put;
   });
+}
+
+it.each([
+  { name: "pending stub", revision: 0, draft: "" },
+  { name: "inactive draft", revision: 10, draft: "" },
+  { name: "reconciled draft", revision: 10, draft: "Local draft" },
+  { name: "aborted reconciliation", revision: 10, draft: "Local draft", abort: true },
+])("inserts once over $name", async ({ revision, draft, abort }) => {
+  const { state, persistence } = await dictationTab(50, draft);
+  const scope = persistence.durableScope!;
+  if (revision) {
+    await draftApi.writeDurableComposerDraft(
+      scope,
+      { revision, text: draft ? "Older" : "", attachments: [] },
+      { expectedRevision: 0, writeId: "older" },
+    );
+  }
+  await draftApi.updatePendingComposerDictation(scope, { add: "pending", isCurrent: () => true });
+  if (abort) {
+    abortReconciliation(scope.scopeKey);
+  }
   persistence.start();
   await persistence.restoring;
-  expect(interrupted).toBe(true);
-  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
-    draft: { revision: 10, text: "Older durable draft" },
-    pendingDictationIds: ["pending"],
-  });
+  const before = await draftApi.readDurableComposerDraft(scope);
+  expect(before).toMatchObject({ pendingDictationIds: ["pending"] });
+  if (abort) {
+    expect(state.chatError).toBeTruthy();
+    expect(before).toMatchObject({ draft: { revision, text: "Older" } });
+  } else if (draft) {
+    expect(before).toMatchObject({ draft: { revision: 50, text: draft } });
+  } else {
+    expect(before).toMatchObject({ status: "not-found", revision });
+  }
   const recovery = persistence.dictationRecovery("session", () => true)!;
-  const insert = () =>
-    recovery.commit(
-      "pending",
-      (draft) => `${draft} spoken`,
-      () => true,
-    );
-  const result = await insert();
-  await persistence.restoring;
-  expect(state.chatMessage).toBe("Local draft spoken");
-  expect(result).toBe("saved");
+  const append = (text: string) => `${text} spoken`.trim();
+  const insert = () => recovery.commit("pending", append, () => true);
+  await expect(insert()).resolves.toBe("saved");
+  expect(state.chatMessage).toBe(append(draft));
   await expect(insert()).resolves.toBe("handled");
   expect(await recovery.list()).toEqual([]);
   await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
-    draft: { text: "Local draft spoken" },
+    draft: { text: append(draft) },
   });
 });
 
