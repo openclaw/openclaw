@@ -79,6 +79,7 @@ it("uses current search settings for each delegated Claude search", async ({ onT
       expect.objectContaining({
         model: "claude-sonnet-4-6",
         authProfileId: "anthropic:research",
+        prompt: expect.stringMatching(/^Call WebSearch\b.*\n\{"query":"river survey"\}$/u),
       }),
     );
     await expect(search({}, { freshness: "day" })).resolves.toMatchObject({
