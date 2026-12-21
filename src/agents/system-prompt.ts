@@ -413,9 +413,10 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
+  const confinedRead = params.fsWorkspaceOnly || params.fsStrictWorkspaceRoot;
   const reachableReferencePath = (referencePath?: string) => {
     const trimmed = referencePath?.trim();
-    if (!trimmed || sandboxedRuntime || params.fsWorkspaceOnly !== true || hasExec) {
+    if (!trimmed || sandboxedRuntime || !confinedRead || hasExec) {
       return referencePath;
     }
     const readRoot = params.fsReadRoot?.trim() || runtimeCwd;

@@ -420,7 +420,11 @@ describe("buildAgentSystemPrompt", () => {
       expect(prompt).toContain(`Source: ${docsWorktree}`);
       expect(prompt).not.toContain("say the docs could not be checked");
 
-      const strictPrompt = renderPrompt({ ...params, fsStrictWorkspaceRoot: true });
+      const strictPrompt = renderPrompt({
+        ...params,
+        fsWorkspaceOnly: false,
+        fsStrictWorkspaceRoot: true,
+      });
       expect(strictPrompt).toContain("Docs: https://docs.openclaw.ai");
       expect(strictPrompt).not.toContain(path.join(docsWorktree, "docs"));
     } finally {

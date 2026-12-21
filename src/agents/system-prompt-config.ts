@@ -79,12 +79,12 @@ async function resolveConfiguredRenderParams(
       instructions,
     }));
   }
+  // A participant ceiling constrains references for this turn, not the shared session workspace banner.
   const fsWorkspaceOnly =
     resolveOpenClawToolsFsPolicy({
       cfg: config,
       agentId,
       sessionPermissionPolicy,
-      participationCeiling,
       requireWorkspaceOnly,
       trigger,
     })?.workspaceOnly ?? false;
