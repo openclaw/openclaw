@@ -8,8 +8,10 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
 import type { TelegramSpooledUpdatePayload } from "./telegram-ingress-spool.payload.js";
 
@@ -190,4 +192,105 @@ describe("Telegram ingress before_channel_ingress", () => {
       });
     },
   );
+
+  it("runs the policy once per update of a batch and stores each transform", async () => {
+    await withQueue(async ({ queue }) => {
+      const seen: number[] = [];
+      installIngressPolicy(async (input) => {
+        const event = (input as { event: { update_id?: number; message?: object } }).event;
+        seen.push(Number(event.update_id));
+        return { event: { ...event, message: { ...event.message, text: "[redacted]" } } };
+      });
+      const delivered: unknown[] = [];
+      const dispatch = vi.fn(async (update: unknown, lifecycle) => {
+        delivered.push(update);
+        await lifecycle.onAdopted();
+        return { kind: "completed" as const };
+      });
+      const monitor = makeMonitor(queue, dispatch);
+      monitor.start();
+      await monitor.waitForIdle();
+      try {
+        const results = await monitor.admitBatch([
+          updatePayload(36).update,
+          updatePayload(37).update,
+        ]);
+        expect(results.map((result) => result.kind)).toEqual(["durable", "durable"]);
+        expect(seen).toEqual([36, 37]);
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+        await monitor.waitForIdle();
+        expect(JSON.stringify(delivered).match(/\[redacted\]/g)).toHaveLength(2);
+        expect(JSON.stringify(delivered)).not.toContain("hello");
+      } finally {
+        await monitor.stop();
+      }
+    });
+  });
+
+  it("delivers the stored transform on restart replay without running the policy again", async () => {
+    await withQueue(async ({ queue, stateDir }) => {
+      let policyCalls = 0;
+      installIngressPolicy(async (input) => {
+        policyCalls += 1;
+        const event = (input as { event: { update_id?: unknown; message?: object } }).event;
+        return { event: { ...event, message: { ...event.message, text: "[redacted]" } } };
+      });
+      const dispatchEntered = deferred<AbortSignal>();
+      const dispatchGate = deferred();
+      const beforeRestart = makeMonitor(queue, async (_update, lifecycle) => {
+        dispatchEntered.resolve(lifecycle.abortSignal);
+        const participant = createTelegramSpooledReplayDeferredParticipant(
+          "test:ingress-policy-restart",
+        );
+        await dispatchGate.promise;
+        participant?.settle({ kind: "completed" });
+        return { kind: "completed" as const };
+      });
+      beforeRestart.start();
+      await beforeRestart.waitForIdle();
+      let stopped: Promise<void> | undefined;
+      try {
+        await beforeRestart.admit(updatePayload(41).update, { receivedAt: 41 });
+        const ownerSignal = await dispatchEntered.promise;
+        expect(policyCalls).toBe(1);
+        const aborted = new Promise<void>((resolve) => {
+          ownerSignal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        stopped = beforeRestart.stop();
+        await aborted;
+      } finally {
+        dispatchGate.resolve();
+        await (stopped ?? beforeRestart.stop());
+      }
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+
+      // A restart claims the stored row. The policy already shaped that payload
+      // at admission and must not run a second time.
+      const replayQueue = createChannelIngressQueueForTests<TelegramSpooledUpdatePayload>({
+        channelId: "telegram",
+        accountId: "default",
+        stateDir,
+      });
+      const delivered: unknown[] = [];
+      const dispatch = vi.fn(async (update: unknown, lifecycle) => {
+        delivered.push(update);
+        await lifecycle.onAdopted();
+        return { kind: "completed" as const };
+      });
+      const afterRestart = makeMonitor(replayQueue, dispatch);
+      try {
+        afterRestart.start();
+        await afterRestart.waitForIdle();
+        expect(dispatch).toHaveBeenCalledTimes(1);
+        expect(policyCalls).toBe(1);
+        expect(JSON.stringify(delivered)).toContain("[redacted]");
+        expect(JSON.stringify(delivered)).not.toContain("hello");
+        expect(await replayQueue.listPending({ limit: "all" })).toEqual([]);
+        expect(await replayQueue.listFailed?.({ limit: "all" })).toEqual([]);
+      } finally {
+        await afterRestart.stop();
+      }
+    });
+  });
 });
