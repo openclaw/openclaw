@@ -189,7 +189,7 @@ type BroadcastConfig = {
 3. Otherwise OpenClaw checks the qualified channel/peer key, then the legacy WhatsApp key. A match takes priority over ordinary route bindings.
 4. If no broadcast entry matches, the ordinary route runs.
 
-WhatsApp audio attachments are transcribed once and shared by all agents. Agents fail independently: one agent's error is logged (`Broadcast agent <id> failed: ...`) and does not block the others.
+WhatsApp audio attachments are transcribed once and shared by all agents. If one agent fails, the other agents can still reply.
 
 ### Session isolation
 
@@ -206,10 +206,12 @@ On WhatsApp, the recent-message context buffer is shared per peer, so all agents
     Check that the agent IDs exist in `agents.entries`, the key matches the room, and the message passed mention and activation rules.
 
     ```bash
-    openclaw logs --follow | grep -i broadcast
+    openclaw logs --follow | grep -Ei 'broadcast|group thread participant'
     ```
 
-    A successful fan-out logs `Broadcasting message to <n> agents (<strategy>)`.
+    On WhatsApp, OpenClaw logs `Broadcasting message to <n> agents (<strategy>)` before the agents run. If an agent fails, look for `Broadcast agent <id> failed: <error>`.
+
+    For Telegram group threads, search the logs for `Group thread participant <id> failed`. The log entry stores the error text in a separate `error` field.
 
   </Accordion>
   <Accordion title="Only one agent responding">
