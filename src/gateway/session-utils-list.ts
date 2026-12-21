@@ -554,28 +554,24 @@ export function prepareSessionRowSelection(
   const activeRows = broad && activeOnly ? candidates : undefined;
   const retained = broad && !activeOnly && selectedScope.paths.size > 0;
   let selection = retained ? scopes.get(selectedScope) : undefined;
-  const rows =
-    activeRows ??
-    (!selection || !prepared?.ordered
-      ? (prepared?.candidateKeys
-          ? Array.from(prepared.candidateKeys, (key) => ({ key }))
-          : [
-              {
-                key: prepared?.key,
-                sessionIdOrKey: prepared?.sessionIdOrKey,
-                usageOwnerCandidates: prepared?.usageOwnerCandidates,
-                parentSessionKey,
-                sidebarChildKeys,
-                label: prepared?.key || prepared?.sessionIdOrKey ? undefined : label,
-              },
-            ]
-        ).flatMap((query) =>
-          projection.selectEntries(
-            { agentId: selectedScope.agentId, ...query, sortBy: null },
-            prepared?.metadataPrepared === true,
-          ),
-        )
-      : undefined);
+  let rows = activeRows;
+  if (!rows && (!selection || !prepared?.ordered)) {
+    const select = (query: SessionRowQuery) =>
+      projection.selectEntries(
+        { agentId: selectedScope.agentId, ...query, sortBy: null },
+        prepared?.metadataPrepared === true,
+      );
+    rows = prepared?.candidateKeys
+      ? Array.from(prepared.candidateKeys).flatMap((key) => select({ key }))
+      : select({
+          key: prepared?.key,
+          sessionIdOrKey: prepared?.sessionIdOrKey,
+          usageOwnerCandidates: prepared?.usageOwnerCandidates,
+          parentSessionKey,
+          sidebarChildKeys,
+          label: prepared?.key || prepared?.sessionIdOrKey ? undefined : label,
+        });
+  }
   if (!selection) {
     selection = createSessionRowSelection(
       cfg,

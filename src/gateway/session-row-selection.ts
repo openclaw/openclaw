@@ -558,23 +558,28 @@ export function createSessionRowSelection(
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;
           if (!entries) {
             const filter = { archived, excludeSubagents };
-            const targets = residentOrder
-              ? Array.from(residentOrder, (row) => {
-                  const target = winners.get(keyFor(row));
-                  return target?.row.agentId === row.agentId &&
-                    target.row.storeTarget.storePath === row.storeTarget.storePath
-                    ? target
-                    : undefined;
-                })
-              : candidates
+            entries = [];
+            if (residentOrder) {
+              for (const row of residentOrder) {
+                const target = winners.get(keyFor(row));
+                if (
+                  target?.row.agentId === row.agentId &&
+                  target.row.storeTarget.storePath === row.storeTarget.storePath &&
+                  matchesSelectionOrder(target, filter)
+                ) {
+                  entries.push(target.pair);
+                }
+              }
+            } else {
+              const targets = candidates
                 ? [...new Set(Array.from(candidates, keyFor))].flatMap(
                     (key) => winners.get(key) ?? [],
                   )
                 : winners.values();
-            entries = [];
-            for (const target of targets) {
-              if (target && matchesSelectionOrder(target, filter)) {
-                entries.push(target.pair);
+              for (const target of targets) {
+                if (matchesSelectionOrder(target, filter)) {
+                  entries.push(target.pair);
+                }
               }
             }
             if (sortBy) {
