@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { performance } from "node:perf_hooks";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveChatPaneDesktopTarget } from "../../../ui/src/components/desktop/desktop-source.js";
@@ -306,8 +307,15 @@ describe("sessions.changed coalescing", () => {
         return ready ? undefined : preparation;
       });
       const lastPublished = createDeferred();
+      onTestFinished(async () => {
+        release.resolve();
+        lastPublished.resolve();
+        await flushPendingSessionsChangedEvents(context);
+        placement.dispose();
+        projection.dispose();
+      });
       vi.mocked(context.broadcastToConnIds).mockImplementation((_event, payload) => {
-        if (payload.sessionKey === keys.at(-1)) {
+        if (isRecord(payload) && payload.sessionKey === keys.at(-1)) {
           lastPublished.resolve();
         }
       });
@@ -326,37 +334,29 @@ describe("sessions.changed coalescing", () => {
         );
       };
       const producer = new AsyncWorkScope();
-      try {
-        binding.run("publisher", () =>
-          producer.run(() => {
-            for (const sessionKey of keys) {
-              emitSessionsChanged(context, { reason: "patch", sessionKey });
-            }
+      binding.run("publisher", () =>
+        producer.run(() => {
+          for (const sessionKey of keys) {
+            emitSessionsChanged(context, { reason: "patch", sessionKey });
+          }
+        }),
+      );
+      if (when === "during") {
+        await entered.promise;
+      }
+      await producer.drain();
+      release.resolve();
+      await flushPendingSessionsChangedEvents(context);
+      expect(preparationBindings).toEqual(new Set(["publisher"]));
+      const payloads = broadcasts(context).map(([, payload]) => payload);
+      expect(payloads).toHaveLength(keys.length);
+      for (const key of keys) {
+        expect(payloads).toContainEqual(
+          expect.objectContaining({
+            sessionKey: key,
+            session: expect.objectContaining({ key, label: "committed" }),
           }),
         );
-        if (when === "during") {
-          await entered.promise;
-        }
-        await producer.drain();
-        release.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        expect(preparationBindings).toEqual(new Set(["publisher"]));
-        const payloads = broadcasts(context).map(([, payload]) => payload);
-        expect(payloads).toHaveLength(keys.length);
-        for (const key of keys) {
-          expect(payloads).toContainEqual(
-            expect.objectContaining({
-              sessionKey: key,
-              session: expect.objectContaining({ key, label: "committed" }),
-            }),
-          );
-        }
-      } finally {
-        release.resolve();
-        lastPublished.resolve();
-        await flushPendingSessionsChangedEvents(context);
-        placement.dispose();
-        projection.dispose();
       }
     },
   );
