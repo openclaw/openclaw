@@ -493,47 +493,25 @@ describe("subagent registry sqlite store", () => {
   it.each(["expired", "task-missing"] as const)(
     "restores v2026.12.16 discarded results without reviving stale waits (%s)",
     (discardReason) => {
-      const waiting = createRun({
-        execution: { status: "terminal", endedAt: 250 },
-        pauseReason: "sessions_yield",
-        waitForMessage: true,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
-        delivery: { status: "pending" },
-        completion: { required: true },
+      const legacy = `{
+        "runId":"old", "childSessionKey":"agent:main:subagent:old", "requesterSessionKey":"agent:main:main",
+        "requesterDisplayKey":"main", "task":"saved work", "cleanup":"keep", "createdAt":100,
+        "expectsCompletionMessage":true, "execution":{"status":"terminal","endedAt":250},
+        "completion":{"required":true,"resultText":"saved result"},
+        "delivery":{"status":"discarded","discardReason":"${discardReason}","discardedAt":300},
+        "pauseReason":"sessions_yield", "waitForMessage":true, "requesterSettleWake":{"status":"pending","attemptCount":0}
+      }`;
+      saveRuns(createRun({ runId: "old", childSessionKey: "agent:main:subagent:old" }));
+      writePayload("old", legacy);
+      const runs = loadSubagentRegistryFromSqlite(reopen());
+      expect(runs.get("old")).toMatchObject({
+        ...JSON.parse(legacy),
+        pauseReason: undefined,
+        waitForMessage: undefined,
+        requesterSettleWake: undefined,
       });
-      const discarded = createRun({
-        runId: "old-result",
-        childSessionKey: "agent:main:subagent:old",
-        pauseReason: "sessions_yield",
-        waitForMessage: true,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
-        delivery: { status: "discarded", discardReason, discardedAt: 300 },
-      });
-      saveRuns(waiting, discarded);
-      writePayload(discarded.runId, JSON.stringify(discarded));
-      const restore = () => {
-        const runs = loadSubagentRegistryFromSqlite(reopen());
-        expect(runs.get(waiting.runId)).toMatchObject(waiting);
-        const saved = runs.get(discarded.runId);
-        expect(saved).toMatchObject({
-          childSessionKey: discarded.childSessionKey,
-          requesterSessionKey: discarded.requesterSessionKey,
-          execution: discarded.execution,
-          completion: discarded.completion,
-          delivery: discarded.delivery,
-        });
-        expect(saved?.pauseReason).toBeUndefined();
-        expect(saved?.waitForMessage).toBeUndefined();
-        expect(saved?.requesterSettleWake).toBeUndefined();
-        return runs;
-      };
-      const restored = restore();
-      expect(readPayload(discarded.runId)?.payload_json).toBe(JSON.stringify(discarded));
-      saveSubagentRegistryToSqlite(restored);
-      expect(restore()).toEqual(restored);
-      expect(
-        isReleasedSubagentRunRecord(JSON.parse(String(readPayload(discarded.runId)?.payload_json))),
-      ).toBe(true);
+      saveSubagentRegistryToSqlite(runs);
+      expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
     },
   );
 

@@ -13,7 +13,10 @@ import { promoteRequesterFinalAttachment } from "../requester-final-attachment.j
 import { resolveRecordedRequester } from "./subagent-child-owner-match.js";
 import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
-import { isSubagentRetirementSettled } from "./subagent-delivery-state.js";
+import {
+  isSubagentRetirementSettled,
+  isTerminalDiscardedSubagentRun,
+} from "./subagent-delivery-state.js";
 import { trackSubagentProgressYield } from "./subagent-progress-draft.js";
 import { SESSION_DELIVERY_DEADLINE_MS } from "./subagent-registry-helpers.js";
 import {
@@ -32,7 +35,6 @@ import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.j
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   isRequesterCompletionCohortCurrent,
-  isRequesterYieldCohortMember,
   isRequesterSettleWakeForRun,
   owesRequesterCompletion,
 } from "./subagent-requester-settle-identity.js";
@@ -217,6 +219,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
   for (const entry of latestByChildSessionKey.values()) {
     if (
       entry.collect === true ||
+      isTerminalDiscardedSubagentRun(entry) ||
       entry.expectsCompletionMessage !== true ||
       (excludedTurnRunId !== undefined &&
         (hasRequesterTurn(entry, excludedTurnRunId) ||
@@ -232,15 +235,14 @@ export function listUnsettledRequesterChildrenInRuns(params: {
       continue;
     }
     const delivery = entry.delivery?.status;
-    const discarded = entry.execution.status === "terminal" && delivery === "discarded";
-    const wakeArmed = !discarded && entry.requesterSettleWake !== undefined;
+    const wakeArmed = entry.requesterSettleWake !== undefined;
     let state: UnsettledRequesterChild["state"];
-    if (!discarded && !hasSubagentRunEnded(entry)) {
+    if (!hasSubagentRunEnded(entry)) {
       if (!isRetainedUnendedSubagentRun(entry, now)) {
         continue;
       }
       state = "running";
-    } else if (!discarded && isSubagentPausedByYield(entry)) {
+    } else if (isSubagentPausedByYield(entry)) {
       state = entry.waitForMessage ? "paused" : "running";
     } else if (wakeArmed || delivery === "pending" || delivery === "in_progress") {
       state = "completing";
@@ -292,7 +294,7 @@ function selectRequesterTurnChildren(
   requesterSessionKey: string,
   requesterAgentId: string | undefined,
   requesterTurnRunId: string,
-  onSuperseded?: (entry: SubagentRunRecord) => void,
+  retiredReceipts?: SubagentRunRecord[],
 ): SubagentRunRecord[] {
   const lookup = getSubagentSessionReadLookup(runs);
   return lookup
@@ -319,7 +321,9 @@ function selectRequesterTurnChildren(
       ) {
         return true;
       }
-      onSuperseded?.(entry);
+      if (retiredReceipts && !owesRequesterCompletion(entry)) {
+        retiredReceipts.push(entry);
+      }
       return false;
     });
 }
@@ -397,24 +401,19 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
 }): Promise<boolean> {
   const requesterSessionKey = params.requesterSessionKey.trim();
   const requesterTurnRunId = params.requesterTurnRunId.trim();
-  const spawnsByRunId = new Map(
-    params.acceptedSessionSpawns.map((spawn) => [spawn.runId, spawn] as const),
-  );
+  const { requesterYielded, requesterAgentId, runs, acceptedSessionSpawns } = params;
+  const spawnsByRunId = new Map(acceptedSessionSpawns.map((spawn) => [spawn.runId, spawn]));
   if (!requesterSessionKey || !requesterTurnRunId || spawnsByRunId.size === 0) {
     return false;
   }
 
   const retiredReceipts: SubagentRunRecord[] = [];
   const boundEntries = selectRequesterTurnChildren(
-    params.runs,
+    runs,
     requesterSessionKey,
-    params.requesterAgentId,
+    requesterAgentId,
     requesterTurnRunId,
-    (entry) => {
-      if (!owesRequesterCompletion(entry)) {
-        retiredReceipts.push(entry);
-      }
-    },
+    retiredReceipts,
   );
   const ownsSpawnReceipt = (entry: SubagentRunRecord) => {
     const spawn = spawnsByRunId.get(entry.taskRunId ?? entry.runId);
@@ -422,46 +421,37 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       spawn !== undefined &&
       hasRequesterTurn(entry, requesterTurnRunId) &&
       entry.childSessionKey === spawn.childSessionKey &&
-      (!params.requesterYielded ||
-        !owesRequesterCompletion(entry) ||
-        hasRequesterTurnYielded(entry))
+      (!requesterYielded || !owesRequesterCompletion(entry) || hasRequesterTurnYielded(entry))
     );
   };
-  const requiredRunIds = new Set(
-    params.acceptedSessionSpawns
-      .filter((spawn) => spawn.expectsCompletionMessage === true)
-      .map((spawn) => spawn.runId),
-  );
-  for (const entry of [...boundEntries, ...retiredReceipts]) {
-    if (!ownsSpawnReceipt(entry)) {
-      return false;
-    }
-    requiredRunIds.delete(entry.taskRunId ?? entry.runId);
-  }
-  if (requiredRunIds.size > 0 || boundEntries.length + retiredReceipts.length === 0) {
+  const receipts = [...boundEntries, ...retiredReceipts];
+  if (!receipts.length || !receipts.every(ownsSpawnReceipt)) {
     return false;
   }
-  const isCohortMember = (entry: SubagentRunRecord) =>
-    entry.delivery?.status !== "discarded" &&
-    (owesRequesterCompletion(entry) || (params.requesterYielded && hasRequesterTurnYielded(entry)));
-  const selectedEntries = boundEntries.filter(isCohortMember);
+  const received = new Set(receipts.map((entry) => entry.taskRunId ?? entry.runId));
+  if (acceptedSessionSpawns.some((s) => s.expectsCompletionMessage && !received.has(s.runId))) {
+    return false;
+  }
+  const selectedEntries = boundEntries.filter(
+    (entry) =>
+      !isTerminalDiscardedSubagentRun(entry) &&
+      (owesRequesterCompletion(entry) || (requesterYielded && hasRequesterTurnYielded(entry))),
+  );
   if (selectedEntries.length === 0) {
     return true;
   }
 
   const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
-  const selectedBatchRunIds = [...childRunIds].toSorted();
-  let batchRunIds = selectedBatchRunIds;
+  let batchRunIds: string[];
   let rearmGeneration: number | undefined;
-  let needsCohortRelease = false;
   const getRequesterGenerations = () =>
-    params.runs === subagentRuns
+    runs === subagentRuns
       ? getSubagentChildSessionCandidates(requesterSessionKey)
-      : [...params.runs.values()];
+      : [...runs.values()];
   const ownsRequester = (
     requester: SubagentRunRecord | undefined,
   ): requester is SubagentRunRecord =>
-    params.requesterYielded &&
+    requesterYielded &&
     requester?.childSessionKey === requesterSessionKey &&
     !hasSubagentKill(requester) &&
     !getRequesterGenerations().some(
@@ -475,13 +465,19 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       ? [...selectedEntries, selectedRequester]
       : selectedEntries;
   const children = (candidates: readonly SubagentRunRecord[]) =>
-    candidates.filter((entry) => childRunIds.has(entry.runId));
+    candidates.filter(
+      (entry) => childRunIds.has(entry.runId) && !isTerminalDiscardedSubagentRun(entry),
+    );
   await params.transfer({
     entries: selectedMembers,
     mutate: (members) => {
       const entries = children(members);
+      if (!entries.length) {
+        return;
+      }
+      batchRunIds = entries.map((entry) => entry.runId).toSorted();
       for (const entry of entries) {
-        if (!ownsSpawnReceipt(entry) || entry.delivery?.status === "discarded") {
+        if (!ownsSpawnReceipt(entry)) {
           throw new SubagentRegistryMutationRejectedError(
             "Requester spawn receipt lost its child owner",
           );
@@ -489,11 +485,11 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
         entry.requesterTurnRunId = undefined;
         entry.requesterTurnYielded = undefined;
       }
-      const firstEntry = entries[0]!;
       const requester = members.find((entry) => entry.runId === requesterTurnRunId);
-      const requesterOwnsSession = ownsRequester(requester);
       const pauseRequester =
-        requesterOwnsSession && requester.execution.status === "running" ? requester : undefined;
+        ownsRequester(requester) && requester.execution.status === "running"
+          ? requester
+          : undefined;
       const requesterAlreadyDeliveredFinal =
         params.requesterYielded &&
         entries.every(
@@ -507,104 +503,100 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
           const receipt = entry.delivery?.requesterVisibleFinal;
           return (
             receipt?.requesterTurnRunId === requesterTurnRunId &&
-            receipt.batchRunIds.length === batchRunIds.length &&
-            receipt.batchRunIds.every((runId, index) => runId === batchRunIds[index])
+            isDeepStrictEqual(receipt.batchRunIds, batchRunIds)
           );
         });
-      const preparedWake = firstEntry.requesterSettleWake;
-      const preparedBatchRunIds = preparedWake?.batchRunIds;
-      const preparedCohort =
-        params.requesterYielded &&
-        !requesterAlreadyDeliveredFinal &&
-        preparedWake?.requesterYieldBatch === true &&
-        preparedWake.rearmGeneration !== undefined &&
-        preparedBatchRunIds !== undefined &&
-        isDeepStrictEqual(
-          preparedBatchRunIds.filter((runId) => params.runs.has(runId)),
-          selectedBatchRunIds,
-        ) &&
-        entries.every((entry) => {
-          const wake = entry.requesterSettleWake;
-          return (
-            wake?.status === "pending" &&
-            wake.attemptCount === 0 &&
-            isRequesterYieldCohortMember(entry, preparedBatchRunIds, preparedWake.rearmGeneration)
-          );
-        });
-      batchRunIds = preparedCohort ? preparedBatchRunIds : selectedBatchRunIds;
-      rearmGeneration = preparedCohort ? preparedWake.rearmGeneration : undefined;
-      needsCohortRelease = params.requesterYielded && !requesterAlreadyDeliveredFinal;
+      const { batchRunIds: preparedIds, rearmGeneration: generationId } =
+        entries[0]!.requesterSettleWake ?? {};
+      const needsCohortRelease = requesterYielded && !requesterAlreadyDeliveredFinal;
       if (
         needsCohortRelease &&
-        ((entries.some((entry) => entry.requesterSettleWake?.requesterYieldBatch === true) &&
-          !preparedCohort) ||
-          (preparedCohort && pauseRequester))
+        entries.some((entry) => entry.requesterSettleWake?.requesterYieldBatch)
       ) {
+        const retained = preparedIds?.filter((id) => {
+          const child = runs.get(id);
+          return !child || !isTerminalDiscardedSubagentRun(child);
+        });
+        if (
+          !pauseRequester &&
+          generationId !== undefined &&
+          retained &&
+          isDeepStrictEqual(
+            retained.filter((id) => runs.has(id)),
+            batchRunIds,
+          ) &&
+          entries.every(
+            ({ requesterSettleWake: wake }) =>
+              wake?.requesterYieldBatch &&
+              wake.status === "pending" &&
+              wake.attemptCount === 0 &&
+              wake.rearmGeneration === generationId &&
+              isDeepStrictEqual(wake.batchRunIds, preparedIds),
+          )
+        ) {
+          batchRunIds = retained;
+          for (const entry of entries) {
+            entry.requesterSettleWake!.batchRunIds = retained;
+          }
+          rearmGeneration = generationId;
+          return;
+        }
         throw new SubagentRegistryWriteError(
           "committed",
           new Error("Prepared requester cohort no longer has its complete paused owner"),
           "superseded",
         );
       }
+      if (pauseRequester) {
+        markSubagentRunPausedAfterYield({ entry: pauseRequester });
+      }
+      const generation =
+        !requesterAlreadyDeliveredFinal &&
+        (requesterYielded || new Set(entries.map((e) => e.childSessionKey)).size < entries.length)
+          ? nextRearmGeneration(entries)
+          : undefined;
+      rearmGeneration = requesterYielded ? generation : undefined;
       const retired = new Set<string>();
-      if (params.requesterYielded && !requesterAlreadyDeliveredFinal && !preparedCohort) {
-        rearmGeneration = nextRearmGeneration(entries);
-        const progressOperationId = params.progressPresentation?.operationId;
-        for (const entry of entries) {
-          const existing = entry.requesterSettleWake;
-          const completionEnded = typeof entry.execution.endedAt === "number";
+      for (const entry of entries) {
+        if (generation !== undefined) {
+          const pauseNotice = entry.requesterSettleWake?.pauseNotice;
           entry.requesterSettleWake = {
-            ...(existing?.pauseNotice ? { pauseNotice: existing.pauseNotice } : {}),
+            ...(pauseNotice ? { pauseNotice } : {}),
             status: "pending",
             attemptCount: 0,
             batchRunIds,
-            requesterYieldBatch: true,
-            requesterRunId: requesterTurnRunId,
-            yieldedFinalDeliverable: true,
-            ...(completionEnded ? { afterRequesterYield: true } : {}),
-            rearmGeneration,
-            progressOperationId,
+            rearmGeneration: generation,
           };
-        }
-      } else if (!preparedCohort) {
-        const completionGeneration =
-          !requesterAlreadyDeliveredFinal &&
-          new Set(entries.map((entry) => entry.childSessionKey)).size < entries.length
-            ? nextRearmGeneration(entries)
-            : undefined;
-        for (const entry of entries) {
-          if (completionGeneration !== undefined) {
-            const existing = entry.requesterSettleWake;
-            entry.requesterSettleWake = {
-              ...(existing?.pauseNotice ? { pauseNotice: existing.pauseNotice } : {}),
-              status: "pending",
-              attemptCount: 0,
-              batchRunIds,
-              rearmGeneration: completionGeneration,
-            };
-          }
-          if (entry.delivery) {
-            delete entry.delivery.requesterVisibleFinal;
-          }
-          if (requesterAlreadyDeliveredFinal) {
-            entry.requesterSettleWake = undefined;
-          }
-          if (
-            entry.completionTarget === "parent" &&
-            typeof entry.execution.endedAt === "number" &&
-            entry.delivery?.status === "pending"
-          ) {
-            entry.delivery.windowStartedAt ??= Date.now();
-            entry.delivery.deadlineAt ??=
-              entry.delivery.windowStartedAt + SESSION_DELIVERY_DEADLINE_MS;
-          }
-          if (isSubagentRetirementSettled(entry)) {
-            retired.add(entry.runId);
+          if (needsCohortRelease) {
+            const wake = entry.requesterSettleWake;
+            wake.requesterYieldBatch = true;
+            wake.requesterRunId = requesterTurnRunId;
+            wake.yieldedFinalDeliverable = true;
+            wake.progressOperationId = params.progressPresentation?.operationId;
+            if (hasSubagentRunEnded(entry)) {
+              wake.afterRequesterYield = true;
+            }
+            continue;
           }
         }
-      }
-      if (pauseRequester) {
-        markSubagentRunPausedAfterYield({ entry: pauseRequester });
+        if (entry.delivery) {
+          delete entry.delivery.requesterVisibleFinal;
+        }
+        if (requesterAlreadyDeliveredFinal) {
+          entry.requesterSettleWake = undefined;
+        }
+        if (
+          entry.completionTarget === "parent" &&
+          typeof entry.execution.endedAt === "number" &&
+          entry.delivery?.status === "pending"
+        ) {
+          entry.delivery.windowStartedAt ??= Date.now();
+          entry.delivery.deadlineAt ??=
+            entry.delivery.windowStartedAt + SESSION_DELIVERY_DEADLINE_MS;
+        }
+        if (isSubagentRetirementSettled(entry)) {
+          retired.add(entry.runId);
+        }
       }
       return retired;
     },
@@ -613,9 +605,9 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
       trackSubagentProgressYield(requesterTurnRunId, entries);
       promoteFollowupYield({ requesterTurnRunId, entries, rearmGeneration });
       promoteRequesterCronAuthority({ requesterTurnRunId, batch: entries, rearmGeneration });
-      if (rearmGeneration !== undefined && params.requesterAgentId) {
+      if (rearmGeneration !== undefined && requesterAgentId) {
         promoteRequesterFinalAttachment({
-          requesterAgentId: params.requesterAgentId,
+          requesterAgentId,
           requesterSessionKey,
           requesterTurnRunId,
           batchRunIds,
@@ -632,8 +624,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
         }
         if (
           entry.completionTarget === "parent" &&
-          typeof entry.execution.endedAt === "number" &&
-          params.runs.has(entry.runId)
+          hasSubagentRunEnded(entry) &&
+          runs.has(entry.runId)
         ) {
           params.schedule(entry.runId, entry, "completion");
         }
@@ -643,14 +635,9 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
         if (ready) {
           params.schedule(ready.runId, ready, "settle");
         }
-        return;
-      }
-      if (!entries.every((entry) => typeof entry.execution.endedAt === "number")) {
-        return;
-      }
-      if (!params.requesterYielded) {
+      } else if (!requesterYielded && entries.every(hasSubagentRunEnded)) {
         for (const entry of entries) {
-          if (params.runs.has(entry.runId)) {
+          if (runs.has(entry.runId)) {
             params.schedule(entry.runId, entry, "settle");
           }
         }

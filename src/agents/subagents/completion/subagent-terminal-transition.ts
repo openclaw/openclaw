@@ -16,6 +16,7 @@ import {
   clearDeliveryState,
   ensureCompletionState,
   disarmDiscardedRun,
+  isTerminalDiscardedSubagentRun,
   recordRequesterHandoff,
 } from "../registry/subagent-delivery-state.js";
 import {
@@ -587,7 +588,7 @@ function planCleanupBookkeeping(
   params: CleanupBookkeepingParams,
   suppressSessionEffects: boolean,
 ) {
-  const discarded = entry.delivery?.status === "discarded";
+  const discarded = isTerminalDiscardedSubagentRun(entry);
   const skipWake = params.skipRequesterSettleWake || discarded;
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
   const completed = !params.provisionalKill && !entry.collect;
@@ -600,14 +601,15 @@ function planCleanupBookkeeping(
         entry.suppressAnnounceReason !== "killed"));
   const retireImmediately = retireAfterSettle && skipWake && !params.retainForCleanup;
   const wakeRequester = completed && !skipWake;
+  if (discarded && !params.provisionalKill) {
+    disarmDiscardedRun(entry);
+  }
   if (!params.provisionalKill && !retireImmediately) {
     entry.cleanupCompletedAt = params.completedAt;
     if (suppressSessionEffects) {
       entry.execution.suppressSessionEffects = true;
     }
-    if (discarded) {
-      disarmDiscardedRun(entry);
-    } else if (entry.collect) {
+    if (entry.collect) {
       entry.requesterSettleWake = undefined;
     } else if (wakeRequester) {
       if (retireAfterSettle) {

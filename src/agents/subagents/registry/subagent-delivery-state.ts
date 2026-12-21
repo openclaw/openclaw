@@ -199,10 +199,8 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
   if (entry.delivery?.status === "in_progress" && !entry.delivery.queueId) {
     entry.delivery = { ...entry.delivery, status: "pending" };
   }
-  if (entry.delivery?.status === "discarded") {
-    if (entry.execution.status === "terminal") {
-      disarmDiscardedRun(entry);
-    }
+  if (isTerminalDiscardedSubagentRun(entry)) {
+    disarmDiscardedRun(entry);
   } else if (entry.cleanupHandled === true && typeof entry.cleanupCompletedAt !== "number") {
     entry.cleanupHandled = false;
   }
@@ -305,13 +303,19 @@ export function recordRequesterHandoff(entry: SubagentRunRecord, blockingRunId?:
   });
 }
 
+export function isTerminalDiscardedSubagentRun(
+  entry: Pick<SubagentRunRecord, "execution" | "delivery">,
+) {
+  return entry.execution?.status === "terminal" && entry.delivery?.status === "discarded";
+}
+
 export function isDeliveryTerminalForRequesterSettle(
-  entry: Pick<SubagentRunRecord, "delivery" | "pauseReason" | "requesterSettleWake">,
+  entry: Pick<SubagentRunRecord, "execution" | "delivery" | "pauseReason" | "requesterSettleWake">,
 ): boolean {
   return (
     entry.delivery?.status === "delivered" ||
     (entry.delivery?.status === "not_required" && !isSubagentPausedByYield(entry)) ||
-    entry.delivery?.status === "discarded" ||
+    isTerminalDiscardedSubagentRun(entry) ||
     entry.delivery?.disposition === "delivered" ||
     entry.requesterSettleWake?.afterRequesterYield === true
   );

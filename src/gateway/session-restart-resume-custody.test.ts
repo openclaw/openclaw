@@ -626,6 +626,7 @@ it.each(["profile", "unattributed"] as const)(
         completion: { required: true, resultText: saved },
         delivery: { status: "pending" },
         pauseReason: "sessions_yield",
+        waitForMessage: true,
         requesterSettleWake: { status: "pending", attemptCount: 0 },
       });
       subagentRuns.set(child.runId, child);
@@ -643,6 +644,7 @@ it.each(["profile", "unattributed"] as const)(
         expect(subagentRuns.isCompletionAuthorityRetired(settled!)).toBe(true);
         expect(settled?.delivery?.status).toBe("discarded");
         expect(settled?.pauseReason).toBeUndefined();
+        expect(settled?.waitForMessage).toBeUndefined();
         expect(settled?.requesterSettleWake).toBeUndefined();
         expect(settled?.suppressCompletionDelivery).toBe(true);
         expect(settled?.completion).toEqual(child.completion);

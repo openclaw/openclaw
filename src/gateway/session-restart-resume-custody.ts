@@ -7,7 +7,10 @@ import {
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "../agents/subagents/registry/subagent-delivery-state.js";
+import {
+  disarmDiscardedRun,
+  hasConsumedRequesterInput,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { matchesCorrectionRequester } from "../agents/subagents/registry/subagent-late-exec-completion.js";
 import {
   getCurrentSubagentRunOwner,
@@ -529,12 +532,9 @@ async function settleRefusedRestartCompletions(params: {
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
         }
-        postimages.set(current.runId, {
+        const next: SubagentRunRecord = {
           ...current,
           suppressCompletionDelivery: true,
-          pauseReason: undefined,
-          waitForMessage: undefined,
-          requesterSettleWake: undefined,
           delivery: {
             ...current.delivery,
             status: "discarded",
@@ -543,7 +543,9 @@ async function settleRefusedRestartCompletions(params: {
             nextAttemptAt: undefined,
             lastError: notice,
           },
-        });
+        };
+        disarmDiscardedRun(next);
+        postimages.set(next.runId, next);
       }
       return { value: undefined, postimages };
     },

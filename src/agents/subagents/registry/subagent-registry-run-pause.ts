@@ -9,6 +9,7 @@ import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js
 import {
   clearDeliveryState,
   ensureCompletionState,
+  isTerminalDiscardedSubagentRun,
   resetRequesterSettleWakeRetry,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
@@ -201,7 +202,7 @@ export function markSubagentRunPausedAfterYield(params: {
     (shouldSuppressSubagentSessionEffects(entry) &&
       (resolveSubagentChildAuthority(entry).status !== "legacy-unverified" ||
         (entry.execution.status === "terminal" && !isSubagentPausedByYield(entry)))) ||
-    entry.delivery?.status === "discarded" ||
+    isTerminalDiscardedSubagentRun(entry) ||
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED ||
     entry.suppressAnnounceReason === "killed" ||
     (entry.cleanup === "delete" && Number.isFinite(entry.deleteCleanupDispatchedAt))
