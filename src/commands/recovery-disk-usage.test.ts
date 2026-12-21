@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { readMigrationArtifactIdentity } from "../infra/session-sqlite-migration-artifact.js";
@@ -27,7 +28,7 @@ import { buildStatusCommandOverviewRows } from "./status-overview-rows.js";
 import { createStatusCommandOverviewRowsParams } from "./status.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-it("reports logical bytes and distinct eligibility counts by kind through status text", async () => {
+it("reports recovery eligibility when the state database exceeds the metadata budget", async () => {
   await withOpenClawTestState({ label: "recovery-usage", applyEnv: true }, async (state) => {
     const root = resolveUpdateCaptureRoot(state.stateDir);
     fs.mkdirSync(root, { recursive: true });
@@ -57,6 +58,10 @@ it("reports logical bytes and distinct eligibility counts by kind through status
       fs.mkdirSync(path.join(root, runId));
       fs.writeFileSync(path.join(root, runId, UPDATE_CAPTURE_PRIVACY_MARKER), "");
       fs.writeFileSync(path.join(root, runId, "original"), Buffer.alloc(bytes));
+    }
+    {
+      using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));
+      db.exec("CREATE TABLE padding AS SELECT zeroblob(3 * 1024 * 1024) AS data");
     }
     const doctor = `doctor-${randomUUID()}`;
     fs.mkdirSync(path.join(root, doctor));
@@ -91,16 +96,16 @@ it("reports logical bytes and distinct eligibility counts by kind through status
   });
 });
 
-it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
+it.each(["entry-limit", "history-byte-limit", "time-limit"] as const)(
   "returns an honest incomplete result at %s without changing recovery files",
   async (reason) => {
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
-      if (reason === "metadata-byte-limit") {
-        fs.writeFileSync(
-          state.statePath("state", "openclaw.sqlite"),
-          Buffer.alloc(3 * 1024 * 1024),
-        );
+      if (reason === "history-byte-limit") {
+        const database = state.statePath("state", "openclaw.sqlite");
+        fs.writeFileSync(database, "");
+        fs.truncateSync(database, 64 * 1024 * 1024);
+        fs.writeFileSync(`${database}-wal`, "x");
       }
       const original = state.statePath("state", "openclaw.sqlite.pre-startup-migration-old.bak");
       fs.writeFileSync(original, "keep me");
@@ -123,7 +128,8 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
       expect(usage.incompleteReasons).toContain(reason);
       expect(formatRecoveryDiskUsage(usage)).toContain("Incomplete estimate");
       expect(fs.readFileSync(original, "utf8")).toBe("keep me");
-      if (reason === "metadata-byte-limit") {
+      if (reason === "history-byte-limit") {
+        expect(usage.incompleteReasons).toContain("eligibility-not-verified");
         expect(usage.total).toMatchObject({ count: 1, logicalBytes: 7 });
       }
     });

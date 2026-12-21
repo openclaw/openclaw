@@ -2,14 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { hasErrnoCode } from "../infra/errno.js";
+import { MAX_CLI_INSPECTION_SNAPSHOT_BYTES } from "../infra/sqlite-snapshot-policy.js";
 
 export class RecoveryInventoryScan {
   readonly reasons = new Set<string>();
   private entries = 0;
-  private metadataBytes = 0;
+  private readonly remainingBytes = {
+    metadata: 2 * 1024 * 1024,
+    history: MAX_CLI_INSPECTION_SNAPSHOT_BYTES,
+  };
   private readonly startedAt = performance.now();
 
-  private readonly limits = { entries: 2_000, metadataBytes: 2 * 1024 * 1024, timeMs: 150 };
+  private readonly limits = { entries: 2_000, timeMs: 150 };
 
   get incomplete() {
     return this.reasons.size > 0;
@@ -51,7 +55,7 @@ export class RecoveryInventoryScan {
     }
   }
 
-  metadata(file: string): boolean {
+  metadata(file: string, budget: "metadata" | "history" = "metadata"): boolean {
     if (!this.available()) {
       return false;
     }
@@ -64,11 +68,11 @@ export class RecoveryInventoryScan {
         this.reasons.add("metadata-alias-or-nonregular");
         return false;
       }
-      if (this.metadataBytes + stat.size > this.limits.metadataBytes) {
-        this.reasons.add("metadata-byte-limit");
+      if (stat.size > this.remainingBytes[budget]) {
+        this.reasons.add(`${budget}-byte-limit`);
         return false;
       }
-      this.metadataBytes += stat.size;
+      this.remainingBytes[budget] -= stat.size;
       return true;
     } catch {
       this.reasons.add("unreadable-metadata");

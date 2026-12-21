@@ -6,10 +6,10 @@ import { readSqliteImageSizeBytes } from "./sqlite-schema-catalog.js";
 
 export const MAX_SNAPSHOT_ATTEMPTS = 10;
 export const SQLITE_SOURCE_READ_BUSY_TIMEOUT_MS = 30_000;
+export const MAX_CLI_INSPECTION_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 
 const SNAPSHOT_RETRY_BASE_MS = 10;
 const SNAPSHOT_RETRY_MAX_MS = 80;
-const MAX_CLI_INSPECTION_SNAPSHOT_BYTES = 64 * 1024 * 1024;
 
 export function sqliteSnapshotSourceFileSize(pathname: string): number {
   try {
