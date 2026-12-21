@@ -9,7 +9,6 @@ import {
   type BindingRequest,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { OpenClawIdStatusResult } from "./types.ts";
 
 export type FormerPeople = {
   ownerDevices: { label: string; state: "waiting" | "reconnected" }[];
@@ -37,26 +36,6 @@ export function distinguishMembers<T extends { accountId: string; label: string 
   });
 }
 
-export function remoteSetupMode(status: OpenClawIdStatusResult) {
-  if (status.channel !== "local_operator" || status.status.state === "off") {
-    return null;
-  }
-  if (status.pendingSetup) {
-    return "resume";
-  }
-  if (status.upgrade) {
-    return "upgrade";
-  }
-  if (status.protocol?.active === "v2" && status.link.linked && status.owner) {
-    return "people";
-  }
-  return !status.link.linked &&
-    status.protocol?.active === null &&
-    status.protocol.offered === "v2" &&
-    status.remoteAccessSetup === "local"
-    ? "setup"
-    : null;
-}
 export async function supportsOwnerKit() {
   try {
     const probe = await nativeRecoveryMlDsa87.derive(new Uint8Array(32));

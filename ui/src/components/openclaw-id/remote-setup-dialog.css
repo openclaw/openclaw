@@ -94,7 +94,7 @@
 }
 .remote-setup .id-reset__confirm {
   align-items: center;
-  cursor: pointer;
+  cursor: var(--cursor-action);
 }
 .remote-setup .id-reset__confirm input {
   flex-shrink: 0;

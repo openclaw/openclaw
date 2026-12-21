@@ -6,7 +6,7 @@ import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { pauseOwnerApprovalNotifications } from "../../lib/openclaw-id/owner-approval-notifications.ts";
-import { remoteSetupMode, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
+import type { FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
 import type { OpenClawIdStatusResult } from "../../lib/openclaw-id/types.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -31,6 +31,26 @@ const menus = new WeakMap<
 >();
 export function remoteSetupAction(gateway: ApplicationGateway) {
   return menus.get(gateway)?.();
+}
+function remoteSetupMode(status: OpenClawIdStatusResult) {
+  if (status.channel !== "local_operator" || status.status.state === "off") {
+    return null;
+  }
+  if (status.pendingSetup) {
+    return "resume";
+  }
+  if (status.upgrade) {
+    return "upgrade";
+  }
+  if (status.protocol?.active === "v2" && status.link.linked && status.owner) {
+    return "people";
+  }
+  return !status.link.linked &&
+    status.protocol?.active === null &&
+    status.protocol.offered === "v2" &&
+    status.remoteAccessSetup === "local"
+    ? "setup"
+    : null;
 }
 function interrupted(hostname: string | undefined, value?: boolean) {
   if (!hostname) {

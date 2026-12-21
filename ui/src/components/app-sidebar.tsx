@@ -38,9 +38,6 @@ import { createSidebarScroll } from "./sidebar-context-controller.ts";
 import { equalSidebarContext, selectSidebarContext } from "./sidebar-context-state.ts";
 import { createSidebarPeople } from "./sidebar-people.ts";
 
-const RemoteSetupBanner = lazy(() => import("./openclaw-id/remote-setup-banner.tsx"), {
-  export: "RemoteSetupBanner",
-});
 const OpenClawIdNotifications = lazy(() => import("./openclaw-id/notifications.tsx"), {
   export: "OpenClawIdNotifications",
 });
@@ -416,13 +413,11 @@ function AppSidebarContent(
         return snapshotProjection.read().saved;
       },
     },
-    () => (
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <RemoteSetupBanner />
-        </Loading>
-      </Show>
-    ),
+    <Show when={applicationConfig.read().openclawIdEnabled}>
+      <Loading>
+        <OpenClawIdNotifications />
+      </Loading>
+    </Show>,
   );
   const subtitleRefresh = createTimeout(() => {
     owner.sessionProjection.invalidate();
@@ -469,16 +464,7 @@ function AppSidebarContent(
       disconnectSidebarOwner(host);
     };
   });
-  return (
-    <>
-      {content}
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <OpenClawIdNotifications />
-        </Loading>
-      </Show>
-    </>
-  );
+  return content;
 }
 
 export type AppSidebarMethods = {

@@ -4,6 +4,7 @@ import { bindOwnerApprovalNotifications } from "../../lib/openclaw-id/owner-appr
 import { useApplication } from "../../lib/reactive/context.ts";
 import { bindJoinRequestPrompt } from "./join-request-prompt.tsx";
 import { bindOwnerAlertLink } from "./owner-alert-link.ts";
+import { RemoteSetupBanner } from "./remote-setup-banner.tsx";
 
 export function OpenClawIdNotifications() {
   const context = useApplication();
@@ -19,5 +20,5 @@ export function OpenClawIdNotifications() {
       end();
     };
   });
-  return null;
+  return <RemoteSetupBanner />;
 }
