@@ -37,7 +37,7 @@ export class AcpTranslatorAgentEvents {
     private readonly log: (msg: string) => void,
   ) {}
 
-  async handleAgentEvent(payload: unknown): Promise<void> {
+  async handleAgentEvent(payload: unknown, source: "live" | "history"): Promise<void> {
     if (!isRecord(payload)) {
       return;
     }
@@ -96,7 +96,7 @@ export class AcpTranslatorAgentEvents {
       if (isNewPreamble && projection.retainedText !== undefined) {
         sent = "";
         const retained = projection.retainedText.trimEnd();
-        const answer = pending.sentText ?? "";
+        const answer = pending.liveTextBaseAfterTool ?? pending.sentText ?? "";
         if (answer.startsWith(retained)) {
           const preview = answer.slice(retained.length).replace(/^\n+/, "");
           if (text.startsWith(preview) || preview.startsWith(text)) {
@@ -105,6 +105,7 @@ export class AcpTranslatorAgentEvents {
         }
         preceding = retained.startsWith(answer) ? retained.slice(answer.length) : "";
         pending.sentText = retained;
+        pending.liveTextBaseAfterTool = undefined;
         pending.retainedTextAfterReset = undefined;
         pending.streamMessage = mergeChatStreamMessage(pending.streamMessage, {
           deltaText: retained,
@@ -176,8 +177,8 @@ export class AcpTranslatorAgentEvents {
         if (pending.toolCalls.has(toolCallId)) {
           return;
         }
-        if (pending.retainedTextAfterReset !== undefined) {
-          pending.sentText = pending.retainedTextAfterReset;
+        if (source === "live" && pending.retainedTextAfterReset !== undefined) {
+          pending.liveTextBaseAfterTool = pending.retainedTextAfterReset;
           pending.retainedTextAfterReset = undefined;
         }
         if (typeof data.textLengthBeforeTool === "number") {

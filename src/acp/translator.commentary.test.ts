@@ -313,6 +313,7 @@ it("replays tools completed offline from committed history without duplicating l
   });
   await h.round("live");
   await h.chat(narration);
+  await h.chat("", { replace: true, deltaText: "" });
   h.request.mockImplementation(async (method, params) => {
     if (method === "agent.wait") {
       return { status: "ok", terminalReply: { disposition: "visible" } };
@@ -401,6 +402,7 @@ it("finishes the answer after reconnecting during an unseen tool call", async ()
     method === "chat.history" ? { inFlightRun: { runId, text, events: [start, next] } } : {},
   );
   await h.chat(text);
+  await h.chat("", { replace: true, deltaText: "" });
   h.agent.handleGatewayDisconnect("closed");
   h.agent.handleGatewayReconnect();
   await h.chat(text + "\n\nThe file");
@@ -501,6 +503,20 @@ it.each([
       ? ["First answer.\n\nChecking again."]
       : ["First answer.", "\n\nChecking again."];
     expect(h.updates()).toEqual([...prefix, ...readUpdates, "\n\nDone."]);
+  },
+);
+
+it.each([
+  { body: "Checking.\n\nDone.", remainder: "\n\nDone." },
+  { body: "Done.", remainder: "Done." },
+])(
+  "delivers only the unsent part of a final-only body after a live tool: $body",
+  async ({ body, remainder }) => {
+    await h.chat("Checking.");
+    await h.chat("", { replace: true, deltaText: "" });
+    await h.round("read");
+    await expect(h.finish(body)).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.updates()).toEqual(["Checking.", "read:in_progress", "read:completed", remainder]);
   },
 );
 

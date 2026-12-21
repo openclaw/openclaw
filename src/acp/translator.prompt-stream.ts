@@ -174,7 +174,7 @@ export class AcpTranslatorPromptStream {
                   (typeof isError === "boolean" || result !== undefined)))
             ) {
               missingTools.delete(toolCallId);
-              await this.agentEvents.handleAgentEvent(event);
+              await this.agentEvents.handleAgentEvent(event, "history");
             }
           }
           if (missingTools.size > 0) {
@@ -310,8 +310,10 @@ export class AcpTranslatorPromptStream {
             .map((block) => block[field] ?? "")
             .join("\n")
             .trimEnd();
-          const delivered = pending[sentField] ?? "";
-          if (state === "delta" && blockType === "text") {
+          const isTextDelta = state === "delta" && blockType === "text";
+          const delivered =
+            (isTextDelta ? pending.liveTextBaseAfterTool : undefined) ?? pending[sentField] ?? "";
+          if (isTextDelta) {
             if (
               payload.replace === true &&
               fullText !== undefined &&
@@ -337,6 +339,9 @@ export class AcpTranslatorPromptStream {
             continue;
           }
           pending[sentField] = fullText;
+          if (blockType === "text") {
+            pending.liveTextBaseAfterTool = undefined;
+          }
           await this.emitPromptChunk(pending, kind, fullText.slice(sent.length));
           if (this.getPendingPrompt(sessionId, pending.idempotencyKey) !== pending) {
             return;
@@ -398,7 +403,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
     if (evt.event === "agent") {
-      await this.agentEvents.handleAgentEvent(evt.payload);
+      await this.agentEvents.handleAgentEvent(evt.payload, "live");
     }
   }
 
@@ -856,6 +861,12 @@ export class AcpTranslatorPromptStream {
     if (!fullText || fullText.startsWith(sent)) {
       return sent;
     }
+    if (
+      pending.liveTextBaseAfterTool !== undefined &&
+      fullText.startsWith(pending.liveTextBaseAfterTool)
+    ) {
+      return pending.liveTextBaseAfterTool;
+    }
     let boundary = pending.textLengthBeforeTool;
     if (boundary instanceof Promise) {
       const recovered = await boundary;
@@ -991,12 +1002,15 @@ export class AcpTranslatorPromptStream {
         ) {
           continue;
         }
-        await this.agentEvents.handleAgentEvent({
-          sessionKey: pending.sessionKey,
-          runId: pending.idempotencyKey,
-          stream: "tool",
-          data,
-        });
+        await this.agentEvents.handleAgentEvent(
+          {
+            sessionKey: pending.sessionKey,
+            runId: pending.idempotencyKey,
+            stream: "tool",
+            data,
+          },
+          "history",
+        );
       }
     }
     return noReply ? { outputText: "" } : reply;
