@@ -3865,7 +3865,6 @@ class NodeRuntime internal constructor(
     check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
     val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
     check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
-    setVoiceCaptureMode(VoiceCaptureMode.Off)
     check(setCameraAudioCaptureActive(true)) { "Microphone is busy. Stop other recording and try again." }
     return ai.openclaw.app.voice
       .LiveCameraSession(

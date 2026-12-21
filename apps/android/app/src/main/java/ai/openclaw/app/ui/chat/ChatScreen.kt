@@ -3617,8 +3617,8 @@ private fun ChatComposer(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
               IconButton(
-                enabled = ownerReady && inputEnabled && !dictationState.isActive,
-                onClick = { if (ownerReady) onStartLiveCamera() },
+                enabled = ownerReady && inputEnabled && !dictationState.isActive && !talkActive,
+                onClick = { if (ownerReady && !talkActive) onStartLiveCamera() },
                 modifier = Modifier.size(ClawTheme.spacing.touchTarget),
               ) {
                 Icon(Icons.Default.Videocam, contentDescription = nativeString("Start live camera"), tint = ClawTheme.colors.textMuted)

@@ -127,6 +127,8 @@ internal fun LiveCameraDialog(
     cameraLease?.close()
     cameraLease = null
     session?.let(viewModel::closeLiveCameraSession)
+    session = null
+    cameraPending = false
     connected = false
     sharing = false
   }
@@ -325,7 +327,8 @@ internal fun LiveCameraDialog(
                     context = it,
                     isCurrent = owner::isCurrent,
                     cameraAllowed = { cameraLease != null },
-                    onMessage = { message ->
+                    onMessage = cameraMessage@{ message ->
+                      if (session !== owner || !owner.isCurrent()) return@cameraMessage
                       when (message.optString("type")) {
                         "offer" -> {
                           scope.launch {
@@ -336,8 +339,10 @@ internal fun LiveCameraDialog(
                               viewModel.closeLiveCameraSession(owner)
                               throw failure
                             } catch (failure: Exception) {
-                              error = failure.message ?: nativeString("Could not connect live camera.")
-                              stop()
+                              if (session === owner) {
+                                error = failure.message ?: nativeString("Could not connect live camera.")
+                                stop()
+                              }
                             }
                           }
                         }
