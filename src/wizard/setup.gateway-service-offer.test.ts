@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ServiceOwnershipRefusalError } from "../daemon/service-inspection-error.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
 import { canOfferGatewayServiceForOnboarding } from "./setup.gateway-service-offer.js";
 
@@ -95,5 +96,25 @@ describe("canOfferGatewayServiceForOnboarding", () => {
 
     vi.stubEnv("OPENCLAW_WRAPPER", "/home/test/.local/bin/openclaw-dev-box");
     await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
+  });
+
+  it("withholds the offer instead of failing when the existing-service check fails inside distrobox", async () => {
+    Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
+    vi.stubEnv("OPENCLAW_WRAPPER", undefined);
+    installed.mockRejectedValue(
+      Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+    );
+    await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(false);
+
+    setHostUserRuntime("private");
+    await expect(canOfferGatewayServiceForOnboarding()).resolves.toBe(true);
+
+    const refusal = new ServiceOwnershipRefusalError("systemd-manager-changed");
+    installed.mockRejectedValue(refusal);
+    await expect(canOfferGatewayServiceForOnboarding()).rejects.toBe(refusal);
   });
 });

@@ -120,6 +120,57 @@ describe("ensureGatewayServiceForOnboarding", () => {
       expect(service.install).not.toHaveBeenCalled();
     });
 
+    it("keeps the install off and reports why when the existing-service check fails", async () => {
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "container-host" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /couldn't check whether a Gateway service is already installed\.\nDetails: EACCES: permission denied\nRun the Gateway in the container instead: openclaw gateway run/u,
+        ),
+        "Gateway service",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("asks before installing when the check fails in a box with its own user manager", async () => {
+      setHostUserRuntime("private");
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "explicit" });
+      expect(prompter.confirm).toHaveBeenCalledOnce();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("stops if setup is cancelled during the existing-service check", async () => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      service.hasInstalledDefinition.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        throw new Error("inspection interrupted");
+      });
+      const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
+      const setup = scope.run(() => ensureGatewayServiceForOnboarding(args));
+      await expect(setup).rejects.toBe(cancelled);
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
     it("keeps the existing-service menu for a service that already exists", async () => {
       const prompter = createWizardPrompter(undefined, { defaultSelect: "skip" });
 
