@@ -19,12 +19,14 @@ import {
 } from "../cli-runner.test-helpers.js";
 import * as maintenance from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { persistApprovedCliUserTurnTranscript } from "./cli-run-transcript.js";
 import { executePreparedCliRun } from "./execute.js";
 import { prepareCliRunContext } from "./prepare.js";
 import {
   resetCliRunnerPrepareTestDeps,
   setCliRunnerPrepareTestDeps,
 } from "./prepare.test-support.js";
+import { loadCliSessionPromptContext } from "./session-history.js";
 
 describe("CLI durable session context", () => {
   let fixture: ReturnType<typeof createCliRunnerPrepareFixture>;
@@ -470,11 +472,37 @@ describe("CLI durable session context", () => {
         },
       });
     });
-    const context = await history.prepare({ sessionKey: sessionTarget.sessionKey });
+    const prompt = "Compare the notes\n\n[Image]\nDescription:\nA lighthouse";
+    const transcriptPrompt = "Transcript:\nCompare the notes";
+    const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: transcriptPrompt, media, idempotencyKey: "audio-input" },
+      target: {
+        ...sessionTarget,
+        sessionEntry: { sessionId: sessionTarget.sessionId, updatedAt: 1 },
+      },
+    });
+    const context = await history.prepare({
+      sessionKey: sessionTarget.sessionKey,
+      prompt,
+      transcriptPrompt,
+      userTurnTranscriptRecorder: recorder,
+    });
     try {
       expect(wait).toHaveBeenCalledExactlyOnceWith(sessionTarget.sessionKey);
       expect(context.params.prompt).toContain("FACT_AFTER_MAINTENANCE");
-      expect(context.params.transcriptPrompt).toBe("latest ask");
+      expect(context.params.transcriptPrompt).toBe(transcriptPrompt);
+      await persistApprovedCliUserTurnTranscript(context.params);
+      expect(recorder.getPersistedMessage?.()).toMatchObject({
+        content: transcriptPrompt,
+        __openclaw: { media },
+      });
+      const replay = await loadCliSessionPromptContext({
+        sessionTarget,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      });
+      expect(replay.reseedMessages).toMatchObject([{ role: "user", content: prompt }]);
     } finally {
       await context.preparedBackend.cleanup?.();
     }

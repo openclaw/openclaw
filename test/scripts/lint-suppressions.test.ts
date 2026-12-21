@@ -171,7 +171,6 @@ describe("production lint suppressions", () => {
         "scripts/perf/ci-observation-collection-measure.mjs|typescript/unbound-method|1",
         "scripts/perf/command-capture-pool-retention.ts|typescript/unbound-method|2",
         "scripts/perf/diagnostic-profile-measure.ts|typescript/unbound-method|1",
-        "scripts/perf/doctor-transcript-heap-probe.cjs|typescript/unbound-method|3",
         "scripts/perf/gateway-runtime-exit-listeners-preload.mjs|unicorn/require-post-message-target-origin|1",
         "scripts/perf/idle-gateway-measure-preload.mjs|no-underscore-dangle|2",
         "scripts/perf/idle-gateway-measure-preload.mjs|unicorn/require-post-message-target-origin|1",

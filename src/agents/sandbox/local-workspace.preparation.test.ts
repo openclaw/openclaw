@@ -1,15 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { projectionOperations } from "../../gateway/worker-environments/local-workspace-state.js";
 import type { LocalWorkspaceOwner } from "../../gateway/worker-environments/local-workspace-types.js";
 import { withOpenClawStateLeaseAsync } from "../../state/openclaw-state-lease.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import * as allocation from "../worktrees/allocation.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "../worktrees/capacity-contract.js";
 import {
@@ -175,9 +172,9 @@ it.for([false, true])(
     vi.spyOn(fs, "statfsSync").mockReturnValue(
       createWorktreeCapacityStatfs(fs.statfsSync(roots.root), 6 * GiB),
     );
-    const reserved = createDeferred();
+    const reserved = createTestCheckpoint();
     const release = createDeferred();
-    const waiting = createDeferred();
+    const waiting = createTestCheckpoint();
     const wait = allocation.waitForWorktreeCapacity;
     vi.spyOn(allocation, "waitForWorktreeCapacity").mockImplementation((...args) => {
       waiting.resolve();
@@ -205,10 +202,7 @@ it.for([false, true])(
     );
     let preparing: ReturnType<typeof prepareLocalSandboxWorkspace> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(reserved.promise, holder, "Disk reservation did not start"),
-        signal,
-      );
+      await reserved.waitBefore(holder, "Disk reservation did not start", signal);
       preparing = prepareLocalSandboxWorkspace({
         cfg: {},
         agentId: fixture.owner.agentId,
@@ -221,10 +215,7 @@ it.for([false, true])(
           }
         },
       });
-      await withinTest(
-        awaitGateBeforeSettlement(waiting.promise, preparing, "Disk contention did not wait"),
-        signal,
-      );
+      await waiting.waitBefore(preparing, "Disk contention did not wait", signal);
       await withOpenClawStateLeaseAsync(
         {
           scope: WORKTREE_MUTATION_LEASE_SCOPE,

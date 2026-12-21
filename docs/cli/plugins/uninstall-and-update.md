@@ -227,10 +227,10 @@ replacement. Before stopping services or channels, replacement waits up to
 keeps serving during this drain, so a pending reload does not make `/readyz` fail.
 Gateway status and logs show the queued work count and deadline; the command waits
 for the final applied receipt. Successful publication emits `plugins.changed` and
-logs the applied replacement. If work exceeds the budget, the reload fails once
-and the previous generation resumes serving; unfinished runs are not forcibly
-disposed. Retry `openclaw plugins reload <id>` after that work finishes, or use
-`openclaw plugins reload <id> --wait` for a longer, ten-minute drain budget.
+logs the applied replacement. If work exceeds the budget, the reload fails and
+the previous generation keeps serving; runs are not forcibly disposed. New
+versions or config changes apply once that work finishes. Same-version source
+edits, or `gateway.reload.mode: off`, need a retry afterward or `--wait`.
 New agent runs across the Gateway wait behind either reload until it finishes
 or rolls back; with `--wait`, admitted-work draining alone can delay scheduled
 work for ten minutes. Later cleanup and recovery have their own deadlines.

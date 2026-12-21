@@ -67,11 +67,11 @@ function mockRegistrySnapshot(index: ReturnType<typeof makeIndex>, source = "pro
   });
 }
 
-function prepareRegistry(config: OpenClawConfig = {}, source = "provided") {
+function prepareRegistry(config: OpenClawConfig, source: string) {
   const index = makeIndex();
   index.policyHash = resolveInstalledPluginIndexPolicyHash(config);
   mockRegistrySnapshot(index, source);
-  return { config, env: {}, index };
+  return { config };
 }
 
 describe("plugin metadata snapshot", () => {

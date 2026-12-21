@@ -4,11 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import * as sandboxWorkspace from "../../agents/sandbox/context.js";
@@ -272,17 +269,13 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
         abortSignal,
       });
     if (selection === "cancelled") {
-      const acquired = createDeferred();
-      const release = createDeferred();
+      const acquiredGate = createEnteredGate();
       const custody = workspaceStore.withLocalWorkspaceStore(
         { worktreeId: worktree.id },
-        async () => {
-          acquired.resolve();
-          await release.promise;
-        },
+        acquiredGate.wait,
       );
-      await acquired.promise;
-      const queued = createDeferred();
+      await acquiredGate.entered;
+      const queued = createTestCheckpoint();
       const withStore = workspaceStore.withLocalWorkspaceStore;
       const spy = vi
         .spyOn(workspaceStore, "withLocalWorkspaceStore")
@@ -295,14 +288,7 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
       const reason = createAgentRunDirectAbortError("rpc");
       const pending = stage(controller.signal);
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            queued.promise,
-            pending,
-            "staging bypassed reconciliation custody",
-          ),
-          testSignal,
-        );
+        await queued.waitBefore(pending, "staging bypassed reconciliation custody", testSignal);
         controller.abort(reason);
         await withinTest(
           expect(pending).rejects.toSatisfy(
@@ -313,7 +299,7 @@ it("stages managed session follow-ups in their projection and rejects unrelated 
         );
         expect(ctx.media![0]!.path).toBe(result.value.offloadedRefs[0]!.path);
       } finally {
-        release.resolve();
+        acquiredGate.release();
         await Promise.allSettled([custody, pending]);
         spy.mockRestore();
       }
@@ -463,9 +449,9 @@ it.for(["signal", "rpc"] as const)(
       respond,
     );
     const { admission, context } = upload;
-    const preparationEntered = createDeferred();
+    const preparationEntered = createTestCheckpoint();
     const parseRelease = createDeferred();
-    const cleanupEntered = createDeferred();
+    const cleanupEntered = createTestCheckpoint();
     const cleanupRelease = createDeferred();
     const parse = attachments.parseMessageWithAttachments;
     const parseSpy = vi
@@ -487,11 +473,7 @@ it.for(["signal", "rpc"] as const)(
       });
     const preparing = upload.prepare();
     try {
-      await awaitGateBeforeSettlement(
-        preparationEntered.promise,
-        preparing,
-        "offload did not reach the held boundary",
-      );
+      await preparationEntered.waitBefore(preparing, "offload did not reach the held boundary");
       assert(inboundPath, "the real attachment parser did not create an inbound file");
       if (interruption === "rpc") {
         expect(
@@ -505,11 +487,7 @@ it.for(["signal", "rpc"] as const)(
         admission.activeRunAbort.controller.abort(createAgentRunDirectAbortError("rpc"));
       }
       parseRelease.resolve();
-      await awaitGateBeforeSettlement(
-        cleanupEntered.promise,
-        preparing,
-        "cancellation bypassed media cleanup",
-      );
+      await cleanupEntered.waitBefore(preparing, "cancellation bypassed media cleanup");
       expect(upload.prepared).toBeUndefined();
       expect(admission.gatewayWorkAdmission.isActive()).toBe(true);
       expect(respond).not.toHaveBeenCalled();

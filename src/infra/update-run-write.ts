@@ -107,6 +107,7 @@ export function applyUpdateRunStep(
       "recovery-artifact-cleanup",
       "warning:recovery-artifact-cleanup",
       "diagnostic:recovery-artifact-cleanup",
+      "finalize:owed:service-definition",
       "plugins",
     ].some((name) => step.step === name || step.step.startsWith(`${name}:`))
   ) {

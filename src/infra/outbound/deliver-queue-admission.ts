@@ -106,6 +106,7 @@ export async function stageAndEnqueueOutboundDelivery(
     {
       stateDir,
       payloads: acceptedPayloads,
+      forceDocument: params.forceDocument,
       ...(params.deliveryCompletion?.kind === "pending-final" &&
       params.deliveryCompletion.commandOwnerReference !== undefined
         ? { artifactFormat: "command-owner-v1" as const }

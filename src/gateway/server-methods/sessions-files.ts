@@ -34,6 +34,7 @@ import {
 } from "../control-ui-assistant-media-device-folder.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { hasSessionReadAccessChanged } from "../session-sharing-policy.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { readSessionWorkerPlacementAsync } from "../worker-environments/session-placement-lifecycle.js";
 import { WORKSPACE_PREVIEW_MAX_BYTES } from "../workspace-file-limits.js";
 import {
@@ -101,6 +102,16 @@ async function handleSessionFilesRead(
   if (!agentId) {
     return;
   }
+  using timing =
+    context.logGateway &&
+    startSlowRequestDiagnostics<"scopedRead" | "root" | "load" | "read" | "send">(
+      context.logGateway,
+      "slow session files request",
+      `sessions.files.${request.kind}`,
+      "scopedRead",
+      undefined,
+      ["touchedFiles", "workspaceAccess", "workspaceList"],
+    );
   const retainedTransport = request.kind === "download" || request.kind === "preview";
   const read = await retainSessionScopedRead(options, params.sessionKey, agentId, {
     requireMaterialized: true,
@@ -112,7 +123,8 @@ async function handleSessionFilesRead(
   });
   let transportOwnsRead = false;
   let readAuthority: ReturnType<typeof createSessionFileReadAuthority> | undefined;
-  return withSessionFileRoot(
+  timing?.mark("root");
+  return await withSessionFileRoot(
     {
       ...params,
       agentId,
@@ -122,6 +134,7 @@ async function handleSessionFilesRead(
     },
     context.getRuntimeConfig(),
     async (source, assertSourceCurrent, readEntry) => {
+      timing?.mark("load");
       const hostRead = createSessionFileReadAuthority(options, {
         ...source,
         agentId,
@@ -163,9 +176,10 @@ async function handleSessionFilesRead(
           retainedTransport ? () => read?.assertCurrent() : assertSourceCurrent,
           assertReaderCurrent,
           request.kind === "list" ? undefined : request.params.path,
-          { deviceActivity: request.kind === "list" },
+          { deviceActivity: request.kind === "list", observeSpan: timing?.observeSpan },
         );
         assertReadCurrent = loaded.readPath?.assertCurrent;
+        timing?.mark("read");
         const repository = loaded.repository;
         retainedRepository = repository;
         assertCurrent();
@@ -292,17 +306,22 @@ async function handleSessionFilesRead(
             path: request.params.path,
             search: request.params.search,
           };
-          result =
-            repository?.kind === "stored"
-              ? await listRepositoryArtifacts(repository, query)
-              : repository
-                ? await repository.inspect("list", query)
-                : await listSessionWorkspaceFiles({
-                    ...loaded,
-                    ...query,
-                    assertCurrent,
-                    authorizeHostRead: hostRead.authorizeHostRead,
-                  });
+          const endWorkspaceList = timing?.observeSpan("workspaceList");
+          try {
+            result =
+              repository?.kind === "stored"
+                ? await listRepositoryArtifacts(repository, query)
+                : repository
+                  ? await repository.inspect("list", query)
+                  : await listSessionWorkspaceFiles({
+                      ...loaded,
+                      ...query,
+                      assertCurrent,
+                      authorizeHostRead: hostRead.authorizeHostRead,
+                    });
+          } finally {
+            endWorkspaceList?.();
+          }
           assertCurrent();
         } else if (request.kind === "assets") {
           result = await getSessionWorkspaceAssets({
@@ -351,6 +370,7 @@ async function handleSessionFilesRead(
           }
           result = fileResult;
         }
+        timing?.mark("send");
         const publish = () => {
           assertSourceCurrent();
           if (failure) {

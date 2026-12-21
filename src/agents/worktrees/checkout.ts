@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -43,7 +42,10 @@ import {
 } from "./preparation-timing.js";
 import { prepareWorktreeTemplate, retainWorktreeTemplate } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
-import type { ManagedTemplateRequest } from "./template-registry.js";
+import {
+  managedWorktreeTemplateCacheKey,
+  type ManagedTemplateRequest,
+} from "./template-registry.js";
 import type { WorktreeWaitBudget } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
@@ -69,6 +71,7 @@ type CheckoutOptions = WorktreeFilesystemOptions & {
   checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
   requireSpace: (cloneBytes?: number) => Promise<void>;
   readyTemplate?: Awaited<ReturnType<typeof readReadyManagedTemplate>>;
+  onColdTemplate?: (request: ManagedTemplateRequest) => Promise<boolean>;
 };
 
 type CheckoutResult = GitResult & { templateCloned?: true; recipe?: ManagedTemplateRequest };
@@ -107,16 +110,6 @@ function checkoutGitOptions(options: CheckoutOptions, cloneBytes?: number): GitC
   };
 }
 
-const templateCacheKey = (
-  options: Pick<CheckoutOptions, "commonDir" | "worktreeRoot" | "sourceOnly">,
-) =>
-  createHash("sha256")
-    .update(`${options.commonDir}\n${options.worktreeRoot}\n${options.sourceOnly === true}`)
-    .digest("hex");
-
-// The published template a create snapshots as-is. Background refresh owns its fetch,
-// advance and validation, so a create never waits for them. Only that owner writes a ready
-// template, and an advance unpublishes it first, so a create does not revalidate its files.
 // Templates are Gateway-owned, read-only snapshot sources. Accepted: a template modified on
 // disk outside OpenClaw produces a wrong checkout until background refresh replaces it.
 export async function readReadyManagedTemplate(
@@ -127,10 +120,13 @@ export async function readReadyManagedTemplate(
 ) {
   const record = await readTemplateAsync(
     options.env,
-    templateCacheKey(options),
+    managedWorktreeTemplateCacheKey(options),
     options.commitGuard,
   );
-  if (record?.status !== "ready") {
+  if (!record) {
+    return null;
+  }
+  if (record.status !== "ready") {
     return undefined;
   }
   // A failed probe is a template miss: the ordinary checkout path probes again and falls
@@ -171,7 +167,7 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     const record = await retainWorktreeTemplate(
       options.env,
       {
-        cacheKey: templateCacheKey(options),
+        cacheKey: managedWorktreeTemplateCacheKey(options),
         contentKey: ready.record.contentKey,
         backend: ready.backend.id,
         now: options.now(),
@@ -196,11 +192,29 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     }
     await record?.release();
   }
-  const backend = await detectWorktreeFilesystemBackend(path.dirname(options.destination), options);
+  const backend = await detectWorktreeFilesystemBackend(
+    options.backgroundUsedAt === undefined
+      ? path.dirname(options.destination)
+      : options.worktreeRoot,
+    options,
+  );
   if (!backend) {
     return undefined;
   }
   const commit = options.base;
+  const cacheKey = managedWorktreeTemplateCacheKey(options);
+  const { repoRoot, commonDir, worktreeRoot, onColdTemplate } = options;
+  if (
+    backend.id === "btrfs" &&
+    (await onColdTemplate?.({
+      template: { cacheKey, repoRoot, commonDir, worktreeRoot, sourceCommit: commit },
+      initialBuild: true,
+      sourceOnly: false,
+    }))
+  ) {
+    setWorktreePreparationTemplate("unavailable", { reason: "background-check" });
+    return undefined;
+  }
   return await withWorktreeGitConfig(
     options.destination,
     options.sourceOnly === true,
@@ -217,7 +231,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
       if (!contentKey) {
         return undefined;
       }
-      const cacheKey = templateCacheKey(options);
       const registerTemplate = async (
         destination: string,
         base: string,
@@ -248,9 +261,9 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         options,
         cacheKey,
         contentKey,
-        repoRoot: options.repoRoot,
-        commonDir: options.commonDir,
-        worktreeRoot: options.worktreeRoot,
+        repoRoot,
+        commonDir,
+        worktreeRoot,
         sourceCommit: commit,
         backgroundUsedAt: options.backgroundUsedAt,
         backend: backend.id,
@@ -354,6 +367,14 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             checkoutGitOptions({ ...options, ...templateOptions }),
           );
           requireGitCommandOutput("git read-tree", materialized);
+          if (
+            process.platform === "linux" &&
+            backend.id === "btrfs" &&
+            options.backgroundUsedAt !== undefined
+          ) {
+            await using directory = await fs.open(preparing.path, "r");
+            await directory.sync();
+          }
         },
       });
       if (!record) {

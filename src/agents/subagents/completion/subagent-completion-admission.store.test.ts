@@ -27,6 +27,7 @@ import { readSubagentRun } from "../registry/subagent-registry.store.sqlite.js";
 import {
   admitSubagentCompletionDelivery,
   settleSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
 } from "./subagent-completion-admission.store.js";
 import {
   seedSubagentCompletionDelivery,
@@ -195,6 +196,25 @@ describe("native subagent completion worker admission", () => {
       ).rejects.toThrow("lost its produced delivery or native owner");
       expect(owner()).toEqual(before);
       expect(await pending()).toEqual([queued]);
+    });
+  });
+
+  it("reconciles an already-consumed pending history result", async () => {
+    await withAdmissionState(async ({ runId, owner, context }) => {
+      await updateCompletionOwner(runId, (current) => ({
+        ...current,
+        delivery: {
+          ...current.delivery!,
+          requesterDelivery: { state: "consumed", runId: "consumed-requester", at: Date.now() },
+        },
+      }));
+      expect(
+        await settleSubagentCompletionInHistory({
+          subagent: expectDefined(subagentRuns.get(runId), "consumed owner"),
+          context,
+        }),
+      ).toBe(true);
+      expect(owner()?.delivery?.status).toBe("delivered");
     });
   });
 

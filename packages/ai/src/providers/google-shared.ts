@@ -7,7 +7,10 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
-import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
+import {
+  isGoogleGemini25ThinkingBudgetModel,
+  isGoogleThinkingLevelModel,
+} from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import {
@@ -40,13 +43,10 @@ import { adjustMaxTokensForThinking } from "./simple-options.js";
 
 export type GoogleApiType = "google-generative-ai" | "google-vertex" | "google-interactions";
 
-// @google/genai 2.32 has no XHIGH member; the Gemini API and Vertex accept it for opted-in models.
-const GOOGLE_XHIGH_THINKING_LEVEL = "XHIGH" as ThinkingLevel;
-
 type GoogleThinkingOptions = {
   enabled: boolean;
   budgetTokens?: number;
-  level?: `${ThinkingLevel}` | "XHIGH";
+  level?: `${ThinkingLevel}`;
 };
 
 export type GoogleProviderOptions = StreamOptions & {
@@ -266,20 +266,20 @@ function buildGoogleThinking(
     if (!model.reasoning) {
       return { enabled: false };
     }
-    if (isGemma4Model(model)) {
-      return { enabled: true, level: ThinkingLevel.HIGH };
+    if (isGoogleGemini25ThinkingBudgetModel(model.id)) {
+      return { enabled: true, budgetTokens: -1 };
     }
-    return isGoogleThinkingLevelModel(model)
-      ? { enabled: true }
-      : { enabled: true, budgetTokens: -1 };
   }
 
-  const clampedReasoning = clampThinkingLevel(model, options.reasoning);
+  const clampedReasoning = clampThinkingLevel(
+    model,
+    isAdaptiveGoogleReasoningLevel(options.reasoning) ? "medium" : options.reasoning,
+  );
   if (clampedReasoning === "off") {
     return disabled();
   }
   if (interactions && model.thinkingLevelMap?.[clampedReasoning] === "xhigh") {
-    return { enabled: true, level: "XHIGH" };
+    return { enabled: true, level: ThinkingLevel.XHIGH };
   }
   const levelEffort: GoogleThinkingEffort = clampedReasoning === "max" ? "high" : clampedReasoning;
 
@@ -355,7 +355,7 @@ function getGoogleThinkingLevel(
     isGoogleThinkingLevelModel(model) &&
     googleSupportsXHighThinking(model)
   ) {
-    return GOOGLE_XHIGH_THINKING_LEVEL;
+    return ThinkingLevel.XHIGH;
   }
   if (isGemma4Model(model)) {
     return effort === "minimal" || effort === "low" ? ThinkingLevel.MINIMAL : ThinkingLevel.HIGH;

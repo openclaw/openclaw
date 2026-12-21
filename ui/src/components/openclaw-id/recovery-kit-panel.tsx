@@ -1,7 +1,9 @@
+import "./recovery-kit.css";
 import { createSignal, Show } from "solid-js";
 import {
   downloadRecoveryKit,
   printRecoveryKit,
+  recoveryKitCopyText,
   type RecoveryKitDetails,
 } from "../../lib/openclaw-id/kit-export.ts";
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
@@ -17,6 +19,7 @@ export function RecoveryKitPanel(props: {
   accountEmail?: string | null;
   saved: boolean;
   onSaved: (saved: boolean) => void;
+  onExported?: () => void;
 }) {
   let copyLabel!: HTMLSpanElement;
   const [downloaded, setDownloaded] = createSignal(false);
@@ -25,7 +28,7 @@ export function RecoveryKitPanel(props: {
     try {
       if (await action()) {
         onSuccess?.();
-        props.onSaved(true);
+        props.onExported?.();
       } else {
         showToast({ severity: "error", message: t("openclawId.kitActionUnavailable") });
       }
@@ -100,7 +103,7 @@ export function RecoveryKitPanel(props: {
           class="btn btn--sm"
           onClick={(event) =>
             void save(() =>
-              handleCopyButton(event, props.details.kit.text, t("common.copy"), {
+              handleCopyButton(event, recoveryKitCopyText(props.details), t("common.copy"), {
                 label: copyLabel,
               }),
             )

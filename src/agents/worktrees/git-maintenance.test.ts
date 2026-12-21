@@ -13,6 +13,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as containerEnvironment from "../../infra/container-environment.js";
 import * as gitExec from "../../infra/git-exec.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as projectCheckout from "../../projects/project-checkout.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -70,6 +72,110 @@ it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git"
   expect(
     result.stdout.split("\n").filter((line) => /^Max (data size|address space)\s/.test(line)),
   ).toEqual(inheritedLimits);
+});
+
+it.each(["held", "acquired during the pass", "held with graph updates disabled"])(
+  "keeps loose-object maintenance running with the commit-graph lock %s",
+  async (scenario) => {
+    const raced = scenario === "acquired during the pass";
+    const prefix = raced && process.platform !== "win32" ? "worktree-graph-\n" : "worktree-graph-";
+    const repo = await initRepo(tempDirs.make(prefix));
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, "graph-lock"));
+    const disabled = scenario === "held with graph updates disabled";
+    await git(repo, "config", "maintenance.commit-graph.auto", disabled ? "0" : "1");
+    await git(repo, "config", "maintenance.loose-objects.auto", "1");
+    const directory = path.join(repo, ".git/objects/info/commit-graphs");
+    await fs.mkdir(directory, { recursive: true });
+    const lock = path.join(directory, "commit-graph-chain.lock");
+    const holdLock = () => fs.writeFile(lock, "writer", { flag: "wx" });
+    const maintain = createWorktreeGitMaintenance(env);
+    const progress = new WorktreeGcProgress();
+    {
+      const execute = gitExec.executeGitCommand;
+      using commands = vi.spyOn(gitExec, "executeGitCommand");
+      if (raced) {
+        commands.mockImplementation(async (cwd, args, options) => {
+          if (args[0] === "maintenance") {
+            await holdLock();
+            return await execute(cwd, args, {
+              ...options,
+              env: { ...options?.env, GIT_TRACE: "1" },
+            });
+          }
+          return await execute(cwd, args, options);
+        });
+      } else {
+        await holdLock();
+      }
+      const now = Date.now;
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => now() - 61 * 60_000);
+      await maintain({ automatic: true, progress });
+    }
+    expect(progress.result).toMatchObject({ deferredCount: raced ? 1 : 0, failedCount: 0 });
+    expect(await fs.readFile(lock, "utf8")).toBe("writer");
+    const packs = await fs.readdir(path.join(repo, ".git/objects/pack"));
+    expect(packs.some((name) => name.endsWith(".pack"))).toBe(true);
+
+    await fs.unlink(lock);
+    const next = new WorktreeGcProgress();
+    await maintain({ automatic: true, progress: next });
+    expect(next.result.issues).toEqual([]);
+    expect(next.result.gitMaintenance?.stage).toBe("completed");
+    const graphs = await fs.readdir(directory);
+    expect(graphs.includes("commit-graph-chain")).toBe(!disabled);
+  },
+);
+
+it("keeps a directory blocking the commit-graph lock visible as a failure", async () => {
+  const repo = await initRepo(tempDirs.make("worktree-invalid-graph-lock-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "invalid-graph-lock"));
+  await git(repo, "config", "maintenance.commit-graph.auto", "1");
+  const lock = path.join(repo, ".git/objects/info/commit-graphs/commit-graph-chain.lock");
+  await fs.mkdir(lock, { recursive: true });
+  const progress = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env)({ progress });
+  expect(progress.result).toMatchObject({ failedCount: 1, deferredCount: 0 });
+  expect((await fs.stat(lock)).isDirectory()).toBe(true);
+});
+
+it.each([
+  { failure: "busy", deferred: true },
+  { failure: "ambiguous", deferred: false },
+  { failure: "combined", deferred: false },
+  { failure: "untyped", deferred: false },
+])("handles $failure storage failure during pack preparation", async ({ failure, deferred }) => {
+  const repo = await initRepo(tempDirs.make("worktree-pack-busy-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "pack-busy"));
+  await requireGit(repo, ["pack-objects", "--revs", path.join(repo, ".git/objects/pack/pack")], {
+    input: "HEAD\n",
+  });
+  const error =
+    failure === "ambiguous"
+      ? new SqliteWorkerError("database is locked", "outcome-unknown")
+      : failure === "combined"
+        ? new AggregateError([new Error("cleanup failed")], "database is locked")
+        : new Error("database is locked");
+  if (failure !== "untyped") {
+    Object.assign(error, { errcode: 5 });
+  }
+  const maintain = createWorktreeGitMaintenance(env);
+  const first = new WorktreeGcProgress();
+  using lifecycle = vi
+    .spyOn(projectCheckout, "withProjectCheckoutLifecycle")
+    .mockRejectedValueOnce(error);
+  await maintain({ automatic: true, progress: first });
+  expect(lifecycle).toHaveBeenCalledTimes(1);
+  expect(lifecycle.mock.calls[0]?.[1].operation).toBe("worktree.maintenance.index");
+  expect(first.result).toMatchObject(
+    deferred
+      ? { failedCount: 0, deferredCount: 1, gitMaintenance: { stage: "throttled" } }
+      : { failedCount: 1, deferredCount: 0, gitMaintenance: { stage: "suspended" } },
+  );
+  const next = new WorktreeGcProgress();
+  await maintain({ automatic: true, progress: next });
+  expect(lifecycle).toHaveBeenCalledTimes(deferred ? 2 : 1);
+  expect(next.result.gitMaintenance?.stage).toBe(deferred ? "completed" : "suspended");
 });
 
 it("folds the small promisor tail before large history packs", async () => {
@@ -370,6 +476,8 @@ it("keeps packs intact until a source is eligible for maintenance", async () => 
   expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
     "Sandbox SSH workspaceRoot must be an absolute POSIX path",
   );
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
   const automatic = new WorktreeGcProgress();
   let current: OpenClawConfig = config;
   const maintain = createWorktreeGitMaintenance(env, () => current);

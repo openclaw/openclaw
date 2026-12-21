@@ -157,7 +157,7 @@ it("does not manufacture personal pins from plugin defaults", () => {
       sidebarEntries,
       pluginNavigation,
       pluginTabs: undefined,
-      rows: [],
+      sessionRows: new Map(),
     });
   const initial = reconcile(["route:usage"]);
   expect(initial.sidebarEntries).toEqual(["route:usage"]);

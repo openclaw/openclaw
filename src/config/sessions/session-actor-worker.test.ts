@@ -216,9 +216,9 @@ it.each(["matching", "stale"] as const)(
         kind: "rolled-back",
         error: { message: "Changed entry refused by live policy" },
       });
-      expect(snapshots[0]).toMatchObject({
-        snapshot: revision === "matching" ? true : { entry: initial.entry },
-      });
+      expect(snapshots.filter(Boolean)).toMatchObject([
+        { preimage: revision === "matching" ? true : { entry: initial.entry } },
+      ]);
       expect(f.nativeEntry()).toEqual(initial.entry);
     });
   },

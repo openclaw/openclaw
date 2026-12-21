@@ -38,7 +38,7 @@ import type {
   SessionTranscriptContextStats,
   SessionTranscriptProjectionFacts,
 } from "./session-transcript-projection-facts.types.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import {
   readTranscriptPayload,
   transcriptEventDependencyNavigationSql,
@@ -171,7 +171,7 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
         .selectFrom("transcript_events as event")
         .select(
           /* kysely-allow-raw: legacy byte accounting includes exactly one JSONL separator. */
-          sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("bytes"),
+          sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("bytes"),
         )
         .whereRef("event.session_id", "=", "active.session_id")
         .whereRef("event.seq", "=", "active.event_seq")} END`.as("serialized_bytes"),
@@ -388,7 +388,7 @@ export function selectBoundedMessagePayload(
     )
     .select((eb) => {
       const oversized = eb(
-        eb(transcriptEventReadBytesSql("event"), "+", 1),
+        eb(transcriptEventHeaderReadBytesSql("event"), "+", 1),
         ">",
         standInAboveBytes,
       );
@@ -419,9 +419,28 @@ export function selectMessageMetadata(query: ReturnType<typeof selectMessageRows
       "active.event_seq",
       "active.message_position",
       /* kysely-allow-raw: byte caps include each event's JSONL newline. */
-      sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+      sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
     ])
     .$narrowType<{ message_position: number }>();
+}
+
+export function selectMessageMetadataWithBoundedPayload(
+  query: ReturnType<typeof selectMessageRows>,
+  maxBytes: number | RawBuilder<number>,
+) {
+  return selectMessageMetadata(query).select((eb) => {
+    const fits = eb(eb(transcriptEventHeaderReadBytesSql("event"), "+", 1), "<=", maxBytes);
+    return [
+      eb.case().when(fits).then(eb.ref("event.event_json")).end().as("event_json"),
+      eb.case().when(fits).then(eb.ref("event.event_zstd")).end().as("event_zstd"),
+      eb
+        .case()
+        .when("event.event_json", "is", null)
+        .then(eb.ref("event.event_utf8_bytes"))
+        .end()
+        .as("event_utf8_bytes"),
+    ];
+  });
 }
 
 const messageRangeReaders = createSqliteQueryCache((db: EngineConnection) => {
@@ -465,6 +484,15 @@ const messageRangeReaders = createSqliteQueryCache((db: EngineConnection) => {
       MessageRangeParameters,
       Parameters<typeof parseActiveTranscriptMessageRow>[0]
     >(database.db, (parameter) => selectMessagePayload(rangeRows(parameter))),
+    boundedMetadata: prepareSqliteQueryIterator<
+      MessageRangeParameters & { maxBytes: number },
+      InferResult<ReturnType<typeof selectMessageMetadataWithBoundedPayload>>[number]
+    >(database.db, (parameter) =>
+      selectMessageMetadataWithBoundedPayload(
+        rangeRows(parameter),
+        parameter((params) => params.maxBytes),
+      ),
+    ),
     metadata: metadata("asc"),
     metadataDescending: metadata("desc"),
   };

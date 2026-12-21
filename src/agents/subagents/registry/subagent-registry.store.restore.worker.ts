@@ -35,8 +35,7 @@ export async function streamSubagentRegistryInWorker(
     onAdmitted();
     const query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "subagent_runs">>(db)
       .selectFrom("subagent_runs")
-      .selectAll()
-      .orderBy("run_id", "asc");
+      .selectAll();
     let batch = [];
     let bytes = 0;
     for (const row of iterateSqliteQuerySync(db, query)) {

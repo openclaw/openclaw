@@ -112,6 +112,15 @@ wrapper with literal input and unmodified `text` output. A completed script's
 structured nonzero exit code owns a failed command's outcome. Unsupported
 wrappers and unknown responses remain outer `exec` evidence.
 
+Tool calls made from inside a Code Mode script (`exec-<uuid>` ids) are saved
+with `parentToolCallId` set to the running script's `exec` call. The Control UI
+then shows each call once and folds a successful script into them: its code
+opens from the calls' Execution details. A script that fails keeps its own row
+so the failure stays visible. Codex
+does not report which script made a call; when two scripts are running at
+once (a yielded script counts as running until a `wait` settles it), or a call
+arrives after its script returned, the call is saved unlinked.
+
 Neither event proves the final model input: Codex can truncate and normalize
 history afterward, and the app-server does not expose that request. Older
 records with the `OpenClaw truncated Codex native tool output` notice, or with

@@ -389,17 +389,20 @@ describe("existing PR preparation through the registered agent action", () => {
     await f.guestGit("add", "artifact.txt");
     await fs.writeFile(path.join(f.projection, "artifact.txt"), "working version\n");
     await fs.writeFile(path.join(f.projection, "untracked.txt"), "untracked work\n");
+    // Observe the index without writing tree objects into the workspace being checked.
     const snapshot = async () => ({
       hostHead: await f.git("rev-parse", "HEAD"),
-      hostIndex: await f.git("write-tree"),
+      hostIndex: await f.git("ls-files", "--stage", "-z"),
       guestHead: await f.guestGit("rev-parse", "HEAD"),
-      guestIndex: await f.guestGit("write-tree"),
+      guestIndex: await f.guestGit("ls-files", "--stage", "-z"),
+      stagedArtifact: await f.guestGit("show", ":artifact.txt"),
       guestStatus: await f.guestGit("status", "--porcelain"),
       artifact: await fs.readFile(path.join(f.projection, "artifact.txt"), "utf8"),
       notes: await fs.readFile(path.join(f.projection, "notes.txt"), "utf8"),
       untracked: await fs.readFile(path.join(f.projection, "untracked.txt"), "utf8"),
     });
     const before = await snapshot();
+    expect(before.stagedArtifact).toBe("staged version");
     f.pr.base.ref = "new-destination";
     f.pr.base.sha = f.headCommit;
     await f.local!.git("-C", f.upstream, "checkout", "-b", f.pr.base.ref, f.headCommit);

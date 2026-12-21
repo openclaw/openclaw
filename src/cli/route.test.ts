@@ -15,6 +15,7 @@ const runRouteMock = vi.hoisted(() => vi.fn(async () => true));
 const statusJsonMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
 const modelsStatusMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
 const daemonStatusMock = vi.hoisted(() => vi.fn(runRouteMock.bind(null)));
+const runTuiCliCommandMock = vi.hoisted(() => vi.fn(async () => {}));
 const statusDefaults = { json: false, deep: false, all: false, usage: false, verbose: false };
 const healthDefaults = {
   url: undefined,
@@ -54,6 +55,7 @@ vi.mock("../commands/channels/list.js", () => ({ channelsListCommand: runRouteMo
 vi.mock("./daemon-cli/status.js", () => ({ runDaemonStatus: daemonStatusMock }));
 vi.mock("./gateway-cli/health-route.js", () => ({ runGatewayHealthJsonRoute: runRouteMock }));
 vi.mock("./config-cli.js", () => ({ runConfigGet: runRouteMock, runConfigUnset: runRouteMock }));
+vi.mock("./tui-cli.js", () => ({ runTuiCliCommand: runTuiCliCommandMock }));
 // mock-isolation: Parse probe flags without contacting model providers.
 vi.mock("../commands/models/list.status-command.js", () => ({
   modelsStatusCommand: modelsStatusMock,
@@ -126,6 +128,18 @@ describe("tryRouteCli", () => {
     [
       "--profile work status --json",
       { deep: false, all: false, usage: false, timeoutMs: undefined },
+    ],
+    [
+      "sessions --all-agents --json --status-only --limit=all",
+      {
+        json: true,
+        statusOnly: true,
+        allAgents: true,
+        agent: undefined,
+        store: undefined,
+        active: undefined,
+        limit: "all",
+      },
     ],
     [
       "sessions --agent=default --limit=25",
@@ -304,5 +318,59 @@ describe("tryRouteCli", () => {
     expect(ensureConfigReadyMock).not.toHaveBeenCalled();
     expect(runRouteMock).toHaveBeenCalledTimes(1);
     expect(process.env.OPENCLAW_LOG_LEVEL).toBe("trace");
+  });
+
+  it("routes tui, chat, and terminal directly without banner or full config preflight", async () => {
+    await expect(
+      tryRouteCli([
+        "node",
+        "openclaw",
+        "tui",
+        "--url",
+        "ws://127.0.0.1:18789",
+        "--session",
+        "agent:main:work",
+        "--thinking",
+        "high",
+        "--deliver",
+        "--timeout-ms",
+        "45000",
+        "--history-limit",
+        "100",
+      ]),
+    ).resolves.toBe(true);
+
+    expect(emitCliBannerMock).not.toHaveBeenCalled();
+    expect(ensureConfigReadyMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        commandPath: expect.arrayContaining(["tui"]),
+        validateConfigOnly: true,
+      }),
+    );
+    expect(runTuiCliCommandMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        local: false,
+        url: "ws://127.0.0.1:18789",
+        session: "agent:main:work",
+        thinking: "high",
+        deliver: true,
+        timeoutMs: "45000",
+        historyLimit: "100",
+      }),
+      "tui",
+    );
+
+    vi.clearAllMocks();
+    await expect(tryRouteCli(["node", "openclaw", "chat"])).resolves.toBe(true);
+    expect(runTuiCliCommandMock).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({ local: false }),
+      "chat",
+    );
+
+    vi.clearAllMocks();
+    await expect(tryRouteCli(["node", "openclaw", "tui", "--unknown-flag"])).resolves.toBe(false);
+    expect(runTuiCliCommandMock).not.toHaveBeenCalled();
   });
 });

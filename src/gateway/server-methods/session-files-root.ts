@@ -138,7 +138,11 @@ export async function loadSessionFiles(
   assertSourceCurrent: () => void,
   assertReaderCurrent: () => void,
   filePath?: string,
-  options: { touchedFiles?: boolean; deviceActivity?: boolean } = {},
+  options: {
+    touchedFiles?: boolean;
+    deviceActivity?: boolean;
+    observeSpan?: (name: string) => (() => void) | undefined;
+  } = {},
 ): Promise<
   LoadedSessionFiles & {
     repository?: SessionWorkspaceAccess;
@@ -153,36 +157,49 @@ export async function loadSessionFiles(
     if (options.touchedFiles === false) {
       return [];
     }
-    const scope = {
-      agentId,
-      sessionEntry: entry,
-      sessionId: entry.sessionId,
-      sessionKey: canonicalKey,
-      storePath,
-    } satisfies SessionTranscriptReadScope;
-    const target = await resolveTranscriptReadTarget(scope);
-    const memory = captureSessionActorStorageOwner(scope, {
-      assertCurrent: assertSourceCurrent,
-      authorize() {},
-    });
-    const sourceIdentity = memory?.owner?.identity.incarnation;
-    const files = await loadSessionTouchedFiles(
-      toTranscriptReadScope(target),
-      `${agentId}\0${entry.sessionId}\0${target.storePath ?? ""}${sourceIdentity ? `\0${sourceIdentity}` : ""}`,
-    );
-    // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a fresh, private array.
-    return [...files.values()].sort((a, b) => {
-      if (a.kind !== b.kind) {
-        return a.kind === "modified" ? -1 : 1;
-      }
-      return a.path.localeCompare(b.path);
-    });
+    const endSpan = options.observeSpan?.("touchedFiles");
+    try {
+      const scope = {
+        agentId,
+        sessionEntry: entry,
+        sessionId: entry.sessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      } satisfies SessionTranscriptReadScope;
+      const target = await resolveTranscriptReadTarget(scope);
+      const memory = captureSessionActorStorageOwner(scope, {
+        assertCurrent: assertSourceCurrent,
+        authorize() {},
+      });
+      const sourceIdentity = memory?.owner?.identity.incarnation;
+      const files = await loadSessionTouchedFiles(
+        toTranscriptReadScope(target),
+        `${agentId}\0${entry.sessionId}\0${target.storePath ?? ""}${sourceIdentity ? `\0${sourceIdentity}` : ""}`,
+      );
+      // oxlint-disable-next-line unicorn/no-array-sort -- The spread creates a fresh, private array.
+      return [...files.values()].sort((a, b) => {
+        if (a.kind !== b.kind) {
+          return a.kind === "modified" ? -1 : 1;
+        }
+        return a.path.localeCompare(b.path);
+      });
+    } finally {
+      endSpan?.();
+    }
+  };
+  const resolveWorkspaceAccess = async () => {
+    const endSpan = options.observeSpan?.("workspaceAccess");
+    try {
+      return await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent);
+    } finally {
+      endSpan?.();
+    }
   };
   if (entry.deviceFolder) {
     const files = options.deviceActivity ? await touchedFiles() : [];
     return {
       files,
-      repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
+      repository: await resolveWorkspaceAccess(),
     };
   }
   await loaded.fileWorkspace?.prepareFiles?.(() => {
@@ -204,7 +221,7 @@ export async function loadSessionFiles(
   }
   const files = await touchedFiles();
   return {
-    repository: await resolveSessionWorkspaceAccess(loaded, context, assertSourceCurrent),
+    repository: await resolveWorkspaceAccess(),
     readPath: preparedPath,
     readRoot: preparedPath.readRoot,
     root: loaded.root,

@@ -25,6 +25,15 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  const mixed = {
+    ...partial,
+    results: [
+      { label: "Chat", status: "ok" as const },
+      { label: "Audio", status: "skipped" as const },
+    ],
+  };
+  mount({ ...viewProps, probeResults: { openai: mixed } }, container);
+  expect(status()).toBe("Ready");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],

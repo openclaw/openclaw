@@ -35,6 +35,7 @@ import {
 import { killAllControlledSubagentRuns, killSubagentRunAdmin } from "./subagent-control.js";
 import * as completionState from "./subagent-registry-completion.js";
 import * as registryHelpers from "./subagent-registry-helpers.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
@@ -202,8 +203,9 @@ it.each(["live", "replaced child", "replaced Gateway"] as const)(
 );
 
 it.each(["registration", "adoption"] as const)(
-  "retains committed %s cleanup when publication throws",
+  "retains committed %s cleanup when a projection observer throws",
   async (mode) => {
+    using warnings = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const runId = "rejected-publication";
     const {
       storePath,
@@ -241,19 +243,21 @@ it.each(["registration", "adoption"] as const)(
       }
     });
     try {
-      await expect(async () => {
-        if (mode === "adoption") {
-          await adoptPausedSubagentRunForFollowUp({
-            childSessionKey,
-            childAgentId: "main",
-            runId,
-            task: registration.task,
-            retainAdmission,
-          });
-        } else {
-          await registerSubagentRun(registration, { retainAdmission });
-        }
-      }).rejects.toThrow("publication failed after commit");
+      if (mode === "adoption") {
+        await adoptPausedSubagentRunForFollowUp({
+          childSessionKey,
+          childAgentId: "main",
+          runId,
+          task: registration.task,
+          retainAdmission,
+        });
+      } else {
+        await registerSubagentRun(registration, { retainAdmission });
+      }
+      expect(warnings).toHaveBeenCalledWith(
+        "Subagent registry notification failed",
+        expect.objectContaining({ message: "publication failed after commit" }),
+      );
     } finally {
       unsubscribe();
     }

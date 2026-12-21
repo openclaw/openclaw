@@ -349,6 +349,7 @@ export async function streamContainerEvents(params: {
     let ws: WebSocket;
     let settled = false;
     let eventChain = Promise.resolve();
+    let receiveFailure: { error: unknown } | undefined;
     let abortHandler: (() => void) | undefined;
     let shutdownDrainTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -378,6 +379,7 @@ export async function streamContainerEvents(params: {
       cleanup();
       reject(toErrorObject(error, "Signal WebSocket receive handler failed"));
     };
+    const settleDrain = () => (receiveFailure ? rejectOnce(receiveFailure.error) : resolveOnce());
 
     try {
       ws = new WebSocket(wsUrl, {
@@ -411,12 +413,18 @@ export async function streamContainerEvents(params: {
         const envelope = JSON.parse(text) as SignalReceivePayload;
         if (envelope) {
           eventChain = eventChain.then(async () => {
+            if (settled) {
+              return;
+            }
             await params.onEvent(envelope);
           });
-          void eventChain.catch((err: unknown) => {
+          eventChain = eventChain.catch((err: unknown) => {
             logError(`[signal-ws] receive handler failed: ${coerceErrorMessage(err)}`);
-            rejectOnce(err);
-            ws.close();
+            if (!settled && !receiveFailure) {
+              receiveFailure = { error: err };
+              armDrainTimeout();
+              ws.close();
+            }
           });
         }
       } catch {
@@ -431,23 +439,28 @@ export async function streamContainerEvents(params: {
     ws.on("close", (code, reason) => {
       const reasonStr = reason?.toString() || "no reason";
       log(`[signal-ws] closed (code=${code}, reason=${reasonStr})`);
-      void eventChain.then(resolveOnce, rejectOnce);
+      void eventChain.then(settleDrain, rejectOnce);
     });
 
     ws.on("ping", () => {
       log("[signal-ws] ping received");
     });
 
-    if (params.abortSignal) {
-      abortHandler = () => {
-        log("[signal-ws] aborted, closing connection");
+    const armDrainTimeout = () => {
+      if (!shutdownDrainTimer) {
         shutdownDrainTimer = setTimeout(() => {
           logError(
             "[signal-ws] shutdown timed out draining accepted receive events; messages may be lost",
           );
           ws.terminate();
-          resolveOnce();
+          settleDrain();
         }, WS_SHUTDOWN_DRAIN_TIMEOUT_MS).unref();
+      }
+    };
+    if (params.abortSignal) {
+      abortHandler = () => {
+        log("[signal-ws] aborted, closing connection");
+        armDrainTimeout();
         ws.close();
       };
       params.abortSignal.addEventListener("abort", abortHandler, { once: true });

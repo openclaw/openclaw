@@ -26,6 +26,7 @@ import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
   renderSandboxMountTimeoutCopy,
+  renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import {
@@ -49,6 +50,7 @@ import {
 } from "../../agents/failover/user-copy.js";
 import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
   isRequiredReplyExpectation,
@@ -248,6 +250,16 @@ export function buildExternalRunFailureReply(
 ): ExternalRunFailureReply {
   const message = typeof input === "string" ? input : input.message;
   const error = typeof input === "string" ? undefined : input.error;
+  if (error instanceof TranscriptContinuationUnsupportedError) {
+    const cause = renderSharedProviderFailureCopy({
+      reason: describeFailoverError(error.cause).reason,
+      owner: false,
+      checkWork: true,
+    });
+    const explanation =
+      "The backup couldn't continue from the saved conversation. Restarting could repeat completed actions.";
+    return { text: cause ? `${cause} ${explanation}` : explanation, isGenericRunnerFailure: false };
+  }
   const normalizedMessage = collapseRepeatedFailureDetail(message);
   const removedCredential = collectErrorGraphCandidates(error, readErrorCauses).find(
     (candidate) => candidate instanceof CliCredentialRemovedError,
@@ -555,6 +567,9 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   run: Parameters<typeof shouldDeliverMissingReplyNotice>[0];
   visibleReplyDelivered: () => Promise<boolean>;
 }): Promise<ReplyPayload | undefined> {
+  if (params.result.meta?.suppressErrorNotice === true) {
+    return undefined;
+  }
   const terminalError = params.result.meta?.error;
   const missingReplyNotice =
     terminalError?.kind === "incomplete_turn" &&
@@ -610,7 +625,11 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   audience?: ReplyFailureAudience;
 }): ReplyPayload | undefined {
   const message = formatErrorMessage(params.err);
-  if (isAgentHarnessPreflightError(params.err) || findLocalWorkerTaskFailure(params.err)) {
+  if (
+    params.err instanceof TranscriptContinuationUnsupportedError ||
+    isAgentHarnessPreflightError(params.err) ||
+    findLocalWorkerTaskFailure(params.err)
+  ) {
     const reply = buildExternalRunFailureReply({
       message,
       error: params.err,

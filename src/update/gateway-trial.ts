@@ -99,8 +99,8 @@ export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?:
             ) {
               throw error;
             }
-            getAsyncWorkSignal()?.throwIfAborted();
-            return reload(targets);
+            const warnings = [`${pluginIds.join(", ")} replacement waits for running turns.`];
+            return { pluginIds: new Array<string>(), warnings, restartRequired: false };
           });
           if (application.restartRequired) {
             throw new Error(
@@ -244,10 +244,10 @@ export async function observeLegacyTrialReadiness(
   const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
     await import("./legacy-trial.js");
   const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
-  if (!trial) {
+  if (!trial || !runningRoot) {
     return undefined;
   }
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  const receipt = await disarmLegacyTrial(runningRoot, trial);
   if (receipt) {
     const prefix = resolvePrefix();
     await attachInstallerGitWrapper(

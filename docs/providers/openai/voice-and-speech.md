@@ -208,8 +208,14 @@ sidebarTitle: "Voice and speech"
     selects `gpt-live-1-codex` with `cove`. A configured Platform credential
     takes precedence over ChatGPT sign-in, including when that credential needs repair.
 
-    GPT-Live is audio-only; choose `gpt-realtime-2.1` explicitly to use the
-    camera. Without a pinned model, requests needing video or forced
+    For live camera input, use `gpt-live-1.2` with a client that sends a WebRTC
+    video track and a Platform key with model access. The Control UI camera
+    sends snapshots and requires `gpt-realtime-2.1`. GPT-Live Gateway relay
+    remains audio-only. Explicit `gpt-live-1.2` selections use the public Live
+    API protocol and voice list, so a configured voice such as `alloy` now
+    takes effect instead of falling back to `marin`.
+
+    Without a pinned model, requests needing video or forced
     agent-consult replies use `gpt-realtime-2.1`, and direct tool bridges,
     Discord, Voice Call, and Azure keep their defaults. An explicit GPT-Live
     model in Discord or Voice Call uses the Gateway relay bridge.

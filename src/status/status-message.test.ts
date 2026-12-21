@@ -144,7 +144,6 @@ describe("buildStatusMessageParts presentation", () => {
     );
     const hidden = endpointRow("file:///private/relay");
     expect(hidden).toBe("unknown · cache key: not sent");
-    expect(hidden).not.toContain("private");
   });
 
   it("does not infer endpoints from a model or credential label without route facts", () => {
@@ -324,7 +323,7 @@ describe("buildStatusMessage cache usage", () => {
 });
 
 describe("buildStatusMessage context window", () => {
-  function windowStatus(entry: Partial<SessionEntry>, overrides: Partial<StatusArgs> = {}) {
+  function windowStatus(entry: Partial<SessionEntry>, overrides: Partial<StatusArgs>) {
     return buildStatusMessage({
       ...displayParams,
       modelRefs: statusModelRefs({ provider: "openai", model: "gpt-5.6-luna" }),
@@ -359,7 +358,7 @@ describe("buildStatusMessage context window", () => {
   function cloudStatus(
     model: string,
     entry: Partial<SessionEntry>,
-    overrides: Partial<StatusArgs> = {},
+    overrides: Partial<StatusArgs>,
   ) {
     return buildStatusMessage({
       ...displayParams,
