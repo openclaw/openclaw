@@ -566,6 +566,9 @@ export async function handleInvoke(
           params.strictInlineEval === true ||
           execPolicy.agentExec?.strictInlineEval === true ||
           execPolicy.globalExec?.strictInlineEval === true;
+        if (params.autoReviewBinding !== "relaxed" && params.autoReviewBinding !== "strict") {
+          delete params.autoReviewBinding;
+        }
         const prepared = await buildSystemRunApprovalPlan(params, bindApproval);
         if (!prepared.ok) {
           await response.error(

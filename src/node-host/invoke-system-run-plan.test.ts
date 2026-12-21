@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -55,6 +56,19 @@ async function shellPlan(command: string, cwd: string) {
     command: ["/bin/sh", "-lc", command],
     rawCommand: command,
     cwd,
+  });
+}
+
+async function expectBoundShellBinaryPlan(command: string, cwd: string) {
+  const prepared = await shellPlan(command, cwd);
+  requireSuccess(prepared);
+  const resolvedCommand = command.includes("/") ? command : path.resolve(cwd, command);
+  const argv = ["/bin/sh", "-lc", `'${path.resolve(cwd, resolvedCommand)}'`];
+  expect(prepared.plan).toMatchObject({
+    argv,
+    commandText: formatExecCommand(["/bin/sh", "-lc", command]),
+    commandPreview: command,
+    mutableFileOperand: undefined,
   });
 }
 
@@ -311,6 +325,20 @@ const unsafeRuntimeInvocationCases = [
 ];
 
 describe("hardenApprovedExecutionPaths", () => {
+  it.runIf(process.platform !== "win32")(
+    "pins a bare executable in the node's shell transport for the prepared plan",
+    async () => {
+      const prepared = await shellPlan("printf SAFE", process.cwd());
+      requireSuccess(prepared);
+      const resolved = fs.realpathSync("/usr/bin/printf");
+      expect(prepared.plan).toMatchObject({
+        argv: ["/bin/sh", "-lc", `'${resolved}' SAFE`],
+        commandText: `/bin/sh -lc "printf SAFE"`,
+        commandPreview: "printf SAFE",
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
     const binDir = path.join(tmp, "bin");
@@ -456,12 +484,39 @@ describe("hardenApprovedExecutionPaths", () => {
     const binaryPath = resolveNativeBinaryFixturePath();
     const prepared = await shellPlan(binaryPath, process.cwd());
     if (canMutateNativeBinaryFixturePath(binaryPath)) {
-      expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
+      await expectBoundShellBinaryPlan(binaryPath, process.cwd());
       return;
     }
     requireSuccess(prepared);
     expect(prepared.plan.mutableFileOperand).toBeUndefined();
+    expect(prepared.plan.executableBinding?.operands).toEqual([
+      expect.objectContaining({
+        kind: "identity",
+        snapshot: { argvIndex: 0, path: fs.realpathSync(binaryPath) },
+      }),
+    ]);
+    expect(normalizeSystemRunApprovalPlan(prepared.plan)).toEqual(prepared.plan);
   });
+
+  it.each(["python3", "/usr/bin/python3"])(
+    "preserves an interpreter script binding through %s shell transport",
+    async (interpreter) => {
+      if (process.platform === "win32" || !fs.existsSync("/usr/bin/python3")) {
+        return;
+      }
+      const tmp = createFixtureDir("openclaw-shell-interpreter-script-");
+      const scriptPath = path.join(tmp, "task.py");
+      fs.writeFileSync(scriptPath, "print('SAFE')\n");
+      const prepared = await shellPlan(`${interpreter} ${scriptPath}`, tmp);
+      requireSuccess(prepared);
+      expect(prepared.plan.executableBinding?.operands).toContainEqual(
+        expect.objectContaining({
+          snapshot: { argvIndex: 1, path: scriptPath, sha256: sha256FileSync(scriptPath) },
+        }),
+      );
+      expect(normalizeSystemRunApprovalPlan(prepared.plan)).toEqual(prepared.plan);
+    },
+  );
 
   it("recognizes native binary headers across short positional reads", async () => {
     if (process.platform === "win32") {
@@ -503,20 +558,22 @@ describe("hardenApprovedExecutionPaths", () => {
   });
 
   it.each(["relative", "absolute"])(
-    "keeps fail-closed behavior for writable %s native-binary shell payloads",
+    "handles writable %s native-binary shell payloads",
     async (kind) => {
       if (process.platform === "win32") {
         return;
       }
       const tmp = createFixtureDir("openclaw-shell-binary-binding-");
       const binary = copyNativeBinary(tmp);
-      expect(await shellPlan(kind === "relative" ? "./tool" : binary, tmp)).toEqual(
-        DENIED_RUNTIME_APPROVAL,
-      );
+      if (kind === "relative") {
+        expect(await shellPlan("./tool", tmp)).toEqual(DENIED_RUNTIME_APPROVAL);
+      } else {
+        await expectBoundShellBinaryPlan(binary, tmp);
+      }
     },
   );
 
-  it("keeps fail-closed behavior for owner-controlled read-only absolute binaries", async () => {
+  it("binds owner-controlled read-only absolute binaries", async () => {
     if (process.platform === "win32") {
       return;
     }
@@ -524,14 +581,13 @@ describe("hardenApprovedExecutionPaths", () => {
     try {
       const binaryPath = copyNativeBinary(tmp, 0o555);
       fs.chmodSync(tmp, 0o555);
-      const prepared = await shellPlan(binaryPath, tmp);
-      expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
+      await expectBoundShellBinaryPlan(binaryPath, tmp);
     } finally {
       fs.chmodSync(tmp, 0o755);
     }
   });
 
-  it("keeps fail-closed behavior for symlinked binaries with writable targets", async () => {
+  it("binds symlinked binaries with writable targets", async () => {
     if (process.platform === "win32") {
       return;
     }
@@ -545,8 +601,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const symlinkPath = path.join(stableDir, "tool");
       fs.symlinkSync(targetBinaryPath, symlinkPath);
       fs.chmodSync(stableDir, 0o555);
-      const prepared = await shellPlan(symlinkPath, tmp);
-      expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
+      await expectBoundShellBinaryPlan(symlinkPath, tmp);
     } finally {
       fs.chmodSync(stableDir, 0o755);
     }

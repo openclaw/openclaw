@@ -262,7 +262,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   async function durableFixture(options: { payload?: string; fallback?: boolean } = {}) {
     const tempDir = fixtureDir("openclaw-durable-");
     const prepared = await prepareCwdSession(
-      ["/bin/sh", "-c", options.payload ?? "/bin/ls"],
+      ["/bin/sh", "-c", options.payload ?? "ls *.ts"],
       tempDir,
       "agent:main:main",
     );
@@ -1043,6 +1043,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           command: prepared.plan.argv,
           cwd: prepared.plan.cwd ?? tmp,
           systemRunPlan: prepared.plan,
+          rawCommand: prepared.plan.transportCommandText,
           ...(approval === "human" ? { approvalDecision: "allow-once" } : {}),
           security: "allowlist",
           ask: "on-miss",
@@ -1070,6 +1071,121 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }
     },
   );
+
+  it.runIf(process.platform !== "win32")(
+    "rejects a writable executable replaced after approval preparation",
+    async () => {
+      const tmp = fixtureDir("openclaw-approval-executable-replaced-");
+      const executablePath = path.join(tmp, "tool");
+      fs.copyFileSync("/bin/ls", executablePath);
+      const prepared = await prepareCwdSession(
+        ["/bin/sh", "-c", executablePath],
+        tmp,
+        "agent:main:main",
+      );
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.executableBinding?.operands).toHaveLength(1);
+      const commitAuthorization: typeof commitExecAuthorizationLocked = async (params) => {
+        const result = await commitExecAuthorizationLocked(params);
+        fs.writeFileSync(executablePath, "replacement executable bytes");
+        return result;
+      };
+      const invoke = await runLocal({
+        preparedPlan: prepared.plan,
+        cwd: prepared.plan.cwd ?? tmp,
+        approved: true,
+        commitExecAuthorization: commitAuthorization,
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(
+        invoke.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+        true,
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each(["direct", "absolute", "path"])(
+    "rejects a changed script with a bound interpreter executable (%s)",
+    async (transport) => {
+      const tmp = fixtureDir("openclaw-approval-bound-interpreter-script-");
+      const scriptPath = path.join(tmp, "task.py");
+      fs.writeFileSync(scriptPath, "print('SAFE')\n");
+      const interpreter = transport === "path" ? "python3" : "/usr/bin/python3";
+      const prepared = await prepareCwdSession(
+        transport === "direct"
+          ? [interpreter, scriptPath]
+          : ["/bin/sh", "-c", `${interpreter} ${scriptPath}`],
+        tmp,
+        "agent:main:main",
+      );
+      requireApprovalPlan(prepared);
+      expect(prepared.plan.mutableFileOperand ?? prepared.plan.executableBinding?.operands).toEqual(
+        expect.objectContaining({}),
+      );
+      if (transport === "direct") {
+        expect(prepared.plan.mutableFileOperand).toMatchObject({ argvIndex: 1, path: scriptPath });
+      } else {
+        expect(prepared.plan.executableBinding?.operands).toContainEqual({
+          kind: "mutable",
+          argv: [interpreter, scriptPath],
+          snapshot: {
+            argvIndex: 1,
+            path: scriptPath,
+            sha256: crypto.createHash("sha256").update("print('SAFE')\n").digest("hex"),
+          },
+        });
+      }
+      const commitAuthorization: typeof commitExecAuthorizationLocked = async (params) => {
+        const result = await commitExecAuthorizationLocked(params);
+        fs.writeFileSync(scriptPath, "print('CHANGED')\n");
+        return result;
+      };
+      const invoke = await runLocal({
+        preparedPlan: prepared.plan,
+        cwd: prepared.plan.cwd ?? tmp,
+        approved: true,
+        commitExecAuthorization: commitAuthorization,
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(
+        invoke.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+        true,
+      );
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([
+    ["transportCommandText", "/bin/sh -c /bin/printf"],
+    ["transportShellPayload", "/bin/printf"],
+    ["commandText", "/bin/sh -c /bin/printf"],
+  ] as const)("rejects stale transport plan %s", async (field, replacement) => {
+    const prepared = await prepareCwd(["/bin/sh", "-c", "/bin/ls"], process.cwd());
+    requireApprovalPlan(prepared);
+    const invoke = await runLocal({
+      preparedPlan: { ...prepared.plan, [field]: replacement },
+      approved: true,
+    });
+    expectError(invoke.sendInvokeResult, "systemRunPlan transport does not match command");
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale transport shell payload", async () => {
+    const prepared = await prepareCwd(["/bin/sh", "-c", "/bin/ls"], process.cwd());
+    requireApprovalPlan(prepared);
+    const invoke = await runLocal({
+      preparedPlan: {
+        ...prepared.plan,
+        transportShellPayload: "/bin/printf",
+        commandPreview: "/bin/printf",
+        commandText: '/bin/sh -c "/bin/printf"',
+      },
+      approved: true,
+    });
+    expectError(invoke.sendInvokeResult, "systemRunPlan transport does not match command");
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+  });
 
   it("revalidates approved script operands after authorization commit", async () => {
     const tmp = fixtureDir("openclaw-approval-script-post-commit-drift-");

@@ -575,6 +575,44 @@ describe("mutable file operand binding", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32")(
+    "relaxes only shell startup environment binding for auto-review",
+    async () => {
+      const env = { PATH: systemPath, BASH_ENV: "/tmp/loaded.sh" };
+      const command = { kind: "shell" as const, text: "bash -c 'printf ok'" };
+      await expect(prepareSystemRunMutableFileBinding({ command, env })).resolves.toEqual({
+        ok: false,
+        message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup environment",
+      });
+      const relaxed = expectOk(
+        await prepareSystemRunMutableFileBinding({
+          command,
+          env,
+          autoReviewBinding: "relaxed",
+        }),
+      ).binding;
+      await expect(
+        revalidateSystemRunMutableFileBinding({ binding: relaxed, autoReviewBinding: "relaxed" }),
+      ).resolves.toEqual({ ok: true });
+
+      await expect(
+        prepareSystemRunMutableFileBinding({
+          command: { kind: "argv", argv: ["env", "BASH_ENV=loaded.sh", "bash", "-c", "printf ok"] },
+          autoReviewBinding: "relaxed",
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        prepareSystemRunMutableFileBinding({
+          command: { kind: "argv", argv: ["bash", "--rcfile", "loaded.sh", "-c", "printf ok"] },
+          autoReviewBinding: "relaxed",
+        }),
+      ).resolves.toEqual({
+        ok: false,
+        message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell startup files",
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     "fails closed when a script operand is unreadable",
     async () => {

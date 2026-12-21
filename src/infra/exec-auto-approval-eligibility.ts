@@ -1,5 +1,6 @@
 import type { ExecAuthorizationPlan } from "./exec-authorization-plan.js";
 import { EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING } from "./exec-auto-review.js";
+import type { ExecAutoReviewBinding } from "./exec-auto-review.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
@@ -7,7 +8,11 @@ export function resolveUnpinnedAutoApprovalEligibility(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
   binding: SystemRunMutableFileBinding | undefined;
   platform?: NodeJS.Platform;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): { eligible: true } | { eligible: false; reason: string } {
+  if (params.autoReviewBinding === "relaxed") {
+    return { eligible: true };
+  }
   const ineligible = {
     eligible: false,
     reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,

@@ -7,6 +7,7 @@ import {
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
+import type { ExecAutoReviewBinding } from "./exec-auto-review.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -601,6 +602,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
   cwd: string | undefined;
   shellCommand: string | null;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<{ ok: true; argvIndex: number | null } | SystemRunBindingFailure> {
   if (hasDispatchCwdOption(params.argv)) {
     return {
@@ -617,6 +619,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     };
   }
   if (
+    params.autoReviewBinding !== "relaxed" &&
     hasPosixShellStartupEnvironment({
       argv: params.argv,
       executable,

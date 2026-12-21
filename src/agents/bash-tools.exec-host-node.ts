@@ -130,6 +130,7 @@ async function reviewNodeHostCommand(
     autoReviewBlockedByShellStartup,
     autoReviewEligibility,
     autoReviewArgv,
+    autoReviewResolvedPath,
     allowAlwaysPersistence,
   } = approvalAnalysis;
   const approvalDecisionAsk =
@@ -313,6 +314,7 @@ async function reviewNodeHostCommand(
       const pendingDecision = resolveExecAutoReviewDecision(reviewer, {
         command: prepared.rawCommand,
         argv: autoReviewArgv,
+        resolvedPath: autoReviewResolvedPath,
         cwd: prepared.cwd,
         envKeys: Object.keys(target.env ?? {}).toSorted(),
         host: "node",

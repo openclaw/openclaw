@@ -16,6 +16,7 @@ import {
   analyzeArgvCommand,
   commitExecAuthorizationLocked,
   createExecApprovalPolicySnapshot,
+  hasExactCommandDurableExecApproval,
   hasDurableExecApproval,
   isExecApprovalPolicySnapshotCurrent,
   maxAsk,
@@ -33,6 +34,7 @@ import {
   EXEC_AUTO_REVIEW_SHELL_STARTUP_WARNING,
   formatExecAutoReviewAssessment,
   resolveExecAutoReviewDecision,
+  type ExecAutoReviewBinding,
 } from "../infra/exec-auto-review.js";
 import {
   requestExecHostViaSocket,
@@ -42,6 +44,7 @@ import {
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import {
   extractEnvAssignmentKeysFromDispatchWrappers,
+  extractShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   isShellWrapperInvocation,
@@ -191,19 +194,6 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     await opts.sendInvokeResult({ ok: false, error: { code: "INVALID_REQUEST", message } });
     return null;
   };
-  const command = resolveSystemRunCommandRequest({
-    command: opts.params.command,
-    rawCommand: opts.params.rawCommand,
-  });
-  if (!command.ok) {
-    return invalid(command.message);
-  }
-  if (command.argv.length === 0) {
-    return invalid("command required");
-  }
-
-  const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
-  const commandText = command.commandText;
   const approvalPlan =
     opts.params.systemRunPlan === undefined
       ? null
@@ -211,6 +201,56 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   if (opts.params.systemRunPlan !== undefined && !approvalPlan) {
     return invalid("systemRunPlan invalid");
   }
+  const transportCommandText = approvalPlan?.transportCommandText;
+  const command = resolveSystemRunCommandRequest({
+    command: opts.params.command,
+    rawCommand: transportCommandText ? null : opts.params.rawCommand,
+  });
+  if (!command.ok) {
+    return invalid(command.message);
+  }
+  if (
+    approvalPlan?.transportCommandText &&
+    ![approvalPlan.transportCommandText, approvalPlan.commandText].includes(
+      normalizeOptionalString(opts.params.rawCommand) ?? "",
+    )
+  ) {
+    return invalid("INVALID_REQUEST: rawCommand does not match command");
+  }
+  if (command.argv.length === 0) {
+    return invalid("command required");
+  }
+  if (approvalPlan?.transportCommandText) {
+    const originalTransport = resolveSystemRunCommandRequest({
+      command: command.argv,
+      rawCommand: approvalPlan.transportCommandText,
+    });
+    const originalTransportPayload = originalTransport.ok ? originalTransport.shellPayload : null;
+    const rewrittenPayload = extractShellWrapperInlineCommand(command.argv);
+    if (
+      !originalTransport.ok ||
+      !originalTransportPayload ||
+      approvalPlan.transportCommandText !== formatExecCommand(command.argv) ||
+      ![
+        formatExecCommand([...command.argv.slice(0, -1), approvalPlan.transportShellPayload ?? ""]),
+        approvalPlan.transportShellPayload,
+      ].includes(approvalPlan.commandText) ||
+      (approvalPlan.commandPreview !== null &&
+        approvalPlan.transportShellPayload !== approvalPlan.commandPreview)
+    ) {
+      return invalid("systemRunPlan transport does not match command");
+    }
+    const rewrittenTransport = resolveSystemRunCommandRequest({
+      command: command.argv,
+      rawCommand: rewrittenPayload,
+    });
+    if (!rewrittenTransport.ok || rewrittenTransport.shellPayload !== rewrittenPayload) {
+      return invalid("systemRunPlan transport payload does not match command");
+    }
+  }
+
+  const shellWrapperInvocation = isShellWrapperInvocation(command.argv);
+  const commandText = command.commandText;
   const agentId = normalizeOptionalString(opts.params.agentId);
   const requestedSessionKey = normalizeOptionalString(opts.params.sessionKey);
   const sessionKey = requestedSessionKey ?? "node";
@@ -225,6 +265,12 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   ) {
     return invalid("approvalSource invalid");
   }
+  const autoReviewBinding: ExecAutoReviewBinding | undefined =
+    opts.params.autoReviewBinding === "relaxed"
+      ? "relaxed"
+      : opts.params.autoReviewBinding === "strict"
+        ? "strict"
+        : undefined;
   const approvalDecision = resolveExecApprovalDecision(opts.params.approvalDecision);
   const approved = opts.params.approved === true;
   if (
@@ -239,7 +285,15 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     const planMatchesRequest =
       approvalPlan !== null &&
       argvArraysMatch(approvalPlan.argv, command.argv) &&
-      approvalPlan.commandText === commandText &&
+      (approvalPlan.commandText === commandText ||
+        approvalPlan.transportCommandText === commandText ||
+        (approvalPlan.transportCommandText !== undefined &&
+          approvalPlan.commandText ===
+            formatExecCommand([
+              approvalPlan.argv[0] ?? "",
+              approvalPlan.argv[1] ?? "",
+              approvalPlan.transportShellPayload ?? "",
+            ]))) &&
       approvalPlan.cwd === cwd &&
       normalizeOptionalString(approvalPlan.agentId) === agentId &&
       normalizeOptionalString(approvalPlan.sessionKey) === requestedSessionKey;
@@ -299,9 +353,9 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
   const execution = { sessionKey, runId, commandText, suppressNotifyOnExit };
   return {
     argv: command.argv,
-    shellPayload: command.shellPayload,
+    shellPayload: approvalPlan?.transportShellPayload ?? command.shellPayload,
     shellWrapperInvocation,
-    commandText,
+    commandText: approvalPlan?.commandText ?? commandText,
     approvalPlan,
     agentId,
     sessionKey,
@@ -314,6 +368,7 @@ async function parseSystemRunPhase(opts: HandleSystemRunInvokeOptions) {
     ): Promise<null> => sendSystemRunDenied(opts, execution, message, reason, permissionDetails),
     approvalDecision,
     approvalSource: validatedApprovalSource,
+    autoReviewBinding,
     delayedApprovalPolicySnapshot,
     envOverrides,
     env: { ...env, ...buildExecRoutingEnv(opts.params.executionContext) },
@@ -392,12 +447,18 @@ async function evaluateSystemRunPolicyPhase(
     path.win32.basename(cmdDetectionArgv[0]?.trim() ?? ""),
   );
   const cmdInvocation = cmdBase === "cmd.exe" || cmdBase === "cmd";
-  const durableApprovalSatisfied = hasDurableExecApproval({
-    analysisOk,
-    segmentAllowlistEntries,
-    allowlist: approvals.allowlist,
-    commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
-  });
+  const durableApprovalSatisfied =
+    hasDurableExecApproval({
+      analysisOk,
+      segmentAllowlistEntries,
+      allowlist: approvals.allowlist,
+      commandText: allowlistEvaluation.uncertainCwd ? undefined : parsed.commandText,
+    }) ||
+    (!allowlistEvaluation.uncertainCwd &&
+      hasExactCommandDurableExecApproval({
+        allowlist: approvals.allowlist,
+        commandText: parsed.approvalPlan?.transportCommandText,
+      }));
   const inlineEvalExecutableTrusted =
     inlineEvalHit !== null &&
     segmentAllowlistEntries.some((entry) => entry?.source === "allow-always");
@@ -457,9 +518,9 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const autoReviewBlockedByShellStartup = segments.some((segment) =>
-      hasPosixShellStartupBeforeInlineCommand(segment.argv),
-    );
+    const autoReviewBlockedByShellStartup =
+      parsed.autoReviewBinding !== "relaxed" &&
+      segments.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({
       authorizationPlan: await planExecAuthorization({
         analysis: await analyzeArgvCommand({ argv: parsed.argv, cwd: parsed.cwd, env: parsed.env }),
@@ -468,6 +529,7 @@ async function evaluateSystemRunPolicyPhase(
         env: parsed.env,
       }),
       binding: executableBinding,
+      autoReviewBinding: parsed.autoReviewBinding,
     });
     if (effectivePolicy.autoReview && ask !== "always") {
       if (autoReviewBlockedByShellStartup) {
@@ -642,8 +704,11 @@ async function revalidateSystemRunApprovedPathBindings(
     argv: phase.argv,
     cwd: phase.cwd,
     approvedCwdSnapshot: phase.approvedCwdSnapshot,
-    executableBinding: phase.executableBinding,
+    executableBinding: (phase.approvalPlan?.executableBinding ?? phase.executableBinding) as
+      | SystemRunMutableFileBinding
+      | undefined,
     mutableFileOperand: phase.approvalPlan?.mutableFileOperand,
+    autoReviewBinding: phase.autoReviewBinding,
   });
   if (!failure) {
     return true;
@@ -660,23 +725,49 @@ async function executeSystemRunPhase(
   if (!(await revalidateSystemRunApprovedPathBindings(phase))) {
     return;
   }
+  const hasDistinctScriptOperand = phase.approvalPlan?.executableBinding
+    ? phase.approvalPlan.executableBinding.operands.some((operand) => !operand.executable) ||
+      phase.approvalPlan.mutableFileOperand !== undefined
+    : true;
   const expectedMutableFileOperand =
     phase.approvalPlan &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
-      phase.security === "allowlist")
+      phase.security === "allowlist") &&
+    hasDistinctScriptOperand
       ? await resolveMutableFileOperandSnapshot({
-          argv: phase.argv,
+          argv:
+            phase.approvalPlan.transportShellPayload && phase.argv[0] === "/bin/sh"
+              ? ["/bin/sh", phase.argv[1] ?? "-c", phase.approvalPlan.transportShellPayload]
+              : phase.argv,
           cwd: phase.cwd,
           shellCommand: phase.shellPayload,
+          autoReviewBinding: phase.autoReviewBinding,
         })
       : null;
-  if (expectedMutableFileOperand && !expectedMutableFileOperand.ok) {
+  const planScriptBinding = phase.approvalPlan?.executableBinding?.operands.some(
+    (operand) => !operand.executable,
+  );
+  if (
+    expectedMutableFileOperand &&
+    !expectedMutableFileOperand.ok &&
+    !(
+      planScriptBinding &&
+      expectedMutableFileOperand.reason === "unsupported-command-shape" &&
+      expectedMutableFileOperand.message ===
+        "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command"
+    )
+  ) {
     logWarn(`security: system.run approval script binding blocked (runId=${phase.runId})`);
     await phase.deny(expectedMutableFileOperand.message);
     return;
   }
-  if (expectedMutableFileOperand?.snapshot && !phase.approvalPlan?.mutableFileOperand) {
+  if (
+    expectedMutableFileOperand?.ok &&
+    expectedMutableFileOperand.snapshot &&
+    !phase.approvalPlan?.mutableFileOperand &&
+    !planScriptBinding
+  ) {
     logWarn(`security: system.run approval script binding missing (runId=${phase.runId})`);
     await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
     return;

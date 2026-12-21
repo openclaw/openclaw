@@ -31,6 +31,7 @@ import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildSystemRunApprovalBinding } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import * as nodeCommand from "../node-host/invoke-run-command.js";
+import { buildSystemRunApprovalPlan } from "../node-host/invoke-system-run-plan.js";
 import { handleInvoke } from "../node-host/invoke.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -441,6 +442,42 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("auto-reviews a bare direct command through the node's resolved transport", async () => {
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer("prints fixture output");
+  const result = await executeWithApproval({
+    command: "printf node-policy-proof",
+    autoReview: true,
+    autoReviewer,
+  });
+
+  expect(autoReviewer).toHaveBeenCalledOnce();
+  expect(autoReviewer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      argv: [printfRealPath, "node-policy-proof"],
+      resolvedPath: printfRealPath,
+      host: "node",
+    }),
+  );
+  expect(rpc.mock.calls.some(([method]) => method === "exec.approval.waitDecision")).toBe(false);
+  expect(result.details).toMatchObject({
+    status: "completed",
+    aggregated: "node-policy-proof",
+  });
+  expect(invokeCount).toBe(1);
+  const invocation = rpc.mock.calls.find(
+    ([method, , params]) => method === "node.invoke" && params.command === "system.run",
+  )?.[2];
+  expect(invocation?.params).toMatchObject({
+    command: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
+    rawCommand: `/bin/sh -c "printf node-policy-proof"`,
+    systemRunPlan: {
+      argv: ["/bin/sh", "-c", `'${printfRealPath}' node-policy-proof`],
+      commandPreview: "printf node-policy-proof",
+    },
+  });
+});
+
 it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
@@ -451,7 +488,7 @@ it("rejects an unbindable directory-changing node payload before approval or dis
   expect(invokeCount).toBe(0);
 });
 
-it("lets a human make a reviewer-ineligible bare command durable", async () => {
+it("auto-reviews a bare command as a one-shot when allow-always is unavailable", async () => {
   resolveDecision({ decision: "allow-always" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
   const autoReviewer = makeAutoReviewer();
@@ -460,11 +497,12 @@ it("lets a human make a reviewer-ineligible bare command durable", async () => {
 
   expect((await run()).details).toMatchObject({ status: "completed" });
   const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-  expect(approval?.unavailableDecisions).toBeUndefined();
+  expect(approval?.unavailableDecisions ?? ["allow-always"]).toEqual(["allow-always"]);
+  expect(autoReviewer).toHaveBeenCalledOnce();
   rpc.mockClear();
   expect((await run()).details).toMatchObject({ status: "completed" });
-  expect(calledRpc("exec.approval.request")).toBe(false);
-  expect(autoReviewer).not.toHaveBeenCalled();
+  expect(calledRpc("exec.approval.request")).toBe(true);
+  expect(autoReviewer).toHaveBeenCalledTimes(2);
   expect(invokeCount).toBe(2);
 });
 
@@ -631,17 +669,12 @@ for (const { policyState, shouldExecute } of [
   });
 }
 
-it.each([
-  "printf node-policy-proof",
-  "/usr/bin/printf *.txt",
-  "/usr/bin/env /usr/bin/printf node-policy-proof",
-  "/bin/sh -c '/usr/bin/printf node-policy-proof'",
-])("keeps remote unpinned or wrapped %s on the human path", async (command) => {
+it("keeps remote unpinned /usr/bin/printf *.txt on the human path", async () => {
   savePolicy({ security: "allowlist", ask: "on-miss" });
   const autoReviewer = makeAutoReviewer();
   const warnings: string[] = [];
   const execution = executeWithApproval({
-    command,
+    command: "/usr/bin/printf *.txt",
     autoReview: true,
     autoReviewer,
     warnings,
@@ -660,10 +693,46 @@ it.each([
   }
 });
 
+it("lets relaxed node auto-review an unpinned shell command", async () => {
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer("reviews unbound shell dispatch");
+  await expect(
+    executeWithApproval({
+      command: "/usr/bin/printf *.txt",
+      autoReview: true,
+      autoReviewBinding: "relaxed",
+      autoReviewer,
+    }),
+  ).resolves.toMatchObject({ details: { status: "completed", aggregated: "*.txt" } });
+  expect(autoReviewer).toHaveBeenCalledOnce();
+  expect(invokeCount).toBe(1);
+  expect(calledRpc("exec.approval.waitDecision")).toBe(false);
+});
+
+it.each([
+  [
+    "/usr/bin/env /usr/bin/printf node-policy-proof",
+    "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+  ],
+  [
+    "/bin/sh -c '/usr/bin/printf node-policy-proof'",
+    "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command",
+  ],
+])("denies wrapped %s during preparation", async (command, denial) => {
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  const autoReviewer = makeAutoReviewer();
+  await expect(executeWithApproval({ command, autoReview: true, autoReviewer })).rejects.toThrow(
+    denial,
+  );
+  expect(autoReviewer).not.toHaveBeenCalled();
+  expect(invokeCount).toBe(0);
+  expect(calledRpc("exec.approval.request")).toBe(false);
+});
+
 it.each([
   "'http://127.0.0.1:9876/oauth2/callback?state=x&code=y'",
   String.raw`http://127.0.0.1:9876/oauth2/callback?state=x\&code=y`,
-])("requests human approval with unchanged argv for callback %s", async (callback) => {
+])("requests human approval with pinned absolute argv for callback %s", async (callback) => {
   savePolicy({ security: "allowlist", ask: "on-miss" });
   const command = `/usr/bin/printf %s ${callback}`;
   const execution = executeWithApproval({ command });
@@ -672,7 +741,7 @@ it.each([
     await Promise.race([decisionEntered.promise, execution]);
     const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request");
     expect(approval?.[2]).toMatchObject({
-      systemRunPlan: { argv: buildNodeShellCommand(command, "darwin") },
+      systemRunPlan: { argv: ["/bin/sh", "-c", `'${printfRealPath}' %s ${callback}`] },
     });
     expect(invokeCount).toBe(0);
     resolveDecision({ decision: "deny" });
@@ -726,9 +795,9 @@ it("records node review denial without invoking the prepared command", async () 
 
 it.each([
   ["selected", "selected", "full", "off", false, "automatic"],
-  ["inferred", undefined, "full", "off", false, "blocked"],
-  ["stale", "retired", "full", "off", false, "blocked"],
-  ["remote-ask", "selected", "full", "always", false, "blocked"],
+  ["inferred", undefined, "full", "off", false, "approval"],
+  ["stale", "retired", "full", "off", false, "approval"],
+  ["remote-ask", "selected", "full", "always", false, "approval"],
   ["remote-deny", "selected", "deny", "off", false, "denied"],
   ["remote-strict", "selected", "full", "off", true, "remote-strict"],
 ] as const)(
@@ -774,8 +843,17 @@ it.each([
         decisionEntered.promise.then(() => ({ kind: "ask" as const })),
         settled,
       ]);
-      expect(first.kind).not.toBe("ask");
-      if (outcome === "automatic") {
+      if (outcome === "approval") {
+        expect(first).toEqual({ kind: "ask" });
+        expect(calledRpc("exec.approval.request")).toBe(true);
+        resolveDecision({ decision: "deny" });
+        await expect(settled).resolves.toMatchObject({
+          kind: "error",
+          error: expect.objectContaining({
+            message: expect.stringContaining("exec denied: user-denied"),
+          }),
+        });
+      } else if (outcome === "automatic") {
         expect(first).toMatchObject({
           kind: "result",
           result: { details: { status: "completed", aggregated: "explicit-full-node" } },
@@ -789,15 +867,24 @@ it.each([
         expect(dispatched).toBeDefined();
         expect(dispatched?.approvalDecision).toBeUndefined();
         expect(dispatched?.approvalSource).toBeUndefined();
+        expect(calledRpc("exec.approval.request")).toBe(false);
+      } else if (outcome === "remote-strict") {
+        expect(first).toMatchObject({
+          kind: "result",
+          result: {
+            details: { status: "failed", aggregated: expect.stringContaining("strictInlineEval") },
+          },
+        });
+        expect(calledRpc("exec.approval.request")).toBe(false);
       } else {
         expect(first).toMatchObject({
           kind: "error",
           error: expect.objectContaining({
-            message: expect.stringMatching(/security=deny|safely bind|strictInlineEval/),
+            message: expect.stringMatching(/security=deny/),
           }),
         });
+        expect(calledRpc("exec.approval.request")).toBe(false);
       }
-      expect(calledRpc("exec.approval.request")).toBe(false);
     } finally {
       resolveDecision({ decision: "deny" });
       await settled;
@@ -1184,16 +1271,24 @@ it.each(["exact-command", "patterns"] as const)(
   async (kind) => {
     rawPolicyReadable = false;
     resolveDecision({ decision: "deny" });
-    const commandText = formatExecCommand(buildNodeShellCommand(request.command, "darwin"));
+    const prepared = await buildSystemRunApprovalPlan({
+      command: buildNodeShellCommand(request.command, "darwin"),
+      rawCommand: request.command,
+      cwd: request.workdir,
+    });
+    if (!prepared.ok) {
+      throw new Error(`Expected prepared approval plan: ${prepared.message}`);
+    }
+    const legacyCommandText = formatExecCommand(buildNodeShellCommand(request.command, "darwin"));
     const file = applyAllowAlwaysDecision({
       file: { version: 1, defaults: { security: "allowlist", ask: "on-miss" } },
       agentId: "main",
       decision:
         kind === "exact-command"
-          ? { kind, commandText }
+          ? { kind, commandText: legacyCommandText }
           : {
               kind,
-              commandText,
+              commandText: legacyCommandText,
               patterns: [
                 {
                   pattern: printfRealPath,
@@ -1206,7 +1301,7 @@ it.each(["exact-command", "patterns"] as const)(
             },
     });
     if (!file) {
-      throw new Error("Expected canonical durable grant");
+      throw new Error("Expected legacy durable grant");
     }
     saveExecApprovals(file);
     expect((await executeWithApproval()).details).toMatchObject({

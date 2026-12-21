@@ -494,6 +494,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Allow stdin-only safe binaries to run without explicit allowlist entries.",
   "tools.exec.strictInlineEval":
     "Require explicit approval for interpreter inline-eval forms such as `python -c`, `node -e`, `ruby -e`, or `osascript -e`. Prevents silent allowlist reuse and downgrades allow-always to ask-each-time for those forms.",
+  "tools.exec.autoReviewBinding":
+    "How strictly exec auto-review binds a command before the model may allow it. `strict` (default) keeps login/interactive shell startup and unbound dispatch chains on human approval. `relaxed` lets the model review those commands when all other security gates pass; only a high-risk or uncertain review defers to human approval. It does not disable executable or script binding, inline-eval, or allowlist checks, but trusts configured startup files and unbound dispatch more than strict mode.",
   "tools.exec.commandHighlighting":
     "Show parser-derived command highlights in exec approval prompts (default: false). Enable this to render highlighted command text without changing exec approval policy.",
   "tools.exec.grantExpiryDays":

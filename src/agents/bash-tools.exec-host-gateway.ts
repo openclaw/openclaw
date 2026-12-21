@@ -408,6 +408,7 @@ export async function processGatewayAllowlist(
         : { kind: "shell", text: params.command },
       cwd: params.workdir,
       env: params.env,
+      autoReviewBinding: params.autoReviewBinding,
     });
     if (!prepared.ok) {
       if (policyRequiresAsk && params.nonInteractiveApproval) {
@@ -492,12 +493,14 @@ export async function processGatewayAllowlist(
     policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
-  const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const relaxedBinding = params.autoReviewBinding === "relaxed";
+  const autoReviewBlockedByShellStartup =
+    !relaxedBinding &&
+    allowlistEval.segments.some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
   const dispatchEligibility = resolveUnpinnedAutoApprovalEligibility({
     authorizationPlan: allowlistEval.authorizationPlan,
     binding: mutableFileBinding,
+    autoReviewBinding: params.autoReviewBinding,
   });
   const reviewedCommand =
     dispatchEligibility.eligible && allowlistEval.authorizationPlan && mutableFileBinding
@@ -512,12 +515,14 @@ export async function processGatewayAllowlist(
   const unpinnedEligibility =
     autoReviewEnforcedCommand !== undefined
       ? { eligible: true as const }
-      : dispatchEligibility.eligible && approvedEnforcedCommand === undefined
-        ? {
-            eligible: false as const,
-            reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,
-          }
-        : dispatchEligibility;
+      : relaxedBinding
+        ? { eligible: true as const }
+        : dispatchEligibility.eligible && approvedEnforcedCommand === undefined
+          ? {
+              eligible: false as const,
+              reason: EXEC_AUTO_REVIEW_DISPATCH_IDENTITY_WARNING,
+            }
+          : dispatchEligibility;
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     mutableFileApprovalRequiresOneShot ||
@@ -556,6 +561,7 @@ export async function processGatewayAllowlist(
         binding: approvalMutableFileBinding,
         cwdSnapshot: approvedCwdSnapshot,
         cwd: params.workdir,
+        autoReviewBinding: params.autoReviewBinding,
       });
     const revalidateBeforeExecution =
       approvedCwdSnapshot || approvalMutableFileBinding.operands.length > 0
@@ -565,6 +571,7 @@ export async function processGatewayAllowlist(
               cwdSnapshot: approvedCwdSnapshot,
               command: params.command,
               cwd: params.workdir,
+              autoReviewBinding: params.autoReviewBinding,
             })
         : undefined;
     const authorizationCandidates = allowlistEval.authorizationPlan?.ok
@@ -658,6 +665,7 @@ export async function processGatewayAllowlist(
             cwdSnapshot: approvedCwdSnapshot,
             command: params.command,
             cwd: params.workdir,
+            autoReviewBinding: params.autoReviewBinding,
           });
           if (deniedResult) {
             return { deniedResult };

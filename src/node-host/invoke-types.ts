@@ -26,6 +26,7 @@ export type SystemRunParams = {
   approved?: boolean | null;
   approvalDecision?: string | null;
   approvalSource?: string | null;
+  autoReviewBinding?: "strict" | "relaxed" | null;
   runId?: string | null;
   suppressNotifyOnExit?: boolean | null;
 };

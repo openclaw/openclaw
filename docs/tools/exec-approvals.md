@@ -603,10 +603,14 @@ Approval-backed interpreter/runtime runs are conservative:
 - Direct shell script and runtime file forms are best-effort bound to one local file snapshot. Package-manager wrappers that resolve to one file (`pnpm exec`, `pnpm node`, `npm exec`, `npx`) are unwrapped first.
 - If exactly one local file cannot be identified (package scripts, eval forms, loader chains, multi-file forms), approval-backed execution is denied. Use sandboxing, a separate host, or an explicit allowlist/full workflow instead.
 
-For remote node commands, the approval plan pins the direct executable and one
-script snapshot, not every executable inside a shell wrapper. Revalidation of
-inner commands starts at the node's local policy evaluation, so substitutions
-during the remote approval wait are not detected.
+For remote node commands, the approval plan carries the prepared direct
+executable identity and one script snapshot, including the node's built-in POSIX
+shell transport. A bare executable resolved during preparation is rewritten to
+its absolute path only inside that transport payload; its original command text
+remains the durable approval identity. The node revalidates the prepared
+executable path and, when writable, its bytes before launch, so replacing an
+executable or script during the remote approval wait denies the run. Inner shell
+commands that cannot be bound still follow the local policy and approval rules.
 
 In `mode=auto`, reviewer-approved unpinned execution needs the whole dispatch
 chain identity-bound: the authorization plan succeeds, every candidate uses
@@ -621,10 +625,16 @@ transport around one absolute executable with static arguments. User-supplied
 wrappers, bare names, and unquoted globs need a human, and every wrapper's own
 executable must resolve.
 
-User-supplied POSIX login or interactive wrappers also skip the reviewer:
-bindable forms such as `bash -lc 'printf ok'` need human approval because
-startup files are outside binding. `-i`, `--interactive`, and combined `-ic` are
-rejected outright.
+User-supplied POSIX login or interactive wrappers also skip the reviewer by
+default: bindable forms such as `bash -lc 'printf ok'` need human approval
+because startup files are outside binding. `-i`, `--interactive`, and combined
+`-ic` are rejected outright. The optional `tools.exec.autoReviewBinding: "relaxed"`
+setting permits model review of these startup forms and otherwise unbound
+dispatch chains when the other security gates pass; it does not bypass parsing,
+executable or script binding, inline-eval, allowlist, or review-risk checks.
+Strict remains the default. Relaxed mode trusts the configured shell startup
+environment and unbound dispatch more than strict mode, so retain strict when
+human review of those boundaries is required.
 
 ## MCP tool grants
 

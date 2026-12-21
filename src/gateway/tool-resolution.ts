@@ -638,6 +638,7 @@ export async function resolveGatewayScopedTools(
             pathPrepend: execConfig?.pathPrepend,
             safeBins: execConfig?.safeBins,
             strictInlineEval: execConfig?.strictInlineEval,
+            autoReviewBinding: execConfig?.autoReviewBinding,
             commandHighlighting: execConfig?.commandHighlighting,
             safeBinTrustedDirs: execConfig?.safeBinTrustedDirs,
             safeBinProfiles: execConfig?.safeBinProfiles,

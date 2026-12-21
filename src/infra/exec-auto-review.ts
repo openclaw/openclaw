@@ -28,6 +28,8 @@ export type ExecAutoReviewDecision =
 
 export type ExecAutoReviewHost = "gateway" | "node" | "codex-app-server";
 
+export type ExecAutoReviewBinding = "strict" | "relaxed";
+
 export type ExecAutoReviewInput = {
   command: string;
   executionCommand?: string;

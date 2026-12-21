@@ -44,6 +44,7 @@ import {
 } from "../infra/system-run-approval-context.js";
 import {
   extractShellCommandFromArgv,
+  formatExecCommand,
   resolveSystemRunCommandRequest,
 } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
@@ -94,6 +95,7 @@ type NodeApprovalAnalysis = {
   autoReviewBlockedByShellStartup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
   autoReviewArgv?: string[];
+  autoReviewResolvedPath?: string;
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
 };
 
@@ -296,6 +298,7 @@ export function buildNodeSystemRunInvoke(params: {
       approved: params.approved,
       approvalDecision: params.approvalDecision ?? undefined,
       approvalSource: params.approvalSource,
+      ...(request.autoReviewBinding === "relaxed" ? { autoReviewBinding: "relaxed" } : {}),
       runId,
       suppressNotifyOnExit:
         params.suppressNotifyOnExit === true || request.notifyOnExit === false ? true : undefined,
@@ -411,6 +414,7 @@ export async function prepareNodeSystemRun(params: {
         ...(params.target.env !== undefined ? { env: params.target.env } : {}),
         executionContext: params.target.executionContext,
         ...(params.request.strictInlineEval === true ? { strictInlineEval: true } : {}),
+        ...(params.request.autoReviewBinding === "relaxed" ? { autoReviewBinding: "relaxed" } : {}),
         agentId: params.request.agentId,
         sessionKey: params.request.sessionKey,
       },
@@ -507,10 +511,14 @@ export async function analyzeNodeApprovalRequirement(params: {
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
   const transport = buildNodeShellCommand(params.request.command, params.target.platform);
+  const transportShellPayload = extractPreparedNodeShellPayload(transport);
   const isNodeTransport =
-    preparedShellPayload === params.request.command &&
     transport.length === params.prepared.argv.length &&
-    transport.every((arg, index) => arg === params.prepared.argv[index]);
+    transport.every(
+      (arg, index) =>
+        arg === params.prepared.argv[index] ||
+        (arg === transportShellPayload && index === transport.indexOf(transportShellPayload)),
+    );
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
     : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
@@ -597,7 +605,9 @@ export async function analyzeNodeApprovalRequirement(params: {
               !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
-              hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
+              [normalizedCommand, formatExecCommand(transport)].some((commandText) =>
+                hasNodeCommandAllowAlwaysMarker({ allowlist, commandText }),
+              )
             ) {
               const matchingEntries = new Set<string>();
               for (const rule of allowlist) {
@@ -694,10 +704,16 @@ export async function analyzeNodeApprovalRequirement(params: {
     platform: params.target.platform,
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
+    autoReviewBinding: params.request.autoReviewBinding,
   });
-  const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const autoReviewResolvedPath =
+    autoReviewSegment?.resolution?.execution.resolvedRealPath ??
+    autoReviewSegment?.resolution?.execution.resolvedPath;
+  const autoReviewBlockedByShellStartup =
+    params.request.autoReviewBinding !== "relaxed" &&
+    autoReviewBindingEval.segments.some((segment) =>
+      hasPosixShellStartupBeforeInlineCommand(segment.argv),
+    );
   return {
     analysisOk,
     allowlistSatisfied,
@@ -723,5 +739,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),
     autoReviewArgv,
+    autoReviewResolvedPath,
   };
 }

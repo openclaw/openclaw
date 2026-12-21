@@ -248,6 +248,7 @@ export function* assembleOpenClawCodingTools(
               ),
               safeBins: options?.exec?.safeBins ?? execConfig.safeBins,
               strictInlineEval: options?.exec?.strictInlineEval ?? execConfig.strictInlineEval,
+              autoReviewBinding: options?.exec?.autoReviewBinding ?? execConfig.autoReviewBinding,
               commandHighlighting:
                 options?.exec?.commandHighlighting ?? execConfig.commandHighlighting,
               safeBinTrustedDirs:

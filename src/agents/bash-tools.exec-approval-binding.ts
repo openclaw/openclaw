@@ -1,3 +1,4 @@
+import type { ExecAutoReviewBinding } from "../infra/exec-auto-review.js";
 import {
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -15,11 +16,13 @@ export async function resolveGatewayExecApprovalDrift(params: {
   binding?: SystemRunMutableFileBinding;
   cwdSnapshot?: ApprovedCwdSnapshot;
   cwd: string;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<string | undefined> {
   if (params.binding) {
     const current = await revalidateSystemRunMutableFileBinding({
       binding: params.binding,
       cwd: params.cwd,
+      autoReviewBinding: params.autoReviewBinding,
     });
     if (!current.ok) {
       return current.message;
@@ -36,6 +39,7 @@ export async function revalidateGatewayExecApprovalBinding(params: {
   cwdSnapshot?: ApprovedCwdSnapshot;
   command: string;
   cwd: string;
+  autoReviewBinding?: ExecAutoReviewBinding;
 }): Promise<AgentToolResult<ExecToolDetails> | undefined> {
   const deniedReason = await resolveGatewayExecApprovalDrift(params);
   return deniedReason

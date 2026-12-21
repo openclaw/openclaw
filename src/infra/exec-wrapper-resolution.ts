@@ -7,6 +7,7 @@ export {
 export {
   extractBindableShellWrapperInlineCommand,
   extractShellWrapperCommand,
+  extractShellWrapperInlineCommand,
   hasEnvManipulationBeforeShellWrapper,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
