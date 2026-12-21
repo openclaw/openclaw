@@ -336,8 +336,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                 const bytes = Buffer.byteLength(source);
                 const ownFile =
                   CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
-                  controlUiLocaleErrorNamespaces.includes(namespace) ||
-                  bytes > 12 * 1024;
+                  controlUiLocaleErrorNamespaces.includes(namespace);
                 const keys =
                   (ownFile || bytes > 3 * 1024) &&
                   !controlUiLocaleErrorNamespaces.includes(namespace)
@@ -386,29 +385,28 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             };
             type Entry = (typeof sources)[number];
             const groups: Entry[][] = [];
-            const small = { entries: new Array<Entry>(), bytes: 0, limit: 8 * 1024 };
-            const medium = { entries: new Array<Entry>(), bytes: 0, limit: 32 * 1024 };
+            const buckets = [8, 32, 120].map((limit) => ({
+              limit: limit * 1024,
+              bins: new Array<{ entries: Entry[]; bytes: number }>(),
+            }));
             const namedSource = (entry: Entry) =>
               entry.source.replace(/^export default /, `export const ${entry.namespace} = `);
             for (const entry of sources) {
-              const bucket = entry.keys ? medium : small;
               const bytes = Buffer.byteLength(namedSource(entry));
-              if (entry.ownFile || bytes > bucket.limit) {
+              if (entry.ownFile || bytes > 60 * 1024) {
                 groups.push([entry]);
                 continue;
               }
-              if (bucket.bytes + bytes > bucket.limit) {
-                groups.push(bucket.entries);
-                bucket.entries = [];
-                bucket.bytes = 0;
+              // Pack optional peers without making a tiny page fetch a large dictionary.
+              const bucket = buckets[bytes > 12 * 1024 ? 2 : entry.keys ? 1 : 0]!;
+              let bin = bucket.bins.find((item) => item.bytes + bytes <= bucket.limit);
+              if (!bin) {
+                bin = { entries: [], bytes: 0 };
+                bucket.bins.push(bin);
+                groups.push(bin.entries);
               }
-              bucket.entries.push(entry);
-              bucket.bytes += bytes;
-            }
-            for (const bucket of [small, medium]) {
-              if (bucket.entries.length) {
-                groups.push(bucket.entries);
-              }
+              bin.entries.push(entry);
+              bin.bytes += bytes;
             }
             for (const group of groups) {
               const { namespace } = group[0]!;
