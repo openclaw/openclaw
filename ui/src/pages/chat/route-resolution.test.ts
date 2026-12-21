@@ -21,6 +21,7 @@ import {
   installShortSessionResolver as installShortResolver,
   sessionRouteLocation as targetLocation,
   sessionRouteKey as sessionKey,
+  sessionRouteListResult,
   sessionRouteUuid as uuid,
 } from "./route-resolution.test-support.ts";
 
@@ -49,7 +50,7 @@ function pendingContext() {
 }
 describe("gateway-backed session route resolution", () => {
   it.each(["none", "view"] as const)(
-    "revalidates a warm Home after %s authentication arrives",
+    "revalidates a warm Home after %s authentication and restores access on reconnect",
     async (sessionCap) => {
       const { context, request, publishGateway } = contextFor({ ok: false });
       context.gateway.snapshot.phase = "connecting";
@@ -89,6 +90,28 @@ describe("gateway-backed session route resolution", () => {
           { key: "agent:roboclaw:main", agentId: "roboclaw", allowMissing: true },
         ],
       ]);
+
+      publishGateway({ phase: "reconnecting", hello: null });
+      const key = context.gateway.snapshot.sessionKey;
+      request.mockImplementation(async (method) => {
+        if (method === "sessions.list") {
+          return sessionRouteListResult([]);
+        }
+        if (method === "sessions.resolve") {
+          return { ok: true, key, agentId: context.agentSelection.state.selectedId };
+        }
+        throw new Error(`Unexpected gateway request: ${method}`);
+      });
+      const restored = gatewayHelloForMethods(["sessions.resolve"], ["operator.sessions.write"]);
+      restored.auth!.sessionCap = "view";
+      publishGateway({ phase: "connected", hello: restored });
+      await vi.dynamicImportSettled();
+      expect(router.getState().matches[0]?.data).toMatchObject({
+        kind: "session",
+        sessionKey: key,
+      });
+      const lookups = request.mock.calls.filter(([method]) => method === "sessions.resolve");
+      expect(lookups).toHaveLength(2);
     },
   );
 
