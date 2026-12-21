@@ -119,6 +119,29 @@ export function normalizeTlonPostId(input: unknown): string | undefined {
   return raw.replaceAll(".", "");
 }
 
+// Only the routed reply has an inherited root. CLI and tool IDs are both
+// explicit and must still agree in resolveTlonThreadRoot.
+export function resolveTlonReplyTransport(params: {
+  threadId?: string | number | null;
+  currentMessageId?: string;
+  replyToId?: string | null;
+  replyToIsExplicit?: boolean;
+  replyToCurrent?: boolean;
+}) {
+  const { threadId, replyToId, currentMessageId } = params;
+  if (threadId == null) {
+    return null;
+  }
+  const quote = normalizeTlonPostId(replyToId);
+  const current =
+    params.replyToCurrent ||
+    replyToId === currentMessageId ||
+    (quote !== undefined && quote === normalizeTlonPostId(currentMessageId));
+  const selected = params.replyToIsExplicit && !current && replyToId != null ? replyToId : threadId;
+  const root = normalizeTlonPostId(selected) ?? selected;
+  return { threadId: root, replyToId: String(root) };
+}
+
 export function resolveTlonThreadRoot(target: TlonTarget, threadId?: unknown, replyTo?: unknown) {
   if (target.kind !== "group") {
     if (threadId != null) {

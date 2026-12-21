@@ -12,6 +12,22 @@ import { tlonPlugin } from "./channel.js";
 
 const cfg = {};
 
+it("routes explicit Tlon replies independently of the inherited post", () => {
+  const route = expectDefined(tlonPlugin.threading?.resolveReplyTransport, "Tlon reply transport");
+  const context = { cfg, to: "chat/~nec/general", threadId: "1.234", currentMessageId: "5678" };
+  const active = { threadId: "1234", replyToId: "1234" };
+  const explicit = { ...context, replyToIsExplicit: true };
+  expect(route({ ...explicit, replyToId: "2.345" })).toEqual({
+    threadId: "2345",
+    replyToId: "2345",
+  });
+  expect(route({ ...explicit, replyToId: "5.678" })).toEqual(active);
+  expect(route({ ...explicit, replyToCurrent: true })).toEqual(active);
+  expect(route({ ...context, replyToId: "5678" })).toEqual(active);
+  expect(route({ ...explicit, threadId: null, replyToId: "2345" })).toBeNull();
+  expect(route({ cfg, to: "~nec", replyToId: "2345", replyToIsExplicit: true })).toBeNull();
+});
+
 it("selects a canonical Tlon parent before binding ordinary sends", () => {
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   const to = "chat/~nec/general";

@@ -28,6 +28,7 @@ import {
   normalizeShip,
   parseTlonTarget,
   resolveTlonOutboundTarget,
+  resolveTlonReplyTransport,
   resolveTlonThreadRoot,
 } from "./targets.js";
 import { listTlonAccountIds, resolveTlonAccount } from "./types.js";
@@ -182,8 +183,7 @@ export const tlonPlugin = createChatChannelPlugin<
           },
         },
       },
-      resolveReplyTransport: ({ threadId, replyToIsExplicit }) =>
-        threadId && !replyToIsExplicit ? { threadId, replyToId: String(threadId) } : null,
+      resolveReplyTransport: resolveTlonReplyTransport,
     },
     messaging: {
       targetPrefixes: ["tlon"],
