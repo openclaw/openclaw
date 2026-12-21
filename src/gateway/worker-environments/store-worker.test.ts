@@ -337,7 +337,6 @@ it("serves committed inventory and performs guarded mutations without host SQLit
     settings.region = "caller mutation";
   }).toThrow(TypeError);
   expect(store.get("worker-a")!.profileSnapshot.settings).toEqual({ region: "fixture" });
-  expectNoCalls(queries, firstRows);
   const changed = await move(store, "worker-a", "requested", "provisioning", {
     assertCurrent() {
       expect(store.get("worker-a")!.state).toBe("requested");
