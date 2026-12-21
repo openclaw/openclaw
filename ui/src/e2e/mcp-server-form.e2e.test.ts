@@ -158,6 +158,9 @@ suite.define(() => {
           await add.press("Escape");
           await form.waitFor({ state: "hidden" });
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+          if (entry === "settings") {
+            expect(await page.getByText("Settings save needs attention").isVisible()).toBe(false);
+          }
         },
       );
     },

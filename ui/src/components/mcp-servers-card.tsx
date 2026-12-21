@@ -508,10 +508,17 @@ export function McpServersCard(props: McpServersCardProps) {
       setFormError(t("mcpServers.targetInvalid"));
       return;
     }
+    const buildPatch: McpServerMutation["buildPatch"] = (servers) =>
+      buildAddMcpServerPatch(servers, form.name, target);
+    const preview = buildPatch(savedServers(config().configSnapshot));
+    if ("error" in preview) {
+      setFormError(preview.error);
+      return;
+    }
     setFormError(null);
     if (
       await mutate({
-        buildPatch: (servers) => buildAddMcpServerPatch(servers, form.name, target),
+        buildPatch,
         note: `mcp settings: add server ${form.name}`,
         successText: t("mcpServers.addedSuccess", { name: form.name }),
         onError: setFormError,
