@@ -22,10 +22,13 @@ import { showRemoteSetupDialog } from "./remote-setup-dialog.tsx";
 let finish: () => void;
 const hostname = "studio.example.test";
 const bindingDigest = "A".repeat(43);
+const kitCode = `OCK2-${Array.from({ length: 14 }, () => "ABCD").join("-")}`;
+const subject = { accountId: "owner", clawId: "next" };
 function mockPrepared(expiresAtMs: number, prove: () => Promise<string> = async () => "proof") {
   const approve = vi.fn(async () => ({ bindingDigest, expiresAtMs, prove }));
   vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
-    kit: "private",
+    kit: kitCode,
+    subject,
     hostname,
     kitId: "KITID0123456",
     approve,
@@ -823,8 +826,22 @@ async function readyToSwitch(
   approve.mockClear();
   const { request } = open(upgrade("available"), latest);
   await click("Sign in to continue");
-  await click("Download recovery kit");
-  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  await click("Download as text file");
+  expect(downloads.downloadTextFile).toHaveBeenCalledWith(
+    expect.stringMatching(/^studio\.example\.test-recovery-\d{4}-\d{2}-\d{2}-KITID0123456\.txt$/),
+    expect.stringContaining(`Recovery code: ${kitCode}\n`),
+  );
+  const [, file] = vi.mocked(downloads.downloadTextFile).mock.calls[0]!;
+  expect(file).toContain("Account ID: owner\nClaw ID: next\n");
+  expect(file).not.toContain("{");
+  expect(document.querySelector("onepassword-save-button")).not.toBeNull();
+  const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(true);
+  await click("Copy");
+  await waitForSolid(() => expect(copy.mock.calls[0]?.[0]).toBe(file.trimEnd()));
+  const saved = document.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+  expect(saved.checked).toBe(false);
+  expect(document.querySelector<HTMLButtonElement>("button.primary")?.disabled).toBe(true);
+  saved.click();
   flush();
   await click("Continue");
   await shows("Confirm and switch");
@@ -840,7 +857,7 @@ it("starts the approval clock only after the kit is saved", async () => {
   await click("Sign in to continue");
   await shows("Save your new recovery kit");
   expect(document.body.textContent).toContain("KITID0123456");
-  await click("Download recovery kit");
+  await click("Download as text file");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
   flush();
   expect(approve).not.toHaveBeenCalled();
@@ -919,7 +936,7 @@ it("shows the expired step when the sign-in lapses while the approval is request
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   open(upgrade("available"));
   await click("Sign in to continue");
-  await click("Download recovery kit");
+  await click("Download as text file");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
   flush();
   await click("Continue");
@@ -969,7 +986,7 @@ it("starts with an unchecked new kit after canceling a rejected confirmation", a
   await click("Sign in to cancel");
   await click("Sign in to continue");
   await shows("Save your new recovery kit");
-  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")?.disabled).toBe(true);
+  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")?.checked).toBe(false);
   await click("Cancel");
   expect(request.mock.calls.filter(([, params]) => params.action === "setup_cancel")).toHaveLength(
     2,
@@ -1048,8 +1065,9 @@ it.each([
   }
   await click("Sign in to continue");
   await shows("Save your new recovery kit");
-  expect(inputs()[0]?.disabled).toBe(true);
-  await click("Download recovery kit");
+  expect(inputs()[0]?.checked).toBe(false);
+  await click("Download as text file");
+  expect(inputs()[0]?.checked).toBe(false);
   inputs()[0]!.click();
   flush();
   await click("Continue");
@@ -1109,7 +1127,7 @@ it.each(["Close", "Sign in to cancel", "Wrong account"])(
     mockPrepared(Date.now() + 60000, vi.fn());
     const { request, result } = open(upgrade("available"), upgrade("preparing"));
     await click("Sign in to continue");
-    await click("Download recovery kit");
+    await click("Download as text file");
     request.mockRejectedValueOnce(refusal("setup_refused"));
     await click("Cancel");
     await shows("Sign in to cancel");
@@ -1148,7 +1166,7 @@ it("tells the owner the canceled downloaded kit is inactive", async () => {
   mockPrepared(Date.now() + 60000, vi.fn());
   const { request, result } = open(upgrade("available"));
   await click("Sign in to continue");
-  await click("Download recovery kit");
+  await click("Download as text file");
   await click("Cancel");
   await result;
   expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
@@ -1221,7 +1239,7 @@ it.each(["preparing", "available"] as const)(
     before.upgrade!.members!.push({ accountId: "removed", label: "Robin", role: "reader" });
     const { request } = open(before, latest);
     await click("Sign in to continue");
-    await click("Download recovery kit");
+    await click("Download as text file");
     const boxes = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
     boxes()[0]!.click();
     flush();
@@ -1260,6 +1278,6 @@ it.each(["preparing", "available"] as const)(
     ).toHaveLength(state === "preparing" ? 1 : 0);
     await click("Sign in to continue");
     await shows("Save your new recovery kit");
-    expect(boxes()[0]?.disabled).toBe(true);
+    expect(boxes()[0]?.checked).toBe(false);
   },
 );

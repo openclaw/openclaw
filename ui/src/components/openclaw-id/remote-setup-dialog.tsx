@@ -8,7 +8,6 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
-import { downloadTextFile } from "../../lib/download.ts";
 import {
   guardOpenClawIdAccount,
   requestOpenClawIdLinkCode,
@@ -30,6 +29,8 @@ import { hasPausedAutomations } from "../automation-reset-review.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { ReconnectPeople } from "./reconnect-people.tsx";
+import { RecoveryKitForm } from "./recovery-kit-form.tsx";
+import { RecoveryKitPanel } from "./recovery-kit-panel.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerOpenClawIdEnglish);
 function upgradeFailure(error: unknown) {
@@ -129,10 +130,10 @@ export function showRemoteSetupDialog(options: Options) {
       );
       const [prepared, setPrepared] = createSignal<Setup>();
       const [approval, setApproval] = createSignal<RemoteSetupApproval>();
-      const [downloaded, setDownloaded] = createSignal(false);
       const [excluded, setExcluded] = createSignal(new Set<string>());
       const [awaitingPopup, setAwaitingPopup] = createSignal(false);
       const [saved, setSaved] = createSignal(false);
+      const [exported, setExported] = createSignal(false);
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
       const members = createMemo(() => distinguishMembers(upgrade()?.members ?? []));
@@ -200,6 +201,18 @@ export function showRemoteSetupDialog(options: Options) {
       let running = false;
       let switching = false;
       const signInExpired = () => account.exp * 1000 <= Date.now() + 60_000;
+      const kitDetails = createMemo(() => {
+        const value = prepared();
+        return (
+          value && {
+            kit: { text: value.kit, rootFingerprint: value.kitId },
+            hostname: value.hostname,
+            owner: account.email,
+            createdAt: new Date(),
+            subject: value.subject,
+          }
+        );
+      });
       const guard = () => {
         if (!current()) {
           throw new Error("Disconnected");
@@ -265,8 +278,8 @@ export function showRemoteSetupDialog(options: Options) {
         options.attempt(inProgress);
         setPrepared(undefined);
         setApproval(undefined);
-        setDownloaded(false);
         setSaved(false);
+        setExported(false);
         setMatched(false);
         setChecked(null);
       };
@@ -414,7 +427,7 @@ export function showRemoteSetupDialog(options: Options) {
       };
       const cancelAndClose = async () => {
         await cancel();
-        if (current() && downloaded()) {
+        if (current() && (exported() || saved())) {
           showToast({ severity: "info", message: t("openclawId.remoteCancelled") });
         }
         modal.finish(false);
@@ -630,7 +643,7 @@ export function showRemoteSetupDialog(options: Options) {
             await prepare();
             return;
           case "kit":
-            if (saved() && downloaded()) {
+            if (saved()) {
               await authorize();
             }
             return;
@@ -896,36 +909,28 @@ export function showRemoteSetupDialog(options: Options) {
                       : hostname()}
                   </strong>
                 </Match>
-                <Match when={step() === "kit"}>
-                  <p>{t(upgrade() ? "openclawId.remoteUpgradeSafe" : "openclawId.remoteSafe")}</p>
-                  <div class="remote-setup__binding">
-                    <strong>{t("openclawId.remoteKitId")}</strong>
-                    <code>{code()}</code>
-                  </div>
-                  <button
-                    class="btn"
-                    type="button"
-                    onClick={() => {
-                      const value = prepared();
-                      if (value) {
-                        downloadTextFile(
-                          `${value.hostname}-recovery-${new Date().toISOString().slice(0, 10)}-${code()}.txt`,
-                          value.kit,
-                        );
-                        setDownloaded(true);
-                      }
-                    }}
-                  >
-                    {t("openclawId.remoteDownload")}
-                  </button>
-                  <label class="id-reset__confirm">
-                    <input
-                      type="checkbox"
-                      disabled={!downloaded()}
-                      onChange={(event) => setSaved(event.currentTarget.checked)}
-                    />
-                    {t(upgrade() ? "openclawId.remoteUpgradeSaved" : "openclawId.remoteSaved")}
-                  </label>
+                <Match when={step() === "kit" && kitDetails()}>
+                  {(details) => (
+                    <>
+                      <p>
+                        {t(upgrade() ? "openclawId.remoteUpgradeSafe" : "openclawId.remoteSafe")}
+                      </p>
+                      <RecoveryKitForm
+                        details={details()}
+                        accountEmail={details().owner}
+                        saved={saved()}
+                        onContinue={() => void run(advance)}
+                      >
+                        <RecoveryKitPanel
+                          details={details()}
+                          accountEmail={details().owner}
+                          saved={saved()}
+                          onSaved={setSaved}
+                          onExported={() => setExported(true)}
+                        />
+                      </RecoveryKitForm>
+                    </>
+                  )}
                 </Match>
                 <Match when={step() === "confirm"}>
                   <div class="remote-setup__binding">
@@ -1037,15 +1042,20 @@ export function showRemoteSetupDialog(options: Options) {
               </Show>
               <button
                 class={["btn", { primary: !incomplete() }]}
-                type="button"
+                type={step() === "kit" ? "submit" : "button"}
+                form={step() === "kit" ? "openclaw-recovery-kit" : undefined}
                 disabled={
                   busy() ||
                   needsHttps() ||
-                  (step() === "kit" && (!downloaded() || !saved())) ||
+                  (step() === "kit" && !saved()) ||
                   (step() === "confirm" && !matched()) ||
                   (step() === "address" && !upgrade() && !name().trim())
                 }
-                onClick={() => void run(advance)}
+                onClick={() => {
+                  if (step() !== "kit") {
+                    void run(advance);
+                  }
+                }}
               >
                 {action()}
               </button>
