@@ -19,6 +19,74 @@ import {
 
 useTranscriptDom();
 
+it("keeps a single compact summary when a tool-only preview finishes at the bottom", async () => {
+  sessionStorage.setItem("preview.motion", "on");
+  onTestFinished(() => sessionStorage.removeItem("preview.motion"));
+  const runId = "preview-tool";
+  const messages = [
+    { role: "user", content: "Check progress", timestamp: 1000 },
+    ...Array.from({ length: 6 }, (_, i) => [
+      {
+        role: "assistant",
+        ...openAIModel,
+        timestamp: 1900 + i * 1000,
+        runId,
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            id: "read-" + i,
+            name: "read",
+            arguments: { path: "example" + i + ".txt" },
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "read-" + i,
+        timestamp: 2000 + i * 1000,
+        runId,
+        content: "Example",
+      },
+    ]).flat(),
+  ];
+  const props = threadProps("live-preview", "agent:main:dashboard:run-tools", messages, {
+    runId,
+    runActive: true,
+    runWorking: true,
+    showToolCalls: true,
+  });
+  const transcript = createChatTranscript(() => props.paneId, { canFollowEnd: () => true });
+  const container = document.body.appendChild(document.createElement("div"));
+  const thread = createChatThreadHarness(container, transcript);
+  onTestFinished(() => {
+    thread.unmount();
+    transcript.dispose();
+    container.remove();
+  });
+  thread.render(props);
+  transcript.start();
+  transcript.update();
+  await waitForSolid(() => expect(container.querySelector(".chat-activity-group")).not.toBeNull());
+  props.runActive = false;
+  props.runWorking = false;
+  props.messages = [
+    ...messages,
+    openAIMessage("Workspace verified.", 9000, { runId, phase: "final_answer" }),
+  ];
+  thread.render(props);
+  transcript.update();
+  const toggle = () => container.querySelector<HTMLButtonElement>(".chat-work-group > button");
+  await waitForSolid(() => expect(toggle()?.getAttribute("aria-expanded")).toBe("false"));
+  expect(container.querySelectorAll(".chat-activity-group")).toHaveLength(1);
+  expect(container.textContent).toContain("Workspace verified.");
+  toggle()!.click();
+  thread.render(props);
+  transcript.update();
+  await waitForSolid(() => expect(toggle()?.getAttribute("aria-expanded")).toBe("true"));
+});
+
 it("keeps settled message preparation out of minute-boundary scroll updates", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(60_000);
   const prepare = vi.spyOn(textPreparation, "prepareMessageMarkdown");

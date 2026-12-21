@@ -466,6 +466,9 @@ function ActivityOperationSegments(props: ActivityGroupContentProps & { data: Ac
       return state?.activityExpanded ? undefined : state?.headline;
     },
     resolveActivity: (key) => activeSegment()?.prepared?.resolveHeadline(key),
+    get startedAt() {
+      return props.data.firstGroup.timestamp;
+    },
     get active() {
       const active = activeSegment();
       const state = active?.prepared;

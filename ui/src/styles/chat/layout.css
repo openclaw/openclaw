@@ -820,6 +820,52 @@ openclaw-pending-session-create {
   background: var(--bg-hover);
 }
 
+.chat-thread .chat-history-boundary:not(.chat-history-boundary--error) {
+  display: grid;
+  grid-template-columns: 1fr;
+  justify-items: center;
+
+  .chat-history-boundary__line,
+  .chat-history-boundary__status {
+    display: none;
+  }
+
+  .chat-history-boundary__action {
+    grid-area: 1 / 1;
+  }
+
+  .chat-history-boundary__action:not(:focus-visible) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  &.chat-history-boundary--loading::before {
+    content: "";
+    grid-area: 1 / 1;
+    width: 14px;
+    height: 14px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: chat-history-reveal 100ms linear 300ms both;
+
+    @media (prefers-reduced-motion: no-preference) {
+      animation:
+        chat-history-reveal 100ms linear 300ms both,
+        btn-spinner-spin 800ms linear 300ms infinite;
+    }
+  }
+}
+
+@keyframes chat-history-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
 .chat-history-boundary__action:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;

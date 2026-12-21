@@ -491,7 +491,12 @@ export function handleAgentEvent(
   }
 
   const activityItem =
-    payload.stream === "item" ? cleanAgentActivityItem({ ...payload.data }) : undefined;
+    payload.stream === "item"
+      ? cleanAgentActivityItem({
+          ...(typeof payload.ts === "number" ? { startedAt: payload.ts } : {}),
+          ...payload.data,
+        })
+      : undefined;
   if (isAgentActivityItem(activityItem)) {
     if (!acceptsToolStreamSession(host, payload) || activityItem.kind === "analysis") {
       return true;

@@ -299,11 +299,13 @@ export type ChatItem =
       text: string;
       thinking?: string;
       startedAt: number;
+      workingStartedAt?: number;
       isStreaming: boolean;
       replyToSender?: SenderIdentity;
       replyToMessage?: MessageGroup["replyToMessage"];
       replyPreviousMessageId?: string;
       runId?: string;
+      itemId?: string;
       boundaryId?: string;
     }
   | {

@@ -6,7 +6,6 @@ import {
   createSignal,
   For,
   getOwner,
-  lazy,
   Match,
   merge,
   onSettled,
@@ -32,7 +31,6 @@ import {
   type ProjectedContinuationSource,
 } from "../chat-turn-boundary.ts";
 import { ChatContinuationActivity } from "./chat-handoff-sessions.tsx";
-import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { McpConnectCards } from "./chat-mcp-connect-card.tsx";
 import {
   ActivityGroup,
@@ -41,19 +39,17 @@ import {
   type NativeMessageGroupOptions,
 } from "./chat-message-group-view.tsx";
 import {
+  createPauseIndicator,
   StreamGroup,
   StreamPartView,
   type StreamGroupOptions,
   type StreamGroupPart,
 } from "./chat-message-stream-view.tsx";
 import { NO_REPLY_LINE, resolveGroupReplyLine } from "./chat-reply-attribution.ts";
+import { ChatSourcePreviews } from "./chat-source-previews.tsx";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import { WorkGroupSummary } from "./chat-work-group-summary.tsx";
 import "../../../styles/chat/source-previews.css";
-
-const ChatSourcePreviews = lazy(() => import("./chat-source-previews.tsx"), {
-  export: "ChatSourcePreviews",
-});
 
 type AgentRunFrameOptions = {
   basePath?: string;
@@ -61,6 +57,7 @@ type AgentRunFrameOptions = {
   streamOptions: StreamGroupOptions;
   renderGroupOptions: (group: MessageGroupData) => NativeMessageGroupOptions;
   partDependencies: (part: BodyPart) => readonly unknown[];
+  readerExpandedWork?: ReadonlySet<string>;
   isWorkExpanded: (key: string) => boolean;
   onToggleWork: (key: string, expanded: boolean) => void;
 };
@@ -340,17 +337,88 @@ export function AgentRunFrame(props: FrameProps) {
   );
 }
 
+function WorkDetails(props: { manual: () => boolean; expanded: boolean; children: JSX.Element }) {
+  const [retained, retain] = createSignal(false);
+  let box: HTMLDivElement | undefined;
+  let initial = true;
+  let movement: Animation | undefined;
+  onSettled(() => () => movement?.cancel());
+  createEffect(
+    () => props.expanded,
+    (open) => {
+      const element = box;
+      const animate =
+        !initial &&
+        props.manual() &&
+        element?.closest(".chat-thread, .chat-thread--preview-turn") &&
+        typeof element.animate === "function" &&
+        !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      initial = false;
+      if (!element || !animate) {
+        movement?.cancel();
+        movement = undefined;
+        retain(open);
+        return;
+      }
+      if (movement?.playState === "running") {
+        movement.reverse();
+        return;
+      }
+      movement = element.animate(
+        [
+          { gridTemplateRows: "0fr", opacity: 0, overflow: "clip" },
+          { gridTemplateRows: "1fr", opacity: 1, overflow: "clip" },
+        ],
+        {
+          duration: 220,
+          fill: "both",
+          easing: "ease-in-out",
+          direction: open ? "normal" : "reverse",
+        },
+      );
+      retain(true);
+      movement.onfinish = () => {
+        movement?.cancel();
+        movement = undefined;
+        retain(untrack(() => props.expanded));
+      };
+    },
+  );
+  return (
+    <Show when={props.expanded || retained()}>
+      <div class="chat-work-details" inert={!props.expanded} ref={(element) => (box = element)}>
+        <div class="chat-work-items">{props.children}</div>
+      </div>
+    </Show>
+  );
+}
+
 function RunFrame(props: FrameProps) {
   const state = createMemo(() => prepareFrame(props.frame, props.options));
+  const liveRun = createMemo<string | undefined>((previous) =>
+    props.frame.outcome.kind === "active" ? props.frame.runId : previous,
+  );
   const shellOptions = createMemo(() => props.options.renderGroupOptions(state().shell));
   const footerReactionMessageKey = createMemo(() =>
     shellOptions().bubbleMode ? undefined : state().actionOwner?.key,
   );
   const firstBubbleKey = createMemo(() => state().firstBubbleKey);
   const completedFragment = () => Boolean(props.frame.fragment && !props.frame.fragment.last);
+  const pause = createPauseIndicator(
+    () => {
+      const last = state().bodyParts.at(-1);
+      return last?.kind === "stream" ? last : undefined;
+    },
+    () => props.options.streamOptions,
+    () => state().bodyParts.at(-2)?.kind !== "activity-run",
+  );
+  const parts = createMemo(() => {
+    const indicator = pause();
+    return indicator ? [...state().bodyParts, indicator] : state().bodyParts;
+  });
   const frameContent = [
     <FrameBody
-      parts={state().bodyParts}
+      parts={parts()}
       options={props.options}
       resumes={state().resumes}
       completedFragment={completedFragment()}
@@ -386,6 +454,7 @@ function RunFrame(props: FrameProps) {
             ? value
             : undefined;
         };
+        let manualToggle = false;
         const workPart = () => {
           const value = part();
           return value.kind === "work-group" ? value : undefined;
@@ -422,13 +491,23 @@ function RunFrame(props: FrameProps) {
                       item={work()}
                       options={{
                         expanded: options().isWorkExpanded(work().key),
+                        aboveContent: options().readerExpandedWork?.has(work().key),
                         bubbleMode: options().streamOptions.bubbleMode,
-                        onToggle: () =>
-                          options().onToggleWork(work().key, options().isWorkExpanded(work().key)),
+                        onToggle: () => {
+                          manualToggle = true;
+                          options().onToggleWork(work().key, options().isWorkExpanded(work().key));
+                        },
                         presentation: "continuation",
                       }}
                     />
-                    <Show when={!props.frame.fragment && options().isWorkExpanded(work().key)}>
+                    <WorkDetails
+                      manual={() => {
+                        const requested = manualToggle;
+                        manualToggle = false;
+                        return requested;
+                      }}
+                      expanded={!props.frame.fragment && options().isWorkExpanded(work().key)}
+                    >
                       <For each={work().groups} keyed={(group) => group.key}>
                         {(group) => (
                           <MessageGroupContent
@@ -438,7 +517,7 @@ function RunFrame(props: FrameProps) {
                           />
                         )}
                       </For>
-                    </Show>
+                    </WorkDetails>
                   </>
                 )}
               </Match>
@@ -477,12 +556,14 @@ function RunFrame(props: FrameProps) {
       <McpConnectCards groups={state().replyGroups} />
     </Show>,
     <Show when={state().sourcePreviews.length > 0}>
-      <ChatLazyBoundary>
+      <div
+        class={["chat-reply-extra", { "chat-reply-extra--new": liveRun() === props.frame.runId }]}
+      >
         <ChatSourcePreviews
           sources={state().sourcePreviews}
           fetchFavicon={props.options.streamOptions.fetchLinkFavicon}
         />
-      </ChatLazyBoundary>
+      </div>
     </Show>,
     <Show when={props.frame.outcome.kind === "interrupted"}>
       <div class="chat-tasks-status chat-turn-recap chat-turn-recap--continuation" role="status">

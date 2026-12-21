@@ -1,4 +1,4 @@
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 import type { MessageGroup as MessageGroupData } from "../../../lib/chat/chat-types.ts";
@@ -39,6 +39,44 @@ function group(
 }
 
 describe("chat disclosure activation", () => {
+  it("keeps the preview work summary in place from expansion through collapse", () => {
+    container = document.body.appendChild(document.createElement("div"));
+    container.className = "chat-thread--preview-turn";
+    const [expanded, setExpanded] = createSignal(false);
+    const view = mountView(
+      () => (
+        <div class="chat-virtual-row">
+          <div class="chat-agent-run-body">
+            <WorkGroupSummary
+              item={{ key: "history", durationMs: null }}
+              options={{
+                presentation: "continuation",
+                expanded: expanded(),
+                onToggle: () => setExpanded(!expanded()),
+              }}
+            />
+          </div>
+        </div>
+      ),
+      { container },
+    );
+    try {
+      flush();
+      const button = () => container.querySelector("button")!;
+      const top = () =>
+        button().getBoundingClientRect().top - container.getBoundingClientRect().top;
+      const initial = top();
+      for (const open of [true, false]) {
+        button().click();
+        flush();
+        expect(button().getAttribute("aria-expanded")).toBe(String(open));
+        expect(top()).toBe(initial);
+      }
+    } finally {
+      view.unmount();
+    }
+  });
+
   it.each(["work", "activity", "tool", "tool-output", "raw"] as const)(
     "toggles on rapid clicks without selecting labels and retains keyboard access (%s)",
     async (kind) => {
@@ -175,6 +213,45 @@ describe("chat disclosure activation", () => {
     } finally {
       view.unmount();
       vi.useRealTimers();
+    }
+  });
+
+  it("fades a new live tool label in place but not a status change", () => {
+    container = document.body.appendChild(document.createElement("div"));
+    container.className = "chat-thread--preview-turn";
+    container.setAttribute("data-preview-live", "");
+    const [key, setKey] = createSignal("one");
+    const [running, setRunning] = createSignal(true);
+    const view = mountView(
+      () => (
+        <button data-chat-streaming="true">
+          <ChatActivityHeadline
+            activity={{
+              key: key(),
+              name: "read",
+              title: running() ? "Reading" : "Read",
+              status: running() ? "running" : "completed",
+            }}
+            summary="Tools"
+          />
+        </button>
+      ),
+      { container },
+    );
+    try {
+      flush();
+      const label = container.querySelector<HTMLElement>(".chat-activity-group__label")!;
+      const fade = vi.spyOn(label, "animate");
+      setRunning(false);
+      flush();
+      expect(fade).not.toHaveBeenCalled();
+      setKey("two");
+      setRunning(true);
+      flush();
+      expect(container.querySelector(".chat-activity-group__label")).toBe(label);
+      expect(fade).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
     }
   });
 

@@ -359,6 +359,7 @@ export function projectChatTranscript(
     recorded && !props.fallbackWaiting ? undefined : (attempting ?? props.startupLabel);
   const streamGroupOptions = {
     ...sharedMessageRenderOptions,
+    previewPause: Boolean(props.runActive && !props.waitingApproval && !workingIndicator),
     branding: props.branding,
     bubbleActivityActive: bubbleActivityGroupKey !== undefined,
     assistant: assistantIdentity,

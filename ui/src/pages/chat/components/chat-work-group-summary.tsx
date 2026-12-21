@@ -10,6 +10,7 @@ type WorkGroupSummaryItem = {
 };
 type WorkGroupSummaryOptions = {
   expanded: boolean;
+  aboveContent?: boolean;
   onToggle: () => void;
   presentation?: "standalone" | "continuation";
   bubbleMode?: boolean;
@@ -25,6 +26,7 @@ function WorkGroupSummaryBody(props: { label: string; options: WorkGroupSummaryO
         "chat-activity-group chat-work-group",
         {
           "is-open": props.options.expanded,
+          "chat-work-group--above": props.options.aboveContent,
           "chat-activity-group--bubble": compact(),
         },
       ]}

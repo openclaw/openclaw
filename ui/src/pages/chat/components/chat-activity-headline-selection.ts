@@ -6,7 +6,7 @@ import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-ident
 import { addressedSession } from "../chat-spawned-subagent.ts";
 import type { resolveToolOperationLabel } from "./chat-tool-operation-copy.ts";
 
-export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing"> & {
+export type ActivityHeadline = Pick<AgentActivityItem, "name" | "commandBearing" | "startedAt"> & {
   compaction?: boolean;
   key: string;
   title: string;
@@ -71,6 +71,7 @@ export function selectActivityHeadline(
         name: operation.name,
         commandBearing: operation.commandBearing,
         status: urgent ? status : operation.status,
+        startedAt: operation.startedAt,
         compaction: operation.kind === "compaction",
       }
     : undefined;
