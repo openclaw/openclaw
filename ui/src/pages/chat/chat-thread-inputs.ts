@@ -216,7 +216,10 @@ export function placeChatInputs(
           );
           original =
             prompt?.kind === "message"
-              ? (readSessionMessageIdentity(prompt.message)?.runId ?? null)
+              ? (steerTargetRunId(prompt.message) ??
+                previousTargets?.get(prompt.key) ??
+                readSessionMessageIdentity(prompt.message)?.runId ??
+                null)
               : null;
         }
         if (

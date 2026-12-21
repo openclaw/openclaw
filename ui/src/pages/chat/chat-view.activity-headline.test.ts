@@ -162,9 +162,21 @@ it.each(["end", "session", "run", "connection"] as const)(
   },
 );
 
-it.each(["server", "session"])(
+it.each(["server", "session", "second session"])(
   "keeps the command mounted across a %s correction receipt before target metadata",
   async (source) => {
+    const prior =
+      source === "second session"
+        ? [
+            user,
+            nativeMessage("user", "Earlier update", 1, {
+              id: "earlier",
+              seq: 1,
+              idempotencyKey: "earlier:user",
+              steerTargetRunId: runId,
+            }),
+          ]
+        : [user];
     const target = "correction";
     const correction = nativeMessage("user", "Focus on search.", 3, {
       id: "pending:correction",
@@ -208,7 +220,7 @@ it.each(["server", "session"])(
         },
       ],
     });
-    if (source === "session") {
+    if (source !== "server") {
       const queue = [
         queued(target, correction.content, 3, "sending", {
           queueMode: "steer",
@@ -218,10 +230,10 @@ it.each(["server", "session"])(
           waitingForInjection: true,
         }),
       ];
-      draw([user], { runId: null, queue });
-      draw([user, completed], { queue });
+      draw(prior, { runId: null, queue });
+      draw([...prior, completed], { queue });
     } else {
-      draw([user, completed], { historyState });
+      draw([...prior, completed], { historyState });
     }
     const headline = () => container.querySelector(".chat-activity-group__label--live");
     await waitForSolid(() => expect(headline()?.textContent).toContain("node check.cjs"));
@@ -246,7 +258,7 @@ it.each(["server", "session"])(
       seq: 3,
       idempotencyKey: `${target}:user`,
     });
-    draw([user, completed, received]);
+    draw([...prior, completed, received]);
     await waitForSolid(() =>
       expect(container.querySelector('[data-entry-id="received"]')).not.toBeNull(),
     );
@@ -259,7 +271,7 @@ it.each(["server", "session"])(
       ...received,
       __openclaw: { ...received["__openclaw"], steerTargetRunId: runId },
     };
-    draw([user, completed, saved]);
+    draw([...prior, completed, saved]);
     expectProgressAfterCorrection();
     expect(headline()).toBe(before);
     expect(headline()?.textContent).toContain("node check.cjs");
