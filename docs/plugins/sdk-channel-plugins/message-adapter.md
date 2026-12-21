@@ -128,7 +128,11 @@ To support `message thread import`, return `resolveImport` from the same listing
 
 When thread IDs can repeat on another server or under a replacement account, return a stable, non-secret `threadOwnerId` from `prepareThreadListing`. Include the endpoint identity if servers assign IDs independently. Include a bot ID only if the bot owns the thread. Keep private URLs out of the identifier. Rotating credentials for the same owner must preserve it.
 
-Use the same ID on entries returned by `listPeers` or `listGroups`, in the inbound `ConversationRouteThreadOwnerId` and on the route returned by `messaging.resolveOutboundSessionRoute`. Use `null` for a verified default namespace. Omit the field when ownership is unknown. The default namespace keeps its existing conversation reference. The Gateway uses the owner to scope saved names, conversation references and duplicate checks. When `fromRegistry` is true, reject records missing a required owner ID.
+For directory results, use the same string on matching entries from `listPeers` or `listGroups`. A scoped listing supplies the owner for all its entries. For the default namespace, omit `threadOwnerId` from both the listing and each entry.
+
+For routes, use the same string in the inbound `ConversationRouteThreadOwnerId` and in `threadOwnerId` on the route returned by `messaging.resolveOutboundSessionRoute`. Use `null` for a verified default namespace. Omit the field when ownership is unknown.
+
+The default namespace keeps its existing conversation reference. The Gateway uses the owner to scope saved names, conversation references and duplicate checks. When `fromRegistry` is true, reject records missing a required owner ID.
 
 For an existing session with no recorded owner, a successful send alone cannot establish who owns the earlier history. A new authorized inbound message on the verified route can confirm the owner. Until then, recovery skips the transcript write and records the reason.
 
