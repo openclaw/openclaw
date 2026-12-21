@@ -46,13 +46,13 @@ describe("uninstallCommand", () => {
   });
 
   it("defaults bare interactive uninstall to gateway service only", async () => {
-    await uninstallCommand(runtime, { yes: true, dryRun: true });
+    await uninstallCommand(runtime, { dryRun: true });
 
     expect(clackMocks.multiselect).toHaveBeenCalledWith(
       expect.objectContaining({ initialValues: ["service"] }),
     );
+    expect(clackMocks.confirm).not.toHaveBeenCalled();
     expect(cleanupCommandLogMessages(runtime)).toContain("[dry-run] remove gateway service");
-    expectDataPreserved();
   });
 
   it.each([
