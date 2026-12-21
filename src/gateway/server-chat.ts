@@ -1028,6 +1028,7 @@ export function createAgentEventHandler({
             stream: "error",
             ts: Date.now(),
             sessionKey,
+            ...(sessionAgentId ? { agentId: sessionAgentId } : {}),
             ...(spawnedBy && { spawnedBy }),
             data: {
               reason: "seq gap",
@@ -1045,7 +1046,7 @@ export function createAgentEventHandler({
       }
       const run = chatRunState.runs.get(clientRunId);
       if (run) {
-        run.liveTextEpoch = { needsSnapshot: evt.seq > last + 1 };
+        run.liveTextEpoch = {};
       }
     }
     if (!unownedStatus) {
@@ -1085,8 +1086,9 @@ export function createAgentEventHandler({
       if (!chatDelivery || isAborted) {
         return;
       }
-      const assistantLiveChatInput = evt.assistantProjection
-        ? resolveAssistantTextInput(evt.assistantProjection, evt.data.managedMediaUrls)
+      const projection = evt.assistantProjection;
+      const assistantLiveChatInput = projection
+        ? resolveAssistantTextInput(projection, evt.data.managedMediaUrls)
         : evt.stream === "assistant"
           ? resolveAssistantTextInput(evt.data)
           : undefined;
@@ -1100,13 +1102,12 @@ export function createAgentEventHandler({
       const input = suppressAssistant
         ? { ...assistantLiveChatInput, text: "", delta: "" }
         : assistantLiveChatInput;
-      const appendBase =
-        !suppressAssistant && !evt.assistantProjection ? evt.assistantAppendBase : undefined;
-      const run = chatRunState.getOrCreate(clientRunId);
-      if (run.liveTextEpoch?.needsSnapshot && !suppressAssistant && evt.assistantProjection) {
-        input.text = evt.assistantProjection.snapshot ?? evt.assistantProjection.text;
-        run.liveTextEpoch.needsSnapshot = false;
+      let appendBase = projection || suppressAssistant ? undefined : evt.assistantAppendBase;
+      if (!suppressAssistant && projection?.delta !== undefined) {
+        input.text = projection.snapshot;
+        appendBase = projection.appendBase;
       }
+      const run = chatRunState.getOrCreate(clientRunId);
       const hadRawText = Boolean(run.rawBuffer);
       preambleClears.delete(run);
       const clearing =

@@ -59,8 +59,10 @@ export type AgentAssistantProjection = {
   itemId: string;
   replace: boolean;
   rawDelta?: string;
-  snapshot?: string;
-} & ({ text: string; delta?: never } | { delta: string; text?: never });
+} & (
+  | { text: string; delta?: never }
+  | { delta: string; text?: never; snapshot?: string; appendBase?: string }
+);
 
 export type AgentEventRuntimePayload = AgentEventPayload & {
   readonly terminalPersistence?: ReturnType<typeof captureAgentRunTerminalPersistence>;

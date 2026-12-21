@@ -262,6 +262,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
       }
       if (!finalized || options?.finalMessage) {
         eventData = advanceStream(raw, data, options?.finalMessage === true);
+        const appendBase = display.text;
         const displayData = advanceStream(display, data, options?.finalMessage === true);
         assistantProjection =
           options?.finalMessage || displayData?.replace
@@ -274,6 +275,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
                 itemId: assistantItemId,
                 delta: displayData?.delta ?? "",
                 snapshot: display.text,
+                appendBase,
                 replace: false,
               };
         if (eventData && !eventData.replace) {
@@ -348,6 +350,7 @@ export function createReplyDelivery({ params, state, log }: ReplyDeliveryParams)
         ) {
           delivery.assistantProjection = {
             ...delivery.assistantProjection,
+            appendBase: previous.assistantProjection.appendBase,
             delta: previous.assistantProjection.delta + delivery.assistantProjection.delta,
           };
         }
