@@ -46,6 +46,7 @@ it.each([
   { timing: "while loading transport", intervening: false, required: true },
   { timing: "after another refresh", intervening: true, required: true },
   { timing: "after another refresh", intervening: true, required: false },
+  { timing: "after a same-branch append", intervening: true, required: false },
   { timing: "after a branch switch", intervening: true, required: false },
   { timing: "during a second reconciliation", intervening: true, required: true },
 ])(
@@ -58,6 +59,13 @@ it.each([
     const history = vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise);
     const first = intervening ? createDeferred<ChatHistoryResult>() : undefined;
     const switched = timing === "after a branch switch";
+    const appended =
+      timing === "after a same-branch append"
+        ? {
+            messages: [{ role: "assistant", content: "One more reply" }],
+            sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "appended" },
+          }
+        : initial;
     const selected = {
       ...initial,
       sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "selected" },
@@ -102,7 +110,7 @@ it.each([
           if (switched) {
             void loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
           }
-          first.resolve(switched ? selected : initial);
+          first.resolve(switched ? selected : appended);
           await loading;
         }
         reload();
@@ -120,7 +128,7 @@ it.each([
     } finally {
       first?.resolve(initial);
       transport.resolve();
-      refresh.resolve(switched || required ? selected : initial);
+      refresh.resolve(switched || required ? selected : appended);
       await Promise.all([loading, next, sending]);
       host.sessions.dispose();
     }

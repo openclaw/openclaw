@@ -380,14 +380,8 @@ export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefres
   if (!history) {
     return undefined;
   }
-  if (state.chatLoading) {
-    const current = getChatRefreshSendTarget(state);
-    if (
-      current?.leaf === undefined ||
-      (history === target.history && current.leaf !== target.leaf)
-    ) {
-      return undefined;
-    }
+  if (state.chatLoading && getChatRefreshSendTarget(state)?.leaf === undefined) {
+    return undefined;
   }
   return target.refreshing && (target.leaf === undefined || history !== target.history)
     ? displayedSendLeaf(state)
