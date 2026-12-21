@@ -293,9 +293,16 @@ it("reuses runtime-owned manifests across scopes without rediscovering plugin po
     writeFacadeFiles(rootDir, {
       "package.json": { type: "commonjs" },
       "api.js": `exports.marker = ${JSON.stringify(id)};`,
+      "index.js": "exports.register = () => {};",
     });
     const registry = createEmptyPluginRegistry();
-    const record = createPluginRecord({ id, rootDir, channelIds: ["scoped-channel"] });
+    const record = createPluginRecord({
+      id,
+      rootDir,
+      source: path.join(rootDir, "index.js"),
+      origin: "global",
+      channelIds: ["scoped-channel"],
+    });
     registry.plugins.push(record);
     setPluginRuntimeLoadContext(registry, {
       rawConfig: {},
