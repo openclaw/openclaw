@@ -25,6 +25,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   readCurrentRowTranscript,
+  recoverRewrittenRefreshEvidence,
   readSessionTranscriptBoundedMessageTailPageFromProjection,
 } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -709,6 +710,10 @@ export function replaceSqliteTranscriptEventsInTransaction(
           preservedTranscriptUpdatedAt,
           {
             projectionReady: rebuildSynchronously,
+            rowTranscript:
+              deleted && rebuildSynchronously
+                ? recoverRewrittenRefreshEvidence(database, resolved)
+                : undefined,
             destructiveRewrite: deleted,
           },
         );

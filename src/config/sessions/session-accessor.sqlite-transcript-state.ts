@@ -685,7 +685,10 @@ export function recordTranscriptReplacementMutation(
   database: OpenClawAgentDatabase,
   sessionId: string,
   preservedUpdatedAt: number | null | undefined,
-  options: { projectionReady?: boolean; destructiveRewrite?: boolean } = {},
+  options: Pick<
+    TranscriptMutationOptions,
+    "projectionReady" | "destructiveRewrite" | "rowTranscript"
+  > = {},
 ): void {
   if (preservedUpdatedAt === undefined || preservedUpdatedAt === null) {
     touchTranscriptMutationInTransaction(database, sessionId, options);

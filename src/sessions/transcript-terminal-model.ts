@@ -36,10 +36,10 @@ function progressRefreshTranscriptKey(value: unknown, previousKey?: string): str
   if (message?.display !== false) {
     return undefined;
   }
-  if (
-    message.role === "user" &&
-    isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))
-  ) {
+  if (message.role === "user") {
+    if (!isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))) {
+      return undefined;
+    }
     const key = message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey;
     return typeof key === "string" ? key : undefined;
   }
@@ -87,6 +87,17 @@ export function readSessionTranscriptTerminalModelFromTail(
   newestContiguousEventCount = events.length,
   resetSeq?: number,
 ): SessionTranscriptTerminalModel | null {
+  return (
+    readSessionTranscriptTerminalEvidence(events, newestContiguousEventCount, resetSeq)
+      ?.terminalModel ?? null
+  );
+}
+
+export function readSessionTranscriptTerminalEvidence(
+  events: readonly { event: unknown; eventSeq?: number }[],
+  newestContiguousEventCount = events.length,
+  resetSeq?: number,
+): SessionTranscriptTerminalEvidence | undefined {
   let evidence: SessionTranscriptTerminalEvidence | undefined;
   for (
     let index = Math.max(0, events.length - newestContiguousEventCount);
@@ -98,7 +109,7 @@ export function readSessionTranscriptTerminalModelFromTail(
       evidence = projectSessionTranscriptTerminalEvidence(row.event, evidence);
     }
   }
-  return evidence?.terminalModel ?? null;
+  return evidence;
 }
 
 export function isSessionTranscriptTerminalModel(

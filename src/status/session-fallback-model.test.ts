@@ -1,14 +1,21 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { recordCommittedCommandExchange } from "../config/sessions/command-transcript.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  loadTranscriptEvents,
 } from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
+import { readTranscriptStorageRows } from "../config/sessions/session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptMessageInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-message-append.js";
-import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import {
+  appendTranscriptEventsInTransaction,
+  rewriteSqliteTranscriptEventRowsInTransaction,
+} from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { replaceSqliteTranscriptSuffixInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-suffix.js";
 import { readSessionRowDatabaseFacts } from "../config/sessions/session-entry-read.worker.js";
 import { reconcileSessionTranscriptIndexInTransaction } from "../config/sessions/session-transcript-index.js";
 import { backfillSessionRowTranscriptFieldsInDatabase } from "../gateway/session-row-transcript-backfill.worker.js";
@@ -434,6 +441,72 @@ it("retains a confirmed fallback across hidden Refreshes after the database reop
         transcript: true,
       }).rows[0]?.transcriptTerminalModel;
     expect(readModel()).toEqual(terminal);
+    await appendTranscriptMessage(scope, {
+      message: { role: "user", content: "Remove only this question" },
+    });
+    const expectedEvents = await loadTranscriptEvents(scope);
+    expect(readModel()).toBeNull();
+    runOpenClawAgentWriteTransaction(
+      (writer) =>
+        replaceSqliteTranscriptSuffixInTransaction(writer, resolveSqliteTranscriptScope(scope), {
+          expectedEvents,
+          nextEvents: expectedEvents.slice(0, -1),
+        }),
+      { agentId: "main", env },
+    );
+    const rebuilt = runOpenClawAgentWriteTransaction(
+      (writer) => backfillSessionRowTranscriptFieldsInDatabase(writer, scope),
+      { agentId: "main", env },
+    );
+    expect.soft(rebuilt?.terminalModel).toEqual(terminal);
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    expect.soft(readModel()).toEqual(terminal);
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "user",
+        content: "Refresh",
+        display: false,
+        idempotencyKey: "next:user",
+        provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+      },
+    });
+    await appendTranscriptMessage(scope, {
+      message: { ...attachSessionTranscriptRunId(reply, "next"), display: false },
+    });
+    expect(readModel()).toEqual(terminal);
+    const rewriteLast = (runId: string) =>
+      runOpenClawAgentWriteTransaction(
+        (writer) => {
+          const { eventJson, seq } = readTranscriptStorageRows(writer, sessionId).at(-1)!;
+          const event: unknown = JSON.parse(eventJson);
+          if (!isRecord(event)) {
+            throw new Error("Expected an assistant event");
+          }
+          rewriteSqliteTranscriptEventRowsInTransaction(
+            writer,
+            resolveSqliteTranscriptScope(scope),
+            [
+              {
+                seq,
+                expectedEventJson: eventJson,
+                event: {
+                  ...event,
+                  message: {
+                    ...attachSessionTranscriptRunId(reply, runId),
+                    display: false,
+                    timestamp: 10,
+                  },
+                },
+              },
+            ],
+          );
+        },
+        { agentId: "main", env },
+      );
+    rewriteLast("next");
+    expect(readModel()).toEqual(terminal);
+    rewriteLast("another-run");
+    expect(readModel()).toBeNull();
     await appendTranscriptMessage(scope, { message: { role: "user", content: "New work" } });
     await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
     expect(readModel()).toBeNull();

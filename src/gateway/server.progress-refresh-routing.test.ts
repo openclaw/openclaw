@@ -30,7 +30,9 @@ import {
   appendTranscriptEvent,
   appendTranscriptMessage,
   loadSessionEntry,
+  loadTranscriptEvents,
   patchSessionEntryCore,
+  trimSessionTranscriptForManualCompact,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -229,7 +231,7 @@ async function rpc(method: "chat.send" | "progressCard.refresh", params: Record<
 async function drain() {
   expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
 }
-async function completeFallback() {
+async function completeFallback(selected = primary) {
   const { createHistoryEventHandler, subscribeAgentEvents } =
     await import("./server-chat.agent-events.test-helpers.js");
   const events = subscribeAgentEvents(await createHistoryEventHandler(context));
@@ -238,7 +240,7 @@ async function completeFallback() {
   });
   await rpc("chat.send", { sessionKey, message: "Do the work", idempotencyKey: randomUUID() });
   await drain();
-  expect(routes).toEqual([primary, backup]);
+  expect(routes).toEqual([selected, backup]);
   const lastRunId = runEmbeddedAgent.mock.calls.at(-1)?.[0].runId;
   expect(lastRunId).toBeTruthy();
   await events.drain();
@@ -246,7 +248,7 @@ async function completeFallback() {
   expect(loadSessionEntry(scope())).toMatchObject({
     status: "done",
     lastRunId,
-    fallbackNotice: { selectedModel: primary, activeModel: backup },
+    fallbackNotice: { selectedModel: selected, activeModel: backup },
   });
   routes.length = 0;
   await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
@@ -430,6 +432,97 @@ describe("progress refresh routing through Gateway", () => {
       }
     },
   );
+  it.each([true, false])(
+    "preserves only retained fallback evidence after manual trim (retained=%s)",
+    async (retained) => {
+      await completeFallback();
+      for (let i = 0; i < 6; i++) {
+        await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+        await drain();
+      }
+      expect(routes).toEqual(Array(6).fill(backup));
+      const before = await progressCardStore.get(sessionKey, "main");
+      const history = await loadTranscriptEvents(scope());
+      const { readSessionTranscriptTerminalModel } =
+        await import("../sessions/transcript-terminal-model.js");
+      const answer = history.findIndex(
+        (event) => readSessionTranscriptTerminalModel(event)?.model === "gpt-4o",
+      );
+      expect(answer).toBeGreaterThan(1);
+      expect(
+        await trimSessionTranscriptForManualCompact(scope(), {
+          maxLines: history.length - answer + (retained ? 1 : 0),
+        }),
+      ).toMatchObject({ compacted: true });
+      const kept = await loadTranscriptEvents(scope());
+      expect(
+        kept.some((event) => readSessionTranscriptTerminalModel(event)?.model === "gpt-4o"),
+      ).toBe(retained);
+      routes.length = 0;
+      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+      await drain();
+      expect(routes).toEqual(retained ? [backup] : []);
+      expect((await progressCardStore.get(sessionKey, "main"))?.revision).toBe(
+        before!.revision + Number(retained),
+      );
+    },
+    60000,
+  );
+  it.each([true, false])(
+    "checks the recorded winner after changing the primary (eligible=%s)",
+    async (eligible) => {
+      await completeFallback();
+      const pin = {
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+        modelOverrideSource: "auto" as const,
+        modelOverrideFallbackOriginProvider: "anthropic",
+        modelOverrideFallbackOriginModel: "claude-sonnet-4-6",
+      };
+      await patchSessionEntryCore(scope(), () => pin);
+      testState.agentConfig = {
+        model: { primary: "anthropic/claude-opus-4-6", fallbacks: eligible ? [backup] : [] },
+      };
+      await prepareGatewayReplyRuntimeForTest({ force: true });
+      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+      await drain();
+      expect(routes).toEqual(eligible ? [backup] : []);
+      expect(loadSessionEntry(scope())).toMatchObject({
+        ...pin,
+        fallbackNotice: { selectedModel: primary, activeModel: backup },
+      });
+      expect((await progressCardStore.get(sessionKey, "main"))?.revision).toBe(eligible ? 2 : 1);
+    },
+  );
+  it("revalidates the winning backup of a non-default chat pin", async () => {
+    const pin = {
+      providerOverride: "anthropic",
+      modelOverride: "claude-opus-4-6",
+      modelOverrideSource: "user" as const,
+    };
+    const chosen = pin.providerOverride + "/" + pin.modelOverride;
+    await patchSessionEntryCore(scope(), () => pin);
+    await completeFallback(chosen);
+    for (let i = 0; i < 2; i++) {
+      await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+      await drain();
+      expect.soft(routes).toEqual(Array(i + 1).fill(backup));
+    }
+    const before = await progressCardStore.get(sessionKey, "main");
+    routes.length = 0;
+    testState.agentConfig = { model: { primary, fallbacks: [] } };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    await rpc("progressCard.refresh", { sessionKey, idempotencyKey: randomUUID() });
+    await drain();
+    expect(routes).toEqual([]);
+    expect(await progressCardStore.get(sessionKey, "main")).toEqual(before);
+    expect(loadSessionEntry(scope())).toMatchObject(pin);
+    testState.agentConfig = { model: { primary, fallbacks: [backup] } };
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    await rpc("chat.send", { sessionKey, message: "Continue", idempotencyKey: randomUUID() });
+    await drain();
+    expect(routes).toEqual([chosen, backup]);
+  }, 60000);
   it("replays a sticky winner without consuming its preference for ordinary chat", async () => {
     failureReason = "rate_limit";
     await completeFallback();

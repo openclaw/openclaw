@@ -13,7 +13,7 @@ import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.j
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
-  resolveModelFallbackAvailability,
+  resolveSessionModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
@@ -700,7 +700,6 @@ async function resolveReplyFromConfig(
             )
           : null;
       const selection = alias ?? ref;
-      const modelOverrideSource = resolveSessionModelOverrideSource(snapshot) ?? undefined;
       const automatic =
         storedModelOverride &&
         (hasSessionActiveAutoModelFallback(snapshot) ||
@@ -712,8 +711,17 @@ async function resolveReplyFromConfig(
         automatic && primaryModel
           ? { selectedProvider: primaryProvider, selectedModel: primaryModel }
           : { selectedProvider: selection.provider, selectedModel: selection.model };
+      const recorded =
+        automatic &&
+        snapshot.modelOverrideFallbackOriginProvider &&
+        snapshot.modelOverrideFallbackOriginModel
+          ? {
+              selectedProvider: snapshot.modelOverrideFallbackOriginProvider,
+              selectedModel: snapshot.modelOverrideFallbackOriginModel,
+            }
+          : lookup;
       const completed = await readSessionFallbackModelAsync({
-        ...lookup,
+        ...recorded,
         sessionEntry: snapshot,
         config: cfg,
         sessionScope: { agentId, sessionKey, storePath },
@@ -737,19 +745,31 @@ async function resolveReplyFromConfig(
         return rejectSessionPreparation(new Error("No confirmed model for progress refresh."));
       }
       if (
-        completed ||
-        (automatic && (active.provider !== selected.provider || active.model !== selected.model))
+        automatic &&
+        completed &&
+        (selection.provider !== active.provider || selection.model !== active.model)
       ) {
-        const availability = resolveModelFallbackAvailability({
+        return rejectSessionPreparation(
+          new Error("The automatic route no longer matches the completed chat."),
+        );
+      }
+      if (
+        (completed || automatic) &&
+        (active.provider !== selected.provider || active.model !== selected.model)
+      ) {
+        const availability = resolveSessionModelFallbackAvailability(
           cfg,
           agentId,
           sessionKey,
-          selectedModel: selected,
-          modelSelectionLocked: sessionModelSelectionLocked,
-          hasSessionModelOverride: Boolean(storedModelOverride),
-          modelOverrideSource,
-          subagentSpawnLineage: (snapshot.spawnDepth ?? 0) > 0,
-        });
+          snapshot,
+          selected,
+          completed &&
+            snapshot.lastSubmittedModel?.provider === selected.provider &&
+            snapshot.lastSubmittedModel.model === selected.model
+            ? "chat"
+            : undefined,
+          sessionModelSelectionLocked,
+        );
         if (
           availability.kind !== "active" ||
           hasResolvedTurnModelOverride ||
