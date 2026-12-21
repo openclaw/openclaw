@@ -12,7 +12,10 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { fetchConfiguredLocalOriginWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime-internal";
+import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
+  hasManagedProviderLocalServices,
+} from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -32,6 +35,7 @@ import {
   resolveLlamaCppModelSource,
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
+import { lookupDirectIoDefault } from "./direct-io-default.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -48,6 +52,7 @@ import {
   buildLlamaServerPreset,
   hasManagedLlamaCppDraft,
   removeManagedLlamaCppDraft,
+  withoutDirectIoDefault,
   type LlamaServerPresetOptions,
   type ManagedLlamaChatModel,
   type ManagedLlamaModel,
@@ -446,9 +451,30 @@ async function updatePreset(
       }
       throw error;
     });
-    const next = buildLlamaServerPreset(existing ?? params.initialContents, params);
+    // Different origins can share a preset. Only a live reader defers the default.
+    const routerTracked = [...presetRevisions].some(
+      ([origin, revision]) =>
+        revision.preset.startsWith(`${presetPath}\0`) && hasManagedProviderLocalServices(origin),
+    );
+    let next = buildLlamaServerPreset(existing ?? params.initialContents, {
+      ...params,
+      routerTracked,
+    });
     if (next !== existing) {
-      await writePreset(presetPath, next);
+      try {
+        await writePreset(presetPath, next);
+      } catch (error) {
+        // A preset this process cannot replace still starts the router when adding or removing
+        // the load-mode default is the only change.
+        if (
+          existing === undefined ||
+          !["EACCES", "EPERM", "EROFS"].includes(String(asOptionalRecord(error)?.code)) ||
+          withoutDirectIoDefault(next) !== withoutDirectIoDefault(existing)
+        ) {
+          throw error;
+        }
+        next = existing;
+      }
     }
     const { reconcileOrigin, chatModel } = params;
     if (!reconcileOrigin) {
@@ -794,6 +820,7 @@ export async function prepareManagedLlamaServer(params: {
   try {
     presetUpdate = await updatePreset(presetPath, {
       signal: params.signal,
+      defaultDirectIo: await lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,

@@ -80,6 +80,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.test.runner.intent.IntentCallback
+import androidx.test.runner.intent.IntentMonitorRegistry
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.tasks.TaskCompletionSource
 import com.google.mlkit.common.sdkinternal.MlKitContext
@@ -139,6 +141,7 @@ class SetupQrSelectionTest {
   private val results = ArrayDeque<TaskCompletionSource<List<Barcode>>>()
   private val tlsAttempt = CompletableDeferred<Pair<String, Int>>()
   private val tlsResult = CompletableDeferred<GatewayTlsProbeResult>()
+  private val browserLaunch = CompletableDeferred<Unit>()
   private lateinit var app: NodeApp
   private lateinit var prefs: SecurePrefs
   private lateinit var runtime: NodeRuntime
@@ -354,10 +357,17 @@ class SetupQrSelectionTest {
     test: () -> Unit,
   ) {
     val platform = ReflectionHelpers.getField<BrowserProfileAccess>(owner, "profiles")
+    val intentMonitor = IntentMonitorRegistry.getInstance()
+    val onIntent =
+      IntentCallback { intent ->
+        if (intent.component?.className == BrowserSignInActivity::class.java.name) browserLaunch.complete(Unit)
+      }
     try {
+      intentMonitor.addIntentCallback(onIntent)
       ReflectionHelpers.setField(owner, "profiles", access)
       test()
     } finally {
+      intentMonitor.removeIntentCallback(onIntent)
       try {
         profiles.names().forEach { owner.attempt(it)?.let { login -> owner.cancel(login) } }
         if (signOut != null) owner.signOut(signOut)
@@ -677,7 +687,12 @@ class SetupQrSelectionTest {
   }
 
   private fun launchedBrowserLogin(port: Int): ReverseProxyBrowserSessions.Attempt {
-    drainWithMainLooper { withTimeout(5_000) { assertEquals("gateway.example.test" to port, tlsAttempt.await()) } }
+    drainWithMainLooper {
+      withTimeout(5_000) {
+        assertEquals("gateway.example.test" to port, tlsAttempt.await())
+        browserLaunch.await()
+      }
+    }
     val intent = checkNotNull(shadowOf(activity).nextStartedActivity)
     assertEquals(BrowserSignInActivity::class.java.name, intent.component?.className)
     return checkNotNull(owner.attempt(intent.getStringExtra(BrowserSignInActivity.ATTEMPT_ID)))

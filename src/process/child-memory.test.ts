@@ -441,7 +441,8 @@ it("shares a single timer across a burst of new watches and their quiet samples"
       stops.push(watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() }));
     }
     expect(timer).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(1000);
+    vi.advanceTimersByTime(1000);
+    await Promise.all(readUsage.mock.results.map(({ value }) => value));
     expect(readUsage).toHaveBeenCalledTimes(32);
     expect(timer).toHaveBeenCalledTimes(2);
     stops.splice(0).forEach((stop) => stop());

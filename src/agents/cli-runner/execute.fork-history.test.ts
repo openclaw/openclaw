@@ -249,6 +249,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   if (middle && saved) {
     const message = {
       ...makeUserMessage(captioned ? openingRequest : "", Date.now()),
+      ...(captioned && { idempotencyKey: "captioned-stop:user" }),
       __openclaw: screenshotMedia(captioned ? [saved.id, middle.id] : [saved.id]),
     };
     requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
@@ -257,6 +258,14 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       __openclaw: { steerTargetRunId: context.params.runId },
     };
     await SessionManager.appendMessageToTranscriptAsync(parent, correction);
+    if (captioned) {
+      const stopped = await appendInjectedAssistantMessageToTranscript({
+        ...parent,
+        message: "Stopped screenshot reply",
+        abortMeta: { aborted: true, origin: "rpc", runId: "captioned-stop" },
+      });
+      assert(stopped.ok);
+    }
   }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
@@ -283,12 +292,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   };
   context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
   const load = (
-    rawTranscriptReseedReason: "session-expired" | "auth-unknown",
+    rawTranscriptReseedReason: "session-expired" | "auth-unknown" | "missing-transcript",
     resumeCheckpointId = binding.resumeCheckpointId,
   ) =>
     loadCliSessionPromptContext({
       ...context.params,
-      nativeSessionId: binding.sessionId,
+      nativeSessionId:
+        rawTranscriptReseedReason === "missing-transcript" ? undefined : binding.sessionId,
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
       allowRawTranscriptReseed: true,
@@ -409,6 +419,39 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     await retry();
     expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
     expectStoppedImages(execute.mock.lastCall?.[0]);
+    const fresh = await load("missing-transcript");
+    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "missing-transcript" };
+    Object.assign(
+      context,
+      fresh,
+      await prepareCliSessionHistoryInput({
+        messages: fresh.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    context.promptContext = {
+      prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
+        ...fresh,
+        privateContext: true,
+      }).prependContext,
+    };
+    context.params.cliSessionResumeAt = undefined;
+    await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
+    const freshRequest = execute.mock.lastCall?.[0];
+    expect(freshRequest?.args).not.toContain("--resume");
+    if (imageBudget) {
+      expect(
+        freshRequest?.promptContext?.forkInputImages?.map((image) =>
+          sha256Hex(Buffer.from(image.data, "base64")),
+        ),
+      ).toEqual([sha256Hex(png)]);
+      expect(freshRequest?.promptContext?.appendContext).toContain(
+        "Attached screenshots in order: 1.",
+      );
+    } else {
+      expectStoppedImages(freshRequest);
+    }
     return;
   }
   if (requesterId) {
@@ -655,6 +698,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     expect(quotedImages.map(({ content }) => content).join("").length).toBeLessThanOrEqual(
       12 * 1024,
     );
+    if (captioned) {
+      for (const sent of [opening.forkImages.slice(0, 1), []]) {
+        await executePreparedCliRun(context, undefined, { forkImages: sent });
+        expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual(sent);
+        expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+      }
+    }
     const checkpointOpening = await loadCliSessionPromptContext({
       ...context.params,
       nativeSessionId: binding.sessionId,
@@ -672,6 +722,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
+    expect(execute.mock.lastCall?.[0].args).toContain("--resume");
+    expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, binding.sessionId, {
       forkImages: checkpointOpening.forkImages,
