@@ -171,7 +171,8 @@ afterEach(() => {
 
 async function mountActions(
   options: {
-    placement?: "header" | "composer";
+    placement?: "header" | "composer" | "message";
+    second?: boolean;
     session?: GatewaySessionRow;
     agentId?: string;
     icon?: string;
@@ -227,6 +228,17 @@ async function mountActions(
               host,
               signal: actionSignal,
             },
+            ...(options.second
+              ? [
+                  {
+                    key: "fixture/save",
+                    pluginId: "fixture",
+                    value: { ...action, id: "save", label: "Save", resolve: undefined },
+                    host,
+                    signal: abort.signal,
+                  },
+                ]
+              : []),
           ]
         : [],
     subscribe: (listener: () => void) => {
@@ -254,6 +266,7 @@ async function mountActions(
   const host = createControlUiPluginHost(() => context, plugins, owner);
   const provider = createApplicationContextProvider(context);
   const element = document.createElement("openclaw-plugin-contributions") as ContributionsElement;
+  if (options.placement === "message") element.messageId = "older";
   element.kind = options.placement ?? "header";
   element.composerToolbar = options.composerToolbar ?? true;
   element.sessionKey = session.key;
@@ -283,6 +296,31 @@ async function mountActions(
     },
   };
 }
+
+describe("message actions", () => {
+  it("runs on the clicked entry and retires it when the row changes", async () => {
+    const { element, run, resolve, unregister } = await mountActions({
+      placement: "message",
+      icon: "eye",
+    });
+    const button = element.querySelector("button")!;
+    expect(button.textContent?.trim()).toBe("");
+    button.click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ messageId: "older" }));
+    const context = run.mock.calls[0]![0];
+    expect(context).toMatchObject({ sessionKey: element.sessionKey, messageId: "older" });
+    element.messageId = "newer";
+    expect(context.signal.aborted).toBe(true);
+    unregister();
+    await vi.waitFor(() => expect(element.querySelector("button")).toBeNull());
+  });
+  it("uses a single menu trigger for multiple actions", async () => {
+    const { element } = await mountActions({ placement: "message", second: true });
+    expect(element.querySelectorAll("button")).toHaveLength(1);
+    expect(element.querySelector("button")?.getAttribute("aria-haspopup")).toBe("menu");
+  });
+});
 
 describe("native plugin session actions", () => {
   it("shows a concurrent action failure after a later invocation succeeds", async () => {

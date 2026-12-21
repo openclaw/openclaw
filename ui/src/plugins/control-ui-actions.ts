@@ -65,6 +65,7 @@ export async function runControlUiPluginAction(
   params: BoardGetParams & {
     runtime: ControlUiPluginCapability;
     id: string;
+    messageId?: string;
     placement: ControlUiAction["placement"];
     session?: ControlUiSession;
     composer?: ControlUiComposerDraft;
@@ -74,6 +75,9 @@ export async function runControlUiPluginAction(
     phase?: "run" | "attach";
   },
 ): Promise<void> {
+  if (params.placement === "message" && (!params.messageId || !params.sessionKey)) {
+    throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
+  }
   if (params.placement === "session" && !params.session) {
     throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
   }
@@ -100,6 +104,7 @@ export async function runControlUiPluginAction(
   };
   check();
   const context = {
+    ...(params.placement === "message" ? { messageId: params.messageId } : {}),
     sessionKey: params.sessionKey,
     agentId: params.agentId ?? params.session?.agentId,
     session: params.session ? structuredClone(params.session) : undefined,

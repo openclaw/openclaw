@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { Errored, For, Loading, Show, createMemo, createSignal, onSettled } from "solid-js";
+import {
+  createUniqueId,
+  Errored,
+  For,
+  Loading,
+  Show,
+  createMemo,
+  createSignal,
+  onSettled,
+} from "solid-js";
 import {
   normalizeSessionIconValue,
   SESSION_ICON_SVG_DATA_URL_PREFIX,
@@ -8,7 +17,9 @@ import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
 import { isIconName, type IconName } from "../components/icon-data.ts";
 import type { SidebarMenus } from "../components/sidebar-menus.tsx";
 import { Icon } from "../components/solid/icon.tsx";
+import { Menu } from "../components/solid/menu.tsx";
 import { PluginSvgIcon } from "../components/solid/plugin-svg-icon.tsx";
+import { i18n } from "../i18n/lib/translate.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -26,7 +37,8 @@ import { PluginContribution } from "./control-ui-view.solid.tsx";
 import { navigationDestination, navigationItemCurrent } from "./navigation-sections.ts";
 
 type ContributionsProps = {
-  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header";
+  kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header" | "message";
+  messageId: string | undefined;
   sessionKey: string;
   agentId: string | undefined;
   navigationKey: string;
@@ -63,6 +75,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
         sessionKey: host.sessionKey,
         agentId: host.agentId ?? session?.agentId,
         session: session ? structuredClone(session) : undefined,
+        ...(host.kind === "message" ? { messageId: host.messageId } : {}),
         draft: host.composer?.draft,
       });
     } catch (error) {
@@ -78,7 +91,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
       }
     }
   };
-  observeSolidBridgeProperties(host, ["sessionKey", "agentId", "presented"], () => {
+  observeSolidBridgeProperties(host, ["sessionKey", "messageId", "agentId", "presented"], () => {
     lifetime.abort();
     actionLifetimes.clear();
     lifetime = new AbortController();
@@ -97,7 +110,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           const sources = [
             current?.plugins,
             ...(kind === "navigation" ? [current?.router] : []),
-            ...(kind === "header" || kind === "composer" || kind === "composer-toolbar"
+            ...(kind === "message" ||
+            kind === "header" ||
+            kind === "composer" ||
+            kind === "composer-toolbar"
               ? [current?.sessions]
               : []),
           ];
@@ -252,6 +268,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     const work = runControlUiPluginAction({
       runtime,
       phase,
+      messageId: host.messageId,
       id: current.entry.key,
       placement: current.entry.value.placement,
       sessionKey: host.sessionKey,
@@ -336,8 +353,47 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
                   </Errored>
                 )}
               </For>
+              <Show when={props.kind === "message" && actions().length > 0}>
+                <Show
+                  when={actions().length === 1}
+                  fallback={
+                    <Menu
+                      id={`message-actions-${createUniqueId()}`}
+                      label={i18n.t("pluginUi.messageActions")}
+                      triggerClass="chat-footer-btn chat-plugin-action"
+                      trigger={<Icon name="moreHorizontal" />}
+                      placement="bottom-start"
+                      lazy="while-open"
+                      items={actions().map((action) => ({
+                        id: action.entry.key,
+                        label: actionLabel(action),
+                        disabled: action.state?.disabled,
+                        icon: <Icon name={actionIcon(action.entry.value.icon)} />,
+                      }))}
+                      onSelect={(item) => {
+                        const action = actions().find(
+                          (candidate) => candidate.entry.key === item.id,
+                        );
+                        if (action) runAction(action);
+                      }}
+                    />
+                  }
+                >
+                  <openclaw-tooltip prop:content={actionLabel(actions()[0]!)} prop:describe={false}>
+                    <button
+                      class="chat-footer-btn chat-plugin-action"
+                      type="button"
+                      aria-label={actionLabel(actions()[0]!)}
+                      disabled={actions()[0]!.state?.disabled ?? false}
+                      onClick={() => runAction(actions()[0]!)}
+                    >
+                      <Icon name={actionIcon(actions()[0]!.entry.value.icon)} />
+                    </button>
+                  </openclaw-tooltip>
+                </Show>
+              </Show>
               <For
-                each={props.bindActionMenu ? [] : actions()}
+                each={props.bindActionMenu || props.kind === "message" ? [] : actions()}
                 keyed={(action) => action.entry.signal}
               >
                 {(action) => (
@@ -452,6 +508,7 @@ function ActionCompletion(props: { promise: Promise<void> }) {
 defineSolidBridge<ContributionsProps>("openclaw-plugin-contributions", PluginContributionsContent, {
   properties: {
     kind: { default: "navigation", attribute: false },
+    messageId: { default: undefined, attribute: false },
     sessionKey: { default: "", attribute: false },
     agentId: { default: undefined, attribute: false },
     navigationKey: { default: "", attribute: false },

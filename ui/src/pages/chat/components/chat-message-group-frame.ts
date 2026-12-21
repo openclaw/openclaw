@@ -69,6 +69,19 @@ export function prepareGroupMessage(
     canFetchFullMessage: Boolean(opts.loadFullAssistantMessage && opts.sessionKey),
     senderLabel: resolveMessageGroupSenderLabel(group, opts),
   });
+  // Only persisted group entries, never the transient streaming preview.
+  if (
+    role === "assistant" &&
+    ownsActions &&
+    details?.reactionMessageId &&
+    details.markdown?.trim() &&
+    !group.senderSession &&
+    !hasForwardedSource(group) &&
+    !opts.searchResult &&
+    resolveAssistantReplyPhase(item.message) !== "commentary"
+  ) {
+    details.pluginMessageId = details.reactionMessageId;
+  }
   const fullMessage = details?.fullMessage;
   if (fullMessage) {
     const { messageId } = fullMessage;

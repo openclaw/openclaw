@@ -172,6 +172,17 @@ export function MessageActions(props: {
           }}
         />
       </Show>
+      <Show when={props.options.sessionKey && props.details?.pluginMessageId} keyed>
+        {(id) => (
+          <openclaw-plugin-contributions
+            class="chat-message-plugins"
+            prop:kind="message"
+            prop:sessionKey={props.options.sessionKey!}
+            prop:agentId={props.options.agentId}
+            prop:messageId={id}
+          />
+        )}
+      </Show>
       <Show when={props.details?.readAloudText}>
         <ReadAloud
           sessionKey={props.options.sessionKey}

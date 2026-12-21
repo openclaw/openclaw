@@ -152,15 +152,15 @@ Export `defineControlUiPlugin({ id, activate(host) })` from the browser entry.
 Its id must match the plugin manifest. Register contributions through `host.ui`;
 each registration returns a disposer.
 
-| Registration                            | Host placement                                                                                                                          |
-| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `registerPage` and `registerNavigation` | Plugin-owned routes and sidebar destinations.                                                                                           |
-| `registerAction`                        | Composer, header, or session menu actions. An optional `resolve` function supplies the current label, hidden state, and disabled state. |
-| `registerPanel`                         | Session panels.                                                                                                                         |
-| `registerAccessory`                     | Session header content.                                                                                                                 |
-| `registerInlineView`                    | Data-populated native views in the chat transcript.                                                                                     |
-| `registerWidget`                        | Native dashboard widget views.                                                                                                          |
-| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
+| Registration                            | Host placement                                                                                                                                      |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registerPage` and `registerNavigation` | Plugin-owned routes and sidebar destinations.                                                                                                       |
+| `registerAction`                        | Composer, header, memory, session, or message actions. An optional `resolve` function supplies the current label, hidden state, and disabled state. |
+| `registerPanel`                         | Session panels.                                                                                                                                     |
+| `registerAccessory`                     | Session header content.                                                                                                                             |
+| `registerInlineView`                    | Data-populated native views in the chat transcript.                                                                                                 |
+| `registerWidget`                        | Native dashboard widget views.                                                                                                                      |
+| `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                                    |
 
 The `memory` action placement lets Memory settings start the Knowledge import
 for all agents after a switch. It adds no chat menu item.
@@ -279,6 +279,17 @@ host.ui.registerAction({
   },
 });
 ```
+
+Use `placement: "message"` for actions on saved assistant answers. Both `resolve`
+and `run` receive the persisted `messageId` alongside `sessionKey`. Use that pair,
+not the latest message, when fetching content through authorized methods. No
+message text or additional permissions are provided. Keep `resolve` cheap: it
+can run for every visible answer.
+
+One visible action appears as an icon with its label as the tooltip. Two or
+more share one menu. Set `icon` to a host icon name such as `eye`; the host
+owns the buttons and menu. Streaming previews and entries without a persisted
+ID do not offer these actions.
 
 `composer.propose(text, { title })` offers a draft without a working phase. In a
 replacement composer, `startTask` throws and `propose` rejects; fall back to

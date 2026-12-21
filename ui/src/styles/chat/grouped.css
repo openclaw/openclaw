@@ -436,6 +436,15 @@
   white-space: nowrap;
 }
 
+.chat-message-plugins {
+  display: contents;
+  --menu-padding: 4px;
+  --menu-surface: color-mix(in srgb, var(--card) 85%, transparent);
+  --menu-backdrop: blur(12px);
+}
+.chat-plugin-action {
+  color: var(--muted);
+}
 :is(.chat-group-footer-actions, .chat-message-actions-row) .chat-footer-btn,
 .chat-comment-preview__actions button {
   background: none;
