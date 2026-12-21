@@ -380,9 +380,8 @@ export function createSessionRowProjectionFixture(params: {
     ancestorRows: () => undefined,
     setArchivePageSize: () => {},
     ...createSessionRowModelFactsReader({
-      rows: () => rows.values(),
+      rows,
       rowsForKey: (key) => matching({ key }),
-      lookup: describe,
       dirty: new Set(),
       onFactsChange: revisions.onFactsChange,
       readSourceEntry: (_row, key) => store[key],

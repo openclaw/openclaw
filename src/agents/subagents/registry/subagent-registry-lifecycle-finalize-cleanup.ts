@@ -1,4 +1,7 @@
-import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
+import {
+  GatewayDrainingError,
+  isGatewayRestartDraining,
+} from "../../../process/gateway-work-admission.js";
 import { isCronRunSessionKey } from "../../../sessions/session-key-utils.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -332,11 +335,13 @@ export const finalizeResumedAnnounceGiveUp = async (
   }
   // Once history settlement starts, registry recovery must not reopen announcement.
   const runtimeKey = getSubagentRunRuntimeKey(entry);
-  const retryHistory = (delayMs: number) => {
+  const retryHistory = (delayMs: number, drainDeferrals = 0) => {
     clearTimeout(context.scheduledResumeTimers.get(runtimeKey)?.timer);
     const timer = setTimeout(() => {
-      void runWithSubagentCleanupWorkAdmission(() =>
-        context.runBackgroundWork(entry, async () => {
+      let admitted = false;
+      void runWithSubagentCleanupWorkAdmission(() => {
+        admitted = true;
+        return context.runBackgroundWork(entry, async () => {
           if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled) {
             return;
           }
@@ -346,19 +351,28 @@ export const finalizeResumedAnnounceGiveUp = async (
             stateContext,
             historyRetry: true,
           });
-        }),
-      )
+        });
+      })
         .catch((error: unknown) => {
-          params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          const deferred = !admitted && error instanceof GatewayDrainingError;
+          if (!deferred) {
+            params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
+          }
           // Stop for a retired source or replaced attempt, and bound retries once committed.
           try {
-            if (!isCurrent()) {
+            if (context.scheduledResumeTimers.get(runtimeKey) !== scheduled || !isCurrent()) {
               return;
             }
           } catch {
             return;
           }
           if (entry.cleanupCompletedAt) {
+            return;
+          }
+          if (deferred) {
+            // A refused admission never ran cleanup. Back off without spending a cleanup retry.
+            const count = drainDeferrals + 1;
+            retryHistory(resolveAnnounceRetryDelayMs(count), count);
             return;
           }
           if (isSubagentRegistryReadbackPending(error)) {

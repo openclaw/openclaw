@@ -201,7 +201,6 @@ export function describeAskUserTool(): string {
     "Use this tool whenever you need an answer from the user to continue or complete their request, or when progress requires an action only they can perform.",
     "Use your judgment and sensible defaults for decisions you can make independently.",
     "The run waits for the user's response before continuing.",
-    DESKTOP_REQUIRED_ACTION_GUIDANCE,
   ].join(" ");
 }
 

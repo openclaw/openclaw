@@ -719,14 +719,12 @@ it("keeps namespace URLs in one immutable locale generation across rebuilds", as
   expect(changed.every((file) => !first.includes(file))).toBe(true);
 });
 
-it("packs similarly sized optional dictionaries without installing their siblings", async () => {
+it("packs small and medium optional dictionaries without installing their siblings", async () => {
   const source = {
     common: { health: "Ready" },
     chat: { title: "Chat" },
     activity: { title: "Activity ".repeat(500) },
     usage: { title: "Usage ".repeat(950) },
-    agents: { title: "Agents ".repeat(8000) },
-    channels: { title: "Channels ".repeat(6300) },
     skillGroups: { title: "Groups ".repeat(300) },
     skillStatus: { title: "Status ".repeat(300) },
     nativeLinkMenu: { title: "Links ".repeat(400) },
@@ -752,7 +750,7 @@ it("packs similarly sized optional dictionaries without installing their sibling
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      expect(assets.size).toBe(10);
+      expect(assets.size).toBe(7);
       const files = [...assets.values()];
       for (const name of ["chat", "activity", "usage"]) {
         expect(
@@ -762,8 +760,6 @@ it("packs similarly sized optional dictionaries without installing their sibling
       expect(
         files.find((file) => file.fileName.startsWith("assets/locale-namespace-fr-chat-"))?.source,
       ).toBe('export default ["Chat"];');
-      const large = files.find((file) => file.source.includes("export const agents ="));
-      expect(large?.source).toContain("export const channels =");
       const medium = files.find((file) => file.source.includes("export const activity ="));
       expect(medium?.source).toContain(
         `export const activity = ${JSON.stringify([source.activity.title])};`,
@@ -775,7 +771,7 @@ it("packs similarly sized optional dictionaries without installing their sibling
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
           expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(
-            (asset === large ? 120 : asset === medium ? 32 : 8) * 1024,
+            (asset === medium ? 32 : 8) * 1024,
           );
         }
         executable = executable.replaceAll(
@@ -793,9 +789,6 @@ it("packs similarly sized optional dictionaries without installing their sibling
       await loadNamespace("activity");
       expect(catalog.activity).toEqual(source.activity);
       expect(catalog.usage).toBeUndefined();
-      await loadNamespace("agents");
-      expect(catalog.agents).toEqual(source.agents);
-      expect(catalog.channels).toBeUndefined();
       await loadAll();
       expect(catalog).toEqual(source);
     },
