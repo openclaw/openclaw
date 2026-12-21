@@ -58,8 +58,10 @@ For a new claw, choose **Set up remote access** and check the address you want.
 If setup stops after you confirm, reopen the local Control UI and sign in again
 when prompted. Keep the kit you already saved.
 
-Choose which members to invite back with the roles shown. Everyone is selected
-by default. Sign in with the owner account and save the new recovery kit. Compare
+Choose which members to invite back with the roles shown. All eligible members are
+selected by default. For unassigned members, choose a role in **Reconnect people**
+after the switch. If a selected role changes, review the list again before proceeding.
+Sign in with the owner account and save the new recovery kit. Compare
 the address and kit ID with the downloaded file name. If either differs, cancel.
 Until you switch, v1 keeps working. Cancelling or restarting the Gateway before
 then discards the attempt and the new kit never becomes active.

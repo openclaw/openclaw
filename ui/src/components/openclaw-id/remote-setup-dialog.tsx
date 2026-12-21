@@ -2,7 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import "./owner-devices-dialog.css";
 import "./reset-dialog.css";
 import "./remote-setup-dialog.css";
-import { createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 import type { GatewayBrowserClient, GatewayEventListener } from "../../api/gateway.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
@@ -121,7 +121,14 @@ export function showRemoteSetupDialog(options: Options) {
       const [matched, setMatched] = createSignal(false);
       const upgrade = () => status().upgrade;
       const members = () => upgrade()?.members ?? [];
-      const selected = () => members().filter((member) => !excluded().has(member.accountId));
+      const eligible = createMemo(() =>
+        members().flatMap(({ accountId, label, role }) =>
+          role === null ? [] : [{ accountId, label, role }],
+        ),
+      );
+      const selected = createMemo(() =>
+        eligible().filter((member) => !excluded().has(member.accountId)),
+      );
       const select = (id: string, include: boolean) =>
         setExcluded((previous) => {
           const next = new Set(previous);
@@ -395,7 +402,7 @@ export function showRemoteSetupDialog(options: Options) {
             ...(setup && upgrade() && members().length
               ? {
                   reinvite: {
-                    accountIds: [...new Set(selected().map((member) => member.accountId))],
+                    members: selected().map(({ accountId, role }) => ({ accountId, role })),
                   },
                 }
               : {}),
@@ -683,16 +690,21 @@ export function showRemoteSetupDialog(options: Options) {
                         <strong class="remote-setup__address">{change().hostname}</strong>
                         <p>{t("openclawId.remoteKeep")}</p>
                         <Impact impact={change().impact} />
+                        <Show when={change().impact.members > eligible().length}>
+                          <p>{t("openclawId.remoteAssignLater")}</p>
+                        </Show>
                         <Show when={members().length > 0}>
                           <section class="remote-setup__invites">
                             <label class="id-reset__confirm">
                               <input
                                 type="checkbox"
-                                checked={selected().length === members().length}
-                                prop:indeterminate={
-                                  selected().length > 0 && selected().length < members().length
+                                checked={
+                                  eligible().length > 0 && selected().length === eligible().length
                                 }
-                                disabled={busy()}
+                                prop:indeterminate={
+                                  selected().length > 0 && selected().length < eligible().length
+                                }
+                                disabled={busy() || !eligible().length}
                                 onChange={(event) =>
                                   setExcluded(
                                     event.currentTarget.checked
@@ -717,13 +729,16 @@ export function showRemoteSetupDialog(options: Options) {
                                     <label class="id-reset__confirm">
                                       <input
                                         type="checkbox"
-                                        checked={!excluded().has(member.accountId)}
-                                        disabled={busy()}
+                                        checked={
+                                          member.role !== null && !excluded().has(member.accountId)
+                                        }
+                                        disabled={busy() || member.role === null}
                                         onChange={(event) =>
                                           select(member.accountId, event.currentTarget.checked)
                                         }
                                       />
-                                      {member.label} · {member.role}
+                                      {member.label} ·{" "}
+                                      {member.role ?? t("openclawId.remoteUnassigned")}
                                     </label>
                                   </li>
                                 )}

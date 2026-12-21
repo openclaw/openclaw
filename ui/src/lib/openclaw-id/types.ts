@@ -16,7 +16,7 @@ export type OpenClawIdStatusResult = {
   upgrade?: {
     state: "available" | "preparing" | "confirmed" | "switching" | "retiring" | "failed";
     hostname: string;
-    members?: { accountId: string; label: string; role: string }[];
+    members?: { accountId: string; label: string; role: string | null }[];
     impact: {
       ownerDevices: number;
       members: number;

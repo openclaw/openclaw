@@ -138,6 +138,7 @@ suite.define(() => {
             "openclawId.status",
             authority,
             "openclawId.formerPeople",
+            "openclawId.membership",
             "openclawId.enrollment.pending",
             "openclawId.enrollment.approve",
           ],
@@ -159,7 +160,7 @@ suite.define(() => {
                   ],
                   members: [
                     { label: "Morgan", accountId: "morgan", role: "operator", state: "invited" },
-                    { label: "Sam", accountId: "sam", role: "reader", state: "not_invited" },
+                    { label: "Sam", accountId: "sam", role: null, state: "not_invited" },
                   ],
                   nodes: [{ name: "Studio", state: "waiting" }],
                   pendingInvites: 1,
@@ -168,6 +169,18 @@ suite.define(() => {
         };
         const gateway = await installMockGateway(page, scenario, {
           requestHandlers: {
+            "openclawId.membership": (raw) => {
+              if (requireRecord(raw).action === "list") {
+                return {
+                  clawId,
+                  role: "owner",
+                  revision: 1,
+                  digest: "rev",
+                  roles: [{ defined: true, name: "reader", admin: false }],
+                };
+              }
+              return { inviteId: "sam", url: "https://studio.example.test/join" };
+            },
             [authority]: (raw) => {
               const { action } = requireRecord(raw);
               switch (action) {
@@ -366,7 +379,7 @@ suite.define(() => {
           match: { action: "setup_commit" },
         });
         expect(requireRecord(commit.params).reinvite).toEqual(
-          first ? undefined : { accountIds: ["morgan"] },
+          first ? undefined : { members: [{ accountId: "morgan", role: "operator" }] },
         );
         expect(
           await verifyOwnership(
@@ -392,6 +405,26 @@ suite.define(() => {
         }
         await capture("people");
         expect(await dialog.textContent()).toContain("Morgan");
+        await dialog.getByText("Unassigned", { exact: true }).waitFor();
+        await click("Choose role");
+        const rolePicker = dialog.getByRole("combobox", { name: "Role for Sam" });
+        await rolePicker.waitFor();
+        expect(await rolePicker.inputValue()).toBe("");
+        expect(await dialog.getByRole("button", { name: "Invite again" }).isDisabled()).toBe(true);
+        await capture("choose-role", dialog);
+        await rolePicker.selectOption("reader");
+        expect(
+          await gateway.getRequests("openclawId.membership", { action: "inviteMember" }),
+        ).toHaveLength(0);
+        await click("Invite again");
+        await gateway.waitForRequest("openclawId.membership", {
+          match: {
+            action: "inviteMember",
+            role: "reader",
+            audience: { kind: "account_id", value: "sam" },
+          },
+        });
+        await dialog.getByText("Send this private link to the member.").waitFor();
         await click("Finish later");
         expect(
           await gateway.getRequests("openclawId.formerPeople", { dismiss: true }),

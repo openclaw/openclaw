@@ -75,6 +75,11 @@ const enOpenClawIdDialogs = {
       "Your address hasn’t changed. Open it on each remote device, sign in, then compare codes and approve the request here.",
     remoteInvite: "Invite again",
     remotePair: "Pair again",
+    remoteUnassigned: "Unassigned",
+    remoteAssignLater:
+      "For members without an eligible role, choose a role in Reconnect people after the switch.",
+    remoteChooseRole: "Choose role",
+    remoteRoleFor: "Role for {name}",
     remoteRole: "This role isn’t available. Review roles in Access.",
     remoteInviteError: "Couldn’t create the invitation. Check Access before trying again.",
     remoteShare: "Send this private link to the member.",

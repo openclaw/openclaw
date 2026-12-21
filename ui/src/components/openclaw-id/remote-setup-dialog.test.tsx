@@ -246,6 +246,42 @@ it("checks the name and cancels the prepared attempt", async () => {
   expect(await result).toBe(false);
   expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
 });
+it("requires an explicit role before inviting an unassigned former member", async () => {
+  const { request } = open(active, active, {
+    ownerDevices: [],
+    members: [{ accountId: "sam", label: "Sam", role: null, state: "not_invited" }],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  await shows("Unassigned");
+  await click("Choose role");
+  const picker = () =>
+    document.querySelector<HTMLSelectElement>('select[aria-label="Role for Sam"]');
+  await waitForSolid(() => expect(picker()?.value).toBe(""));
+  const invite = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Invite again",
+  );
+  expect(invite?.disabled).toBe(true);
+  expect(request).not.toHaveBeenCalledWith(
+    "openclawId.membership",
+    expect.objectContaining({ action: "inviteMember" }),
+  );
+  const select = picker()!;
+  select.value = "operator";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+  await click("Invite again");
+  await shows("Send this private link");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.membership",
+    expect.objectContaining({
+      action: "inviteMember",
+      audience: { kind: "account_id", value: "sam" },
+      role: "operator",
+    }),
+  );
+});
+
 it("targets former accounts and nodes with new invitations and dismisses explicitly", async () => {
   const { request, result } = open(active, active, {
     ownerDevices: [{ label: "Phone", state: "waiting" }],
@@ -408,11 +444,36 @@ it.each([
   expect(request).toHaveBeenCalledWith("openclawId.status", {});
 });
 
+it("leaves unassigned members out of Select all until reconnect", async () => {
+  const status = upgrade("available");
+  status.upgrade!.members![1]!.role = null;
+  open(status);
+  await shows("Sam · Unassigned");
+  await shows("choose a role in Reconnect people");
+  const [all, assigned, unassigned] =
+    document.querySelectorAll<HTMLInputElement>("input[type=checkbox]");
+  expect(unassigned?.disabled).toBe(true);
+  expect(unassigned?.checked).toBe(false);
+  all!.click();
+  flush();
+  expect(assigned?.checked).toBe(false);
+  all!.click();
+  flush();
+  expect(assigned?.checked).toBe(true);
+  expect(unassigned?.checked).toBe(false);
+});
+
 it.each([
-  ["all", ["morgan", "sam"]],
-  ["some", ["morgan"]],
+  [
+    "all",
+    [
+      { accountId: "morgan", role: "operator" },
+      { accountId: "sam", role: "reader" },
+    ],
+  ],
+  ["some", [{ accountId: "morgan", role: "operator" }]],
   ["none", []],
-] as const)("commits only the reviewed member selection: %s", async (choice, ids) => {
+] as const)("commits only the reviewed member selection: %s", async (choice, members) => {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
     kit: "private",
@@ -421,7 +482,8 @@ it.each([
     expiresAtMs: Date.now() + 60000,
     prove: async () => "proof",
   });
-  const { request } = open(upgrade("available"));
+  const status = upgrade("available");
+  const { request } = open(status);
   await shows("Sam · reader");
   const inputs = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
   expect(inputs().map((input) => input.checked)).toEqual([true, true, true]);
@@ -439,6 +501,7 @@ it.each([
   await shows("Confirm and switch");
   expect(document.body.textContent?.includes("Sam · reader")).toBe(choice === "all");
   expect(document.body.textContent).toContain("can’t be undone");
+  status.upgrade!.members![0]!.role = "reader";
   inputs()[0]!.click();
   flush();
   await click("Switch remote access");
@@ -447,7 +510,7 @@ it.each([
     "openclawId.authority",
     expect.objectContaining({
       action: "setup_commit",
-      reinvite: { accountIds: ids },
+      reinvite: { members },
       confirmed: true,
       ownerProof: "proof",
     }),
@@ -563,8 +626,11 @@ it.each(["preparing", "available"] as const)(
     latest.upgrade!.members = [
       { accountId: "sam", label: "Sam", role: "reader" },
       { accountId: "new", label: "Avery", role: "operator" },
+      { accountId: "morgan", label: "Morgan", role: "reader" },
     ];
-    const { request } = open(upgrade("available"), latest);
+    const before = upgrade("available");
+    before.upgrade!.members!.push({ accountId: "removed", label: "Robin", role: "reader" });
+    const { request } = open(before, latest);
     await click("Sign in to continue");
     await click("Download recovery kit");
     const boxes = () => [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
@@ -581,8 +647,22 @@ it.each(["preparing", "available"] as const)(
     await click("Switch remote access");
     await shows("The member list changed. Review who to invite back.");
     expect(document.body.textContent).toContain("Avery · operator");
-    expect(document.body.textContent).not.toContain("Morgan");
-    expect(boxes().map((box) => box.checked)).toEqual([false, true, false]);
+    expect(document.body.textContent).toContain("Morgan · reader");
+    expect(document.body.textContent).not.toContain("Robin");
+    expect(boxes().map((box) => box.checked)).toEqual([false, true, false, false]);
+    expect(request).toHaveBeenCalledWith(
+      "openclawId.authority",
+      expect.objectContaining({
+        action: "setup_commit",
+        reinvite: {
+          members: [
+            { accountId: "morgan", role: "operator" },
+            { accountId: "sam", role: "reader" },
+            { accountId: "removed", role: "reader" },
+          ],
+        },
+      }),
+    );
     expect(
       request.mock.calls.filter(([, params]) => params.action === "setup_commit"),
     ).toHaveLength(1);

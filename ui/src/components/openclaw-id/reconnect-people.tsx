@@ -27,7 +27,12 @@ export function ReconnectPeople(props: {
   const [busy, setBusy] = createSignal(false);
   const [results, setResults] = createSignal(new Map<string, string>());
   const [error, setError] = createSignal("");
-  const invite = async (person: Person, key: string) => {
+  const [picker, setPicker] = createSignal<{
+    accountId: string;
+    roles: string[];
+    selected: string;
+  }>();
+  const invite = async (person: Person, key: string, selected?: string) => {
     if (busy() || !props.current()) {
       return;
     }
@@ -41,8 +46,18 @@ export function ReconnectPeople(props: {
       }
       let value: string;
       if ("accountId" in person) {
-        const role = grantableRoles(inventory.roles ?? []).find((row) => row.name === person.role);
+        const roles = grantableRoles(inventory.roles ?? []);
+        if (person.role === null && !selected && roles.length) {
+          setPicker({
+            accountId: person.accountId,
+            roles: roles.map((role) => role.name),
+            selected: "",
+          });
+          return;
+        }
+        const role = roles.find((row) => row.name === (person.role ?? selected));
         if (!role) {
+          setPicker(undefined);
           setError(t("openclawId.remoteRole"));
           return;
         }
@@ -62,7 +77,7 @@ export function ReconnectPeople(props: {
         const result = await changeMembership(request, inventory, {
           action: "inviteMember",
           audience: { kind: "account_id", value: person.accountId },
-          role: person.role,
+          role: role.name,
           expiresAtMs: Date.now() + PENDING_REDEMPTION_TTL_SECONDS * 1000,
         });
         value = result.url;
@@ -149,11 +164,18 @@ export function ReconnectPeople(props: {
                 ? `member:${person.accountId}`
                 : `node:${index()}:${person.name}`;
             const actionable = () => person.state === "not_invited" || person.state === "waiting";
+            const unassigned = "accountId" in person && person.role === null;
+            const choice = () =>
+              unassigned && picker()?.accountId === person.accountId ? picker() : undefined;
             return (
               <div class="remote-setup__row">
                 <div>
                   <strong>{"accountId" in person ? person.label : person.name}</strong>
-                  <small>{"accountId" in person ? person.role : t("openclawId.remoteNode")}</small>
+                  <small>
+                    {"accountId" in person
+                      ? (person.role ?? t("openclawId.remoteUnassigned"))
+                      : t("openclawId.remoteNode")}
+                  </small>
                 </div>
                 <span
                   class={[
@@ -167,18 +189,41 @@ export function ReconnectPeople(props: {
                   <Show
                     when={results().get(key())}
                     fallback={
-                      <button
-                        type="button"
-                        class="btn"
-                        disabled={busy()}
-                        onClick={() => void invite(person, key())}
-                      >
-                        {t(
-                          "accountId" in person
-                            ? "openclawId.remoteInvite"
-                            : "openclawId.remotePair",
-                        )}
-                      </button>
+                      <>
+                        <Show when={choice()}>
+                          {(draft) => (
+                            <select
+                              aria-label={t("openclawId.remoteRoleFor", {
+                                name: "accountId" in person ? person.label : person.name,
+                              })}
+                              disabled={busy()}
+                              value={draft().selected}
+                              onChange={(event) =>
+                                setPicker({ ...draft(), selected: event.currentTarget.value })
+                              }
+                            >
+                              <option value="">{t("openclawId.remoteChooseRole")}</option>
+                              <For each={draft().roles}>
+                                {(name) => <option value={name}>{name}</option>}
+                              </For>
+                            </select>
+                          )}
+                        </Show>
+                        <button
+                          type="button"
+                          class="btn"
+                          disabled={busy() || choice()?.selected === ""}
+                          onClick={() => void invite(person, key(), choice()?.selected)}
+                        >
+                          {t(
+                            unassigned && !choice()
+                              ? "openclawId.remoteChooseRole"
+                              : "accountId" in person
+                                ? "openclawId.remoteInvite"
+                                : "openclawId.remotePair",
+                          )}
+                        </button>
+                      </>
                     }
                   >
                     {(value) => (

@@ -16,7 +16,7 @@ export type FormerPeople = {
   members: {
     accountId: string;
     label: string;
-    role: string;
+    role: string | null;
     state: "invited" | "joined" | "not_invited";
   }[];
   nodes: { name: string; state: "waiting" | "paired" }[];
