@@ -12,6 +12,7 @@ import {
   makeCall,
   user,
 } from "../packages/agent-core/src/agent-loop.test-support.js";
+import { buildBlockedToolResult } from "../src/agents/agent-tools.before-tool-call.js";
 import { createOpenClawReadTool } from "../src/agents/agent-tools.read.js";
 import { resolveTurnToolSurface } from "../src/agents/agent-tools.turn-authority.js";
 import { testing as cliBackends } from "../src/agents/cli-backends.test-support.js";
@@ -48,6 +49,7 @@ import { resolveSandboxToolPolicyForAgent } from "../src/agents/sandbox/tool-pol
 import { createReadTool } from "../src/agents/sessions/tools/read.js";
 import { createSubagentRunRecord } from "../src/agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../src/agents/subagents/registry/subagent-registry-memory.js";
+import { readToolExecutionRefusal } from "../src/agents/tool-effect-receipt.js";
 import { applyToolPolicyPipeline } from "../src/agents/tool-policy-pipeline.js";
 import { replaceWithEffectiveToolAllowlist } from "../src/agents/tool-policy.js";
 import { ToolSearchRuntime } from "../src/agents/tool-search-runtime.js";
@@ -156,13 +158,31 @@ async function openImport(text: string) {
   return { f, workspace, work, file, checkpoints, key, selectSavedMemories };
 }
 
+it("keeps the hook refusal when the initial memory check is blocked", async () => {
+  const { f, workspace, work } = await openImport("Pending note.");
+  const reason = "Choose a private workspace before importing notes.";
+  const check = expectDefined(
+    f.registeredTools().find((tool) => tool.name === progress),
+    "import tool",
+  );
+  vi.spyOn(check, "execute").mockResolvedValueOnce(buildBlockedToolResult({ reason }));
+  const result = await work.runSelected({
+    tools: [createReadTool(workspace), check],
+    provider: "test",
+    model: "scribe",
+    timeoutMs: 10000,
+  });
+  expect(result.text).toBe(`Scribe status: failed — ${reason}`);
+  expect(readToolExecutionRefusal(result)).toEqual({ kind: "blocked", reason });
+});
+
 it("continues the selected import after a failed read and model reply, then retries only unfinished notes", async () => {
   const { f, workspace, selectSavedMemories } = await openImport("Root note.");
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   const notes = [
     "Lab F7 closes on Mondays and visitors must be escorted.",
     "The label is Rowan.",
-    "# Labels\nOld label: Birch-4.\nThe label is Birch-42.\nPrivate unrelated entry.",
+    "# Labels\nOld label: Birch-4.\nThe label is Birch-42.\nAlice lives in Spain. Project Q7 is paused.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -188,6 +208,11 @@ it("continues the selected import after a failed read and model reply, then retr
               { kind: "decision", text: "Use Birch-43.", excerpt: label },
               { kind: "event", text: "A label was assigned.", excerpt: label },
               { kind: "event", text: "Use Birch-44.", excerpt: "Use Birch-44." },
+              {
+                kind: "fact",
+                text: "Alice resides in Spain.",
+                excerpt: "Alice lives in Spain. Project Q7 is paused.",
+              },
             ];
       return {
         text:
@@ -236,7 +261,14 @@ it("continues the selected import after a failed read and model reply, then retr
   const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
   expect(hits).toHaveLength(1);
   expect(hits[0].record.title).toBe("The label is Birch-42.");
-  const detail = await f.ui("record_detail", { id: hits[0].record.id, includeEvidence: true });
+  const detail = await f.ui("record_detail", {
+    id: hits[0].record.id,
+    metadataView: "full",
+    includeEvidence: true,
+  });
+  expect(detail.record.metadata.claim_kind).toBe("event");
+  const alice = await f.ui("grep", { query: "Alice", kind: "claim" });
+  expect(alice.hits[0].record.title).toBe("Alice resides in Spain.");
   expect(detail.evidence[0].sha256).toBe(
     createHash("sha256").update("The label is Birch-42.").digest("hex"),
   );

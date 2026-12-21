@@ -126,9 +126,11 @@ export const memoryNoteExtraction = {
         supported.size === 1 &&
         valid.length <= 1 &&
         !valid.some((item) => identifiers(item.text).length) &&
-        Check(RememberItem.properties.text, excerpt)
+        Check(RememberItem.properties.text, excerpt) &&
+        new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(excerpt).containing(0)
+          ?.segment === excerpt
       ) {
-        verified.push({ excerpt, items: [{ ...items[0]!, text: excerpt }] });
+        verified.push({ excerpt, items: [{ kind: "fact", ...valid[0], text: excerpt }] });
       } else {
         for (let i = 0; i < valid.length; i += REMEMBER_ITEMS_MAX) {
           verified.push({ excerpt, items: valid.slice(i, i + REMEMBER_ITEMS_MAX) });

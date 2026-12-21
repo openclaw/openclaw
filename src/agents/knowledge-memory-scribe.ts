@@ -23,7 +23,7 @@ import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
 import { readToolOutputSchema } from "./sessions/tools/tool-schemas.js";
-import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { markToolExecutionRefused, readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { normalizeUsage } from "./usage.js";
 
@@ -177,14 +177,32 @@ export class MemoryScribeWork {
       current();
       const reply = await tool.execute(randomUUID(), args, signal);
       current();
-      if (readToolExecutionRefusal(reply) || isToolResultError(reply)) {
-        throw new Error("The memory tool could not complete this operation.");
+      const refusal = readToolExecutionRefusal(reply);
+      if (refusal && args.operation === "check") {
+        return { refusal };
       }
-      return reply.details;
+      if (refusal || isToolResultError(reply)) {
+        throw new Error(refusal?.reason ?? "The memory tool could not complete this operation.");
+      }
+      return { details: reply.details };
     };
     let cursor: string | undefined;
     do {
-      await invoke(progress, { operation: "check", ...(cursor ? { cursor } : {}) });
+      const { refusal } = await invoke(progress, {
+        operation: "check",
+        ...(cursor ? { cursor } : {}),
+      });
+      if (refusal) {
+        return markToolExecutionRefused(
+          {
+            text: `Scribe status: failed — ${refusal.reason}`,
+            usage: undefined,
+            transcriptUsage: buildCliTranscriptCounters(undefined),
+            modelIterations: 0,
+          },
+          refusal,
+        );
+      }
       const next = this.nextCursor;
       if (next && cursor && next <= cursor) {
         throw new Error("Couldn’t finish listing the selected notes.");
@@ -215,7 +233,7 @@ export class MemoryScribeWork {
         let pending: Record<string, unknown> | undefined;
         let review: Record<string, unknown> = { noDurableFacts: "Empty note." };
         for (;;) {
-          const page = await invoke(read, { path: readPath, ...position });
+          const { details: page } = await invoke(read, { path: readPath, ...position });
           if (
             !isRecord(page) ||
             typeof page.content !== "string" ||

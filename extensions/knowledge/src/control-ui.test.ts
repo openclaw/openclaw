@@ -275,6 +275,13 @@ it.each([
 
 it.each([
   { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  {
+    name: "Denied",
+    identityName: "birch",
+    snapshotName: "birch",
+    label: "Denied",
+    reason: "Choose a private workspace before importing notes.",
+  },
   { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
   { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
 ])("continues past retryable notes and reports an agent failure ($name)", async (scenario) => {
@@ -321,7 +328,8 @@ it.each([
         return { status: "pending" };
       }
       const state = params.runId === "ember" ? "needs attention" : "failed";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      const summary = scenario.reason ? ` — ${scenario.reason}` : "";
+      return { status: "ok", terminalReply: { text: `Scribe status: ${state}${summary}` } };
     }
     throw new Error(method);
   };
@@ -336,7 +344,7 @@ it.each([
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
+  ).rejects.toThrow(scenario.reason ?? `${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
