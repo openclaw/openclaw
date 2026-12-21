@@ -1172,6 +1172,9 @@ class NodeRuntime internal constructor(
       .map { scopes -> scopes.any { it == OperatorAdminScope } }
       .stateIn(scope, SharingStarted.Eagerly, false)
 
+  private val _operatorRoleAllowsAdmin = MutableStateFlow<Boolean?>(null)
+  val operatorRoleAllowsAdmin: StateFlow<Boolean?> = _operatorRoleAllowsAdmin.asStateFlow()
+
   private val _pendingGatewayTrust = MutableStateFlow<GatewayTrustPrompt?>(null)
   val pendingGatewayTrust: StateFlow<GatewayTrustPrompt?> = _pendingGatewayTrust.asStateFlow()
   private val connectAttemptSeq = AtomicLong(0)
@@ -1454,6 +1457,7 @@ class NodeRuntime internal constructor(
         _gatewayUpdateAvailable.value = hello.updateAvailable
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
+        _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
         chat.setReactionAccess(
           ChatReactionAccess(role = hello.authRole, scopes = operatorScopes.toSet(), sessionCap = hello.authSessionCap),
         )
@@ -1809,6 +1813,7 @@ class NodeRuntime internal constructor(
     replaceGatewayCapabilities(null)
     _gatewayControlPage.value = _gatewayControlPage.value?.copy(browserFocusAvailable = false)
     _operatorScopes.value = emptyList()
+    _operatorRoleAllowsAdmin.value = null
     chat.setReactionAccess(ChatReactionAccess())
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
     _gatewayAccentArgb.value = null

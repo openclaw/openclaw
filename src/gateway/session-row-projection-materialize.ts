@@ -90,7 +90,7 @@ export function createSessionRowModelFactsReader(params: {
   ) => {
     const id = records.identity(target);
     const row = params.rows.get(id);
-    if (!row?.entry || row.generation !== target.generation) {
+    if (!row?.entry || !records.isCurrentGeneration(target, row)) {
       throw new Error("Session changed while preparing search facts; retry the request");
     }
     if (records.ready(row) && !params.dirty.has(id)) {

@@ -420,6 +420,8 @@ The header's **Panels** control opens session tools such as Files, Terminal, Bro
 
 **Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
 
+On desktop, **Participants** keeps the people list and profile links together. When at least two signed-in people have sent messages, hover over or select the message bubble to see their recorded counts, highest first. The total includes your messages and excludes agent replies. Older sessions may have incomplete counts. The bubble stays hidden when the participant list is incomplete.
+
 Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
 
 ### Files
