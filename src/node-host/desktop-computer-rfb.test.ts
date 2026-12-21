@@ -54,25 +54,67 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
       stream.write(message);
     },
   };
-  const rfb: ViewerRfb = Object.assign(Object.create(Rfb.prototype), {
-    _rfbConnectionState: "connected",
-    _viewOnly: false,
-    _qemuExtKeyEventSupported: false,
-    _clipboardServerCapabilitiesFormats: {},
-    _clipboardServerCapabilitiesActions: {},
-    _sock: socket,
-  });
-  const target = document.createElement("canvas");
-  document.body.append(target);
-  const keyboard = new Keyboard(target);
-  keyboard.onkeyevent = (symbol, code, down) => rfb.sendKey(symbol, code, down);
-  keyboard.grab();
+  const clients: ViewerRfb[] = [];
+  class ViewerRfbAdapter extends EventTarget {
+    background = "";
+    scaleViewport = false;
+    resizeSession = false;
+    _rfbConnectionState = "connected";
+    viewOnly = false;
+    _qemuExtKeyEventSupported = false;
+    _clipboardServerCapabilitiesFormats = {};
+    _clipboardServerCapabilitiesActions = {};
+    _sock = socket;
+    private readonly keyboard: InstanceType<typeof Keyboard>;
+
+    constructor(target: HTMLElement) {
+      super();
+      Object.defineProperty(this, "_viewOnly", { get: () => this.viewOnly });
+      const canvas = document.createElement("canvas");
+      target.append(canvas);
+      this.keyboard = new Keyboard(canvas);
+      this.keyboard.onkeyevent = (symbol, code, down) => this.sendKey(symbol, code, down);
+      this.keyboard.grab();
+      clients.push(this);
+    }
+
+    sendKey(symbol: number, code: string | null, down?: boolean) {
+      Rfb.prototype.sendKey.call(this, symbol, code, down);
+    }
+    clipboardPasteFrom(text: string) {
+      Rfb.prototype.clipboardPasteFrom.call(this, text);
+    }
+    disconnect() {
+      this.keyboard.ungrab();
+    }
+  }
+  vi.doMock(source, () => ({ default: ViewerRfbAdapter }));
   onTestFinished(() => {
-    keyboard.ungrab();
+    vi.doUnmock(source);
+    vi.unstubAllGlobals();
+  });
+  vi.stubGlobal("WebSocket", class extends EventTarget {});
+  const { DesktopClient } = await import("../../ui/src/components/desktop/desktop-client.ts");
+  const target = document.createElement("div");
+  document.body.append(target);
+  const options = {
+    target,
+    wsUrl: "ws://desktop.test/observe",
+    viewOnly: false,
+    isCurrent: () => true,
+    nativeInput: true,
+  };
+  const handle = await new DesktopClient().connect(options);
+  onTestFinished(() => {
+    handle.disconnect();
     target.remove();
   });
+  const client = clients[0];
+  if (!client) {
+    throw new Error("expected viewer RFB client");
+  }
   const event = (type: string, keyValue: string, code: string, modifiers: KeyboardEventInit = {}) =>
-    target.dispatchEvent(
+    handle.sendKeyboardEvent(
       new KeyboardEvent(type, {
         key: keyValue,
         code,
@@ -89,29 +131,23 @@ async function viewer(stream: Duplex, platform = "Linux x86_64") {
   const pasteKey = (mac = false) => {
     const symbol = mac ? 0xffeb : 0xffe3;
     const code = mac ? "MetaLeft" : "ControlLeft";
-    rfb.sendKey(symbol, code, true);
-    rfb.sendKey(118, "KeyV");
-    rfb.sendKey(symbol, code, false);
+    client.sendKey(symbol, code, true);
+    client.sendKey(118, "KeyV");
+    client.sendKey(symbol, code, false);
   };
   return {
     event,
     wire,
     pasteKey,
     paste(text: string, mac = false) {
-      rfb.clipboardPasteFrom(text);
+      client.clipboardPasteFrom(text);
       pasteKey(mac);
     },
     clipboard(text: string) {
-      rfb.clipboardPasteFrom(text);
+      client.clipboardPasteFrom(text);
     },
     text(text: string) {
-      for (const character of text) {
-        if (character.length === 2) {
-          rfb.sendKey(0x01000000 | character.codePointAt(0)!, null);
-        } else {
-          event("keydown", character, "Unidentified");
-        }
-      }
+      handle.sendText(text);
     },
   };
 }
@@ -285,17 +321,21 @@ it("decodes the real viewer's legacy Greek, Cyrillic and other Unicode keyboard 
   expect(stream.destroyed).toBe(false);
 });
 
-it.each(["darwin", "linux"] as const)(
-  "normalizes real viewer modifiers for native %s shortcuts and Apple layout text",
-  async (platform) => {
-    const host = mockProcessPlatform(platform);
+it.each(
+  (["darwin", "linux", "win32"] as const).flatMap((guest) =>
+    ["MacIntel", "Linux x86_64", "Win32"].map((viewerPlatform) => ({ guest, viewerPlatform })),
+  ),
+)(
+  "normalizes production viewer $viewerPlatform modifiers for native $guest shortcuts and layout text",
+  async ({ guest, viewerPlatform }) => {
+    const host = mockProcessPlatform(guest);
     onTestFinished(() => host.mockRestore());
     const { stream, computer } = fixture();
     await handshake(stream);
     stream.write(request);
     await frame(stream);
-    const mac = platform === "darwin";
-    const client = await viewer(stream, mac ? "MacIntel" : "Linux x86_64");
+    const mac = viewerPlatform === "MacIntel";
+    const client = await viewer(stream, viewerPlatform);
     client.event(
       "keydown",
       mac ? "Meta" : "Control",
@@ -320,7 +360,7 @@ it.each(["darwin", "linux"] as const)(
     }
     stream.write(request);
     await frame(stream);
-    expect(client.wire[0]?.readUInt32BE(4)).toBe(mac ? 0xffe9 : 0xffe3);
+    expect(client.wire[0]?.readUInt32BE(4)).toBe(mac ? 0xffeb : 0xffe3);
     expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
       { action: "key", keys: `${mac ? "meta" : "ctrl"}+a`, refWidth: 1600, screenIndex: 0 },
       { action: "key", keys: "alt+Left", refWidth: 1600, screenIndex: 0 },

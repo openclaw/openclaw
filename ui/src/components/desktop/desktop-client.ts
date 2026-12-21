@@ -138,6 +138,7 @@ export class DesktopClient {
     onConnect?: () => void;
     onClipboardChange?: () => void;
     platform?: string;
+    nativeInput?: boolean;
     onDisconnect?: (detail: DesktopDisconnectDetail) => void;
     onSecurityFailure?: (detail: DesktopSecurityFailureDetail) => void;
     canResize?: boolean;
@@ -168,6 +169,12 @@ export class DesktopClient {
     } catch (error) {
       viewport.dispose();
       throw error;
+    }
+    if (options.nativeInput) {
+      // noVNC encodes physical MetaLeft as Alt_L on Apple viewers; native input needs Meta.
+      const sendKey = rfb.sendKey.bind(rfb);
+      rfb.sendKey = (keysym, code, down) =>
+        sendKey(code === "MetaLeft" && keysym === 0xffe9 ? 0xffeb : keysym, code, down);
     }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     rfb.viewOnly = options.viewOnly;

@@ -382,6 +382,7 @@ export function createHostDesktopService(params: {
   type HostDesktopRuntime = {
     config: DesktopHostConfig;
     ownerEpoch: number;
+    transport?: "native" | "vnc";
     controller: AbortController;
     source: ReturnType<typeof createHostDesktopSource>;
     stopping?: Promise<void>;
@@ -406,9 +407,12 @@ export function createHostDesktopService(params: {
       throw new Error("gateway host desktop configuration changed; retry");
     }
   };
-  const reconcileRuntimePolicy = async () => {
+  const reconcileRuntimePolicy = async (transport?: "native" | "vnc") => {
     const runtime = current;
-    if (!runtime || isCurrent(runtime)) {
+    if (
+      !runtime ||
+      (isCurrent(runtime) && (!transport || !runtime.transport || runtime.transport === transport))
+    ) {
       return;
     }
     runtime.controller.abort();
@@ -644,15 +648,23 @@ export function createHostDesktopService(params: {
       requester?: DesktopObserveRequester;
       credentials?: { username?: string; password?: string };
     }) {
-      const selected = await resolveRuntime();
-      const source = selected
-        ? await selectComputerSource(selected.config, {
-            signal: selected.controller.signal,
-            assertCurrent: () => assertCurrent(selected),
-          })
-        : undefined;
-      if (selected && source?.native) {
+      let selected = await resolveRuntime();
+      const select = (runtime: HostDesktopRuntime) =>
+        selectComputerSource(runtime.config, {
+          signal: runtime.controller.signal,
+          assertCurrent: () => assertCurrent(runtime),
+        });
+      let source = selected ? await select(selected) : undefined;
+      if (selected?.transport && selected.transport !== (source?.native ? "native" : "vnc")) {
+        await reconcileRuntimePolicy(source?.native ? "native" : "vnc");
+        selected = await resolveRuntime();
+        source = selected ? await select(selected) : undefined;
+      }
+      if (selected) {
         assertCurrent(selected);
+        selected.transport = source?.native ? "native" : "vnc";
+      }
+      if (selected && source?.native) {
         return await observeNative(selected, observeParams);
       }
       const { acquired, runtime } = await acquire(source?.probe, selected);
