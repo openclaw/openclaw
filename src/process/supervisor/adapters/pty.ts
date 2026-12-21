@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolveEnvironmentValue } from "../../../infra/process-env.js";
@@ -13,12 +14,12 @@ const LINUX_CANONICAL_LINE_BYTES = 4095;
 const UNIX98_PTY_SLAVE_MAJOR = 136;
 declare const WORKER_DEPLOY_BUILD: boolean;
 
-function linuxTerminalSettings(pid: number) {
+function isLinuxCanonicalPty(pid: number) {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const tty = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ", 5)[4]);
     if (((tty >>> 8) & 0xfff) !== UNIX98_PTY_SLAVE_MAJOR) {
-      return undefined;
+      return false;
     }
     const minor = (tty & 0xff) | ((tty >>> 12) & 0xfff00);
     const result = spawnSync("stty", ["-F", `/dev/pts/${minor}`, "-a"], {
@@ -26,74 +27,40 @@ function linuxTerminalSettings(pid: number) {
       encoding: "utf8",
       timeout: 500,
     });
-    return result.status === 0 ? result.stdout : undefined;
+    return result.status === 0 && result.stdout.split(/\s+/).includes("icanon");
   } catch {
-    return undefined;
+    return false;
   }
 }
 
-function linuxPtyLineShape(
-  pid: number,
-  pending: { line: string; literalNext: boolean },
-  data: string | Buffer,
-) {
-  if (!data.length) {
+function linuxPtyLineBytes(pid: number, pending: number, data: string | Buffer) {
+  if (data.length === 0) {
     return pending;
   }
-  const settings = linuxTerminalSettings(pid);
-  const flags = new Set(settings?.split(/\s+/));
-  if (!settings || !flags.has("icanon")) {
-    return { line: "", literalNext: false };
+  if (typeof data !== "string" && !isUtf8(data)) {
+    return 0;
   }
-  const controls = new Map<number, string>();
-  for (const [, name, key] of settings.matchAll(/\b(\w+) = (\^.|.);/gu)) {
-    if (name && key) {
-      controls.set(key.length === 2 ? key.charCodeAt(1) ^ 0x40 : key.charCodeAt(0), name);
-    }
-  }
-  let { line, literalNext } = pending;
+  let lineBytes = pending;
+  let overflow = false;
   for (const byte of typeof data === "string" ? Buffer.from(data) : data) {
-    const quoted = literalNext;
-    literalNext = false;
-    const control = quoted ? undefined : controls.get(byte);
-    if (flags.has("iexten") && control === "lnext") {
-      literalNext = true;
-      continue;
+    if (byte === 0x0a || byte === 0x0d) {
+      lineBytes = 0;
+    } else if (byte < 0x20 || byte === 0x7f) {
+      return 0;
+    } else {
+      lineBytes += 1;
+      overflow ||= lineBytes > LINUX_CANONICAL_LINE_BYTES;
     }
-    if (flags.has("ixon") && (control === "start" || control === "stop")) {
-      continue;
-    }
-    if (flags.has("isig") && (control === "intr" || control === "quit" || control === "susp")) {
-      if (!flags.has("noflsh")) {
-        line = "";
-      }
-      continue;
-    }
-    if (control === "erase") {
-      line = line.slice(0, -1);
-      continue;
-    }
-    if (flags.has("iexten") && control === "werase") {
-      const lastWord = line.lastIndexOf("w");
-      line = lastWord < 0 ? "" : line.slice(0, line.lastIndexOf(".", lastWord) + 1);
-      continue;
-    }
-    if (!quoted && byte === 0x0d && flags.has("igncr")) {
-      continue;
-    }
-    const newline = byte === 0x0a ? !flags.has("inlcr") : byte === 0x0d && flags.has("icrnl");
-    if ((!quoted && newline) || control === "kill" || control === "eof") {
-      line = "";
-      continue;
-    }
-    if (line.length >= LINUX_CANONICAL_LINE_BYTES) {
-      throw new Error(
-        `OpenClaw rejected this entire write because Linux truncates lines over ${LINUX_CANONICAL_LINE_BYTES} bytes in canonical mode. Use a file for longer lines.`,
-      );
-    }
-    line += /\w/u.test(String.fromCharCode(byte)) ? "w" : ".";
   }
-  return { line, literalNext };
+  if ((!overflow && !lineBytes) || !isLinuxCanonicalPty(pid)) {
+    return 0;
+  }
+  if (overflow) {
+    throw new Error(
+      `OpenClaw rejected this entire write because Linux truncates lines over ${LINUX_CANONICAL_LINE_BYTES} bytes in canonical mode. Use a file for longer lines.`,
+    );
+  }
+  return lineBytes;
 }
 
 export async function createPtyAdapter(
@@ -208,7 +175,7 @@ export async function createPtyAdapter(
     }) ?? null;
 
   let partialLine = false;
-  let pendingLineShape = { line: "", literalNext: false };
+  let pendingLineBytes = 0;
   const stdin: ManagedRunStdin = {
     terminalName,
     get destroyed() {
@@ -225,12 +192,10 @@ export async function createPtyAdapter(
     },
     write: (data, cb) => {
       try {
-        const nextLineShape =
-          process.platform === "linux"
-            ? linuxPtyLineShape(pty.pid, pendingLineShape, data)
-            : pendingLineShape;
+        const nextLineBytes =
+          process.platform === "linux" ? linuxPtyLineBytes(pty.pid, pendingLineBytes, data) : 0;
         pty.write(data);
-        pendingLineShape = nextLineShape;
+        pendingLineBytes = nextLineBytes;
         if (data.length > 0) {
           const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
           partialLine = last !== 0x0a && last !== 0x0d;
