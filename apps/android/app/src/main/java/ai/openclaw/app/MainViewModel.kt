@@ -1353,6 +1353,17 @@ class MainViewModel internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = ensureRuntime().startTalkAfterPermission(target)
 
+  internal data class TalkAudioState(
+    val microphoneMuted: Boolean,
+    val playbackEnabled: Boolean,
+  )
+
+  internal fun currentTalkAudioState(): TalkAudioState =
+    TalkAudioState(
+      microphoneMuted = ensureRuntime().talkMicrophoneMuted.value,
+      playbackEnabled = speakerEnabled.value,
+    )
+
   internal suspend fun shouldStartWebRtcTalk(target: SelectedTalkTarget): Boolean = ensureRuntime().shouldStartWebRtcTalk(target)
 
   internal fun requireLiveCameraTransport(target: SelectedTalkTarget) {

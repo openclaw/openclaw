@@ -17,12 +17,15 @@ import android.content.pm.PackageManager
 import android.os.Looper
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.lifecycle.SavedStateHandle
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -148,6 +151,56 @@ class ChatRealtimeTalkTest {
     ShadowLooper.idleMainLooper()
     assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
     assertEquals(VoiceCaptureMode.Off, runtime.voiceCaptureMode.value)
+  }
+
+  @Test
+  fun liveCallReadsLegacySpeakerPreferenceAndCurrentTalkMuteWithoutFlowStartup() {
+    val plain = app.getSharedPreferences("openclaw.node", Context.MODE_PRIVATE)
+    plain.edit().putBoolean("voice.speakerEnabled", false).commit()
+    runBlocking { gateway.close() }
+    prefs = SecurePrefs(app, app.getSharedPreferences("live-call-restored-preferences", Context.MODE_PRIVATE))
+    runtime = NodeRuntime(app, prefs, initialForeground = false, initialReconnectSuppressed = true)
+    gateway = NodeRuntimeGatewayTestFixture(runtime)
+    bindNodeRuntimeTestFixture(app, runtime)
+    runtime.setTalkMicrophoneMuted(true)
+    val model = MainViewModel(app, prefs, SavedStateHandle())
+    val initial = model.currentTalkAudioState()
+    assertTrue(initial.microphoneMuted)
+    assertFalse(initial.playbackEnabled)
+    assertFalse(plain.getBoolean("voice.speakerEnabled", true))
+
+    val restored = SecurePrefs(app, app.getSharedPreferences("live-call-reopened-preferences", Context.MODE_PRIVATE))
+    assertFalse(restored.speakerEnabled.value)
+    val reopened = MainViewModel(app, prefs, SavedStateHandle())
+    assertEquals(initial, reopened.currentTalkAudioState())
+    reopened.setTalkMicrophoneMuted(false)
+    assertFalse(runtime.talkMicrophoneMuted.value)
+    assertFalse(reopened.currentTalkAudioState().playbackEnabled)
+    model.setSpeakerEnabled(true)
+    assertTrue(model.currentTalkAudioState().playbackEnabled)
+    assertFalse(model.currentTalkAudioState().microphoneMuted)
+    assertTrue(plain.getBoolean("voice.speakerEnabled", false))
+  }
+
+  @Test
+  fun liveCallRecreationKeepsTheSharedMicrophoneMuteAndObservesOwnerChanges() {
+    runtime.setTalkMicrophoneMuted(true)
+    val model = MainViewModel(app, prefs, SavedStateHandle())
+    val target = runtime.chat.selectedTalkTarget()
+    val visible = mutableStateOf(true)
+    composeRule.setContent {
+      if (visible.value) LiveCameraDialog(model, target, onDismiss = { visible.value = false })
+    }
+    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
+    composeRule.runOnIdle { visible.value = false }
+    composeRule.waitForIdle()
+    assertTrue(runtime.talkMicrophoneMuted.value)
+    composeRule.runOnIdle { visible.value = true }
+    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
+    composeRule.runOnIdle { model.setTalkMicrophoneMuted(false) }
+    composeRule.onNodeWithContentDescription("Mute microphone").assertExists()
+    composeRule.runOnIdle { model.setTalkMicrophoneMuted(true) }
+    composeRule.onNodeWithContentDescription("Unmute microphone").assertExists()
   }
 
   private fun requestMicrophone() {

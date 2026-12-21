@@ -11,6 +11,7 @@ const source = readFileSync(
 type Track = { stopped: boolean; stop(): void };
 type CameraConstraints = { facingMode: { exact?: string; ideal?: string } };
 type Camera = {
+  setAudio(muted: boolean, playbackEnabled: boolean): void;
   answer(sdp: string): Promise<void>;
   share(): Promise<void>;
   switchCamera(): Promise<void>;
@@ -28,6 +29,7 @@ type Camera = {
 async function openMedia(
   direction = "sendonly",
   { rejectSwitch = false, initialFacing }: { rejectSwitch?: boolean; initialFacing?: string } = {},
+  initialAudio = { muted: false, playbackEnabled: true },
 ) {
   const cameraConstraints: CameraConstraints[] = [];
   const messages: { type: string; camera?: boolean }[] = [];
@@ -56,14 +58,31 @@ async function openMedia(
     failed = reject;
   });
   const peers: Peer[] = [];
+  const attachedMicrophones: boolean[] = [];
+  const attachedPlayback: boolean[] = [];
+  const players: Audio[] = [];
+  class Audio {
+    constructor() {
+      players.push(this);
+    }
+    muted = false;
+    set srcObject(stream: unknown) {
+      if (stream) {
+        attachedPlayback.push(!this.muted);
+      }
+    }
+  }
   class Peer {
+    ontrack?: (event: { track: Track }) => void;
     iceGatheringState = "complete";
     connectionState = "connected";
     video!: { currentDirection: string | null };
     constructor() {
       peers.push(this);
     }
-    addTrack() {}
+    addTrack(track: typeof microphone) {
+      attachedMicrophones.push(track.enabled);
+    }
     addTransceiver() {
       const video = {
         currentDirection: null,
@@ -88,6 +107,7 @@ async function openMedia(
     localDescription?: { sdp: string };
     async setRemoteDescription() {
       this.video.currentDirection = direction;
+      this.ontrack?.({ track: microphone });
     }
     async getStats() {
       return new Map([
@@ -114,9 +134,7 @@ async function openMedia(
   runInNewContext(source, {
     window,
     document: { getElementById: () => preview, addEventListener() {} },
-    Audio: class {
-      autoplay = false;
-    },
+    Audio,
     MediaStream: class {
       constructor(readonly streamTracks: Track[]) {}
     },
@@ -163,10 +181,16 @@ async function openMedia(
       },
     },
   });
-  await offer;
   assert.ok(window.OpenClawCamera);
+  assert.equal(messages[0]?.type, "ready");
+  window.OpenClawCamera.setAudio(initialAudio.muted, initialAudio.playbackEnabled);
+  await offer;
   return {
     camera: window.OpenClawCamera,
+    attachedMicrophones,
+    attachedPlayback,
+    audio: players[0]!,
+    peers,
     messages,
     peer: peers[0]!,
     tracks,
@@ -248,5 +272,28 @@ test("switch requires the other camera and uses actual facing for the preview", 
     media.messages.some((message) => message.type === "camera-error"),
     true,
   );
+  media.camera.stop();
+});
+
+test("retained microphone mute applies before sending, independently of playback", async () => {
+  const media = await openMedia("sendonly", {}, { muted: true, playbackEnabled: true });
+  await media.camera.answer("accepted-answer");
+  assert.deepEqual(media.attachedMicrophones, [false]);
+  assert.deepEqual(media.attachedPlayback, [true]);
+  media.camera.setAudio(false, false);
+  assert.equal(media.microphone.enabled, true);
+  assert.equal(media.audio.muted, true);
+  assert.equal(media.peers.length, 1);
+  media.camera.stop();
+});
+
+test("saved speaker mute applies before incoming audio attaches", async () => {
+  const media = await openMedia("sendonly", {}, { muted: false, playbackEnabled: false });
+  await media.camera.answer("accepted-answer");
+  assert.deepEqual(media.attachedPlayback, [false]);
+  assert.deepEqual(media.attachedMicrophones, [true]);
+  media.camera.setAudio(true, true);
+  assert.equal(media.microphone.enabled, false);
+  assert.equal(media.audio.muted, false);
   media.camera.stop();
 });

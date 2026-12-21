@@ -115,7 +115,9 @@ internal fun LiveCameraDialog(
   var connected by remember(target) { mutableStateOf(false) }
   var sharing by remember(target) { mutableStateOf(false) }
   var cameraPending by remember(target) { mutableStateOf(false) }
-  var muted by remember(target) { mutableStateOf(false) }
+  val muted by viewModel.talkMicrophoneMuted.collectAsState()
+  val playbackEnabled by viewModel.speakerEnabled.collectAsState()
+  var audioReady by remember(target) { mutableStateOf(false) }
   var error by remember(target) { mutableStateOf<String?>(null) }
   var cameraLease by remember(target) { mutableStateOf<AutoCloseable?>(null) }
   val start = {
@@ -129,6 +131,7 @@ internal fun LiveCameraDialog(
   val stop = {
     browser?.release()
     browser = null
+    audioReady = false
     cameraLease?.close()
     cameraLease = null
     session?.let(viewModel::closeLiveCameraSession)
@@ -136,6 +139,9 @@ internal fun LiveCameraDialog(
     cameraPending = false
     connected = false
     sharing = false
+  }
+  LaunchedEffect(audioReady, browser, muted, playbackEnabled) {
+    if (audioReady) browser?.setAudio(viewModel.currentTalkAudioState())
   }
   val audioPermission =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -266,8 +272,8 @@ internal fun LiveCameraDialog(
               IconButton(
                 enabled = connected,
                 onClick = {
-                  muted = !muted
-                  browser?.mute(muted)
+                  viewModel.setTalkMicrophoneMuted(!viewModel.currentTalkAudioState().microphoneMuted)
+                  if (audioReady) browser?.setAudio(viewModel.currentTalkAudioState())
                 },
                 modifier = Modifier.size(52.dp).background(if (muted) Color.White.copy(alpha = 0.12f) else Color.White, CircleShape).semantics { contentDescription = microphoneLabel },
               ) {
@@ -342,6 +348,10 @@ internal fun LiveCameraDialog(
                     onMessage = cameraMessage@{ message ->
                       if (session !== owner || !owner.isCurrent()) return@cameraMessage
                       when (message.optString("type")) {
+                        "ready" -> {
+                          audioReady = true
+                        }
+
                         "offer" -> {
                           scope.launch {
                             try {
@@ -532,8 +542,8 @@ private class LiveCameraWebView(
     if (!released && isCurrent() && name in setOf("share", "switchCamera", "stopCamera")) evaluateJavascript("OpenClawCamera.$name()", null)
   }
 
-  fun mute(muted: Boolean) {
-    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.mute($muted)", null)
+  fun setAudio(state: MainViewModel.TalkAudioState) {
+    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.setAudio(${state.microphoneMuted}, ${state.playbackEnabled})", null)
   }
 
   fun release() {

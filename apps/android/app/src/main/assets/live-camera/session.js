@@ -1,7 +1,10 @@
 (() => {
   const preview = document.getElementById("preview");
   const audio = new Audio();
+  audio.muted = true;
   audio.autoplay = true;
+  let microphoneMuted = true;
+  let started = false;
   let peer;
   let microphone;
   let videoSender;
@@ -99,7 +102,10 @@
           emit({ type: "connection-error" });
         }
       };
-      microphone.getTracks().forEach((track) => peer.addTrack(track, microphone));
+      microphone.getAudioTracks().forEach((track) => {
+        track.enabled = !microphoneMuted;
+        peer.addTrack(track, microphone);
+      });
       const video = peer.addTransceiver("video", { direction: "sendonly" });
       videoTransceiver = video;
       const codecs = RTCRtpSender.getCapabilities("video").codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
@@ -136,7 +142,16 @@
         }
       } catch { stop(); emit({ type: "connection-error" }); }
     },
-    mute(muted) { microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; }); },
+    setAudio(muted, playbackEnabled) {
+      if (stopped) return;
+      microphoneMuted = muted;
+      audio.muted = !playbackEnabled;
+      microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+      if (!started) {
+        started = true;
+        void start();
+      }
+    },
     share: () => shareCamera(),
     switchCamera: () => shareCamera(true),
     stopCamera,
@@ -164,5 +179,5 @@
   };
   window.addEventListener("pagehide", stop);
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
-  void start();
+  emit({ type: "ready" });
 })();
