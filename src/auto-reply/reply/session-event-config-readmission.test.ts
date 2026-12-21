@@ -2,11 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   readAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -16,6 +12,7 @@ import { completionConfig } from "../../agents/bash-tools.lifecycle.test-support
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { withSessionCompactionPersistenceAsync } from "../../agents/sessions/session-compaction-persistence.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -819,9 +816,9 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
           ...(gmail ? {} : { delivery: normalizeSessionDeliveryState({ context: route }) }),
           updatedAt: Date.now(),
         });
-        const firstStarted = createDeferred();
+        const firstStarted = createTestCheckpoint();
         const releaseFirst = createDeferred();
-        const queued = createDeferred();
+        const queued = createTestCheckpoint();
         const prompts: string[] = [];
         let messageError: unknown;
         runEmbeddedAgentMock
@@ -876,14 +873,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
         });
         let scheduled: ReturnType<typeof runCronSessionTurn> | undefined;
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(
-              firstStarted.promise,
-              first.settled,
-              "first turn never started",
-            ),
-            signal,
-          );
+          await firstStarted.waitBefore(first.settled, "first turn never started", signal);
           scheduled = runCronSessionTurn({
             ...TEST_SCHEDULED_TURN,
             ...scope,
@@ -908,10 +898,7 @@ it.for(["changed", "unchanged", "no-delivery", "gmail-policy"] as const)(
               }
             },
           });
-          await withinTest(
-            awaitGateBeforeSettlement(queued.promise, scheduled, "scheduled turn never queued"),
-            signal,
-          );
+          await queued.waitBefore(scheduled, "scheduled turn never queued", signal);
           if (gmail) {
             setRuntimeConfigSnapshot({
               ...config,

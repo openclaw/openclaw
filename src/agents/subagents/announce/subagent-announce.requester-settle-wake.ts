@@ -17,6 +17,7 @@ import {
   withFollowupSuccessor,
 } from "../completion/session-followup-completion.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   hasConsumedRequesterInput,
   resolveRequesterDeliveryOutcome,
@@ -116,8 +117,12 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   if (!requesterSessionKey || !initialState) {
     return false;
   }
-  const readRequesterRuns = () =>
-    listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId, requesterStorePath });
+  const readRequesterRuns = (runIds?: readonly string[]) =>
+    listSubagentRunsForRequester(
+      requesterSessionKey,
+      { requesterAgentId, requesterStorePath },
+      runIds,
+    );
   const completeBatch = createRequesterSettleBatchCompletion({
     completeBatch: params.completeBatch,
     requesterAgentId,
@@ -129,8 +134,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     return false;
   }
 
-  const requesterRuns = readRequesterRuns();
-  const currentSettledEntry = requesterRuns.find(
+  const currentSettledEntry = readRequesterRuns([params.settledEntry.runId]).find(
     (entry) => entry.runId === params.settledEntry.runId,
   );
   const currentState = currentSettledEntry?.requesterSettleWake;
@@ -154,9 +158,8 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   if (pauseNotice) {
     settledBatch = [currentSettledEntry];
   } else if (frozenBatchRunIds?.length) {
-    const runsById = new Map(requesterRuns.map((entry) => [entry.runId, entry]));
     const cohort = subagentRuns.selectCompletionAuthorityBatch(
-      frozenBatchRunIds.map((runId) => runsById.get(runId)).filter(hasCurrentWake),
+      readRequesterRuns(frozenBatchRunIds).filter(hasCurrentWake),
       currentSettledEntry,
     );
     settledBatch = cohort.filter(isRequesterSettleMemberReady);
@@ -164,7 +167,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   } else {
     settledBatch = selectConnectedSettledSubagentWave(
       subagentRuns.selectCompletionAuthorityBatch(
-        requesterRuns.filter(
+        readRequesterRuns().filter(
           (entry) => hasCurrentWake(entry) && isRequesterSettleMemberReady(entry),
         ),
         currentSettledEntry,
@@ -222,7 +225,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const readCurrentBatch = () =>
     resolveCurrentRequesterSettleWakeBatch({
       observed: settledBatch,
-      currentRuns: readRequesterRuns(),
+      currentRuns: readRequesterRuns(batchRunIds),
       rearmGeneration: currentRearmGeneration,
       pause,
       isClaimedByLiveRequesterTurn,
@@ -287,7 +290,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     isRequesterSettleDeliveryClosed({
       requesterRun,
       currentRequester: getRequesterRun(),
-      currentRuns: readRequesterRuns(),
+      currentRuns: readRequesterRuns(batchRunIds),
       batch: settledBatch,
       requesterYieldBatch: selectedState.requesterYieldBatch === true,
     });
@@ -461,11 +464,11 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (preparedFindings.turnTainted && wakeMessage === liveMessage) {
       markNetworkChildResult(reservedInput);
     }
-    controllerInput = reservedInput;
-    params.onControllerInput(reservedInput);
     if (reservedInput.custody.rpcAdopted) {
       return false;
     }
+    controllerInput = reservedInput;
+    params.onControllerInput(reservedInput);
     const retireUnadoptedInput = () => {
       if (!reservedInput.custody.rpcAdopted) {
         retireSessionControllerInput(reservedInput);
@@ -654,6 +657,9 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     return settledDelivery.delivered;
   } finally {
     if (controllerInput) {
+      settleRetiredSubagentControllerInput(controllerInput);
+    }
+    if (controllerInput?.custody.rpcAdopted) {
       void controllerInput.settlement.promise.then(
         requesterCurrent.release,
         requesterCurrent.release,

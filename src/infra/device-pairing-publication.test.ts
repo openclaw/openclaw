@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
@@ -325,7 +326,7 @@ test.for([
   expect(nodeBinding).not.toBeNull();
   expect(otherBinding).not.toBeNull();
   const generation = await generationFor("other");
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const afterCommit: unknown[] = [];
   const delivery = probe.command(
@@ -348,7 +349,7 @@ test.for([
       expect(await mutation).toEqual({ ok: true });
       await withinTest(entered.promise, signal);
     } else {
-      await awaitGateBeforeSettlement(entered.promise, mutation, "pairing mutation was not held");
+      await entered.waitBefore(mutation, "pairing mutation was not held");
     }
     expect(getPublishedPairedDeviceBinding("node", baseDir)).toEqual(nodeBinding);
     expect(getPublishedPairedDeviceBinding("other", baseDir)).toEqual(otherBinding);
@@ -433,8 +434,7 @@ test("keeps inspection snapshot bytes without republishing revoked node authorit
 });
 
 test("retains pairing admission through final publication preparation and synchronous start", async () => {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const order: string[] = [];
   const delivery = withCurrentDevicePairingSnapshot(
     baseDir,
@@ -444,19 +444,16 @@ test("retains pairing admission through final publication preparation and synchr
         order.push("send");
       },
     }),
-    async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    enteredGate.wait,
   );
-  await awaitGateBeforeSettlement(entered.promise, delivery, "Final preparation did not start");
+  await enteredGate.waitForEntry(delivery, "Final preparation did not start");
   const revocation = removePairedDevice("node", baseDir).then(() => {
     order.push("revoked");
   });
   try {
     expect(order).toEqual([]);
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.all([delivery, revocation]);
   }
   expect(order).toEqual(["send", "revoked"]);

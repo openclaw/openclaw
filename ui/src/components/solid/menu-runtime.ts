@@ -62,7 +62,7 @@ export function createMenuRuntime(
   direction: () => "ltr" | "rtl",
   parent: MenuService | undefined,
   options: MenuNavigationOptions,
-  items: (ordered?: boolean) => HTMLElement[],
+  items: (ordered?: boolean, value?: string) => HTMLElement[],
   notify: () => void,
   onSelect: (value: string) => void,
 ): MenuRuntime {
@@ -76,54 +76,57 @@ export function createMenuRuntime(
       ? overlay.surface.contains(target)
       : target.closest('[role="menu"]') === overlay.surface);
   const focusItem = (service: MenuService) => {
+    const retain = options.focus === "retain";
     if (
       !overlay.open ||
-      (options.focus === "retain" && (options.reveal === "caller" || options.virtualized?.()))
+      (retain && (options.reveal === "caller" || options.virtualized?.() || pointerHighlight))
     ) {
+      return;
+    }
+    const active = retain ? null : service.scope.getActiveElement();
+    if (!focusFromKeyboard && active?.matches("input, textarea, select")) {
       return;
     }
     const id = service.computed("highlightedId");
     const rows = items(false);
     const node = id ? rows.find((item) => item.id === id) : undefined;
-    if (node && options.focus === "retain" && !pointerHighlight) {
-      revealInScrollRegion(overlay.surface, node);
-    }
-    const active = service.scope.getActiveElement();
-    if (!focusFromKeyboard && active?.matches("input, textarea, select")) {
+    if (retain) {
+      if (node) {
+        revealInScrollRegion(overlay.surface, node);
+      }
       return;
     }
-    if (options.focus !== "retain") {
-      for (const item of rows) {
-        const tabIndex = item === node ? 0 : -1;
-        if (item.tabIndex !== tabIndex) {
-          item.tabIndex = tabIndex;
-        }
+    for (const item of rows) {
+      const tabIndex = item === node ? 0 : -1;
+      if (item.tabIndex !== tabIndex) {
+        item.tabIndex = tabIndex;
       }
     }
     if (
       node &&
-      options.focus !== "retain" &&
       focusFromKeyboard &&
       ![...overlay.children].some((child) => child.open && containsComposed(child.surface, active))
     ) {
       focusMenuRow(node);
     }
   };
-  const virtualItems = () =>
-    options.surface === "listbox" && options.virtualized?.()
-      ? options.items?.().filter((item) => !item.disabled)
-      : undefined;
+  const virtualCatalog = () =>
+    options.surface === "listbox" && options.virtualized?.() ? options.items?.() : undefined;
+  const isEnabled = (item: MenuNavigationItem) => !item.disabled;
+  const enabledVirtualItems = () => virtualCatalog()?.filter(isEnabled);
   const highlightBoundary = (last: boolean, event: string, set: (value: string | null) => void) => {
     queueMicrotask(() => {
-      const rows = virtualItems();
+      const rows = virtualCatalog();
       if (!overlay.open || !rows) {
         return;
       }
       const selected =
         event === (last ? "END" : "HOME")
           ? undefined
-          : rows.find((row) => row.value === options.value?.());
-      set(selected?.value ?? (last ? rows.at(-1) : rows[0])?.value ?? null);
+          : rows.find((row) => isEnabled(row) && row.value === options.value?.());
+      set(
+        selected?.value ?? (last ? rows.findLast(isEnabled) : rows.find(isEnabled))?.value ?? null,
+      );
     });
   };
   // SAFETY: The pinned menu machine defines its complete computed map.
@@ -146,10 +149,7 @@ export function createMenuRuntime(
           ? value == null
             ? null
             : `${params.scope.id}:${value}`
-          : ((value == null
-              ? null
-              : items(false).find((item) => item.dataset.value === value)?.id) ??
-              computed.highlightedId(params));
+          : ((value == null ? null : items(false, value)[0]?.id) ?? computed.highlightedId(params));
       },
     },
     implementations: {
@@ -179,7 +179,7 @@ export function createMenuRuntime(
       actions: {
         ...machine.implementations?.actions,
         highlightFirstItem(params) {
-          if (virtualItems()) {
+          if (virtualCatalog()) {
             highlightBoundary(false, params.event.type, (value) =>
               params.context.set("highlightedValue", value),
             );
@@ -200,7 +200,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightFirstItem?.(params);
         },
         highlightLastItem(params) {
-          if (virtualItems()) {
+          if (virtualCatalog()) {
             highlightBoundary(true, params.event.type, (value) =>
               params.context.set("highlightedValue", value),
             );
@@ -222,7 +222,7 @@ export function createMenuRuntime(
           }
         },
         highlightNextItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const active = params.context.get("highlightedValue");
             const index = rows.findIndex((row) => row.value === active);
@@ -240,7 +240,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightNextItem?.(params);
         },
         highlightPrevItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const active = params.context.get("highlightedValue");
             const index = rows.findIndex((row) => row.value === active);
@@ -256,7 +256,7 @@ export function createMenuRuntime(
           machine.implementations?.actions?.highlightPrevItem?.(params);
         },
         highlightMatchedItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (!rows) {
             machine.implementations?.actions?.highlightMatchedItem?.(params);
             return;
@@ -298,7 +298,7 @@ export function createMenuRuntime(
           }
         },
         clickHighlightedItem(params) {
-          const rows = virtualItems();
+          const rows = enabledVirtualItems();
           if (rows) {
             const value = params.context.get("highlightedValue");
             if (value !== null && rows.some((row) => row.value === value)) {
@@ -379,7 +379,7 @@ export function createMenuRuntime(
         pointerHighlight = false;
       }
       if (open && options.items) {
-        const enabled = options.items().filter((item) => !item.disabled);
+        const enabled = options.items().filter(isEnabled);
         service.send({
           type: "HIGHLIGHTED.SET",
           value:
@@ -421,7 +421,7 @@ export function createMenuRuntime(
     if (!catalog) {
       return;
     }
-    const enabled = catalog.filter((item) => !item.disabled);
+    const enabled = catalog.filter(isEnabled);
     if (!enabled.some((item) => item.value === api.highlightedValue)) {
       const next =
         enabled.find((item) => item.value === selected)?.value ?? enabled[0]?.value ?? null;

@@ -143,6 +143,13 @@ export type ManagedWorktreeCreationTarget = Readonly<
   Pick<ManagedWorktreeRecord, "repoRoot" | "path" | "name" | "branch" | "ownerKind" | "ownerId">
 >;
 
+export type WorktreeSetupRepository = {
+  repoRoot: string;
+  sourceRoot: string;
+  commonDir: string;
+  originUrl: string;
+};
+
 export type CreateManagedWorktreeParams = {
   repoRoot: string;
   name?: string;
@@ -154,6 +161,13 @@ export type CreateManagedWorktreeParams = {
   ownerId?: string;
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
+  canStartSetup?: {
+    matchesRepository: (
+      repository: WorktreeSetupRepository,
+      worktreePath: string,
+    ) => Promise<boolean>;
+    allows: () => boolean;
+  };
   provisionIgnoredFiles?: boolean;
   prepareCheckout?: (path: string, guard: WorktreeMutationGuard) => Promise<void>;
   signal?: AbortSignal;
@@ -234,6 +248,7 @@ export type ManagedWorktreeGcResult = {
   eligibleCount: number;
   deferredCount: number;
   failedCount: number;
+  failuresByStage?: Partial<Record<ManagedWorktreeGcResult["issues"][number]["stage"], number>>;
   protectedCount: number;
   protectionReasons: Record<string, number>;
   limitsSatisfied: boolean | null;

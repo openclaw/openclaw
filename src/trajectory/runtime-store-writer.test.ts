@@ -17,6 +17,8 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import * as databaseEngine from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -25,6 +27,7 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db.js";
+import * as execution from "../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import {
   type OpenClawTestState,
@@ -318,6 +321,95 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
     clock.mockReturnValue(now + 60001);
     await append();
     expect(await read(file)).toBeUndefined();
+  });
+});
+
+it
+  .skipIf(process.platform === "win32")
+  .each([
+    "clone",
+    "ENOTSUP",
+    "EPERM",
+    "EDQUOT",
+    "symlink",
+    "cancelled",
+    "earlier removal",
+  ] as const)("keeps a guarded run intact while rolling the next run (%s)", async (scenario) => {
+  await withTrajectoryState("guarded-roll", async ({ target }) => {
+    const { sessionId, storePath, agentId } = target;
+    const file = logs.trajectoryLogPath(storePath, sessionId);
+    const event = (runId: string, seq: number, type = "tool.result") => {
+      const row = createTrajectoryEvent({ sessionId, runId, seq, type });
+      return { ...row, line: JSON.stringify(row) };
+    };
+    const history = await Promise.all(
+      [0, 1, 2].map((index) => logs.encodeLogRecord(event("previous", index), index, 1)),
+    );
+    const displaced = scenario === "earlier removal";
+    if (displaced) {
+      history[0]!.runId = null;
+    }
+    await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+    const prefix = fs.readFileSync(file);
+    const active = await logs.encodeLogRecord(event("active", 3, "session.ended"), 3, 1);
+    await logs.appendLogBatch(file, [active], () => {});
+    const before = fs.readFileSync(file);
+    const linked = scenario === "symlink";
+    const original = file + ".original";
+    if (linked) {
+      fs.renameSync(file, original);
+      fs.symlinkSync(original, file);
+    }
+    const copy = fs.promises.copyFile;
+    // Exercise the real truncate, append and rename even on hosts without reflinks.
+    using clone = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
+      if (scenario === "ENOTSUP" || scenario === "EPERM" || scenario === "EDQUOT") {
+        throw Object.assign(new Error("Reflinks unavailable"), { code: scenario });
+      }
+      await copy(from, to, fs.constants.COPYFILE_EXCL);
+    });
+    const next = event("active", 4);
+    const append = appendTrajectoryLog(
+      { agentId, path: storePath },
+      { sessionId, maxRuntimeBytes: Buffer.byteLength(next.line) + 1, events: [next] },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {
+        if (scenario === "cancelled") {
+          throw new Error("Session retired");
+        }
+      },
+    );
+    if (scenario === "cancelled") {
+      await expect(append).rejects.toThrow("Session retired");
+      expect(fs.readFileSync(file)).toEqual(before);
+    } else {
+      expect((await append).nextSeq).toBe(5);
+      const after = await logs.readTrajectoryLog(file);
+      expect(after?.records.slice(0, -1)).toEqual(displaced ? history.slice(1) : history);
+      expect(after?.records.at(-1)).toMatchObject({
+        seq: 4,
+        runId: "active",
+        completedAtMs: active.at,
+        payload: next.line,
+      });
+      if (scenario === "clone") {
+        expect(fs.readFileSync(file).subarray(0, prefix.length)).toEqual(prefix);
+      }
+    }
+    expect(fs.existsSync(file + ".tmp")).toBe(false);
+    if (linked) {
+      expect(fs.lstatSync(file).isFile()).toBe(true);
+      expect(fs.readFileSync(original)).toEqual(before);
+    }
+    if (displaced || linked) {
+      expect(clone).not.toHaveBeenCalled();
+    } else {
+      expect(clone).toHaveBeenCalledExactlyOnceWith(
+        file,
+        file + ".tmp",
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+      );
+    }
   });
 });
 
@@ -724,6 +816,73 @@ it("preserves a run if the archive guard is enabled during cleanup", async () =>
     expect(await eventTypes(history)).toEqual(["session.ended"]);
   });
 });
+
+it.each(["committed", "unknown"] as const)(
+  "does not replay a SQL trajectory batch after a lost append response (%s)",
+  async (outcome) => {
+    await withTrajectoryState("trajectory-settlement", async ({ target }) => {
+      const selection = vi.spyOn(databaseEngine, "getDatabaseEngineSelection").mockReturnValue({
+        effectiveEngines: resolveDatabaseFamilyEngines({
+          database: { families: { agent: { engine: "postgres" } } },
+        }),
+      });
+      const recorder = await createRecorder(target).finally(() => selection.mockRestore());
+      const lost = new Error("Lost append response");
+      const capture = execution.captureOpenClawAgentDatabaseExecutionAsync;
+      vi.spyOn(execution, "captureOpenClawAgentDatabaseExecutionAsync").mockImplementationOnce(
+        async (...args) => {
+          const owner = await capture(...args);
+          return {
+            ...owner,
+            runExisting: (source, operation, options) =>
+              owner.runExisting(
+                {
+                  ...source,
+                  createAdmission(binding) {
+                    const create = source.createAdmission(binding);
+                    return (retained) => {
+                      if (outcome === "committed") {
+                        return create(retained);
+                      }
+                      const admission = create({
+                        settled: retained.settled.then(() => ({ kind: "unknown", error: lost })),
+                      });
+                      vi.spyOn(admission.admission, "committed", "get").mockReturnValue(undefined);
+                      return admission;
+                    };
+                  },
+                },
+                (worker) =>
+                  operation({
+                    execute: async (command, opts) => {
+                      await worker.execute(command, opts);
+                      throw lost;
+                    },
+                  }),
+                options,
+              ),
+          };
+        },
+      );
+      if (outcome === "committed") {
+        recorder.recordEvent("first");
+        await expect(recorder.flush()).rejects.toBe(lost);
+        recorder.recordEvent("later");
+        await recorder.flush();
+        expect(await eventTypes(target)).toEqual(["first", "later"]);
+      } else {
+        const batch = Array.from({ length: 32 }, (_, i) => `event-${i}`);
+        for (const event of batch) {
+          recorder.recordEvent(event);
+        }
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        recorder.recordEvent("later");
+        await expect(recorder.flush()).rejects.toMatchObject({ code: "outcome-unknown" });
+        expect(await eventTypes(target)).toEqual(batch);
+      }
+    });
+  },
+);
 
 it("bounds 2,000 queued events while a background append awaits settlement", async () => {
   await withTrajectoryState("trajectory-long-run", async ({ target }) => {

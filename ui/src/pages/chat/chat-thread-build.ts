@@ -87,6 +87,7 @@ import {
   type TurnInsertionBounds,
 } from "./chat-thread-items.ts";
 import {
+  activeReplyBounds,
   applyPersistedToolInvocationBounds,
   findCurrentTurnBounds,
   createRunTurnLookup,
@@ -242,9 +243,8 @@ export function buildChatItems(
     to: string;
     description?: string;
     added?: true;
-    /** A selection names the selected origin; the view records the model that last answered. */
-    selected?: true;
   };
+  let turnStart: number | undefined;
   let transitions: Transition[] = [];
   // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
@@ -253,7 +253,7 @@ export function buildChatItems(
     if (target) {
       const { index, timestamp, to, description } = target;
       const handoff = handoffs.get(to)!;
-      const from = (target.selected && handoff.previousModel) || target.from;
+      const from = handoff.previousModel || target.from;
       items[index] = {
         kind: "notice",
         key: items[index]!.key,
@@ -269,18 +269,6 @@ export function buildChatItems(
     transitions = [];
     handoffs.clear();
   };
-  // Prompt size of the latest reply, which a handoff's first reply is compared against.
-  let lastPrompt: number | undefined;
-  const handoffSizes = (reply: Record<string, unknown>) => {
-    const after = promptTokens(reply);
-    return lastPrompt === undefined || after === undefined
-      ? undefined
-      : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
-  };
-  const idleLabel = (sizes: ReturnType<typeof handoffSizes>) =>
-    sizes
-      ? t("chat.systemNotice.idleCompactedTokens", sizes)
-      : t("chat.systemNotice.idleCompacted");
   const addHandoff = (
     handoff: ContextHandoffFact,
     shown: { detail: string } | { metric: string },
@@ -291,8 +279,9 @@ export function buildChatItems(
     const to = handoff.route;
     if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
       const change = { from: handoff.previousModel, to };
-      transitions.push({ index: items.length, timestamp, ...change, added: true });
-      items.push({
+      const index = transitions.length === 0 && turnStart !== undefined ? turnStart : items.length;
+      transitions.push({ index, timestamp, ...change, added: true });
+      items.splice(index, 0, {
         kind: "notice",
         key,
         timestamp,
@@ -309,10 +298,18 @@ export function buildChatItems(
       // Late media and input steered into the running request stay within its turn.
       if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
         settleHandoff();
+        turnStart = items.length;
       }
     } else {
       // Every reply of the request records its view, failed attempts included.
       const handoff = readContextHandoffFact(msg);
+      // The view records the prompt it replaced; the reply recording it reports the prompt sent.
+      const before = handoff?.promptTokensBefore;
+      const after = before === undefined ? undefined : promptTokens(record!);
+      const sizes =
+        before !== undefined && after !== undefined
+          ? { before: formatCompactTokenCount(before), after: formatCompactTokenCount(after) }
+          : undefined;
       // A cold return of the same model has no change to relabel; its turn gets its own line.
       if (handoff?.idle && !handoffs.has("idle")) {
         handoffs.set("idle", handoff);
@@ -321,11 +318,12 @@ export function buildChatItems(
           key: `notice:context-handoff:${itemKey}`,
           timestamp: rawMessageTimestamp(msg) ?? Date.now(),
           icon: "arrowLeftRight",
-          label: idleLabel(handoffSizes(record!)),
+          label: sizes
+            ? t("chat.systemNotice.idleCompactedTokens", sizes)
+            : t("chat.systemNotice.idleCompacted"),
           text: "",
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
-        const sizes = handoffSizes(record!);
         addHandoff(
           handoff,
           sizes
@@ -334,11 +332,6 @@ export function buildChatItems(
           `notice:context-handoff:${itemKey}`,
           rawMessageTimestamp(msg) ?? Date.now(),
         );
-      }
-      // A reply that reports no usable prompt size ends the baseline; rows without usage (notices)
-      // were no model request and keep it.
-      if (record?.role === "assistant" && record.usage !== undefined) {
-        lastPrompt = promptTokens(record);
       }
     }
     for (const card of automation?.cards.get(msg) ?? []) {
@@ -369,7 +362,6 @@ export function buildChatItems(
           index: items.length - 1,
           timestamp: modelNotice.timestamp,
           ...modelNotice.modelChange,
-          selected: true,
         });
       }
     }
@@ -555,7 +547,7 @@ export function buildChatItems(
       ? resolveProgress().runId
       : null);
   const historyTurnBounds = findCurrentTurnBounds(items);
-  const { pendingKeys, historicalKeys, activeInputKey } = placeChatInputs(
+  const { pendingKeys, historicalKeys, activeInputKey, steersCurrentRun } = placeChatInputs(
     items,
     history,
     props,
@@ -647,7 +639,7 @@ export function buildChatItems(
     attachCanvasToTurn(items, projection.item, source, canvasBounds, searchFiltering);
   }
   const projections: ChatProjection[] = [];
-  const keyedSegments = segments.filter(streamSegmentHasItemId);
+  const keyedSegments = segments.filter((part) => !part.persisted && streamSegmentHasItemId(part));
   const indexedSegments = segments.filter((segment) => !streamSegmentHasItemId(segment));
   let projectionRunBounds: typeof canvasRunBounds | undefined;
   const resolveProjectionBounds = (runId: unknown, afterUserSendId?: string) =>
@@ -860,7 +852,13 @@ export function buildChatItems(
   const activeTurnBounds =
     showStream || showWorkingIndicator || subagentWait
       ? boundToPendingInputs(
-          (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
+          activeReplyBounds(
+            items,
+            (currentRunId ? createExecutionLookup()(currentRunId) : null) ?? activeInputBounds,
+            currentRunId,
+            segments,
+            toolItems,
+          ),
         )
       : undefined;
   if (showStream) {
@@ -892,16 +890,22 @@ export function buildChatItems(
       startedAt: workingProgress.startedAt,
       ...optionalRunIdentity(workingRunId),
     };
+    const contentEnd = insertionIndexesForBounds(items, activeTurnBounds).maximum;
+    let progressIndex = contentEnd;
+    while (progressIndex < items.length && steersCurrentRun(items[progressIndex]!)) {
+      progressIndex++;
+    }
     if (
       facts &&
       !activeReasoning &&
       !searchFiltering &&
+      progressIndex === contentEnd &&
       !widgetTails.length &&
       !completedWidgets.length
     ) {
       streamOnset = prepareChatStreamOnset(props, items, indicator, hasEmptyLiveStream);
     }
-    appendActiveRunItem(items, activeTurnBounds, indicator);
+    items.splice(progressIndex, 0, indicator);
   } else if (subagentWait) {
     appendActiveRunItem(items, activeTurnBounds, {
       kind: "reading-indicator",

@@ -7,6 +7,7 @@ import {
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
+  resolveConfiguredAgentDatabaseCandidates,
 } from "../config/sessions/targets.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -40,7 +41,10 @@ import {
   isLiveStateRead,
 } from "./artifact-preserving-state-reads.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
-import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
+import {
+  createAgentSchemaInspectionWorker,
+  inspectStateSchemaSnapshot,
+} from "./openclaw-agent-schema-inspection-worker.js";
 import type { AgentSchemaInspection } from "./openclaw-agent-schema-inspection.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { cleanupOpenClawStatePreflight } from "./openclaw-database-preflight-cleanup.js";
@@ -116,10 +120,7 @@ export async function assertOpenClawDatabasesReady(
         ? {
             agentAdmissionConfig: options.config,
             configuredAgentDatabaseTargets: [],
-            configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-              options.config,
-              { env: options.env },
-            ),
+            ...resolveConfiguredAgentDatabaseCandidates(options.config, { env: options.env }),
           }
         : {}),
       ...(options.operation === "gateway-startup"
@@ -347,8 +348,18 @@ export async function preflightOpenClawDatabaseSchemas(
           options.inspectStateInPlace ||
           (stateLocation === undefined &&
             (options.preserveSourceArtifacts === false || preferStateWalRead));
+        // Private snapshots hold no live database admission after the read completes.
+        const pooledSnapshot =
+          purpose === "runtime" &&
+          !options.requireStartupMigrationReadiness &&
+          !options.takeStateSchemaReader &&
+          !options.openStateSchemaReadAdmission &&
+          !assertStateSource &&
+          !inspectSource &&
+          !liveState;
         await using reader =
           !assertStateSource &&
+          !pooledSnapshot &&
           (purpose === "runtime" || inspectSource) &&
           (!options.requireStartupMigrationReadiness || liveState) &&
           !options.openStateSchemaReadAdmission
@@ -373,7 +384,14 @@ export async function preflightOpenClawDatabaseSchemas(
             stateLocation = stateSnapshot.location;
           }
           options.signal?.throwIfAborted();
-          if (reader) {
+          if (pooledSnapshot) {
+            inspection = await inspectStateSchemaSnapshot(
+              input,
+              stateLocation,
+              options.env ?? process.env,
+              options.signal,
+            );
+          } else if (reader) {
             inspection = await reader.inspectState(input, options.signal, stateLocation);
           } else {
             stateDatabase = openNodeSqliteDatabase(stateLocation, {
@@ -674,6 +692,10 @@ export async function preflightOpenClawDatabaseSchemas(
             foundVersion: agentVersion,
             supportedVersion: supportedVersions.agent,
             ...(writerAppVersion ? { writerAppVersion } : {}),
+            ...(schemaInspection.minReader !== undefined &&
+            schemaInspection.minReader < agentVersion
+              ? { readerFloor: schemaInspection.minReader }
+              : {}),
           } as const;
           if (
             !admissionTargets ||
@@ -754,6 +776,9 @@ export async function preflightOpenClawDatabaseSchemas(
               });
             }
           }
+        }
+        if (readSucceeded && options.onAgentDatabaseChecked) {
+          await options.onAgentDatabaseChecked(liveTargets.length);
         }
       }
       return undefined;

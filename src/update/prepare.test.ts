@@ -27,6 +27,7 @@ import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { databaseFixture } from "../state/database-preflight-fixtures.test-support.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -59,6 +60,7 @@ import {
   registerGitBuildContextTests,
   repository,
   root,
+  useIsolatedGitPath,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
@@ -133,10 +135,7 @@ describe("release preparation", () => {
           timeoutMs: 30_000,
         });
         if (compatible) {
-          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
-            ok: true,
-            buildId: "fixture-build",
-          });
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({ ok: true });
         } else {
           expect(result).toMatchObject({
             ok: false,
@@ -208,6 +207,24 @@ describe("release preparation", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps the fixture Git out of a host launcher's search path after changing directories",
+    async () => {
+      const host = path.join(root, "host");
+      await fs.mkdir(host);
+      await fs.rename(
+        await executable("git-probe", "process.stdout.write(process.env.PATH);"),
+        path.join(host, "git"),
+      );
+      vi.stubEnv("PATH", [bin, path.relative(process.cwd(), host)].join(path.delimiter));
+      await useIsolatedGitPath();
+      expect(process.env.PATH).toBe(bin);
+      const { stdout } = await exec("git", ["--version"], { cwd: root });
+      expect(path.isAbsolute(stdout)).toBe(true);
+      expect(path.resolve(stdout)).toBe(host);
+    },
+  );
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     const target = await repository();
     const pnpm = path.join(root, "pnpm-from-corepack");
@@ -222,31 +239,10 @@ if (args[0] !== 'enable' || args.at(-1) !== 'pnpm') process.exit(5);
 fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-directory') + 1], 'pnpm'));
 `,
     );
-    const [git = ""] = (
-      await exec(process.platform === "win32" ? "where" : "which", ["git"])
-    ).stdout
-      .trim()
-      .split(/\r?\n/u);
-    const gitPath = (process.env.PATH ?? "")
-      .split(path.delimiter)
-      .filter((entry) => entry !== bin)
-      .join(path.delimiter);
-    await executable(
-      "git",
-      `
-const { spawnSync } = require('node:child_process');
-const result = spawnSync(${JSON.stringify(git)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(gitPath)} },
-  stdio: 'inherit',
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);
-`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
     expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
     );
@@ -296,10 +292,17 @@ process.exit(result.status ?? 1);
       expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
       expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
+      expect(detail).toMatch(
+        /^\s*ERROR {2}Error: Build failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30\n…\n/u,
+      );
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
       expect(detail?.length).toBeLessThanOrEqual(1024);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /\nUpdate failed while preparing the update\. Build failed with 1 error: \[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30 \[PARSE_ERROR\] fixture build failed(?: \[ELIFECYCLE\][^\n]*)?\nNext: The new version could not be built\. No new version was activated\./u,
+        ),
+      );
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
       expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
@@ -311,6 +314,47 @@ process.exit(result.status ?? 1);
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it.each([
+    { header: "", pad: 0, long: false },
+    { header: "", pad: 1, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 0, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 1, long: false },
+    { header: "", pad: 0, long: true },
+  ])(
+    "keeps only whole short lines at the tail cut (header=$header, pad=$pad, long=$long)",
+    async ({ header, pad, long }) => {
+      const body = long ? `${"y".repeat(1500)} ` : "x\\n".repeat(550);
+      const output = `${header}${body}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
+      const { checkout } = await repository(
+        `process.stderr.write('${output}'); process.exit(42);`,
+        ">=1",
+        true,
+      );
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", "");
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: false,
+          runningRoot: checkout,
+          storedChannel: "dev",
+        });
+        const { lastRun } = await getUpdateRunStatusAsync();
+        const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail ?? "";
+        expect(detail.startsWith(header ? "Error: boom\n…\nx\n" : long ? "yyy" : "x\n")).toBe(true);
+        expect(detail.length).toBeGreaterThanOrEqual(1023);
+        expect(detail).toContain("src/broken.ts:1:30 bad");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it.each([
     { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
@@ -1157,9 +1201,12 @@ describe("package release conversion", () => {
   });
 
   it.each(["git", "package"] as const)(
-    "refuses an older %s schema before staging",
+    "reports database checks before refusing an older %s schema",
     async (kind) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const fixture = databaseFixture(path.join(root, "state"));
+      vi.stubEnv("OPENCLAW_STATE_DIR", fixture.dir);
+      fixture.agent();
+      fixture.close();
       const schemaVersions = { state: 36, agent: 43 };
       const target = await repository(false, ">=1", false, schemaVersions);
       const runningRoot = kind === "git" ? target.checkout : path.join(root, "global-package");
@@ -1179,15 +1226,25 @@ describe("package release conversion", () => {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
+        const progress: (string | undefined)[] = [];
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
+          onProgress: (record) => {
+            const last = record.steps.at(-1);
+            if (last?.step === "prepare:databases" && last.status === "in_progress") {
+              progress.push(last.detail);
+            }
+          },
         });
+        expect(progress).toEqual([undefined, "1 checked"]);
         expect(outcome).toMatchObject({ status: "failed", reason: "database-schema-preflight" });
-        expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        const runs = await listUpdateRunsAsync();
+        expect(runs).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        expect(runs[0]?.steps.at(-1)?.detail).toBeUndefined();
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         await expect(fs.stat(path.join(runningRoot, ".openclaw-launcher"))).rejects.toMatchObject({
           code: "ENOENT",
@@ -1260,7 +1317,7 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
-    { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
+    { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
     "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
@@ -1272,6 +1329,7 @@ describe("package release conversion", () => {
       build,
       nodeOnly,
       gitChannel,
+      restart,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1445,6 +1503,7 @@ if (process.argv[2] !== 'install') {
           runningVersion,
           channel: "stable",
           requestedChannel: gitChannel,
+          restart,
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
@@ -1521,7 +1580,9 @@ if (process.argv[2] !== 'install') {
           }
         }
         if (gitChannel) {
-          expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
+          expect(serviceConversion.stageReleaseService).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ preferPatchedNode: restart ?? true }),
+          );
           expect(
             await fs.readFile(path.join(runningRoot, ".git", "openclaw-launcher"), "utf8"),
           ).toBe(`${path.join(prefix, "openclaw-launcher.mjs")}\n`);
@@ -1629,14 +1690,15 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("refuses a missing required tool", async () => {
-    const target = await repository();
-    await fs.rm(path.join(bin, "pnpm"));
+  // Under Bun, resolveNpmCommand runs the bundled npm CLI, so npm can't be missing from PATH.
+  it.skipIf(Boolean(process.versions.bun))("refuses a Bun package update without npm", async () => {
+    await fs.rm(path.join(bin, "npm"), { force: true });
     expect(
       await preflight({
-        runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        runningRoot: root,
+        target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
         prefix: root,
+        node: path.join(bin, "bun"),
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });

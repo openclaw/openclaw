@@ -3,4 +3,5 @@
 ["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","Este arquivo de memória é grande demais para ser pré-visualizado.","2026-11-29T02:55:38.205Z"]
 ["memoryPage.memories.resultOne","{count} result","{count} resultado","2026-11-03T20:52:06.087Z"]
 ["memoryPage.memories.searchFailed","Couldn’t search memories.","Não foi possível pesquisar nas memórias.","2026-11-29T02:55:38.205Z"]
+["memoryPage.overview.hero.loadingDescription","Checking this agent’s memory engine.","Verificando o mecanismo de memória deste agente.","2026-12-21T04:31:59.863Z"]
 ["memoryPage.overview.hero.unavailable","Memory is unavailable","A memória está indisponível","2026-11-15T22:41:26.194Z"]

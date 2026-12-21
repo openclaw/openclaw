@@ -23,7 +23,6 @@ suite.define(() => {
     {
       command: "steer",
       mode: "steer",
-      requested: "The agent will see this before its next reply.",
       completed: "Steered.",
     },
     {
@@ -65,8 +64,11 @@ suite.define(() => {
       if (command === "steer") {
         const correction = page.getByText(message, { exact: true });
         await correction.waitFor();
-        const status = page.locator(".chat-group.user", { has: correction }).getByRole("status");
-        await expect.poll(() => status.allTextContents()).toEqual(["Sending…"]);
+        const pending = page.locator('.chat-group.user .chat-bubble[aria-busy="true"]');
+        await expect.poll(() => pending.count()).toBe(1);
+        const announcements = page.locator(".chat-delivery-announcement > span");
+        await expect.poll(() => announcements.allTextContents()).toEqual(["Waiting to send"]);
+        const firstBubble = await pending.elementHandle();
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
         await composer.fill("/steer " + second);
@@ -77,7 +79,11 @@ suite.define(() => {
           "second correction",
         );
         await gateway.resolveDeferred("chat.send", { runId: secondRunId, status: "started" });
-        await expect.poll(() => page.getByText("Sending…", { exact: true }).count()).toBe(2);
+        await expect.poll(() => pending.count()).toBe(2);
+        const replies = page
+          .locator(".chat-group.user")
+          .getByRole("button", { name: "Reply to message" });
+        await expect.poll(() => replies.count()).toBe(3);
         await gateway.setMethodResponse("chat.history", {
           ...history,
           messages: history.historyMessages,
@@ -102,13 +108,19 @@ suite.define(() => {
           reason: "agent.input.steering",
           updatedAt: Date.now(),
         });
-        await expect.poll(() => status.allTextContents()).toEqual([requested]);
+        await expect.poll(() => replies.count()).toBe(1);
+        await expect.poll(() => pending.count()).toBe(2);
+        expect(await firstBubble?.evaluate((bubble) => bubble.isConnected)).toBe(true);
+        await expect.poll(() => announcements.count()).toBe(2);
         expect(await correction.count()).toBe(1);
-        await expect.poll(() => page.getByText(requested, { exact: true }).count()).toBe(2);
-        expect(await page.getByText("Sending…", { exact: true }).count()).toBe(0);
-        expect(await page.getByText("Steering…", { exact: true }).count()).toBe(0);
+        expect(await page.getByText(second, { exact: true }).count()).toBe(1);
+        const waitingGroups = page.locator(".chat-group.user", {
+          has: page.locator('.chat-bubble[aria-busy="true"]'),
+        });
+        expect(await waitingGroups.locator('.chat-group-footer [role="status"]').count()).toBe(0);
+        expect(await waitingGroups.locator(".chat-pending-description.sr-only").count()).toBe(2);
       }
-      const notice = page.getByText(requested, { exact: true }).first();
+      const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();
       await stop.waitFor();
       const root = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();

@@ -308,6 +308,12 @@ export async function startChatRealtimeSession(
           voiceController?.ready(session);
         } else if (event.type === "session.closed") {
           voiceController?.failed(session);
+          if (
+            event.outcome === "completed" &&
+            state.realtimeTalk.snapshot.realtimeTalkSession === session
+          ) {
+            stopRealtimeTalk(state, { preserveConversation: true });
+          }
         }
       }),
     },

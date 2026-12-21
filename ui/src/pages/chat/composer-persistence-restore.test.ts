@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as blobDataUrl from "../../lib/blob-data-url.ts";
+import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -452,4 +454,84 @@ it("persists empty goal selection and versions cancellation", () => {
   expect(load(state, state.sessionKey).revisions.latestAttempt).toBeGreaterThan(revision);
   expect(load(state, state.sessionKey).snapshot).toBeNull();
   persistence.stop();
+});
+
+it("restores updates replays and clears a Matrix draft without changing its stored scope", async () => {
+  const sessionKey = "agent:main:main:thread:$Ab";
+  const storedKey = sessionKey.toLowerCase();
+  const scopeKey = `chat:v3:${storedKey}\u0000agent:main`;
+  const attachment = {
+    id: "restored-file",
+    mimeType: "text/plain",
+    dataUrl: "data:text/plain;base64,YQ==",
+  };
+  const storedAttachment = {
+    mimeType: "text/plain",
+    blob: new Blob(["a"], { type: "text/plain" }),
+  };
+  vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockResolvedValue(attachment.dataUrl);
+  const seed = createState({ sessionKey: storedKey, chatMessage: "Saved Matrix draft" });
+  expect(persist(seed, storedKey, { draftRevision: 7 })).toBe(true);
+  const state = createState({ sessionKey });
+  const read = draftRead().mockResolvedValue(
+    foundDraft("Saved Matrix draft", {
+      revision: 7,
+      attachmentVersion: "saved-attachment",
+      attachments: [storedAttachment],
+    }),
+  );
+  const persistence = new ChatComposerPersistence(() => state);
+  cleanups.push(() => persistence.stop());
+  expect(persistence.restore()).toBe(true);
+  persistence.start();
+  await persistence.restoring;
+  await settleStorage();
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ scopeKey }));
+  expect(state).toMatchObject({
+    chatMessage: "Saved Matrix draft",
+    chatAttachments: [
+      expect.objectContaining({ mimeType: attachment.mimeType, dataUrl: attachment.dataUrl }),
+    ],
+  });
+  expect(persistence.durableScope?.scopeKey).toBe(scopeKey);
+  state.chatMessage = "Updated Matrix draft";
+  persistence.schedule();
+  persistence.persistNow();
+  await settleStorage();
+  expectWrite(expect.objectContaining({ scopeKey }), {
+    text: "Updated Matrix draft",
+    attachments: [expect.objectContaining({ mimeType: "text/plain" })],
+  });
+  const updated = vi.mocked(write).mock.calls.at(-1)!;
+  const attachments = updated[1].attachments.map(({ blob, ...metadata }) => ({
+    ...metadata,
+    blob: attachmentBlob(blob, metadata.mimeType),
+  }));
+  expect(await attachments[0]!.blob.text()).toBe("a");
+  expect(updated[2]).toMatchObject({ expectedRevision: 7 });
+  persistence.stop();
+  read.mockResolvedValue(
+    foundDraft("Updated Matrix draft", {
+      ...updated[1],
+      attachments,
+      goalAttachments: undefined,
+      writeId: "replayed",
+    }),
+  );
+  const reloaded = createState({ sessionKey });
+  const replay = new ChatComposerPersistence(() => reloaded);
+  cleanups.push(() => replay.stop());
+  expect(replay.restore()).toBe(true);
+  replay.start();
+  await replay.restoring;
+  await settleStorage();
+  expect(reloaded.chatMessage).toBe("Updated Matrix draft");
+  expect(replay.durableScope?.scopeKey).toBe(scopeKey);
+  reloaded.chatMessage = "";
+  reloaded.chatAttachments = [];
+  replay.schedule();
+  replay.persistNow();
+  await settleStorage();
+  expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
+  expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
 });

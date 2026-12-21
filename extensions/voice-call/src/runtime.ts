@@ -33,7 +33,10 @@ import { CallManager } from "./manager.js";
 import type { VoiceCallProvider } from "./providers/base.js";
 import type { TwilioProvider } from "./providers/twilio.js";
 import { buildRealtimeVoiceInstructions } from "./realtime-agent-context.js";
-import { resolveVoiceCallRealtimeTools } from "./realtime-call-control.js";
+import {
+  realtimeConversationUnavailableReason,
+  resolveVoiceCallRealtimeTools,
+} from "./realtime-call-control.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
@@ -251,11 +254,9 @@ export async function createVoiceCallRuntime(params: {
       ...config.realtime,
       tools: resolveVoiceCallRealtimeTools(config.realtime.toolPolicy, config.realtime.tools),
     };
-    const resolveCallRegistration = async (call: CallRecord) => {
-      const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
+    const resolveCallProvider = (agentId: string, numberRouteKey?: string) => {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
-      const agentId = resolveCallAgentId(call);
-      const resolved = await realtimeVoiceRuntime.resolveConfiguredRealtimeVoiceProviderAsync({
+      return realtimeVoiceRuntime.resolveConfiguredRealtimeVoiceProviderAsync({
         configuredProviderId: effectiveConfig.realtime.provider,
         providerConfigs: effectiveConfig.realtime.providers,
         cfg,
@@ -263,6 +264,19 @@ export async function createVoiceCallRuntime(params: {
         surface: "gateway-relay",
         useProviderDefaultModel: true,
       });
+    };
+    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
+      realtimeConversationUnavailableReason(
+        (await resolveCallProvider(agentId)).capabilities,
+        hasOpening,
+        config.realtime.consultPolicy,
+      );
+    const resolveCallRegistration = async (call: CallRecord) => {
+      const agentId = resolveCallAgentId(call);
+      const resolved = await resolveCallProvider(
+        agentId,
+        resolveVoiceCallNumberRouteKeyForCall(call),
+      );
       return {
         agentId,
         provider: resolved.provider,
@@ -376,6 +390,7 @@ export async function createVoiceCallRuntime(params: {
               sessionKey,
               messageProvider: "voice",
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
+              senderIsOwner: false,
               lane: "voice",
               runIdPrefix: `voice-realtime-consult:${callId}`,
               args,

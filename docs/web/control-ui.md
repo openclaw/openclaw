@@ -37,6 +37,27 @@ and [Device pairing](/web/control-ui/connect-and-pair#device-pairing-first-conne
 Running the Gateway in Docker? See
 [Using the Control UI browser](/install/docker#using-the-control-ui-browser).
 
+## Gateway health notifications
+
+Admins can open **Notifications → System** to check the running Gateway. A
+[Node.js security recommendation](/install/node#check-your-version) is advisory:
+it does not block updates and does not apply to Bun. Other alerts cover plugin
+failures, unavailable channel credentials or message intake, exhausted reconnect
+attempts, and a failed configuration file watcher. Turning off automatic reload
+does not itself trigger an alert.
+
+The Gateway reports overload after at least a minute of continuous event loop
+pressure. Disk alerts apply to the volume holding Gateway state, not every mounted
+disk. They appear below 5% free or 1 GiB, whichever is smaller, and clear at
+7.5% free or 1.5 GiB, whichever is smaller. Allow a minute for a disk recovery
+check with the Control UI visible.
+
+Expand an alert to see the next step. When regular chat is available,
+**Investigate** opens a new chat with a draft requesting read-only checks, and
+**Plan a fix** drafts a request for a repair plan. Review or edit the draft before
+sending it. Neither action sends a message or approves a change. Alerts clear
+independently as the Gateway reports recovery.
+
 ## Serving settings
 
 | Key                                        | Type    | Default              | Description                                                                                                                             |
@@ -76,7 +97,7 @@ browser or operating system.
 ## Pages
 
 - <a id="device-pairing-first-connection" /><a id="insecure-http" /><a id="blank-control-ui-page" />[Connect and pair](/web/control-ui/connect-and-pair): sign in, pair a browser or phone, reach the UI over Tailscale or plain HTTP, and fix a blank page.
-- [Sessions and sidebar](/web/control-ui/sessions-and-sidebar): sidebar, agent selector, session menus, command palette, the New session page, and the Systems workspace.
+- <a id="command-palette-file-attachments" />[Sessions and sidebar](/web/control-ui/sessions-and-sidebar): sidebar, agent selector, session menus, command palette, the New session page, and the Systems workspace.
 - [Chat](/web/control-ui/chat): composer, transcript rendering, run activity, rewind and fork, Talk, and hosted embeds.
 - <a id="download-files" />[Panels and docks](/web/control-ui/panels): Details, Subagents, Processes, Files, Ask OpenClaw, the Home dock, the operator terminal, desktop, and the browser panel.
 - [Settings](/web/control-ui/settings): identity, appearance, models, plugins, skills, devices, configuration, logs, updates, MCP, and meetings.

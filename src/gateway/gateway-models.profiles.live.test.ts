@@ -5494,7 +5494,8 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   modelKey,
                   message:
                     "Use the file contents returned by the previous turn, without calling another tool. " +
-                    "Reply with only the values of testMarkerA and testMarkerB, in that order, separated by one space.",
+                    "Copy every character after the equals sign on each line, including all prefixes and hyphens, not just the trailing hex digits. " +
+                    "Reply with only those two complete strings in testMarkerA then testMarkerB order, separated by one space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });

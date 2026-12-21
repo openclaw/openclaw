@@ -84,7 +84,7 @@ describe("install.sh", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toBe("");
     const output = stripVTControlCharacters(result.stdout);
-    expect(output).toContain("FAQ: https://docs.openclaw.ai/start/faq");
+    expect(output).toContain("FAQ: https://docs.openclaw.ai/help/faq");
     expect(output).toContain("Missing value for --install-method");
     expect(output.match(/Support: https:\/\/community\.openclaw\.ai\//g)).toHaveLength(2);
   });
@@ -2264,6 +2264,16 @@ EOF
     expect(result.stdout).toMatch(
       /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
     );
+  });
+
+  it("stops when npm is missing even if Node.js is compatible", () => {
+    const result = runInstallShell(`${strictInstaller}
+      ln -s "${nodeExecutable}" "$HOME/node"
+      ln -s "$(command -v cut)" "$HOME/cut"
+      PATH="$HOME" NVM_DIR="" OS=linux INSTALL_METHOD=npm ensure_node
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Install npm");
   });
 
   it.each([

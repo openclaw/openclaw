@@ -184,7 +184,7 @@ Some notifications are skipped because you already see them:
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
 - For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
-- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+- Approvals that [approval forwarding](/tools/exec-approvals) already sends to that direct message, or that a channel account's native approval handler delivers.
 
 An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
 

@@ -402,6 +402,7 @@ export function buildOpenAICompletionsRequest(
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
     replayMistralThinking: endpointClass === "mistral-public",
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount
@@ -415,7 +416,7 @@ export function buildOpenAICompletionsRequest(
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
-  applyCompletionsReplay(convertedMessages, context, model, compat);
+  applyCompletionsReplay(convertedMessages, model, compat);
   if (options?.cachePrewarm) {
     // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
     // after it are already opted out). It is never cached: the checkpoint stays where the

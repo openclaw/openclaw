@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
   GATEWAY_CLIENT_MODES,
   isNativeAppUiClient,
@@ -17,6 +18,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { isLongOperationRequest } from "../../../../packages/gateway-protocol/src/long-operation-receipts.js";
 import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
@@ -54,6 +56,7 @@ import {
   logWs,
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
+import type { GatewayFrameWriteObserver } from "../connection-transport.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -165,11 +168,19 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
-    const diagnostics = createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
-      clientKind: client.connect.client.id,
-      source: sendResponse === send ? "wire" : "internal",
-      params: req.params,
-    });
+    const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
+    const requestTrace = upstreamTrace
+      ? createChildDiagnosticTraceContext(upstreamTrace)
+      : undefined;
+    const createDiagnostics = () =>
+      createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
+        clientKind: client.connect.client.id,
+        source: sendResponse === send ? "wire" : "internal",
+        params: req.params,
+      });
+    const inRequestTrace = <T>(run: () => T): T =>
+      requestTrace ? runWithDiagnosticTraceContext(requestTrace, run) : run();
+    const diagnostics = inRequestTrace(createDiagnostics);
     logWs("in", "req", { connId, id: req.id, method: req.method });
     const generationState = SharedGatewaySessionGenerationState.fromReader(
       getRequiredSharedGatewaySessionGeneration,
@@ -362,15 +373,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return failure;
     };
     try {
+      const expectedProfileId = req.expectedProfileId;
       const expectedProfileBinding =
-        req.expectedProfileId === undefined
+        expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client);
+          : await inRequestTrace(() => createExpectedProfileBinding(expectedProfileId, client));
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
+        observeWrite?: GatewayFrameWriteObserver,
       ) => {
         let ok = initialOk;
         let payload = initialPayload;
@@ -394,7 +407,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let sendResult = sendResponse({ type: "res", id: req.id, ok, payload, error });
+          const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
+          let sendResult =
+            observeWrite && ok && sendResponse === send && clients.has(client)
+              ? send(frame, observeWrite)
+              : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
@@ -590,6 +607,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
+                  if (
+                    client.connect.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS) &&
+                    isLongOperationRequest(req.method, req.params)
+                  ) {
+                    respond(true, { status: "accepted" });
+                  }
                 },
                 ...(signal ? { signal } : {}),
               },
@@ -637,14 +660,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
         }
       };
-      const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
-      const dispatchRequest = () =>
-        upstreamTrace
-          ? runWithDiagnosticTraceContext(
-              createChildDiagnosticTraceContext(upstreamTrace),
-              executeRequest,
-            )
-          : executeRequest();
+      const dispatchRequest = () => inRequestTrace(executeRequest);
       const requestDispatch =
         client.connect.role === "node"
           ? params.handler.nodeLifecycleDispatch.dispatch(req.method, dispatchRequest)

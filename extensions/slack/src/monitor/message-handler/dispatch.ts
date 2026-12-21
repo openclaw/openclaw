@@ -75,6 +75,14 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
   let releaseDeferred: (() => void) | undefined;
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
+    queuedThreadStarter:
+      prepared.readQueuedThreadStarter && prepared.ctxPayload.ThreadStarterBody
+        ? {
+            body: prepared.ctxPayload.ThreadStarterBody,
+            label: prepared.ctxPayload.ThreadLabel,
+            read: prepared.readQueuedThreadStarter,
+          }
+        : undefined,
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
@@ -497,16 +505,18 @@ async function dispatchSlackMessageWithSetup(
             ? await progress.progressDraft.noteActivity()
             : await progress.progressDraft.pushItemEvent(payload);
         },
-        onPlanUpdate: async (payload) => {
-          if (payload.phase !== "update") {
-            return false;
-          }
-          return await progress.pushPlanProgress(
-            payload.steps,
-            payload.explanation,
-            payload.explanationFormat,
-          );
-        },
+        onPlanUpdate: progress.canRenderPlanProgress
+          ? async (payload) => {
+              if (payload.phase !== "update") {
+                return false;
+              }
+              return await progress.pushPlanProgress(
+                payload.steps,
+                payload.explanation,
+                payload.explanationFormat,
+              );
+            }
+          : undefined,
         onApprovalEvent: (payload) => progress.progressDraft.pushApprovalEvent(payload),
       },
     });

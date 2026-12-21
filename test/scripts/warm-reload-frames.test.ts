@@ -206,3 +206,39 @@ it("groups shimmer while retaining content, identity, geometry and independent r
   ]);
   expect(report.visibleChangeCensus.contactSheets[0]).toBe("visible-contact-sheet-01.png");
 });
+
+it("counts first paint and moved pixels but not a matching fade or its completion", async () => {
+  const directory = temporary.make("reload-fade-");
+  const block = (x: number, red: number): [number, number][] =>
+    [0, 1, 128, 129].map((pixel) => [pixel + x, red]);
+  const pixels = [[], block(0, 180), block(0, 240), block(2, 180), block(2, 240)];
+  const frames = await Promise.all(
+    pixels.map(async (edits, i) => ({
+      file: await png(directory, `fade-${i}.png`, edits),
+      atMs: i * 10,
+    })),
+  );
+  const fade = {
+    name: "fade",
+    key: "target",
+    signature: "same DOM",
+    x: 0,
+    y: 0,
+    width: 16,
+    height: 16,
+  };
+  const { visibleChangeCensus } = await analyzeReloadFrames({
+    frames,
+    animationSamples: frames.map(({ atMs }, i) => ({
+      atMs,
+      animations: [{ ...fade, kind: "fade", active: i < 4 }],
+    })),
+    outputDir: directory,
+    masks: [],
+    regions: [],
+    minChangedPixels: 3,
+    minChangedRatio: 0,
+  });
+  expect(visibleChangeCensus.timeline.map(({ atMs }) => atMs)).toEqual([0, 10, 30]);
+  expect(visibleChangeCensus.suppressedAnimationPairs.map(({ atMs }) => atMs)).toEqual([20, 40]);
+});

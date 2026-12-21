@@ -247,7 +247,7 @@ describe("ollama.pull.start", () => {
     );
   });
 
-  it("registers both methods as administrator operations", () => {
+  it("registers every method as an administrator operation", () => {
     const { registerGatewayMethod } = setup({} as OpenClawConfig);
 
     expect(
@@ -255,6 +255,7 @@ describe("ollama.pull.start", () => {
     ).toEqual([
       ["ollama.pull.start", "operator.admin"],
       ["ollama.pull.cancel", "operator.admin"],
+      ["ollama.pull.search", "operator.admin"],
     ]);
   });
 });

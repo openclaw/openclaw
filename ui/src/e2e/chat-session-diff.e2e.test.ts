@@ -307,23 +307,22 @@ suite.define(() => {
   });
 
   it("requests the default session diff once across subsequent pane renders", async () => {
-    const { page, gateway } = await openDiff(
-      {
-        "sessions.files.list": emptyWorkspace(),
-        "sessions.diff": SESSION_DIFF_RESPONSE,
-      },
-      { extraMethods: ["sessions.companion.state"] },
-    );
+    const { page, gateway } = await openDiff({
+      "sessions.files.list": emptyWorkspace(),
+      "sessions.diff": SESSION_DIFF_RESPONSE,
+    });
 
     await openChatSidePanelType(page, "Files");
     await openChatSidePanelType(page, "Review");
     await waitForSessionDiff(page);
     await expect.poll(() => reviewReads(gateway)).toEqual([allChanges]);
 
-    await openChatSidePanelType(page, "Side chat");
+    await openChatSidePanelType(page, "Files");
     await expect
-      .poll(() => page.locator(".tabstrip-tab__label").allTextContents())
-      .toContain("Side chat");
+      .poll(() =>
+        page.locator('.tabstrip-tab[aria-selected="true"] .tabstrip-tab__label').allTextContents(),
+      )
+      .toContain("Files");
     await nextPaint(page);
 
     expect(await reviewReads(gateway)).toEqual([allChanges]);

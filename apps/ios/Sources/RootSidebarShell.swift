@@ -5,14 +5,27 @@ import SwiftUI
 /// re-evaluate the shell or RootTabs, which would re-run the sidebar and destination views.
 @Observable
 final class RootSidebarPresentation {
+    @ObservationIgnored private var presented: Bool
+
     /// Animated card position.
-    var isPresented: Bool
+    var isPresented: Bool {
+        get {
+            self.access(keyPath: \.isPresented)
+            return self.presented
+        }
+        set {
+            guard self.presented != newValue else { return }
+            self.presented = newValue
+            self.withMutation(keyPath: \.isPresented) {}
+        }
+    }
+
     /// Follows `isPresented` once the toggle animation settles. Content that pauses or
     /// restyles behind the drawer reads this, so its work never delays the animation.
     var isSettledPresented: Bool
 
     init(isPresented: Bool) {
-        self.isPresented = isPresented
+        self.presented = isPresented
         self.isSettledPresented = isPresented
     }
 }
@@ -76,7 +89,9 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             isDrawerLayout: self.isDrawerLayout,
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
-            onChanged: { self.dragOffset = $0 },
+            onChanged: { offset in
+                withTransaction(\.tracksVelocity, true) { self.dragOffset = offset }
+            },
             onEnded: self.settleDrag))
         .background {
             if self.isDrawerLayout {

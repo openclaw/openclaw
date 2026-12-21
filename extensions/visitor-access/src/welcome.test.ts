@@ -157,7 +157,6 @@ describe("visitor-access.welcome.ensure", () => {
       mentions: [{ profileId: JOSH.profileId, start: 50, end: 55 }],
       idempotencyKey: `visitor-welcome:${grant.grantId}`,
     });
-    expect(message.text.slice(50, 55)).toBe("@Josh");
     expect(message.text).toBe(
       [
         "Hi, I'm Mantis. Welcome to OpenClaw, Sam Rivera.",

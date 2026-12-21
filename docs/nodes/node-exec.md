@@ -53,6 +53,42 @@ Related:
 - [Exec tool](/tools/exec)
 - [Exec approvals](/tools/exec-approvals)
 
+## SSH machines
+
+To run individual commands on a computer without installing OpenClaw there, save it as an SSH machine.
+The remote account needs a working SSH login and `/bin/sh`. OpenClaw uses the account's existing files and permissions.
+It does not copy your workspace or keep a shell open between calls.
+
+1. On the computer running OpenClaw, make sure its service account can sign in with an SSH key without a password prompt. Use a real host name or IP address. OpenClaw uses an isolated SSH configuration, so aliases from your personal SSH config do not apply.
+2. Verify the host key with the person who manages the machine. Add the verified key to the service account's `known_hosts`. If a key changes, verify the replacement before updating that file.
+3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `gateway.nodes.ssh`.
+4. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
+
+In the Control UI, admins can type `/devices` in a new or existing chat and choose a saved SSH machine.
+For example, type `Check disk space on /devices` and choose **Lab**. OpenClaw adds the machine name to your request. The agent chooses the command target. The workspace and the chat's saved settings stay the same.
+
+To use Lab for the whole chat, send `/exec host=node node=ssh:Lab` on its own. To set a default for an agent, use **Settings → Devices → Device binding**.
+
+SSH supports foreground commands without environment overrides or a terminal. Unknown or unavailable targets never fall back to local execution.
+
+In **Settings → Agents**, choose the agent and open **Tools → SSH machines**. **All saved machines** includes machines you add later. Choose **Selected only** and turn on the machines the agent can use. Leave all switches off to allow none. Command and approval rules still apply.
+
+For example, selecting only `Lab` saves this list in the agent’s existing exec settings:
+
+```json5
+{
+  agents: {
+    entries: {
+      research: { tools: { exec: { allowMachines: ["Lab"] } } },
+    },
+  },
+}
+```
+
+Names are case-sensitive. Use `[]` to allow no saved machines. Update the list if you rename a machine. A missing or disallowed name stops the command before a connection opens.
+
+This list controls the saved destinations in `exec`. An agent with unrestricted local shell access can still use other programs available to that account. Command rules still apply. Full access can run commands directly. When approval is required, it applies to one call. A paired device's saved approvals do not authorize SSH commands. If SSH times out, check the remote machine before retrying because the command may still be running.
+
 ## Channel and subagent context
 
 Nodes advertising `system.run.execution-context.v1` receive optional
