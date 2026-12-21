@@ -32,7 +32,11 @@ type InputBlock = {
   beforeKey?: string;
 };
 
-export type ChatInputOrderState = { keys: string[]; targets?: Map<string, string | null> };
+export type ChatInputOrderState = {
+  keys: string[];
+  targets?: Map<string, string | null>;
+  unresolved?: Map<string, string | null>;
+};
 
 export type ChatInputPlacementProps = PendingInputDisplayOptions &
   Pick<ChatThreadDisplayProps, "runId" | "soleActiveRunId"> & {
@@ -64,6 +68,8 @@ export function placeChatInputs(
   const pendingKeys = new Set<string>();
   const unstartedRunIds = new Set<string>();
   const blocks: InputBlock[] = [];
+  const unresolved = orderState.unresolved;
+  orderState.unresolved = undefined;
   const previousTargets = orderState.targets;
   orderState.targets = undefined;
   const rememberTarget = (key: string, sendId?: string | null) => {
@@ -201,15 +207,29 @@ export function placeChatInputs(
     let target = queued.displayTargetRunId;
     if (!target && queued.waitingForInjection) {
       target = previousTargets?.get(key);
-      if (
-        !target &&
-        queued.sendState === "sending" &&
-        queued.sendAttempts === 1 &&
-        props.runActive &&
-        !props.runFinishing &&
-        activeRunId !== queued.sendRunId
-      ) {
-        target = activeRunId;
+      if (!target && queued.sendState === "sending" && queued.sendAttempts === 1) {
+        let original = unresolved?.get(key);
+        if (original === undefined) {
+          const prompt = items.findLast(
+            (item) =>
+              item.kind === "message" && readSessionMessageIdentity(item.message)?.role === "user",
+          );
+          original =
+            prompt?.kind === "message"
+              ? (readSessionMessageIdentity(prompt.message)?.runId ?? null)
+              : null;
+        }
+        if (
+          original &&
+          props.runActive &&
+          !props.runFinishing &&
+          activeRunId === original &&
+          activeRunId !== queued.sendRunId
+        ) {
+          target = original;
+        } else {
+          (orderState.unresolved ??= new Map()).set(key, original);
+        }
       }
     } else if (target === undefined) {
       const canSteer =

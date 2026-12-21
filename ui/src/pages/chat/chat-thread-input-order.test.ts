@@ -288,14 +288,18 @@ describe("transcript input order", () => {
     }
   });
 
-  it("does not attach a restored session correction to a later turn", () => {
+  it("does not attach an unresolved session correction to a later turn", () => {
     const restored = {
       ...queuedInput("Change", 1, "waiting-reconnect"),
       queueMode: "steer" as const,
       displayTargetRunId: null,
       waitingForInjection: true as const,
     };
+    const sending = { ...restored, sendState: "sending" as const };
+    buildCachedChatItems(createInput({ runActive: true, runId: null, queue: [sending] }));
     for (const item of [
+      sending,
+      { ...sending },
       restored,
       { ...restored, sendState: "sending" as const, sendAttempts: 2 },
     ]) {
