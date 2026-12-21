@@ -48,11 +48,6 @@ function normalizeCliCooldownModelId(
   return canonicalProvider ? normalizeStaticProviderModelId(canonicalProvider, trimmed) : trimmed;
 }
 
-/**
- * Names a CLI run's model as its provider's canonical model ID, so a cooldown recorded under a
- * native alias such as `opus`, or with Claude's `[1m]` context window, also holds when a fresh
- * chat names the same model another way.
- */
 export function resolveCliCooldownModelId(
   cliProvider: string,
   model: string | undefined,
@@ -76,7 +71,6 @@ export function selectCliExecutionAuthProfile(params: {
     authProfileIdSource?: "auto" | "user";
   };
   sessionBinding?: CliSessionBinding;
-  /** Model of the run; ranks automatic picks past accounts cooling down for it. */
   forModel?: string;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -148,7 +142,6 @@ export function selectCliExecutionAuthProfile(params: {
     canonicalProvider,
     params.forModel,
   );
-  // An automatic pick made without the model must not jump an account cooling for this model.
   const preferredProfile =
     selectedAuthProfileId &&
     !(forModel && isProfileInCooldown(store, selectedAuthProfileId, undefined, forModel))
