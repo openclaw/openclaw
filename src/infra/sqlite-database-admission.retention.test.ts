@@ -772,7 +772,11 @@ it.each([false, true])(
         syncBuiltinESMExports();
       }
       expect(recordsFor(location)).toEqual([]);
-      await command("retire");
+      {
+        using hostClose = vi.spyOn(fs, "closeSync");
+        await command("retire");
+        expect(hostClose).toHaveBeenCalledWith(descriptor);
+      }
       expect(() => fstatSync(descriptor)).toThrow();
 
       database.open();

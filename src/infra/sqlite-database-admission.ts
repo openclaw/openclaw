@@ -617,9 +617,20 @@ export function retireSqliteDatabaseAdmissionForPath(
       return;
     }
     state.localSchemaRevisions.delete(observed);
-    const record = threadId === 0 ? state.registry.records.get(observed) : pathAdmission(location);
-    if (state.registry.retireDescriptor(observed, options) && record) {
-      exchange(record);
+    if (threadId === 0) {
+      state.registry.retireDescriptor(observed, options);
+    } else {
+      exchange(location, undefined, undefined, {
+        identity: observed,
+        retire: true,
+        requireSoleDescriptor: options.requireSoleDescriptor,
+      });
+      const record = state.registry.records.get(observed);
+      if (record) {
+        state.registry.publish(record);
+      } else {
+        state.registry.observeLocation(location, undefined);
+      }
     }
   });
 }
