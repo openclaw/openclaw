@@ -43,6 +43,7 @@ struct ChatProTab: View {
     @StoredPreference(ChatEndPullShortcut.storageKey)
     private var endPullShortcut = ChatEndPullShortcut.sessions.rawValue
     @StoredPreference(ChatEndPullShortcut.enabledKey) private var endPullEnabled = false
+    @StoredPreference("talk.button.enabled") private var talkButtonEnabled = true
     /// RootTabs provides the Sessions pull; nil in a subagent's chat, which keeps the pull off.
     @Environment(\.openClawChatEndPull) private var sessionsEndPull
     @Environment(ChatEndPullHandoff.self) private var endPullHandoff: ChatEndPullHandoff?
@@ -791,9 +792,10 @@ struct ChatProTab: View {
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
-                talkControl: Self.shouldExposeCaptureControl(
+                talkControl: Self.shouldExposeTalkControl(
+                    talkButtonEnabled: self.talkButtonEnabled,
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
-                    isCaptureInFlight: self.appModel.talkMode.showsChatTalkBar)
+                    showsChatTalkBar: self.appModel.talkMode.showsChatTalkBar)
                     ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
@@ -1242,6 +1244,18 @@ struct ChatProTab: View {
         isCaptureInFlight: Bool) -> Bool
     {
         !isAttachmentOwnerPinned || isCaptureInFlight
+    }
+
+    /// Hides the idle Talk button when Show Talk control is off while keeping active Talk stoppable.
+    nonisolated static func shouldExposeTalkControl(
+        talkButtonEnabled: Bool,
+        isAttachmentOwnerPinned: Bool,
+        showsChatTalkBar: Bool) -> Bool
+    {
+        (talkButtonEnabled || showsChatTalkBar) &&
+            self.shouldExposeCaptureControl(
+                isAttachmentOwnerPinned: isAttachmentOwnerPinned,
+                isCaptureInFlight: showsChatTalkBar)
     }
 
     /// The strip above the composer says why it can't send, so the field keeps its usual prompt.

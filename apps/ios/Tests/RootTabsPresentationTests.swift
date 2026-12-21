@@ -409,6 +409,29 @@ struct RootTabsPresentationTests {
             isCaptureInFlight: false))
     }
 
+    @Test func `chat hides idle talk control when preference is off while keeping active talk stoppable`() {
+        #expect(ChatProTab.shouldExposeTalkControl(
+            talkButtonEnabled: true,
+            isAttachmentOwnerPinned: false,
+            showsChatTalkBar: false))
+        #expect(!ChatProTab.shouldExposeTalkControl(
+            talkButtonEnabled: false,
+            isAttachmentOwnerPinned: false,
+            showsChatTalkBar: false))
+        #expect(ChatProTab.shouldExposeTalkControl(
+            talkButtonEnabled: false,
+            isAttachmentOwnerPinned: false,
+            showsChatTalkBar: true))
+        #expect(ChatProTab.shouldExposeTalkControl(
+            talkButtonEnabled: false,
+            isAttachmentOwnerPinned: true,
+            showsChatTalkBar: true))
+        #expect(!ChatProTab.shouldExposeTalkControl(
+            talkButtonEnabled: true,
+            isAttachmentOwnerPinned: true,
+            showsChatTalkBar: false))
+    }
+
     @Test func `localized QR status matcher accepts positional placeholders`() {
         #expect(SettingsProTab.localizedFormat(
             "qr loaded. connecting to %1$@:%2$@...",
