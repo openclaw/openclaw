@@ -4,6 +4,7 @@ import type { AgentSummary as GatewayAgentSummary } from "../../packages/gateway
 import type { SessionRunStatus } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SessionGoal } from "../config/sessions/types.js";
 import type { SessionScope } from "../config/types.base.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayAgentRuntime } from "../shared/session-types.js";
 import type { TuiPendingSubmit } from "./tui-submit-state.js";
 
@@ -34,6 +35,7 @@ export type TuiGatewayConnectionOptions = Pick<
   TuiOptions,
   "url" | "token" | "password" | "tlsFingerprint"
 > & {
+  config?: OpenClawConfig;
   allowConfiguredAuthForExactTarget?: boolean;
   suppressEnvAuthFallback?: boolean;
 };
@@ -223,6 +225,7 @@ export type TuiStateAccess = {
   autoMessageSent: boolean;
   toolsExpanded: boolean;
   showThinking: boolean;
+  emojiShortcodesEnabled?: boolean;
   connectionStatus: string;
   activityStatus: string;
   statusTimeout: ReturnType<typeof setTimeout> | null;

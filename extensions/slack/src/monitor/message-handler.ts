@@ -11,7 +11,7 @@ import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-sn
 import { resolveSlackAccount } from "../accounts.js";
 import { isSlackAppContext, normalizeSlackAppContextEntities } from "../agent-context.js";
 import { draftReplySession, noteSlackDraftReply } from "../draft-message-boundaries.js";
-import type { SlackMessageEvent } from "../types.js";
+import { slackBatch, type SlackMessageEvent } from "../types.js";
 import { hasSlackMessageTableBlock, resolveSlackMessageText } from "./block-text.js";
 import { normalizeSlackChannelType } from "./channel-type.js";
 import { stripSlackMentionsForCommandDetection } from "./commands.js";
@@ -229,24 +229,29 @@ export function createSlackMessageHandler(params: {
                 releaseClaims();
                 return false;
               }
-              const combinedText =
+              const parts =
                 surviving.length === 1
-                  ? (last.message.text ?? "")
-                  : surviving
-                      .map(({ message }) =>
-                        resolveSlackMessageText(message, { preserveMessageTextWhitespace: true }),
-                      )
-                      .filter(Boolean)
-                      .join("\n");
+                  ? undefined
+                  : surviving.map(({ message }) => ({
+                      text: resolveSlackMessageText(message, {
+                        preserveMessageTextWhitespace: true,
+                      }),
+                      attachments: message.attachments,
+                    }));
               const combinedMentioned = surviving.some((entry) => Boolean(entry.opts.wasMentioned));
               const syntheticMessage = {
                 ...last.message,
-                text: combinedText,
-                blocks: surviving.length === 1 ? last.message.blocks : undefined,
-                attachments:
-                  surviving.length === 1
-                    ? last.message.attachments
-                    : surviving.flatMap(({ message }) => message.attachments ?? []),
+                text: parts
+                  ? parts
+                      .map((part) => part.text)
+                      .filter(Boolean)
+                      .join("\n")
+                  : (last.message.text ?? ""),
+                blocks: parts ? undefined : last.message.blocks,
+                attachments: parts
+                  ? parts.flatMap((part) => part.attachments ?? [])
+                  : last.message.attachments,
+                [slackBatch]: parts,
                 [draftReplySession]: last.replyRootSessionKey,
               };
               const sourceMessageIds = surviving.flatMap((entry) =>

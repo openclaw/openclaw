@@ -58,7 +58,7 @@ import { createFollowupSpeechPreparer } from "./followup-delivery-tts.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { resolveFollowupReplyOrigin, resolveOriginMessageProvider } from "./origin-routing.js";
 import { warnPrivateMessageToolFinal } from "./private-message-tool-final.js";
-import { prepareProviderFailurePayload } from "./provider-failure-payload.js";
+import { canOfferLogs, prepareProviderFailurePayload } from "./provider-failure-payload.js";
 import { enqueueFollowupRun, resolveQueueSettings, type FollowupRun } from "./queue.js";
 import { resolveFollowupSourceMessageId } from "./queue/delivery-context.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
@@ -508,12 +508,31 @@ export async function deliverFollowupDecision(params: {
     return { kind: "completed" as const, payloads: [] };
   }
   const deliverQueuedBatch = sourceDisposition?.deliver;
-  const prepareFailureForChannel = (payload: ReplyPayload, channel: string | undefined) =>
-    payload.failure
-      ? renderPostCompactionModelFailurePayload(
-          prepareProviderFailurePayload(payload, { cfg: turn.config, channel }),
-        )
-      : payload;
+  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
+    resolveFollowupReplyOrigin(turn.queued);
+  const prepareFailureForChannel = (
+    payload: ReplyPayload,
+    channel: string | undefined,
+    toOrigin = false,
+  ) => {
+    if (!payload.failure && !getReplyPayloadMetadata(payload)?.genericRunFailure) {
+      return payload;
+    }
+    const prepared = prepareProviderFailurePayload(payload, {
+      cfg: turn.config,
+      channel,
+      canViewLogs:
+        toOrigin &&
+        sameChannelOrigin &&
+        kind === "final" &&
+        originatingTo === turn.queued.originatingTo &&
+        !turn.queued.run.scheduledAutomation &&
+        (!turn.queued.run.inputProvenance ||
+          turn.queued.run.inputProvenance.kind === "external_user") &&
+        canOfferLogs(turn.queued.operatorAuthority, turn.queued.originatingChatType),
+    });
+    return payload.failure ? renderPostCompactionModelFailurePayload(prepared) : prepared;
+  };
   const progressCompletion =
     kind === "tool"
       ? { kind: "progress" as const, toolResult: true as const }
@@ -568,8 +587,6 @@ export async function deliverFollowupDecision(params: {
     }
   };
   let deliveredCrossChannelOrigin = false;
-  const { sameChannelOrigin, crossChannelOrigin, transportCurrentMessageId } =
-    resolveFollowupReplyOrigin(turn.queued);
   const prepareSpeech = createFollowupSpeechPreparer({ turn, defaults, kind });
   const sessionGeneration: ChatRef | undefined =
     turn.session.kind === "session" && turn.session.storePath && turn.session.current()
@@ -613,6 +630,7 @@ export async function deliverFollowupDecision(params: {
         : deliverQueuedBatch
           ? undefined
           : defaults.opts?.providerNoticeDeliveryChannel,
+      route === "origin",
     );
     if (route === "origin") {
       const suppressions = (turn.queued.deliveryCorrelations ?? []).flatMap((correlation) =>
