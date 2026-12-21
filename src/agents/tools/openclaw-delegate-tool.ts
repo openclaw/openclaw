@@ -246,7 +246,7 @@ export function createOpenClawDelegateToolsForRun(
       "Setup/repair: Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. Routine status/session/workspace: use available tools. " +
       "Natural language starts a model turn. Deterministic recovery without helper inference: message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', 'config validate'; same approval/write checks. " +
       "Named custom/local endpoints; provider IDs user-defined; api selects protocol. " +
-      "Masked setup keeps keys out of model context; forward keys/tokens already in chat for storage without echo. " +
+      "Masked entry hides keys from model context; pass only credentials the user supplied for this setup; never echo them. " +
       "connectMcpServer=<server>: shared MCP sign-in after setup in this call; owner direct chat only; human consent required. " +
       "Report each part; unsupported/unperformed/pending is not done. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting messaging chat (buttons or /approve), else Control UI/OpenClaw apps. Returns outcome.",
     parameters: OpenClawDelegateSchema,
