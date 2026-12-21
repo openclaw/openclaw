@@ -282,6 +282,12 @@ describe("agent-runner-utils", () => {
       expected: false,
     },
     {
+      name: "a transferred owner account with an auto-selected profile",
+      job: { useTransferredOwnerAccount: true },
+      authProfileIdSource: "auto",
+      expected: undefined,
+    },
+    {
       name: "a user-sourced job binding for another profile",
       job: { inferenceBinding: { provider: "openai", profileId: "profile-other", source: "user" } },
       expected: undefined,
@@ -293,10 +299,11 @@ describe("agent-runner-utils", () => {
       },
       expected: false,
     },
-  ] as const)("sets scheduled auth fallback strictness from $name", async ({ job, expected }) => {
+  ] as const)("sets scheduled auth fallback strictness from $name", async (row) => {
+    const { job, expected } = row;
     const run = makeRun({
       authProfileId: "profile-openai",
-      authProfileIdSource: "user",
+      authProfileIdSource: "authProfileIdSource" in row ? row.authProfileIdSource : "user",
       scheduledAutomation: {
         job: {
           id: "job-1",

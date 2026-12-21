@@ -504,7 +504,8 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          ...(hasExplicitScheduledAuthProfilePin(job, params.provider, authProfile.authProfileId)
+          ...(authProfile.authProfileIdSource === "user" &&
+          hasExplicitScheduledAuthProfilePin(job, params.provider, authProfile.authProfileId)
             ? { allowAuthProfileFallback: false }
             : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,
