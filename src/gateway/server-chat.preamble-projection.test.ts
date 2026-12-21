@@ -82,3 +82,60 @@ it("preserves the projection when paced preamble snapshots coalesce", async () =
     { data: { phase: "end", progressText: "Checking again." }, preamble: {} },
   ]);
 });
+
+it.each([
+  "matched",
+  "different occurrence",
+  "missing preview",
+  "retired preview",
+  "unpaired reset",
+  "replaced registration",
+] as const)(
+  "publishes a retained prefix only for a visible, matching Codex handoff: %s",
+  async (handoff) => {
+    const scope = { itemId: "preview", occurrenceId: "second-occurrence" };
+    let seq = 0;
+    await h.emit("run", "assistant", { itemId: "answer", text: "First answer." }, { seq: ++seq });
+    if (handoff !== "missing preview") {
+      await h.emit("run", "assistant", { ...scope, text: "Checking." }, { seq: ++seq });
+      h.chatRunState.flushPendingText("run");
+      expect(h.chatRunState.resolveBuffer("run").text).toBe("First answer.\n\nChecking.");
+    }
+    await h.emit(
+      "run",
+      "assistant",
+      { ...scope, text: "", delta: "", replace: true },
+      { seq: ++seq },
+    );
+    if (handoff === "retired preview") {
+      h.chatRunState.retireBuffer("run", [scope.occurrenceId]);
+    } else if (handoff === "replaced registration") {
+      h.chatRunState.registry.shift("run");
+      h.register("run", "main", "run");
+    } else if (handoff === "unpaired reset") {
+      await h.emit("run", "item", preamble("other", "end", "Separate update."), { seq: ++seq });
+    }
+
+    const event = Object.defineProperty(
+      {
+        runId: "run",
+        seq: seq + 1,
+        ts: Date.now(),
+        stream: "item",
+        data: { ...preamble(scope.itemId, "end", "Checking."), source: "codex-app-server" },
+      },
+      "assistantSource",
+      {
+        value: {
+          itemId: handoff === "different occurrence" ? "other-occurrence" : scope.occurrenceId,
+        },
+      },
+    );
+    await h.handler(event);
+    const payload = h.agent().at(-1)?.[1];
+    expect(payload?.data.itemId).toBe(scope.itemId);
+    expect(payload?.preamble).toEqual(
+      handoff === "matched" ? { retainedText: "First answer." } : {},
+    );
+  },
+);
