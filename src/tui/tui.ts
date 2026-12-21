@@ -70,6 +70,7 @@ import {
 } from "./tui-last-session.js";
 import {
   createTuiMessageQueue,
+  resolveTuiEffectiveQueueMode,
   shouldQueueTuiSlashCommand,
   type TuiQueuedSessionScope,
 } from "./tui-message-queue.js";
@@ -616,6 +617,7 @@ async function runTuiUnlocked(
     autoMessageSent: false,
     toolsExpanded: false,
     showThinking: false,
+    busyEnterMode: "auto",
     connectionStatus: initialConnectionStatus,
     activityStatus: "idle",
     statusTimeout: null,
@@ -1667,6 +1669,26 @@ async function runTuiUnlocked(
     if (params.action === "message") {
       if (isAbortRequestText(params.value)) {
         return false;
+      }
+      const effectiveQueueMode = resolveTuiEffectiveQueueMode({
+        override: state.busyEnterMode,
+        sessionMode: state.sessionInfo.queueMode,
+        effectiveMode: state.sessionInfo.effectiveQueueMode,
+        config,
+      });
+      if (
+        effectiveQueueMode === "steer" &&
+        state.activeChatRunId !== null &&
+        !hasPendingSubmit(state) &&
+        localShellRunningCount === 0 &&
+        !messageQueue.hasQueued(currentQueueScope())
+      ) {
+        void sendMessage(params.value, opts.timeoutMs, undefined, { queueMode: "steer" }).catch(
+          (error) => {
+            notifySubmitError("message", error);
+          },
+        );
+        return true;
       }
       messageQueue.enqueue({
         kind: "message",

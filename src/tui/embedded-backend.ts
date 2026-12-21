@@ -333,7 +333,11 @@ export class EmbeddedTuiBackend implements TuiBackend {
         cfg,
         channel: INTERNAL_MESSAGE_CHANNEL,
         sessionEntry: entry,
-        ...(explicitFollowup ? { inlineMode: "followup" as const } : {}),
+        ...(explicitFollowup
+          ? { inlineMode: "followup" as const }
+          : opts.queueMode
+            ? { inlineMode: opts.queueMode }
+            : {}),
       });
       if (queueSettings.mode === "steer") {
         if (activeOperation) {

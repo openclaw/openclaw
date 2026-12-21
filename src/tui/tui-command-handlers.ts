@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Component, OverlayHandle, SelectItem } from "@earendil-works/pi-tui";
 import type { SessionsPatchResult } from "../../packages/gateway-protocol/src/index.js";
+import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { modelKey } from "../agents/model-ref-shared.js";
 import { shouldForwardModelCommandToServer } from "../auto-reply/commands-registry.shared.js";
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
@@ -54,7 +55,7 @@ import {
   type TuiChatSubmitSnapshot,
   type TuiEditorSubmit,
 } from "./tui-submit-state.js";
-import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
+import type { GatewayStatusSummary, TuiBusyEnterMode, TuiHistoryLoadResult } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
 
@@ -420,6 +421,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           state.showThinking = value === "on";
           void loadHistory("toggle-thinking");
         }
+        if (id === "busyEnter") {
+          state.busyEnterMode = value as TuiBusyEnterMode;
+        }
         tui.requestRender();
       },
       () => closeOverlayAndRender(overlayHandle),
@@ -658,7 +662,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     btw: (args, sendCommand) =>
       args ? sendCommand() : chatLog.addSystem("Usage: /btw <side question>"),
-    queue: (_args, sendCommand) => sendCommand(),
+    queue: async (_args, sendCommand) => {
+      await sendCommand();
+      void refreshSessionInfo();
+    },
     followup: (_args, sendCommand) => sendCommand(),
     openclaw: (args) => {
       chatLog.addSystem(
@@ -862,7 +869,12 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs, input?: TuiEditorSubmit) => {
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    input?: TuiEditorSubmit,
+    sendOptions?: { queueMode?: QueueMode },
+  ) => {
     if (isAbortRequestText(text) && context.cancelQueuedStartupSubmit?.()) {
       tui.requestRender();
       return;
@@ -924,6 +936,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         message: text,
         thinking: opts.thinking,
         deliver: deliverDefault,
+        ...(sendOptions?.queueMode ? { queueMode: sendOptions.queueMode } : {}),
         timeoutMs,
         runId,
       });

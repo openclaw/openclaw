@@ -1,5 +1,10 @@
+import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { normalizeQueueMode } from "../auto-reply/reply/queue/normalize.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { parseTuiCommandFast, resolveTuiCommandDescriptor } from "./tui-command-rows.js";
+import type { TuiBusyEnterMode } from "./tui-types.js";
 
 export type TuiQueuedEntryKind = "message" | "command" | "local-shell";
 
@@ -28,6 +33,33 @@ function queueScopeKey(scope: TuiQueuedSessionScope): string {
     agentId,
     key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
   ]);
+}
+
+function normalizedQueueMode(value: unknown): QueueMode | undefined {
+  return typeof value === "string" ? normalizeQueueMode(value) : undefined;
+}
+
+export function resolveTuiEffectiveQueueMode(params: {
+  override?: TuiBusyEnterMode;
+  sessionMode?: unknown;
+  effectiveMode?: unknown;
+  config?: OpenClawConfig;
+}): QueueMode {
+  if (params.override === "steer") {
+    return "steer";
+  }
+  if (params.override === "queue") {
+    return "followup";
+  }
+  const configuredMode =
+    normalizedQueueMode(params.config?.messages?.queue?.byChannel?.[INTERNAL_MESSAGE_CHANNEL]) ??
+    normalizedQueueMode(params.config?.messages?.queue?.mode);
+  return (
+    normalizedQueueMode(params.sessionMode) ??
+    normalizedQueueMode(params.effectiveMode) ??
+    configuredMode ??
+    "steer"
+  );
 }
 
 export function shouldQueueTuiSlashCommand(raw: string): boolean {

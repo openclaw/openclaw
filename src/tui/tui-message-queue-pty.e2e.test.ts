@@ -26,20 +26,36 @@ async function queueFixture(context: TestContext) {
   };
 }
 
-it("queues messages while busy, recalls with Up to edit, sends now with Ctrl+X Ctrl+S, and clears on /stop", async (context) => {
+it("steers or queues while busy based on mode, recalls with Up, sends now with Ctrl+X Ctrl+S, and clears on /stop", async (context) => {
   const fixture = await queueFixture(context);
 
-  await fixture.write("slow prompt\r");
+  await fixture.write("streaming prompt\r");
+  await fixture.row((row) => row.includes("PTY_STREAMING: streaming prompt"));
+  await fixture.write("steer mid turn\r");
   await fixture.waitForLogEntry(
-    (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", "slow prompt"),
+    (entry) =>
+      entry.method === "sendChat" &&
+      objectFieldEquals(entry, "message", "steer mid turn") &&
+      objectFieldEquals(entry, "queueMode", "steer"),
     context.signal,
   );
+  await fixture.row((row) => row.includes("PTY_RESPONSE: steer mid turn"));
+
+  await fixture.write("/settings\r");
+  await fixture.row((row) => row.includes("Busy Enter") && row.includes("auto"));
+  await fixture.write("\x1b[B\x1b[B\r\r");
+  await fixture.row((row) => row.includes("Busy Enter") && row.includes("queue"));
+  await fixture.write("\x1b");
+  await fixture.frame((rows) => !rows.some((row) => row.includes("Busy Enter")));
+
+  await fixture.write("streaming prompt\r");
+  await fixture.row((row) => row.includes("PTY_STREAMING: streaming prompt"));
   await fixture.write("queued first\r");
   await fixture.row((row) => row.includes("Queued (1)"));
   await fixture.write("queued second\r");
   await fixture.row((row) => row.includes("Queued (2)"));
 
-  await fixture.row((row) => row.includes("PTY_RESPONSE: slow prompt"));
+  await fixture.row((row) => row.includes("PTY_RESPONSE: streaming prompt"));
   await fixture.waitForLogEntry(
     (entry) => entry.method === "sendChat" && objectFieldEquals(entry, "message", "queued first"),
     context.signal,

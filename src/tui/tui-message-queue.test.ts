@@ -1,7 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { QueuedMessages } from "./components/queued-messages.js";
-import { createTuiMessageQueue, shouldQueueTuiSlashCommand } from "./tui-message-queue.js";
+import {
+  createTuiMessageQueue,
+  resolveTuiEffectiveQueueMode,
+  shouldQueueTuiSlashCommand,
+} from "./tui-message-queue.js";
 
 describe("createTuiMessageQueue", () => {
   const main = { agentId: "main", sessionKey: "main" };
@@ -81,6 +85,44 @@ describe("createTuiMessageQueue", () => {
     for (const queued of ["/compact", "/status", "/commands", "/review pr-1"]) {
       expect(shouldQueueTuiSlashCommand(queued), queued).toBe(true);
     }
+  });
+
+  it("resolves effective queue mode from TUI override, session, server effective mode, and config", () => {
+    expect(resolveTuiEffectiveQueueMode({})).toBe("steer");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        config: { messages: { queue: { mode: "followup" } } },
+      }),
+    ).toBe("followup");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        config: { messages: { queue: { mode: "followup", byChannel: { webchat: "collect" } } } },
+      }),
+    ).toBe("collect");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        effectiveMode: "followup",
+        config: { messages: { queue: { mode: "steer" } } },
+      }),
+    ).toBe("followup");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        sessionMode: "steer",
+        effectiveMode: "followup",
+      }),
+    ).toBe("steer");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        override: "queue",
+        sessionMode: "steer",
+      }),
+    ).toBe("followup");
+    expect(
+      resolveTuiEffectiveQueueMode({
+        override: "steer",
+        sessionMode: "followup",
+      }),
+    ).toBe("steer");
   });
 });
 

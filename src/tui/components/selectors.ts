@@ -44,7 +44,7 @@ export function modelSelectItems(
 }
 
 export function createTuiSettingsList(
-  state: Pick<TuiStateAccess, "toolsExpanded" | "showThinking">,
+  state: Pick<TuiStateAccess, "toolsExpanded" | "showThinking" | "busyEnterMode">,
   onChange: ConstructorParameters<typeof SettingsList>[3],
   onCancel: ConstructorParameters<typeof SettingsList>[4],
 ) {
@@ -60,6 +60,12 @@ export function createTuiSettingsList(
       label: "Show thinking",
       currentValue: state.showThinking ? "on" : "off",
       values: ["off", "on"],
+    },
+    {
+      id: "busyEnter",
+      label: "Busy Enter",
+      currentValue: state.busyEnterMode ?? "auto",
+      values: ["auto", "steer", "queue"],
     },
   ];
   return new SettingsList(items, 7, settingsListTheme, onChange, onCancel);

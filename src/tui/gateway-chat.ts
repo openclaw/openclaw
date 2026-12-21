@@ -302,6 +302,7 @@ export class GatewayChatClient implements TuiBackend {
           message: opts.message,
           thinking: opts.thinking,
           deliver: opts.deliver,
+          ...(opts.queueMode ? { queueMode: opts.queueMode } : {}),
           timeoutMs: opts.timeoutMs,
           idempotencyKey: runId,
         }),
