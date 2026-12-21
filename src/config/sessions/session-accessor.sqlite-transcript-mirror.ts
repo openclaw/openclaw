@@ -287,16 +287,15 @@ export function readTranscriptMirrorFacts(
               })
             : undefined;
           const timestamp = asOptionalRecord(event)?.timestamp;
-          if (typeof timestamp === "string") {
-            stampCommittedTranscriptEntryAnchor(
-              database,
-              resolved,
-              entryAnchor,
-              { timestamp, message },
-              (anchor) => facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor),
-            );
-          } else if (entryAnchor) {
-            facts.anchorsByIdempotencyKey.set(idempotencyKey, entryAnchor);
+          const anchor =
+            typeof timestamp === "string"
+              ? stampCommittedTranscriptEntryAnchor(database, resolved, entryAnchor, {
+                  timestamp,
+                  message,
+                })
+              : entryAnchor;
+          if (anchor) {
+            facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor);
           }
           if (exceedsBudget) {
             facts.messagesByIdempotencyKey.delete(idempotencyKey);

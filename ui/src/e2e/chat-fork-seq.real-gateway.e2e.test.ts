@@ -83,8 +83,9 @@ async function captureMessageFrames(page: Page, port: number) {
         payload?: Record<string, unknown>;
       };
       if (frame.type === "event" && frame.event === "session.message" && frame.payload) {
-        const meta = (frame.payload.message as { __openclaw?: Record<string, unknown> } | undefined)
-          ?.__openclaw;
+        const meta = (
+          frame.payload.message as Record<string, Record<string, unknown>> | undefined
+        )?.["__openclaw"];
         frames.push({
           messageId: frame.payload.messageId as string | undefined,
           messageSeq: frame.payload.messageSeq as number | undefined,
@@ -101,20 +102,26 @@ async function captureMessageFrames(page: Page, port: number) {
 async function watchRenderedOrder(page: Page) {
   await page.addInitScript((names: string[]) => {
     const snapshots: string[][] = [];
-    (globalThis as { __orderSnapshots?: string[][] }).__orderSnapshots = snapshots;
+    (globalThis as { forkOrderSnapshots?: string[][] }).forkOrderSnapshots = snapshots;
     const record = () => {
       const pane = document.querySelector("openclaw-chat-pane.chat-pane-cache__pane--active");
-      if (!pane) return;
+      if (!pane) {
+        return;
+      }
       const texts: string[] = [];
       for (const group of pane.querySelectorAll(".chat-group")) {
         const text = (group.textContent ?? "").trim();
         const match = names
           .filter((name) => text.includes(name))
           .toSorted((left, right) => right.length - left.length)[0];
-        if (match) texts.push(match);
+        if (match) {
+          texts.push(match);
+        }
       }
       const last = snapshots.at(-1);
-      if (!last || last.join("\n") !== texts.join("\n")) snapshots.push(texts);
+      if (!last || last.join("\n") !== texts.join("\n")) {
+        snapshots.push(texts);
+      }
     };
     new MutationObserver(record).observe(document, {
       childList: true,
@@ -124,7 +131,7 @@ async function watchRenderedOrder(page: Page) {
   }, markers);
   return async () =>
     (await page.evaluate(
-      () => (globalThis as { __orderSnapshots?: string[][] }).__orderSnapshots ?? [],
+      () => (globalThis as { forkOrderSnapshots?: string[][] }).forkOrderSnapshots ?? [],
     )) as string[][];
 }
 
@@ -149,7 +156,9 @@ function isOrderedLike(snapshot: string[], expected: string[]): boolean {
   let cursor = 0;
   for (const text of snapshot) {
     const at = expected.indexOf(text, cursor);
-    if (at < 0) return false;
+    if (at < 0) {
+      return false;
+    }
     cursor = at + 1;
   }
   return true;
