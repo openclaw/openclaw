@@ -386,7 +386,7 @@ export class SubagentLifecycleController {
       wake?.status === "dispatching" &&
       wake.pauseNotice === undefined &&
       wake.batchRunIds?.length === 1 &&
-      wake.batchRunIds[0] === entry.runId &&
+      isSameSubagentRunOwner(this.options.runs.get(wake.batchRunIds[0]), entry) &&
       !hasPendingRequesterSettlement(this, entry);
     const runCurrent = async (releasePreparation: () => void) => {
       try {
