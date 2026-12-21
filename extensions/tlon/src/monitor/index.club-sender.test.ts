@@ -197,13 +197,15 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
         delivery.preparePayload({ text: "answer", replyToTag: true, replyToId: "~bus/1.23" }, info),
       ).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/root post ID/) });
       expect(sseClientMock.poke).not.toHaveBeenCalled();
-      for (const [id, root] of [
+      for (const [id, root, replyToCurrent] of [
         ["~bus/9012", "~bus/9.012"],
+        ["~bus/9012", "~bus/9.012", true],
+        ["~bus/5678", undefined, true],
         ["~bus/5678", undefined],
         ["1.234", undefined],
       ] as const) {
         const payload = await delivery.preparePayload(
-          { text: "answer", replyToTag: true, replyToId: id },
+          { text: "answer", replyToTag: true, replyToId: id, replyToCurrent },
           info,
         );
         expect(payload.replyToId).toBe(root);
@@ -258,17 +260,19 @@ describe("monitorTlonProvider club (group DM) sender identity", () => {
       );
       const { delivery } = dispatch;
       const info = { kind: "final" };
-      const prepare = (replyToId?: string) =>
+      const prepare = (replyToId?: string, replyToCurrent = false) =>
         delivery.preparePayload(
-          { text: "reply", replyToId, replyToTag: replyToId !== undefined },
+          { text: "reply", replyToId, replyToCurrent, replyToTag: replyToId !== undefined },
           info,
         );
-      for (const [replyToId, root] of [
+      for (const [replyToId, root, replyToCurrent] of [
         [undefined, "~zod/1.234"],
         ["~bus/5678", "~zod/1.234"],
         ["~bus/9012", "~bus/9.012"],
+        ["~bus/9012", "~bus/9.012", true],
+        ["~bus/5678", "~zod/1.234", true],
       ] as const) {
-        const payload = await prepare(replyToId);
+        const payload = await prepare(replyToId, replyToCurrent);
         expect(payload.replyToId).toBe(root);
         expect(await delivery.durable(payload, info)).toEqual({
           to,

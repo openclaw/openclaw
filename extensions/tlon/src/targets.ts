@@ -163,15 +163,15 @@ export function resolveTlonReplyTransport(params: {
   currentMessageId?: string;
   replyToId?: string | null;
   replyToIsExplicit?: boolean;
-  replyToCurrent?: boolean;
 }) {
   const { threadId, replyToId, currentMessageId } = params;
 
   const normalize = (value: unknown) =>
     normalizeTlonPostId(value) ?? normalizeTlonChatPostId(value);
   const quote = normalize(replyToId);
+  // Both reply tags can be present. The parser already chose the explicit
+  // ID, so only its identity can tell us to keep the current thread.
   const current =
-    params.replyToCurrent ||
     replyToId === currentMessageId ||
     (quote !== undefined && quote === normalize(currentMessageId));
   if (threadId == null) {

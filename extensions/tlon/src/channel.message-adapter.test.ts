@@ -23,6 +23,10 @@ it("routes explicit Tlon replies independently of the inherited post", () => {
   });
   expect(route({ ...explicit, replyToId: "5.678" })).toEqual(active);
   expect(route({ ...explicit, replyToCurrent: true })).toEqual(active);
+  expect(route({ ...explicit, replyToId: "2.345", replyToCurrent: true })).toEqual({
+    threadId: "2345",
+    replyToId: "2345",
+  });
   expect(route({ ...context, replyToId: "5678" })).toEqual(active);
   expect(route({ ...explicit, threadId: null, replyToId: "2345" })).toEqual({
     threadId: "2345",
@@ -156,7 +160,9 @@ it.each(["~bus", "club:0v1.abcde"])("selects a routed Tlon chat root for %s", (t
   expect(route({ ...fresh, replyToId: "1.234" })).toBeNull();
   expect(route({ ...fresh, replyToIsExplicit: false })).toBeNull();
   expect(route({ ...fresh, replyToId: "~bus/5678" })).toBeNull();
-  expect(route({ ...fresh, replyToCurrent: true })).toBeNull();
+  expect(route({ ...fresh, replyToCurrent: true })).toEqual(route(fresh));
+  expect(route({ ...ctx, replyToId: "~bus/9012", replyToCurrent: true })).toEqual(route(fresh));
+  expect(route({ ...fresh, replyToId: "~bus/5678", replyToCurrent: true })).toBeNull();
 });
 
 it.each([

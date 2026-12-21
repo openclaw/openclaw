@@ -527,7 +527,6 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         currentMessageId: messageId,
         replyToId: input.replyToId,
         replyToIsExplicit,
-        replyToCurrent: input.replyToCurrent,
       });
       const selected = transport?.replyToId ?? input.replyToId;
       let replyToId: string | undefined;
