@@ -325,6 +325,7 @@ async function previewAfterLaterMigration(
     | "reversed-clock"
     | "pending-recovery"
     | "pending-trial"
+    | "unreadable-trial"
     | "captured-before-older-completed",
 ) {
   const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
@@ -372,6 +373,9 @@ async function previewAfterLaterMigration(
       },
       resolvePrefix(env),
     );
+  } else if (newerOriginal === "unreadable-trial") {
+    fs.mkdirSync(path.join(resolvePrefix(env), "releases"), { recursive: true });
+    fs.writeFileSync(path.join(resolvePrefix(env), "releases", ".trial"), "{");
   } else if (newerOriginal === "captured-before-older-completed") {
     older.manifest.startedAt = new Date(Date.now() - 120_000).toISOString();
     older.manifest.completedAt = new Date(Date.now() + 10_000).toISOString();
@@ -408,6 +412,13 @@ it("keeps both originals while an update recovery is pending", async () => {
 
 it("keeps both originals while a release trial without update history is unsettled", async () => {
   expect(await previewAfterLaterMigration("pending-trial")).toEqual([
+    ["protected", "awaiting-later-completed-update"],
+    ["protected", "awaiting-later-completed-update"],
+  ]);
+});
+
+it("keeps both originals when the release trial cannot be read", async () => {
+  expect(await previewAfterLaterMigration("unreadable-trial")).toEqual([
     ["protected", "awaiting-later-completed-update"],
     ["protected", "awaiting-later-completed-update"],
   ]);

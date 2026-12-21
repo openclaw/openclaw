@@ -697,12 +697,12 @@ export async function collectUpdateCleanupInventoryAsync(
   }
   const prefix = resolvePrefix(params.env);
   const admitted = params.scan?.metadata(path.join(prefix, "releases", ".trial")) ?? true;
-  const trial = admitted ? await readTrial(prefix).catch(() => null) : null;
+  const trial = admitted ? await readTrial(prefix).catch(() => undefined) : undefined;
   const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
   const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
-  const unsettledTrial = trial
-    ? trial.phase !== "committed" && trial.phase !== "rolled-back"
-    : false;
+  const unsettledTrial =
+    trial === undefined ||
+    (trial !== null && trial.phase !== "committed" && trial.phase !== "rolled-back");
   const read = () =>
     withArtifactPreservingStateReads(() =>
       withOpenClawStateDatabaseReadSnapshot(
