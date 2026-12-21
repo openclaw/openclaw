@@ -55,7 +55,7 @@ openclaw tui --local
 - On terminals with image support, image attachments appear as inline previews in messages and tool output.
 - Status line: connection/run state (connecting, running, streaming, idle, error).
 - Footer: agent + session + model + goal state + think/fast/verbose/trace/reasoning + token counts + deliver.
-- Input: text editor with autocomplete.
+- Input: text editor with autocomplete and emoji shortcodes. Type a complete shortcode such as `:heart:` to insert the Unicode emoji on the closing `:`, or type `:` plus at least two characters (such as `:hea`) for suggestions (`Tab` or `Enter` inserts, `Esc` dismisses). Code, URLs, slash commands, `!` shell lines, escaped shortcodes, pasted text, and unknown names stay literal.
 
 ## Mental model: agents + sessions
 
@@ -89,7 +89,7 @@ openclaw tui --local
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion, thinking visibility, and emoji shortcodes. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 
