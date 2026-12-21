@@ -9,7 +9,6 @@ import {
   withProviderAcceptanceObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AnthropicVertexStreamDeps } from "./stream-runtime.js";
 import { createStreamDeps } from "./stream.test-support.js";
 
 let createAnthropicVertexStreamFn: typeof import("./stream-runtime.js").createAnthropicVertexStreamFn;
