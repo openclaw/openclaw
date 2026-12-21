@@ -96,7 +96,10 @@ import {
   readManagedImageRecord,
   type ManagedImageRecord,
 } from "./managed-image-record-store.js";
-import { withManagedImageSessionRead } from "./managed-image-session-read.js";
+import {
+  prepareManagedImageRetentionRead,
+  withManagedImageSessionRead,
+} from "./managed-image-session-read.js";
 import { readImageThumbnailFromFile } from "./managed-image-thumbnail-cache.js";
 import { handleManagedImageThumbnailResponse } from "./managed-image-thumbnail-response.js";
 import {
@@ -320,6 +323,10 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
   const forceDeleteSessionRecords = params?.forceDeleteSessionRecords === true;
   const entries = await listManagedImageRecordEntries({ stateDir });
   let pendingPreparedAttachmentIds: Set<string> | null | undefined;
+  const retainedRead = prepareManagedImageRetentionRead({
+    stateDir,
+    assertCurrent: captureChannelReadScope()?.assertCurrent ?? (() => {}),
+  });
 
   const history = new Map<
     string,
@@ -433,8 +440,29 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
     if (matches === false) {
       continue;
     }
+    // Only consult retained stores for references missing from the selected history.
+    let retained: Set<string> | null | undefined;
     for (const [ref, record] of records) {
-      if (!matches?.has(ref)) {
+      if (matches?.has(ref)) {
+        continue;
+      }
+      if (!isIncognitoSessionKey(sessionKey)) {
+        if (retained === undefined) {
+          retained = await retainedRead.read(
+            { agentId, sessionKey },
+            async (scope, assertCurrent) => {
+              const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+              assertCurrent();
+              return index;
+            },
+          );
+        }
+        if (retained === null) {
+          break;
+        }
+        retainedRead.assertCurrent();
+      }
+      if (!retained?.has(ref)) {
         await deleteManagedImageRecordArtifacts(record, stateDir, false);
       }
     }
