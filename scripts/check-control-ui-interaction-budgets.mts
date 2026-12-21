@@ -42,6 +42,7 @@ const SESSION_A = "agent:main:budget-a";
 const SESSION_B = "agent:main:budget-b";
 const MARKER_A = "Budget Session A seeded transcript";
 const MARKER_B = "Budget Session B seeded transcript";
+const PROFILE_NAME = "Budget User";
 
 function reqNum(v: unknown, field: string, int: boolean, min: number): number {
   if (typeof v !== "number" || !Number.isFinite(v) || (int && !Number.isInteger(v)) || v < min) {
@@ -254,6 +255,24 @@ function createScenario(distDir: string, now: number): ControlUiMockGatewayScena
   return {
     featureMethods: [...defaultControlUiFeatureMethods],
     operatorScopes: ["operator.read", "operator.write"],
+    presenceUsers: [
+      { self: true, id: "budget-user", name: PROFILE_NAME, email: "budget@example.com" },
+    ],
+    methodResponses: {
+      "users.self": {
+        profile: {
+          id: "budget-user",
+          displayName: PROFILE_NAME,
+          avatarMime: null,
+          mergedInto: null,
+          createdAt: now - 60_000,
+          updatedAt: now - 5_000,
+          emails: ["budget@example.com"],
+          githubIdentity: null,
+          hasAvatar: false,
+        },
+      },
+    },
     ...(buildId ? { serverBuildId: buildId } : {}),
     sessions: [
       {
@@ -296,10 +315,10 @@ const HAS_VISIBLE_THREAD_TEXT_FN =
   "((thread, needle) => { if (!thread || !needle) return false; let vt = 0, vl = 0, vb = window.innerHeight, vr = window.innerWidth; const clip = (el) => { const r = el.getBoundingClientRect(); vt = Math.max(vt, r.top); vl = Math.max(vl, r.left); vb = Math.min(vb, r.bottom); vr = Math.min(vr, r.right); }; const isHidden = (el) => { const cs = getComputedStyle(el); return cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) <= 0; }; for (let cur = thread; cur; cur = cur.parentElement) { if (isHidden(cur)) return false; if (cur === thread) { clip(cur); continue; } if (cur !== document.body && cur !== document.documentElement) { const cs = getComputedStyle(cur); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') clip(cur); } } if (vb <= vt || vr <= vl) return false; const walker = document.createTreeWalker(thread, NodeFilter.SHOW_TEXT); for (let node = walker.nextNode(); node; node = walker.nextNode()) { if (!(node.nodeValue || '').includes(needle)) continue; let visible = true; let ct = vt, cl = vl, cb = vb, cr = vr; for (let cur = node.parentElement; cur && cur !== thread; cur = cur.parentElement) { if (isHidden(cur)) { visible = false; break; } const cs = getComputedStyle(cur); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { const r = cur.getBoundingClientRect(); ct = Math.max(ct, r.top); cl = Math.max(cl, r.left); cb = Math.min(cb, r.bottom); cr = Math.min(cr, r.right); } } if (!visible || cb <= ct || cr <= cl) continue; const range = document.createRange(); range.selectNodeContents(node); const rect = range.getBoundingClientRect(); if (rect.width > 0 && rect.height > 0 && rect.bottom > ct && rect.top < cb && rect.right > cl && rect.left < cr) return true; } return false; })";
 const SWITCH_READY = `(() => { const [k, m] = arg.split('|'); const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); if (!p || p.sessionKey !== k || p.transcriptReady !== true || p.transcriptLoading === true || p.querySelector('.chat-main__conversation > .chat-history-error:first-child')) return false; const h = p.querySelector('.chat-thread'), c = p.querySelector('textarea[aria-label="Chat composer"]'); return Boolean(${HAS_VISIBLE_THREAD_TEXT_FN}(h, m) && c && !c.disabled && c.getBoundingClientRect().height > 0); })()`;
 const SEND_READY = `(() => { const [k, t] = arg.split('|'); const gw = window.openclawControlUiE2eGateway; if (!gw || gw.findRequests('chat.send', { sessionKey: k, message: t }).length === 0) return false; const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); const h = p?.querySelector('.chat-thread'), c = p?.querySelector('textarea[aria-label="Chat composer"]'); return Boolean(p?.sessionKey === k && ${HAS_VISIBLE_THREAD_TEXT_FN}(h, t) && c && c.value === ''); })()`;
-const PALETTE_READY =
-  "(() => { const h = document.querySelector('openclaw-command-palette'); const f = h?.shadowRoot?.querySelector('input, textarea') || h?.querySelector('input, textarea'); return Boolean(f && f.getBoundingClientRect().height > 0); })()";
-const SETTINGS_READY =
-  "(() => { if (window.location.pathname !== arg) return false; const s = document.querySelector('.settings-sidebar input[type=\"search\"], .settings-sidebar input[aria-label=\"Search settings\"]'); const p = document.querySelector('openclaw-profile-page'); const sec = p?.querySelector('.settings-section, section'); return Boolean(s && s.getBoundingClientRect().height > 0 && p && !p.querySelector('[aria-busy=\"true\"]') && sec && sec.getBoundingClientRect().height > 0); })()";
+const IS_ELEMENT_VISIBLE_FN =
+  "((el) => { if (!el) return false; for (let cur = el; cur; cur = cur.parentElement) { const cs = getComputedStyle(cur); if (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) <= 0) return false; } const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight && r.right > 0 && r.left < window.innerWidth; })";
+const PALETTE_READY = `(() => { const h = document.querySelector('openclaw-command-palette'); const f = h?.shadowRoot?.querySelector('.cmd-palette__input') || h?.querySelector('.cmd-palette__input'); const active = h?.shadowRoot?.activeElement || document.activeElement; return Boolean(f && active === f && ${IS_ELEMENT_VISIBLE_FN}(f)); })()`;
+const SETTINGS_READY = `(() => { const [routePath, expectedName] = arg.split('|'); if (window.location.pathname !== routePath) return false; const s = document.querySelector('.settings-sidebar input[type="search"], .settings-sidebar input[aria-label="Search settings"]'); const p = document.querySelector('openclaw-profile-page'); const idSec = p?.querySelector('#settings-profile-identity'); const nameInput = idSec?.querySelector('input[aria-label="Display name"]'); return Boolean(s && ${IS_ELEMENT_VISIBLE_FN}(s) && idSec && !idSec.querySelector('[aria-busy="true"], [role="alert"], .settings-empty') && nameInput && !nameInput.disabled && nameInput.value === expectedName && ${IS_ELEMENT_VISIBLE_FN}(nameInput)); })()`;
 
 async function measureArm(
   browser: Browser,
@@ -377,7 +396,7 @@ async function measureArm(
       await page.locator("button.sidebar-identity-card").first().click();
       const settingsItem = page.getByRole("menuitem", { name: "Settings" }).first();
       await settingsItem.waitFor({ state: "visible", timeout: 10_000 });
-      await armTimer(page, "click", SETTINGS_READY, "/settings/profile");
+      await armTimer(page, "click", SETTINGS_READY, `/settings/profile|${PROFILE_NAME}`);
       await settingsItem.click();
       const settingsMs = await readTimer(page);
       if (record) {
