@@ -1,20 +1,21 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isImplicitAcpWorkspaceCandidate } from "../../agents/agent-scope-config.js";
 import {
+  hasLegacyAutoFallbackWithoutOrigin,
   resolveAgentConfig,
   resolveAgentDir,
   resolveAgentWorkspaceDir,
   resolveAgentSkillsFilter,
 } from "../../agents/agent-scope.js";
-import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
-import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
-  resolveModelAliasFromPair,
-  resolveModelRefFromString,
-} from "../../agents/model-selection.js";
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveModelFallbackAvailability,
+} from "../../agents/model-selection-config.js";
+import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
@@ -22,7 +23,10 @@ import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
-import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
+import {
+  hasSessionActiveAutoModelFallback,
+  resolveSessionModelOverrideSource,
+} from "../../config/sessions/model-override-provenance.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -79,8 +83,11 @@ import {
 import { finalizeInboundContext } from "./inbound-context.js";
 import { hasInboundMedia, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { emitPreAgentMessageHooks } from "./message-preprocess-hooks.js";
-import { findSelectedCatalogEntry } from "./model-runtime-normalization.js";
-import { createModelSelectionState, resolveTurnModelSelection } from "./model-selection.js";
+import {
+  createModelSelectionState,
+  resolveStoredModelAlias,
+  resolveTurnModelSelection,
+} from "./model-selection.js";
 import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-context.js";
 import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -680,49 +687,48 @@ async function resolveReplyFromConfig(
       model = producingRunModel.model;
     }
 
+    let progressFallback: ModelFallbackCandidate | undefined;
     if (progressRefresh && model) {
       const snapshot = initialSessionEntry ?? sessionEntry;
       const notice = normalizeOptionalString(snapshot.fallbackNotice?.selectedModel);
       const ref = { provider, model };
       const alias =
-        notice &&
-        storedModelOverride?.routeResolution === "raw" &&
-        !hasExactConfiguredProviderModel({ cfg, ...ref }) &&
-        !findSelectedCatalogEntry({ catalog: preparedModelCatalog?.entries, ...ref })
-          ? resolveModelAliasFromPair({ cfg, agentId, defaultProvider, aliasIndex, ...ref })
+        storedModelOverride?.routeResolution === "raw"
+          ? resolveStoredModelAlias(
+              { cfg, agentId, defaultProvider, aliasIndex, ...ref },
+              preparedModelCatalog?.entries,
+            )
           : null;
-      const selection = {
-        selectedProvider: alias?.provider ?? provider,
-        selectedModel: alias?.model ?? model,
-      };
-      const origin =
-        resolveSessionModelOverrideSource(snapshot) === "auto" &&
-        snapshot.modelOverrideFallbackOriginProvider &&
-        snapshot.modelOverrideFallbackOriginModel
-          ? {
-              selectedProvider: snapshot.modelOverrideFallbackOriginProvider,
-              selectedModel: snapshot.modelOverrideFallbackOriginModel,
-            }
-          : undefined;
+      const selection = alias ?? ref;
+      const modelOverrideSource = resolveSessionModelOverrideSource(snapshot) ?? undefined;
+      const automatic =
+        storedModelOverride &&
+        (hasSessionActiveAutoModelFallback(snapshot) ||
+          hasLegacyAutoFallbackWithoutOrigin(snapshot));
+      if (automatic && !primaryModel) {
+        return rejectSessionPreparation(new Error("No configured primary for progress refresh."));
+      }
       const lookup =
-        origin && notice === resolveSelectedAndActiveModel(origin).selected.label
-          ? origin
-          : selection;
+        automatic && primaryModel
+          ? { selectedProvider: primaryProvider, selectedModel: primaryModel }
+          : { selectedProvider: selection.provider, selectedModel: selection.model };
       const completed = await readSessionFallbackModelAsync({
         ...lookup,
         sessionEntry: snapshot,
         config: cfg,
         sessionScope: { agentId, sessionKey, storePath },
       });
-      const { selected, active } = resolveSelectedAndActiveModel({
+      const { selected, active: serving } = resolveSelectedAndActiveModel({
         ...lookup,
         sessionEntry: completed,
       });
+      const active = completed ? serving : selection;
       if (
         snapshot.liveModelSwitchPending ||
         snapshot.modelFallback?.source === "agent-patch" ||
         (!completed &&
-          (notice === selected.label ||
+          ((automatic && notice) ||
+            notice === selected.label ||
             (snapshot.status === undefined &&
               sessionEntry.activeWriterRunId &&
               sessionEntry.activeWriterRunId !== opts?.runId) ||
@@ -730,10 +736,53 @@ async function resolveReplyFromConfig(
       ) {
         return rejectSessionPreparation(new Error("No confirmed model for progress refresh."));
       }
-      if (completed) {
-        provider = active.provider;
-        model = active.model;
+      if (
+        completed ||
+        (automatic && (active.provider !== selected.provider || active.model !== selected.model))
+      ) {
+        const availability = resolveModelFallbackAvailability({
+          cfg,
+          agentId,
+          sessionKey,
+          selectedModel: selected,
+          modelSelectionLocked: sessionModelSelectionLocked,
+          hasSessionModelOverride: Boolean(storedModelOverride),
+          modelOverrideSource,
+          subagentSpawnLineage: (snapshot.spawnDepth ?? 0) > 0,
+        });
+        if (
+          availability.kind !== "active" ||
+          hasResolvedTurnModelOverride ||
+          opts?.scheduledAutomation
+        ) {
+          return rejectSessionPreparation(new Error("No eligible fallback for progress refresh."));
+        }
+        const { resolveModelCandidateChain } =
+          await import("../../agents/model-fallback-candidates.js");
+        const candidates = resolveModelCandidateChain({
+          cfg,
+          agentId,
+          provider: selected.provider,
+          model: selected.model,
+          requestedRouteResolution: "resolved",
+          fallbacksOverride: availability.models,
+        }).filter(
+          (candidate) =>
+            candidate.routeOrigin === "configured-fallback" &&
+            candidate.provider === active.provider &&
+            candidate.model === active.model,
+        );
+        if (candidates.length !== 1) {
+          return rejectSessionPreparation(new Error("No unique fallback for progress refresh."));
+        }
+        progressFallback = candidates[0];
+        provider = selected.provider;
+        model = selected.model;
         hasResolvedTurnModelOverride = true;
+        const profileId = progressFallback?.configuredFallbackProfileId;
+        turnAuthProfile = profileId
+          ? { provider: active.provider, model: active.model, profileId }
+          : undefined;
       }
     }
 
@@ -766,6 +815,7 @@ async function resolveReplyFromConfig(
         provider,
         model,
         hasResolvedTurnModelOverride,
+        progressFallback,
         typing,
         opts: withExtractedFileImages(resolvedOpts, extractedFileImages),
         skillFilter: mergedSkillFilter,

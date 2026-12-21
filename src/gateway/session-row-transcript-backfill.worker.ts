@@ -1,4 +1,7 @@
-import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
+import {
+  readCurrentRowTranscript,
+  readSessionTranscriptBoundedMessageTailPageFromProjection,
+} from "../config/sessions/session-accessor.sqlite-active-events-read.js";
 import { withCurrentProjectionSnapshot } from "../config/sessions/session-accessor.sqlite-active-projection.js";
 import type { TranscriptEvent } from "../config/sessions/session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
@@ -18,7 +21,7 @@ import {
 } from "../config/sessions/session-transcript-projection-error.js";
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
-import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import { readSessionTranscriptTerminalModelFromTail } from "../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
@@ -26,7 +29,6 @@ import type { SessionRowTranscriptReadParams } from "./session-row-transcript-ba
 import {
   EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
   projectSessionRowAssistantMessage,
-  readStoredSessionRowTranscriptProjection,
   sessionRowPreviewMessage,
   SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES,
   SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES,
@@ -101,35 +103,14 @@ function readSessionRowPreviewEventsFromProjection(
   return events.toSorted((left, right) => left.eventSeq - right.eventSeq).map(({ event }) => event);
 }
 
-function readCurrentTerminalPreview(projection: CurrentTranscriptProjection) {
-  const { database, resolved, state, version } = projection;
-  if (version.updatedAt === null || !state.activeMessageCount) {
-    return undefined;
-  }
-  const row = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("session_windows as window")
-      .innerJoin("transcript_event_identities as head", "head.session_id", "window.session_id")
-      .select(["window.row_transcript_json", "window.row_transcript_updated_at"])
-      .where("window.session_id", "=", resolved.sessionId)
-      .where("window.transcript_updated_at", "=", version.updatedAt)
-      .where("head.seq", "=", state.indexedSeq)
-      .where("head.event_type", "=", "message"),
-  );
-  const stored = readStoredSessionRowTranscriptProjection({
-    json: row?.row_transcript_json,
-    updatedAt: row?.row_transcript_updated_at,
-    transcriptUpdatedAt: version.updatedAt,
-    indexedSeq: state.indexedSeq,
-  });
-  return stored?.hasMessages &&
+function hasCurrentTerminalPreview(stored: ReturnType<typeof readCurrentRowTranscript>) {
+  return (
+    stored?.hasMessages &&
     stored.terminalModel &&
     stored.lastAssistantMessage &&
     stored.lastAssistantMessage !== "unknown" &&
     stored.lastAssistantMessage.text === stored.lastMessagePreview
-    ? stored
-    : undefined;
+  );
 }
 
 export function readSessionRowTranscriptFieldsInDatabase(
@@ -145,8 +126,8 @@ export function readSessionRowTranscriptFieldsInDatabase(
     return withCurrentProjectionSnapshot(
       transcriptScope,
       (projection) => {
-        const stored = persist && readCurrentTerminalPreview(projection);
-        if (stored) {
+        const stored = readCurrentRowTranscript(projection);
+        if (persist && hasCurrentTerminalPreview(stored)) {
           return stored;
         }
         const options = {
@@ -156,6 +137,7 @@ export function readSessionRowTranscriptFieldsInDatabase(
         };
         const tail = readSessionTranscriptBoundedMessageTailPageFromProjection(projection, options);
         const terminalTail =
+          stored?.terminalModel ||
           tail.newestContiguousEventCount >= Math.min(8, tail.totalMessages)
             ? tail
             : readSessionTranscriptBoundedMessageTailPageFromProjection(projection, {
@@ -166,10 +148,14 @@ export function readSessionRowTranscriptFieldsInDatabase(
         const fields: SessionRowTranscriptProjection = {
           ...EMPTY_SESSION_ROW_TRANSCRIPT_PROJECTION,
           hasMessages: tail.totalMessages > 0,
-          terminalModel: readSessionTranscriptTerminalModelFromTail(
-            terminalTail.events,
-            Math.min(8, terminalTail.newestContiguousEventCount),
-          ),
+          ...(stored?.refreshInputKey ? { refreshInputKey: stored.refreshInputKey } : {}),
+          terminalModel:
+            stored?.terminalModel ??
+            readSessionTranscriptTerminalModelFromTail(
+              terminalTail.events,
+              Math.min(8, terminalTail.newestContiguousEventCount),
+              terminalTail.snapshot.boundarySeq,
+            ),
           indexedSeq: projection.state.indexedSeq < 0 ? null : projection.state.indexedSeq,
         };
         const events = readSessionRowPreviewEventsFromProjection(projection, tail, options);

@@ -1,8 +1,13 @@
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { readStoredSessionRowTranscriptProjection } from "../../gateway/session-row-transcript-preview.js";
+import {
+  executeSqliteQueryTakeFirstSync,
+  iterateSqliteQuerySync,
+} from "../../infra/kysely-sync.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
+  getActiveTranscriptKysely,
   selectActiveTranscriptEventRows,
   parseActiveTranscriptMessageRow,
   readProjectionTranscriptPayload,
@@ -118,6 +123,27 @@ export function withRecentSessionTranscriptActiveEventsInSnapshot<T>(
   }
 }
 
+export function readCurrentRowTranscript(projection: CurrentTranscriptProjection) {
+  const { database, resolved, state, version } = projection;
+  if (version.updatedAt === null || !state.activeMessageCount) {
+    return undefined;
+  }
+  const row = executeSqliteQueryTakeFirstSync(
+    database.db,
+    getActiveTranscriptKysely(database)
+      .selectFrom("session_windows")
+      .select(["row_transcript_json", "row_transcript_updated_at"])
+      .where("session_id", "=", resolved.sessionId)
+      .where("transcript_updated_at", "=", version.updatedAt),
+  );
+  return readStoredSessionRowTranscriptProjection({
+    json: row?.row_transcript_json,
+    updatedAt: row?.row_transcript_updated_at,
+    transcriptUpdatedAt: version.updatedAt,
+    indexedSeq: state.indexedSeq,
+  });
+}
+
 export function readSessionTranscriptBoundedMessageTailPageFromProjection(
   projection: CurrentTranscriptProjection,
   options: SessionTranscriptBoundedMessageTailOptions,
@@ -202,8 +228,11 @@ export function readSessionTranscriptBoundedMessageTailPageFromProjection(
         ? []
         : [parseActiveTranscriptMessageRow({ ...row, ...payload }, projection)];
     });
+  const row =
+    options.includeTerminalModel && !offset ? readCurrentRowTranscript(projection) : undefined;
   return {
     ...checked,
+    ...(row ? { terminalModel: row.terminalModel } : {}),
     activeLeafEntryId: projection.state.leafEventId,
     events,
     newestContiguousEventCount: newestContiguousEventCount ?? selected.length,

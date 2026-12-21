@@ -6,6 +6,7 @@ import {
   normalizeInputProvenance,
 } from "./input-provenance.js";
 import { readSessionTranscriptRunId } from "./transcript-events.js";
+import { buildRunUserTurnIdempotencyKey } from "./user-turn-transcript.metadata.js";
 
 export type SessionTranscriptTerminalModel = {
   runId: string;
@@ -30,6 +31,47 @@ export function readSessionTranscriptTerminalModel(
     : null;
 }
 
+function progressRefreshTranscriptKey(value: unknown, previousKey?: string): string | undefined {
+  const message = asOptionalRecord(value);
+  if (message?.display !== false) {
+    return undefined;
+  }
+  if (
+    message.role === "user" &&
+    isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))
+  ) {
+    const key = message.idempotencyKey ?? asOptionalRecord(message["__openclaw"])?.idempotencyKey;
+    return typeof key === "string" ? key : undefined;
+  }
+  const runId = readSessionTranscriptRunId(message);
+  return previousKey && runId && buildRunUserTurnIdempotencyKey(runId) === previousKey
+    ? previousKey
+    : undefined;
+}
+
+export type SessionTranscriptTerminalEvidence = {
+  terminalModel: SessionTranscriptTerminalModel | null;
+  refreshInputKey?: string;
+};
+
+export function projectSessionTranscriptTerminalEvidence(
+  event: unknown,
+  previous?: SessionTranscriptTerminalEvidence,
+): SessionTranscriptTerminalEvidence | undefined {
+  if (asOptionalRecord(event)?.type === "reset") {
+    return { terminalModel: null };
+  }
+  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+  if (!message || isSessionTranscriptModelArtifact(message)) {
+    return previous;
+  }
+  const refreshInputKey = progressRefreshTranscriptKey(message, previous?.refreshInputKey);
+  if (refreshInputKey) {
+    return previous && { terminalModel: previous.terminalModel, refreshInputKey };
+  }
+  return { terminalModel: readSessionTranscriptTerminalModel(event), refreshInputKey: undefined };
+}
+
 export function isSessionTranscriptModelArtifact(value: unknown): boolean {
   const message = asOptionalRecord(value);
   return Boolean(
@@ -41,30 +83,22 @@ export function isSessionTranscriptModelArtifact(value: unknown): boolean {
 }
 
 export function readSessionTranscriptTerminalModelFromTail(
-  events: readonly { event: unknown }[],
+  events: readonly { event: unknown; eventSeq?: number }[],
   newestContiguousEventCount = events.length,
+  resetSeq?: number,
 ): SessionTranscriptTerminalModel | null {
-  const first = events.length - newestContiguousEventCount;
-  let pendingHiddenOutput = false;
-  for (let index = events.length - 1; index >= first; index -= 1) {
-    const event = events[index]?.event;
-    const message = asOptionalRecord(asOptionalRecord(event)?.message);
-    if (isSessionTranscriptModelArtifact(message)) {
-      continue;
+  let evidence: SessionTranscriptTerminalEvidence | undefined;
+  for (
+    let index = Math.max(0, events.length - newestContiguousEventCount);
+    index < events.length;
+    index++
+  ) {
+    const row = events[index]!;
+    if (resetSeq === undefined || (row.eventSeq !== undefined && row.eventSeq > resetSeq)) {
+      evidence = projectSessionTranscriptTerminalEvidence(row.event, evidence);
     }
-    if (message?.display === false) {
-      if (
-        message.role === "user" &&
-        !isProgressCardRefreshInputProvenance(normalizeInputProvenance(message.provenance))
-      ) {
-        return null;
-      }
-      pendingHiddenOutput = message.role !== "user";
-      continue;
-    }
-    return pendingHiddenOutput ? null : readSessionTranscriptTerminalModel(event);
   }
-  return null;
+  return evidence?.terminalModel ?? null;
 }
 
 export function isSessionTranscriptTerminalModel(

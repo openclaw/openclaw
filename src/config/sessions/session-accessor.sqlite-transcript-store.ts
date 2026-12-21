@@ -19,10 +19,14 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import {
   isSessionTranscriptModelArtifact,
+  projectSessionTranscriptTerminalEvidence,
   readSessionTranscriptTerminalModelFromTail,
 } from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
+import {
+  readCurrentRowTranscript,
+  readSessionTranscriptBoundedMessageTailPageFromProjection,
+} from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { preserveSessionEntryCacheAcrossWrite } from "./session-accessor.sqlite-entry-cache.js";
 import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
@@ -86,6 +90,7 @@ import { scheduleTranscriptProjectionReconcile } from "./session-transcript-reco
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import { createTranscriptEventInserter, transcriptSerializedBytes } from "./transcript-payload.js";
+import { isSessionTranscriptSideAppendEntry } from "./transcript-tree.js";
 
 export {
   rewriteSqliteTranscriptEventRowsInTransaction,
@@ -119,28 +124,42 @@ export function appendTranscriptEventInTransaction(
           : undefined;
       const window = initial?.roots[0];
       const isCompaction = isRecord(persistedEvent) && persistedEvent.type === "compaction";
-      const previewMessage = sessionRowPreviewMessage(persistedEvent);
+      const side = isSessionTranscriptSideAppendEntry(persistedEvent);
+      const previewMessage = side ? undefined : sessionRowPreviewMessage(persistedEvent);
       const isNotice =
         isRecord(persistedEvent) &&
         persistedEvent.type === "custom_message" &&
         Boolean(previewMessage);
       const isArtifact = isSessionTranscriptModelArtifact(previewMessage);
-      const previousDisplay =
-        isCompaction || isNotice || isArtifact
-          ? (cursor.rowTranscript ??
-            readStoredSessionRowTranscriptProjection({
-              json: window?.row_transcript_json,
-              updatedAt: window?.row_transcript_updated_at,
-              transcriptUpdatedAt: window?.transcript_updated_at,
-              indexedSeq: initial?.projection?.indexedSeq,
-            }))
-          : undefined;
+      const hidden = isRecord(previewMessage) && previewMessage.display === false;
+      const neutral =
+        !previewMessage &&
+        isRecord(persistedEvent) &&
+        persistedEvent.type !== "reset" &&
+        persistedEvent.type !== "session" &&
+        (side || persistedEvent.type !== "message");
+      const carry = neutral || isNotice || isArtifact || hidden;
+      let previousDisplay = carry
+        ? (cursor.rowTranscript ??
+          readStoredSessionRowTranscriptProjection({
+            json: window?.row_transcript_json,
+            updatedAt: window?.row_transcript_updated_at,
+            transcriptUpdatedAt: window?.transcript_updated_at,
+            indexedSeq: initial?.projection?.indexedSeq,
+          }))
+        : undefined;
+      if (carry && actor && !cursor.initialized && !previousDisplay) {
+        const prior = readCurrentProjectionSnapshot(database, scope, readCurrentRowTranscript);
+        if (prior.kind === "value") {
+          previousDisplay = prior.value;
+        }
+      }
       let markerFacts:
-        | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel">
+        | Pick<SessionRowTranscriptProjection, "hasMessages" | "terminalModel" | "refreshInputKey">
         | undefined = isNotice
         ? previousDisplay
         : isArtifact && previousDisplay
-          ? { hasMessages: true, terminalModel: previousDisplay.terminalModel }
+          ? { ...previousDisplay, hasMessages: true }
           : undefined;
       if ((isNotice || isArtifact) && !markerFacts && !cursor.initialized) {
         const prior = readCurrentProjectionSnapshot(database, scope, (projection) => {
@@ -154,6 +173,7 @@ export function appendTranscriptEventInTransaction(
             terminalModel: readSessionTranscriptTerminalModelFromTail(
               tail.events,
               tail.newestContiguousEventCount,
+              tail.snapshot.boundarySeq,
             ),
           };
         });
@@ -406,17 +426,27 @@ export function appendTranscriptEventInTransaction(
           ).updatedAt;
         }
       }
-      cursor.rowTranscript = projectionNeedsRebuild
+      const neutralSide = neutral && side && previousDisplay?.indexedSeq === seq - 1;
+      const invalidateRow = projectionNeedsRebuild && !neutralSide;
+      cursor.rowTranscript = invalidateRow
         ? undefined
         : (projectSessionRowTranscriptFields(
             persistedEvent,
-            previewMessage,
+            hidden ? undefined : previewMessage,
             serializedBytes,
             seq,
             priorAssistant,
             markerFacts,
           ) ??
-          (isCompaction && previousDisplay ? { ...previousDisplay, indexedSeq: seq } : undefined));
+          (hidden && previousDisplay
+            ? {
+                ...previousDisplay,
+                ...projectSessionTranscriptTerminalEvidence(persistedEvent, previousDisplay),
+                indexedSeq: seq,
+              }
+            : neutral && previousDisplay
+              ? { ...previousDisplay, indexedSeq: seq }
+              : undefined));
       if (windowExists || windowUpdatedAt !== createdAt) {
         cursor.windowUpdatedAt = windowUpdatedAt;
       }

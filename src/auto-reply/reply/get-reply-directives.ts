@@ -7,6 +7,7 @@ import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
 import type { ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -112,6 +113,7 @@ export async function resolveReplyDirectives(params: {
   provider: string;
   model: string | undefined;
   hasResolvedTurnModelOverride?: boolean;
+  progressFallback?: ModelFallbackCandidate;
   typing: TypingController;
   opts?: InternalGetReplyOptions;
   skillFilter?: string[];
@@ -574,6 +576,7 @@ export async function resolveReplyDirectives(params: {
       hasModelDirective: directives.hasModelDirective,
       hasResolvedTurnModelOverride,
       progressRefresh: isProgressCardRefreshInputProvenance(ctx.InputProvenance),
+      progressFallback: params.progressFallback,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,
     });

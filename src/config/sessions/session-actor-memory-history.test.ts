@@ -5,7 +5,11 @@ import type {
   SessionActorMemoryHistoryQuery,
   SessionActorMemoryHistoryReads,
 } from "./session-actor-memory-history-contract.js";
-import { mutateMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import {
+  commitMemory,
+  mutateMemory,
+  readMemory,
+} from "./session-actor-memory-publication.test-support.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -114,6 +118,215 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  it.each([1, 6])(
+    "retains fallback after replacing %i Refresh turns and appending a reaction",
+    async (count) => {
+      const scope = { agentId: "main", storePath, sessionKey, sessionId };
+      const terminal = { runId: "visible", modelProvider: "openai", model: "backup" };
+      const reply = {
+        provider: terminal.modelProvider,
+        model: terminal.model,
+        stopReason: "stop",
+        __openclaw: { runId: terminal.runId },
+      };
+      const rows = [message("answer", null, "assistant", "Done", reply)];
+      let parent = "answer";
+      const refresh = (index: number) => {
+        const runId = "refresh-" + index;
+        const input = message(runId + "-input", parent, "user", "Refresh", {
+          display: false,
+          idempotencyKey: runId + ":user",
+          provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+        });
+        parent = runId + "-output";
+        return [
+          input,
+          message(parent, input.id, "assistant", "NO_REPLY", {
+            ...reply,
+            display: false,
+            __openclaw: { runId },
+          }),
+        ];
+      };
+      for (let i = 0; i < count; i++) {
+        rows.push(...refresh(i));
+      }
+      const { read, storage, transcriptEvents, append } = await fixture([
+        ...rows,
+        message("trim", parent, "user", "Discard"),
+      ]);
+      const check = async () => {
+        const page = await read("bounded-tail", {
+          options: { maxMessages: 8, maxBytes: 256 * 1024, offset: 0, includeTerminalModel: true },
+        });
+        expect.soft(page.terminalModel).toEqual(terminal);
+      };
+      const raw = async (event: unknown) => {
+        await commitMemory(storage, "session.metadata.append", {
+          scope,
+          event: JSON.stringify(event),
+          options: {},
+        });
+      };
+      await commitMemory(storage, "session.transcript.replaceSuffix", {
+        scope,
+        args: [transcriptEvents, transcriptEvents.slice(0, -1), 0, undefined, false, []],
+      });
+      await check();
+      await commitMemory(storage, "session.reaction.set", {
+        params: {
+          expectedSessionId: sessionId,
+          messageId: "answer",
+          identityId: "viewer",
+          emoji: "👍",
+        },
+      });
+      await raw({
+        type: "custom",
+        id: "side",
+        parentId: parent,
+        appendMode: "side",
+        customType: "metadata",
+        data: {},
+        timestamp: "2026-10-11T00:00:00.000Z",
+      });
+      await check();
+      await raw(compaction(parent, "answer"));
+      parent = "compact";
+      for (const event of refresh(count)) {
+        await append(event);
+      }
+      await check();
+    },
+  );
+  it("does not restore pre-reset evidence from retained messages during Refresh", async () => {
+    const { read, append } = await fixture([
+      message("user", null, "user", "Work"),
+      message("answer", "user", "assistant", "Done", {
+        provider: "openai",
+        model: "backup",
+        stopReason: "stop",
+        __openclaw: { runId: "completed" },
+      }),
+      {
+        type: "reset",
+        id: "reset",
+        parentId: "answer",
+        reason: "new",
+        firstKeptEntryId: "user",
+        timestamp: "2026-10-11T00:00:01.000Z",
+      },
+    ]);
+    const tail = () =>
+      read("bounded-tail", {
+        options: { maxMessages: 8, maxBytes: 256 * 1024, offset: 0, includeTerminalModel: true },
+      });
+    const retained = await tail();
+    expect(ids(retained.events.map((row) => row.event))).toContain("answer");
+    expect.soft(retained.terminalModel).toBeNull();
+    await append(
+      message("input", "reset", "user", "Refresh", {
+        display: false,
+        idempotencyKey: "refresh:user",
+        provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+      }),
+    );
+    expect((await tail()).terminalModel).toBeNull();
+  });
+  it("retains completed model evidence across bounded hidden Refresh history", async () => {
+    const terminal = { runId: "completed-chat", modelProvider: "openai", model: "backup" };
+    const { read, append } = await fixture([
+      message("user", null, "user", "Work"),
+      message("answer", "user", "assistant", "Done", {
+        provider: terminal.modelProvider,
+        model: terminal.model,
+        stopReason: "stop",
+        __openclaw: { runId: terminal.runId },
+      }),
+    ]);
+    let parent = "answer";
+    for (let index = 0; index < 6; index++) {
+      const runId = "refresh-" + index;
+      await append(
+        message(runId + "-input", parent, "user", "Refresh", {
+          display: false,
+          idempotencyKey: runId + ":user",
+          provenance: { kind: "internal_system", sourceTool: "progress_card_refresh" },
+        }),
+      );
+      await append(
+        message(
+          runId + "-call",
+          runId + "-input",
+          "assistant",
+          [{ type: "toolCall", id: runId, name: "sessions_history", arguments: {} }],
+          {
+            provider: "openai",
+            model: "backup",
+            stopReason: "toolUse",
+            display: false,
+            __openclaw: { runId },
+          },
+        ),
+      );
+      await append(
+        message(
+          runId + "-tool",
+          runId + "-call",
+          "toolResult",
+          [{ type: "text", text: "x".repeat(index % 2 ? 72 * 1024 : 62 * 1024) }],
+          {
+            toolName: "sessions_history",
+            isError: false,
+            toolCallId: runId,
+            display: false,
+            __openclaw: { runId },
+          },
+        ),
+      );
+      parent = runId + "-output";
+      await append(
+        message(parent, runId + "-tool", "assistant", "NO_REPLY", {
+          display: false,
+          provider: "openai",
+          model: "backup",
+          stopReason: "stop",
+          __openclaw: { runId },
+        }),
+      );
+      const page = await read("bounded-tail", {
+        options: {
+          maxMessages: 8,
+          maxBytes: 256 * 1024,
+          offset: 0,
+          readOnly: true,
+          includeTerminalModel: true,
+        },
+      });
+      expect(page.events.length).toBeLessThanOrEqual(8);
+      expect(page.terminalModel, runId).toEqual(terminal);
+    }
+    await append(
+      message("ordinary-hidden", parent, "assistant", "Unrelated answer", {
+        display: false,
+        provider: "openai",
+        model: "backup",
+        stopReason: "stop",
+        __openclaw: { runId: "ordinary" },
+      }),
+    );
+    const page = await read("bounded-tail", {
+      options: {
+        maxMessages: 8,
+        maxBytes: 256 * 1024,
+        offset: 0,
+        readOnly: true,
+        includeTerminalModel: true,
+      },
+    });
+    expect(page.terminalModel).toBeNull();
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),

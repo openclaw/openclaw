@@ -11,12 +11,19 @@ import {
   resolveAgentDir,
 } from "../../agents/agent-scope.js";
 import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
-import { clearSessionAuthProfileOverride } from "../../agents/auth-profiles/session-override.js";
+import {
+  clearSessionAuthProfileOverride,
+  resolveSessionAuthSelection,
+} from "../../agents/auth-profiles/session-override.js";
+import { hasExactConfiguredProviderModel } from "../../agents/configured-provider-model.js";
 import { assertModelSupportsChat } from "../../agents/failover/error.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import type { ModelFallbackRouteResolution } from "../../agents/model-fallback.types.js";
+import type {
+  ModelFallbackCandidate,
+  ModelFallbackRouteResolution,
+} from "../../agents/model-fallback.types.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
@@ -115,6 +122,16 @@ const sessionPersistenceRuntimeLoader = createLazyImportLoader(
   () => import("./session-entry-persistence.js"),
 );
 
+export function resolveStoredModelAlias(
+  params: Parameters<typeof resolveModelAliasFromPair>[0],
+  catalog: ModelCatalogSnapshot["entries"] | undefined,
+) {
+  return hasExactConfiguredProviderModel(params) ||
+    findSelectedCatalogEntry({ catalog, provider: params.provider, model: params.model })
+    ? null
+    : resolveModelAliasFromPair(params);
+}
+
 export function resolveTurnModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -169,6 +186,7 @@ export async function createModelSelectionState(params: {
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
   progressRefresh?: boolean;
+  progressFallback?: ModelFallbackCandidate;
   preparedModelCatalog?: ModelCatalogSnapshot;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }): Promise<ModelSelectionState> {
@@ -333,6 +351,22 @@ export async function createModelSelectionState(params: {
       );
     }
     assertOperatorModelAllowed(operatorAuthority, selection);
+    if (params.progressRefresh && params.progressFallback) {
+      assertOperatorModelAllowed(operatorAuthority, params.progressFallback);
+      ({ provider, model } = params.progressFallback);
+      const configuredProfileId = params.progressFallback.configuredFallbackProfileId;
+      if (configuredProfileId) {
+        await resolveSessionAuthSelection({
+          cfg,
+          provider,
+          modelId: model,
+          configuredProfileId,
+          agentId: params.agentId,
+          agentDir: resolveAgentDir(cfg, params.agentId),
+          isNewSession: false,
+        });
+      }
+    }
   }
 
   if (
@@ -435,28 +469,27 @@ export async function createModelSelectionState(params: {
 
   if (storedOverride?.model && !skipStoredOverride) {
     const storedProvider = storedOverride.provider || defaultProvider;
-    const storedRouteCataloged = Boolean(
-      findSelectedCatalogEntry({
-        catalog: modelCatalog ?? allowedModelCatalog,
-        provider: storedProvider,
-        model: storedOverride.model,
-      }),
-    );
     const storedAlias =
-      storedOverride.routeResolution === "raw" && !storedRouteCataloged
-        ? resolveModelAliasFromPair({
-            cfg,
-            provider: storedProvider,
-            model: storedOverride.model,
-            defaultProvider,
-            aliasIndex: visibilityPolicy.selectionAliasIndex,
-            ...runtimeModelNormalization,
-          })
+      storedOverride.routeResolution === "raw"
+        ? resolveStoredModelAlias(
+            {
+              cfg,
+              provider: storedProvider,
+              model: storedOverride.model,
+              defaultProvider,
+              aliasIndex: visibilityPolicy.selectionAliasIndex,
+              ...runtimeModelNormalization,
+            },
+            modelCatalog ?? allowedModelCatalog,
+          )
         : null;
     const normalizedStoredOverride = storedAlias ?? {
       provider: storedProvider,
       model: storedOverride.model,
     };
+    if (params.progressRefresh && !visibilityPolicy.allows(normalizedStoredOverride)) {
+      throw new Error("The selected model is no longer allowed for progress refresh.");
+    }
     if (
       modelSelectionLocked ||
       usesStoredAutomaticSelection ||
