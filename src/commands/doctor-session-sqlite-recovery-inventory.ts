@@ -208,6 +208,7 @@ export function collectRecoveryInventory(params: {
           trusted &&
           target.databaseIdentity &&
           manifest.completedAt &&
+          Date.parse(manifest.startedAt) <= Date.parse(manifest.completedAt) &&
           target.validationBeforeArchive === "passed" &&
           target.issues.every(isSessionSqliteMigrationWarning) &&
           target.completedMoves.length > 0 &&

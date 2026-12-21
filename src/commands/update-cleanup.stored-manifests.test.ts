@@ -317,7 +317,12 @@ it("offers originals once a later app-published release trial commits without an
 });
 
 async function previewAfterLaterMigration(
-  newerOriginal?: "missing" | "truncated" | "scoped" | "captured-before-older-completed",
+  newerOriginal?:
+    | "missing"
+    | "truncated"
+    | "scoped"
+    | "reversed-clock"
+    | "captured-before-older-completed",
 ) {
   const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
   fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -337,8 +342,13 @@ async function previewAfterLaterMigration(
   } else if (newerOriginal === "scoped") {
     const scoped = archives[1]!.replace(/\.bak$/u, ".scoped.bak");
     fs.renameSync(archives[1]!, scoped);
-    const text = fs.readFileSync(newer.manifestPath, "utf8").replaceAll(archives[1]!, scoped);
-    fs.writeFileSync(newer.manifestPath, text);
+    const target = newer.manifest.targets[0]!;
+    target.plannedMoves[0]!.archivePath = scoped;
+    target.completedMoves[0]!.archivePath = scoped;
+    fs.writeFileSync(newer.manifestPath, JSON.stringify(newer.manifest, null, 2));
+  } else if (newerOriginal === "reversed-clock") {
+    newer.manifest.startedAt = new Date(Date.now() + 60_000).toISOString();
+    fs.writeFileSync(newer.manifestPath, JSON.stringify(newer.manifest, null, 2));
   } else if (newerOriginal === "captured-before-older-completed") {
     older.manifest.startedAt = new Date(Date.now() - 120_000).toISOString();
     older.manifest.completedAt = new Date(Date.now() + 10_000).toISOString();
@@ -356,7 +366,7 @@ it("offers originals superseded by a later verified migration of the same databa
   ]);
 });
 
-it.each(["missing", "truncated", "scoped"] as const)(
+it.each(["missing", "truncated", "scoped", "reversed-clock"] as const)(
   "keeps the older original when the later original is %s",
   async (newerOriginal) => {
     expect((await previewAfterLaterMigration(newerOriginal))[0]).toEqual([
