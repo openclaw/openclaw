@@ -1,11 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
+import { waitForCliSignalExit, waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   emptyMetadataSnapshot,
   metadataSnapshot,
 } from "../plugins/management-service.test-helpers.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
+import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { WizardSession } from "../wizard/session.js";
@@ -198,6 +201,38 @@ describe("Codex runtime plugin install repair", () => {
     });
 
     expect(result).toStrictEqual([reviewNotice]);
+  });
+
+  it("aborts an in-flight runtime plugin install when a CLI signal drains the exit barrier", async () => {
+    const entered = createDeferred();
+    let observedSignal: AbortSignal | undefined;
+    mocks.repairMissingPluginInstallsForIds.mockImplementation(async () => {
+      observedSignal = resolveCommandProcessSignal();
+      entered.resolve();
+      await new Promise<void>((_resolve, reject) => {
+        observedSignal?.addEventListener("abort", () => reject(new Error("install aborted")), {
+          once: true,
+        });
+      });
+      return { changes: [], warnings: [] };
+    });
+
+    const repairing = repairModelSelectionRuntimePlugins({
+      cfg: {},
+      model: "openai/gpt-5.5",
+      env: {},
+    }).catch((error: unknown) => error);
+    try {
+      await entered.promise;
+      // Without the fix the install runs outside a command process scope: no signal reaches it and
+      // the barrier waits on the install forever. With it, the drain aborts the install and settles.
+      expect(observedSignal).toBeDefined();
+      await waitForSignalExitBarriers("SIGTERM");
+      expect(observedSignal?.aborted).toBe(true);
+      expect(await repairing).toBeInstanceOf(Error);
+    } finally {
+      await waitForCliSignalExit();
+    }
   });
 
   it("does not report an existing Codex install as usable when plugins are disabled", async () => {
