@@ -383,13 +383,14 @@ describe("Reef gateway account ownership", () => {
         expect(post).toHaveBeenCalledOnce();
         const [recipient, envelope] = post.mock.calls[0]!;
         expect(recipient).toBe("molty");
-        const { body } = await openClaimed({
+        const { claim, body } = await openClaimed({
           envelope,
           self: "molty#1",
           recipientEncryptionSecretKey: peer.encryption.secretKey,
           senderSigningPublicKey: flow.options.keys.signing.publicKey,
           replayStore,
         });
+        assert(claim === "new", "expected a fresh envelope at the receiving peer");
         expect(body).toStrictEqual({ text: "Reply", replyTo: id, thread: exchangeRoot });
         // The other side can continue only with the reference it received.
         thread = body.thread;
