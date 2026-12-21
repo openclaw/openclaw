@@ -174,6 +174,27 @@ function resolveGoogleVertexMediaLocation(baseUrl: string | undefined): string {
   return location;
 }
 
+function normalizeGoogleVertexMediaBaseUrl(baseUrl: string): string {
+  const trimmed = baseUrl.replace(/\/+$/u, "");
+  try {
+    const parsed = new URL(trimmed);
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      hostname === "aiplatform.googleapis.com" ||
+      hostname.endsWith("-aiplatform.googleapis.com")
+    ) {
+      return parsed.origin;
+    }
+    if (/\/v1(?:beta1)?$/iu.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/v1(?:beta1)?$/iu, "");
+      return parsed.toString().replace(/\/+$/u, "");
+    }
+  } catch {
+    return trimmed;
+  }
+  return trimmed;
+}
+
 export async function transcribeGoogleVertexAudio(
   params: AudioTranscriptionRequest,
 ): Promise<AudioTranscriptionResult> {
@@ -217,7 +238,7 @@ export async function transcribeGoogleVertexAudio(
   }
 
   const url =
-    `${baseUrl.replace(/\/+$/u, "")}/v1/projects/${encodeURIComponent(project)}` +
+    `${normalizeGoogleVertexMediaBaseUrl(baseUrl)}/v1/projects/${encodeURIComponent(project)}` +
     `/locations/${encodeURIComponent(location)}/publishers/google/models/` +
     `${encodeURIComponent(model)}:generateContent`;
   const { prompt, generationConfig } = buildGeminiInlineMediaPromptConfig({

@@ -91,8 +91,10 @@ describe("transcribeGoogleVertexAudio", () => {
     );
     expect(provider).toMatchObject({
       id: "google-vertex",
-      autoSelect: false,
+      autoSelect: { audio: false },
       capabilities: ["audio"],
+      inheritConfiguredImageCapability: true,
+      sharedEntryCapabilities: ["image"],
       defaultModels: { audio: "gemini-2.5-flash" },
       resolveAuth: expect.any(Function),
       transcribeAudio: expect.any(Function),
@@ -139,7 +141,7 @@ describe("transcribeGoogleVertexAudio", () => {
     );
   });
 
-  it("derives location from baseUrl when GOOGLE_CLOUD_LOCATION is unset", async () => {
+  it("derives location from baseUrl and normalizes inherited official Vertex /v1 URLs", async () => {
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "");
     const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
       candidates: [{ content: { parts: [{ text: "from-baseurl" }] } }],
@@ -149,7 +151,7 @@ describe("transcribeGoogleVertexAudio", () => {
       buffer: Buffer.from("audio"),
       fileName: "voice.wav",
       apiKey: "unused",
-      baseUrl: "https://us-central1-aiplatform.googleapis.com",
+      baseUrl: "https://us-central1-aiplatform.googleapis.com/v1",
       timeoutMs: 1000,
       fetchFn,
     });
@@ -157,6 +159,27 @@ describe("transcribeGoogleVertexAudio", () => {
     expect(result).toEqual({ text: "from-baseurl", model: "gemini-2.5-flash" });
     expect(getRequest().url).toBe(
       "https://us-central1-aiplatform.googleapis.com/v1/projects/vertex-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
+    );
+  });
+
+  it("preserves intentional proxy path prefixes while normalizing trailing /v1", async () => {
+    const { fetchFn, getRequest } = createRequestCaptureJsonFetch({
+      candidates: [{ content: { parts: [{ text: "proxied-prefix" }] } }],
+    });
+
+    const result = await transcribeGoogleVertexAudio({
+      buffer: Buffer.from("audio"),
+      fileName: "voice.wav",
+      apiKey: "unused",
+      baseUrl: "https://vertex-proxy.example.com/vertex",
+      headers: { Authorization: "Bearer proxy-token" },
+      timeoutMs: 1000,
+      fetchFn,
+    });
+
+    expect(result).toEqual({ text: "proxied-prefix", model: "gemini-2.5-flash" });
+    expect(getRequest().url).toBe(
+      "https://vertex-proxy.example.com/vertex/v1/projects/vertex-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:generateContent",
     );
   });
 
