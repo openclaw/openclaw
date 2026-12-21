@@ -557,7 +557,6 @@ internal fun ChatScreen(
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val voiceNoteCommitCheckpoint = remember { ChatComposerMediaCheckpoint() }
   val captureCamera = rememberChatCameraCapture(viewModel, composerOwner, mainSessionKey)
-  val input = inputDrafts[composerOwner]
   val attachmentsByOwner by composerState.attachments.collectAsState()
   val attachments = attachmentsByOwner[composerOwner].orEmpty()
   val sendStates by composerState.sendStates.collectAsState()
@@ -810,7 +809,7 @@ internal fun ChatScreen(
               parts =
                 listOf(
                   chatOutboxQueueFailureText(),
-                  verbatimText("${input.length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
+                  verbatimText("${inputDrafts[composerOwner].length}/$CHAT_COMPOSER_MAX_SEND_CHARS"),
                 ),
             )
           }
@@ -1120,7 +1119,7 @@ internal fun ChatScreen(
         }
       },
       progressCard = progressCard,
-      value = input,
+      readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
         sendMessageTooLong = false
@@ -3324,7 +3323,7 @@ private fun ChatComposer(
   conversationHeader: @Composable (() -> Unit) -> Unit,
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
-  value: String,
+  readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
   thinkingLevel: String,
@@ -3368,6 +3367,7 @@ private fun ChatComposer(
   onAbort: () -> Unit,
   onSend: () -> Unit,
 ) {
+  val value = readValue()
   val slashCommands =
     remember(value, commands) {
       matchingSlashCommands(input = value, commands = commands)
