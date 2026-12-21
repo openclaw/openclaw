@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-migration-manifest.js";
+import { createRetainedUpdateRecovery } from "../infra/update-retained-recovery.test-support.js";
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -322,6 +323,7 @@ async function previewAfterLaterMigration(
     | "truncated"
     | "scoped"
     | "reversed-clock"
+    | "pending-recovery"
     | "captured-before-older-completed",
 ) {
   const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
@@ -349,6 +351,12 @@ async function previewAfterLaterMigration(
   } else if (newerOriginal === "reversed-clock") {
     newer.manifest.startedAt = new Date(Date.now() + 60_000).toISOString();
     fs.writeFileSync(newer.manifestPath, JSON.stringify(newer.manifest, null, 2));
+  } else if (newerOriginal === "pending-recovery") {
+    const { runId } = createUpdateRun({ trigger: "cli" }, { env });
+    finishUpdateRun(runId, { status: "failed" }, { env });
+    const runtime = { root: stateDir, nodePath: process.execPath, version: "1.0.0", buildId: null };
+    createRetainedUpdateRecovery({ runId, from: runtime, to: runtime }, { env });
+    await closeOpenClawStateDatabaseAsync();
   } else if (newerOriginal === "captured-before-older-completed") {
     older.manifest.startedAt = new Date(Date.now() - 120_000).toISOString();
     older.manifest.completedAt = new Date(Date.now() + 10_000).toISOString();
@@ -375,6 +383,13 @@ it.each(["missing", "truncated", "scoped", "reversed-clock"] as const)(
     ]);
   },
 );
+
+it("keeps both originals while an update recovery is pending", async () => {
+  expect(await previewAfterLaterMigration("pending-recovery")).toEqual([
+    ["protected", "awaiting-later-completed-update"],
+    ["protected", "awaiting-later-completed-update"],
+  ]);
+});
 
 it("orders migration originals by capture time, not completion time", async () => {
   expect(await previewAfterLaterMigration("captured-before-older-completed")).toEqual([

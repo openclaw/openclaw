@@ -153,6 +153,7 @@ export function collectRecoveryInventory(params: {
   };
   let supersededBefore = 0;
   const latestOriginalAt = new Map<string, number>();
+  let settledHistory = false;
   const manifestsDir = resolveSessionSqliteMigrationRunsDir(params.env);
   if (hasSymbolicLinkInDirectoryPath(manifestsDir)) {
     artifacts.push({
@@ -243,6 +244,7 @@ export function collectRecoveryInventory(params: {
       params.updateReceipts)
   ) {
     const history = readCompletedUpdateHistory(params.env);
+    settledHistory = Boolean(history && !history.hasPendingRecovery && !history.hasUnfinishedRun);
     supersededBefore = Math.max(
       history?.latestCompletedStartedAt ?? 0,
       history?.latestVerifiedFinishedAt ?? 0,
@@ -371,8 +373,10 @@ export function collectRecoveryInventory(params: {
         ({ target, run }) =>
           target.databaseIdentity &&
           !(
-            Math.max(supersededBefore, latestOriginalAt.get(target.sqlitePath) ?? 0) >
-            Date.parse(run.manifest.completedAt!)
+            Math.max(
+              supersededBefore,
+              settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
+            ) > Date.parse(run.manifest.completedAt!)
           ),
       )
     ) {
