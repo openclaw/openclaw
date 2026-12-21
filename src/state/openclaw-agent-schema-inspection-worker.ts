@@ -22,6 +22,7 @@ import {
   resolveSqliteInspectionBudget,
   sqliteInspectionTimeoutError,
   runSqliteReadOnlyOperation,
+  withSqliteReadOnlyWorkerScope,
 } from "../infra/sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
@@ -59,27 +60,50 @@ export async function inspectStateSchemaSnapshot(
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
 ): Promise<StateSchemaInspection> {
-  const identity = await readDatabasePathIdentity(snapshotPath);
-  const snapshotIdentity = readSqliteIntegrityFileIdentity(snapshotPath);
-  const result = await runSqliteReadOnlyOperation(
-    snapshotPath,
-    {
-      type: "stateSchema.inspectSnapshot",
-      input: { input, identity: snapshotIdentity },
-    },
-    {
-      source: "snapshot",
-      expectedIdentity: identity.key,
-      expectedBirthtime: identity.birthtime,
-      env,
-      signal,
-    },
-  );
-  if (!result.ok) {
-    throw restoreAgentSchemaInspectionError(result.error);
+  const inspect = async () => {
+    const identity = await readDatabasePathIdentity(snapshotPath);
+    const snapshotIdentity = readSqliteIntegrityFileIdentity(snapshotPath);
+    const result = await runSqliteReadOnlyOperation(
+      snapshotPath,
+      {
+        type: "stateSchema.inspectSnapshot",
+        input: { input, identity: snapshotIdentity },
+      },
+      {
+        source: "snapshot",
+        expectedIdentity: identity.key,
+        expectedBirthtime: identity.birthtime,
+        env,
+        signal,
+      },
+    );
+    if (!result.ok) {
+      throw restoreAgentSchemaInspectionError(result.error);
+    }
+    readSqliteIntegrityFileIdentity(snapshotPath, snapshotIdentity);
+    return restoreStateSchemaInspection(result.inspection);
+  };
+  if (isSqliteInspectionDeadlineOwnedByCaller()) {
+    return inspect();
   }
-  readSqliteIntegrityFileIdentity(snapshotPath, snapshotIdentity);
-  return restoreStateSchemaInspection(result.inspection);
+  const { timeoutMs, size } = readSqliteInspectionBudget("schema inspection", input.pathname);
+  const deadline = new AbortController();
+  const callerSignal = resolveSqliteInspectionSignal(signal);
+  const timeout = setTimeout(() => {
+    deadline.abort(
+      sqliteInspectionTimeoutError("schema inspection", input.pathname, timeoutMs, size),
+    );
+  }, timeoutMs);
+  timeout.unref();
+  try {
+    // This scope owns the whole inspection budget, including admission to the shared pool.
+    return await withSqliteReadOnlyWorkerScope(inspect, {
+      signal: callerSignal ? AbortSignal.any([callerSignal, deadline.signal]) : deadline.signal,
+      deadlineOwnedByCaller: true,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 function retireReader(reader: ReaderProcess): void {

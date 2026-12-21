@@ -5,7 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as sqlite from "../infra/node-sqlite.js";
 import * as sqliteInspection from "../infra/sqlite-readonly-worker.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
@@ -39,6 +41,103 @@ function observeChild() {
   child.once("close", closed);
   return { child, closed };
 }
+
+it("bounds pooled snapshot admission while preserving a caller-owned deadline", async () => {
+  const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
+  const input = {
+    pathname,
+    supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION,
+    purpose: "runtime" as const,
+  };
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(pathname) };
+  const admitted = createDeferred();
+  const spawnChild = vi.mocked(spawn).getMockImplementation()!;
+  const children: Array<ReturnType<typeof spawn>> = [];
+  const release: Array<() => void> = [];
+  const restoreReceivers: Array<() => void> = [];
+  let readers = 0;
+  const pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
+  vi.mocked(spawn).mockImplementation((...args) => {
+    const child = spawnChild(...args);
+    children.push(child);
+    const emit = child.emit.bind(child);
+    let held = false;
+    const receiving = vi.spyOn(child, "emit").mockImplementation((event, ...values) => {
+      const message: unknown = values[0];
+      if (event === "message" && message && typeof message === "object" && "result" in message) {
+        release.push(() => {
+          emit(event, ...values);
+        });
+        if (!held) {
+          held = true;
+          if (++readers === 4) {
+            admitted.resolve();
+          }
+        }
+        return true;
+      }
+      return emit(event, ...values);
+    });
+    restoreReceivers.push(() => receiving.mockRestore());
+    return child;
+  });
+  const occupied = Array.from({ length: 4 }, (_, index) =>
+    inspectStateSchemaSnapshot(input, pathname, {
+      ...env,
+      OPENCLAW_SCHEMA_READER_SLOT: String(index),
+    }),
+  );
+  const caller = new AbortController();
+  const cleanup = new AbortController();
+  let ownDeadline: ReturnType<typeof inspectStateSchemaSnapshot> | undefined;
+  let callerDeadline: ReturnType<typeof inspectStateSchemaSnapshot> | undefined;
+  try {
+    await withTestTimeout(admitted.promise, 30_000, "snapshot readers did not fill the pool");
+    using budget = vi
+      .spyOn(sqliteInspection, "readSqliteInspectionBudget")
+      .mockReturnValue({ timeoutMs: 50, size: "fixture" });
+    ownDeadline = inspectStateSchemaSnapshot(input, pathname, env, cleanup.signal);
+    let callerSettled = false;
+    callerDeadline = sqliteInspection.withSqliteReadOnlyWorkerScope(
+      () => inspectStateSchemaSnapshot(input, pathname, env),
+      { signal: caller.signal, deadlineOwnedByCaller: true },
+    );
+    void callerDeadline.then(
+      () => {
+        callerSettled = true;
+      },
+      () => {
+        callerSettled = true;
+      },
+    );
+    await expect(
+      withTestTimeout(ownDeadline, 5_000, "snapshot admission exceeded its deadline"),
+    ).rejects.toThrow("SQLite schema inspection timed out after 0.05 seconds");
+    expect(callerSettled).toBe(false);
+    expect(budget).toHaveBeenCalledTimes(1);
+    caller.abort(new Error("caller inspection deadline"));
+    await expect(callerDeadline).rejects.toThrow("caller inspection deadline");
+  } finally {
+    pressure.mockRestore();
+    caller.abort(new Error("snapshot admission test cleanup"));
+    cleanup.abort(new Error("snapshot admission test cleanup"));
+    vi.mocked(spawn).mockImplementation(spawnChild);
+    for (const restore of restoreReceivers) {
+      restore();
+    }
+    for (const resume of release) {
+      resume();
+    }
+    await Promise.allSettled([...occupied, ownDeadline, callerDeadline]);
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        const closed = once(child, "close");
+        child.kill("SIGKILL");
+        await closed;
+      }
+    }
+  }
+});
 
 it("retires a failed snapshot reader before its error permits snapshot cleanup", async () => {
   const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
