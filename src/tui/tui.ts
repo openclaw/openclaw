@@ -610,6 +610,7 @@ async function runTuiUnlocked(
     autoMessageSent: false,
     toolsExpanded: false,
     showThinking: false,
+    emojiShortcodesEnabled: true,
     connectionStatus: initialConnectionStatus,
     activityStatus: "idle",
     statusTimeout: null,
@@ -726,10 +727,17 @@ async function runTuiUnlocked(
     const slashCommands = loadedCommandsModule
       ? loadedCommandsModule.getSlashCommands(commandOptions)
       : getBootstrapSlashCommands(commandOptions);
+    const emojiShortcodesEnabled = state.emojiShortcodesEnabled !== false;
+    editor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    for (const cachedEditor of sessionEditors.values()) {
+      cachedEditor.emojiShortcodesEnabled = emojiShortcodesEnabled;
+    }
     editor.shouldSubmitAutocomplete = (text) =>
       shouldSubmitExactArgumentCompletion(text, slashCommands);
     editor.setAutocompleteProvider(
-      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath),
+      createTuiAutocompleteProvider(slashCommands, resolveUsableCwd(), autocompleteFdPath, {
+        emojiShortcodesEnabled,
+      }),
     );
   };
 
@@ -1572,6 +1580,7 @@ async function runTuiUnlocked(
     },
     cancelQueuedStartupSubmit: () => restoreQueuedStartupSubmit("canceled queued message"),
     setActivityStatus,
+    onEmojiShortcodesChanged: applyAutocompleteProvider,
     noteLocalRunId: localRunIds.note,
     noteLocalBtwRunId: localBtwRunIds.note,
     forgetLocalRunId: localRunIds.forget,

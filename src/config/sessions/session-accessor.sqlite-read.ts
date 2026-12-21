@@ -65,11 +65,11 @@ import {
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
 
-export { readTranscriptEventAtSeqInTransaction };
 export {
   createTranscriptIdentityReader,
   readTranscriptIdentityByEventId,
-} from "./session-accessor.sqlite-transcript-metadata-read.js";
+} from "./session-accessor.sqlite-projection-read.js";
+export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
   eventJson: string;

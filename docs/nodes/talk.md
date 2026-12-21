@@ -164,7 +164,7 @@ for configuration and the limits on host-enforced meeting participation.
 | Gateway-relay Talk          | Codex route: OAuth-first WebRTC; public API and unlisted routes: direct Platform-key transport |
 | Discord realtime voice      | Same Gateway bridges as Talk: Codex OAuth-first WebRTC or public Platform-key WebSocket        |
 | Voice Call and telephony    | Platform-key backend WebSocket                                                                 |
-| iOS client-owned Talk       | Implemented; GPT-Live device live verification pending                                         |
+| iOS client-owned Talk       | Native WebRTC voice; live camera with public `gpt-live-1.2`                                    |
 | Apple Watch standalone Talk | Gateway-controlled WebRTC implemented; physical Watch verification pending                     |
 | Android realtime Talk       | Gateway-advertised released routes use relay; Android live audio verification pending          |
 
