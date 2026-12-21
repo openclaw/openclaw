@@ -2,7 +2,10 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
+import { canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
+import { hasActiveSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
+import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
 import { loadCompactCronJobsPage, retireCronJobsRequest } from "../../../lib/cron/jobs.ts";
 import { createCronReadState } from "../../../lib/cron/state.ts";
 import { createGatewayConnectionLifecycle } from "../../../lib/gateway-connection-lifecycle.ts";
@@ -46,6 +49,7 @@ export function createSessionAutomationInventory(
     result: Promise<void>;
   }>();
   let readAccess = false;
+  let pauseState: "idle" | "pending" | "failed" = "idle";
   let dirty = true;
   let retryPending = false;
   const retry = createGatewayRetryOwner();
@@ -84,6 +88,7 @@ export function createSessionAutomationInventory(
 
   function reset(source: ApplicationGateway | undefined, key: string, retain = false) {
     loadedBinding = binding();
+    pauseState = "idle";
     retry.reset();
     retryPending = false;
     retireCronJobsRequest(cron);
@@ -139,6 +144,7 @@ export function createSessionAutomationInventory(
   } = {}) {
     const current = cron;
     if (
+      (pauseState === "pending" && !refresh) ||
       !readAccess ||
       !visible(isPresented) ||
       !current.connected ||
@@ -176,6 +182,85 @@ export function createSessionAutomationInventory(
     publish();
   }
 
+  const loaded = () => state().cronJobsSnapshotRevision !== null && binding() === loadedBinding;
+  const canWrite = () =>
+    canCallGatewayMethod(gateway()?.snapshot, "cron.update", "operator.write", {
+      requireAdvertisement: false,
+    });
+  const canPause = () => {
+    if (!loaded() || !canWrite() || !cron.client || !cron.cronSessionFilter) {
+      return false;
+    }
+    return cron.cronJobsHasMore
+      ? (hasActiveSessionAutomations(cron.client, cron.cronSessionFilter) ?? true)
+      : cron.cronJobs.some((job) => job.enabled && !job.autoDisabled);
+  };
+
+  async function pauseAll() {
+    const current = cron;
+    const source = gateway();
+    const { client, cronSessionFilter } = current;
+    if (
+      !source ||
+      !client ||
+      !cronSessionFilter ||
+      !canPause() ||
+      !current.canRefresh?.() ||
+      current.cronLoading ||
+      current.cronJobsLoadingMore ||
+      pauseState === "pending"
+    ) {
+      return;
+    }
+    const { hello } = source.snapshot;
+    const isCurrent = () =>
+      active &&
+      cron === current &&
+      binding() === loadedBinding &&
+      source.snapshot.client === client &&
+      source.snapshot.hello === hello &&
+      canWrite();
+    pauseState = "pending";
+    publish();
+    let failed = false;
+    try {
+      const { jobs } = await readFullCronInventory(
+        client,
+        { ...cronSessionFilter, includeDeliveryPreviews: false },
+        { refresh: true, canRead: isCurrent },
+      );
+      for (const job of jobs) {
+        if (!isCurrent()) {
+          failed = true;
+          break;
+        }
+        if (!job.enabled || job.state.autoDisabled) {
+          continue;
+        }
+        if (!canManageCronJob(source, job) || !job.configRevision) {
+          failed = true;
+          continue;
+        }
+        try {
+          await patchCronJobDefinition(client, job, { enabled: false });
+        } catch {
+          failed = true;
+        }
+      }
+    } catch {
+      failed = true;
+    }
+    if (!active || current !== cron) {
+      return;
+    }
+    dirty = true;
+    await load({ refresh: true });
+    if (active && current === cron) {
+      pauseState = failed || current.cronJobsError ? "failed" : "idle";
+      publish();
+    }
+  }
+
   const lifecycle = (
     <Show when={binding()} keyed>
       {({ source, key }) => {
@@ -185,6 +270,7 @@ export function createSessionAutomationInventory(
             return undefined;
           }
           const connection = createGatewayConnectionLifecycle(source.snapshot);
+          let writable = canWrite();
           let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
           const current = () => gateway() === source && sessionKey() === key;
           const unsubscribe = source.subscribe((snapshot) => {
@@ -193,6 +279,10 @@ export function createSessionAutomationInventory(
             }
             const nextIdentity = JSON.stringify(resolveUiConversationIdentity(snapshot, key));
             const changed = connection.transition(snapshot);
+            if (writable !== canWrite()) {
+              writable = !writable;
+              publish();
+            }
             const nextReadAccess = canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
               requireAdvertisement: false,
             });
@@ -266,7 +356,13 @@ export function createSessionAutomationInventory(
     total: () => state().cronJobsTotal,
     hasMore: () => state().cronJobsHasMore,
     loading: () => state().cronLoading || state().cronJobsLoadingMore,
-    loaded: () => state().cronJobsSnapshotRevision !== null && binding() === loadedBinding,
+    loaded,
+    canPause,
+    pauseState: () => {
+      revision();
+      return pauseState;
+    },
+    pauseAll,
     connected: () => scope().connected,
     available: () => readable() && Boolean(state().cronSessionFilter),
     readable,

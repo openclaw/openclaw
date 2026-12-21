@@ -45,6 +45,10 @@ openclaw-chat-summary-automations {
     }
   }
 
+  .chat-summary__automation-pause-all {
+    margin-inline-start: auto;
+  }
+
   .chat-summary__automation-more {
     flex: none;
     justify-self: start;

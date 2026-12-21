@@ -10,7 +10,11 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import "../../../styles/chat/automation-mobile.css";
 import "../../../styles/chat/summary-automations.css";
-import { SessionAutomationRead } from "./chat-summary-automations.tsx";
+import {
+  SessionAutomationRead,
+  SessionPauseAll,
+  SessionPauseError,
+} from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -92,6 +96,8 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
               description={t("chat.sessionAutomation.emptyHint")}
             />
           )}
+        <SessionPauseAll inventory={inventory()} />
+        <SessionPauseError inventory={inventory()} />
         <div class="session-automation-mobile__group">
           <For each={inventory().jobs()} keyed={(job) => job.id}>
             {(job) => {

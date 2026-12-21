@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Loading, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
@@ -217,13 +218,16 @@ function automationPage(name: string, count = 1): CronJobsListResult<CronCompact
   return { ...page, snapshotRevision: name, jobs: page.jobs.map(compactCronJobFixture) };
 }
 
-function automationGateway(request: ReturnType<typeof createGatewayRequestMock>) {
+function automationGateway(
+  request: ReturnType<typeof createGatewayRequestMock>,
+  scopes = ["operator.read"],
+) {
   const { gateway, publish } = createApplicationGateway();
   publish({
     ...gateway.snapshot,
     client: createTestGatewayClient(request),
     phase: "connected",
-    hello: { type: "hello-ok", protocol: 4, auth: { role: "operator", scopes: ["operator.read"] } },
+    hello: { type: "hello-ok", protocol: 4, auth: { role: "operator", scopes } },
     assistantAgentId: "main",
     sessionKey: "agent:main:arrival",
   });
@@ -448,6 +452,113 @@ it("accepts one replacement-client page while its physical session row is restor
   view.update({ selectedSession: { ...view.initial.selectedSession!, sessionId: "arrival-2" } });
   expect(view.group("automations")?.textContent).toContain("Replacement client automation");
   expect(newRequest).toHaveBeenCalledOnce();
+});
+
+it("pauses enabled session automations beyond the preview without opening them or sending chat", async () => {
+  const jobs = Array.from({ length: 52 }, (_, index) =>
+    createCronJob(`job-${index}`, `Watch ${String(index).padStart(2, "0")}`, {
+      enabled: index === 50 || index === 51,
+      schedule: { kind: "every", everyMs: 600_000 },
+      configRevision: `revision-${index}`,
+    }),
+  );
+  const pending = createDeferred<void>();
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing automation parameters");
+    }
+    if (method === "cron.list") {
+      const offset = params.offset === 50 ? 50 : 0;
+      const page = cronJobsListResponse(jobs.slice(offset, offset + 50), {
+        total: jobs.length,
+        offset,
+        hasMore: offset === 0,
+        nextOffset: offset === 0 ? 50 : null,
+      });
+      return params.compact ? { ...page, jobs: page.jobs.map(compactCronJobFixture) } : page;
+    }
+    await pending.promise;
+    const job = jobs.find((item) => item.id === params.id)!;
+    job.enabled = false;
+    return job;
+  });
+  const view = mountDetails({
+    pullRequestsGateway: automationGateway(request, ["operator.admin"]).gateway,
+  });
+  await advance();
+  const group = view.group("automations")!;
+  const pause = view.getByRole("button", { name: /Pause all/ });
+  expect(group.textContent).not.toContain("Watch 50");
+  pause.click();
+  pause.click();
+  await advance();
+  expect(pause).toHaveProperty("disabled", true);
+  expect(group.querySelector("summary")?.getAttribute("aria-expanded")).toBe("true");
+  pending.resolve();
+  await advance();
+  const pages = (compact: boolean) =>
+    [0, 50].map((offset) => [
+      "cron.list",
+      expect.objectContaining({
+        sessionKey: "agent:main:arrival",
+        sessionAgentId: "main",
+        compact,
+        offset,
+      }),
+    ]);
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ...pages(true),
+    ...pages(false),
+    [
+      "cron.update",
+      { id: "job-50", expectedConfigRevision: "revision-50", patch: { enabled: false } },
+    ],
+    [
+      "cron.update",
+      { id: "job-51", expectedConfigRevision: "revision-51", patch: { enabled: false } },
+    ],
+    ...pages(true),
+  ]);
+  expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+  expect(group.textContent).toContain("Paused");
+});
+
+it("keeps read-only automations visible and retires a pending pause on session change", async () => {
+  const inventory = createDeferred<ReturnType<typeof cronJobsListResponse>>();
+  const request = createGatewayRequestMock(async (_method, params) =>
+    isRecord(params) && params.compact ? automationPage("Release watch") : inventory.promise,
+  );
+  const { gateway, publish } = automationGateway(request);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  expect(view.getByRole("link", { name: /Release watch/ })).toBeDefined();
+  expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
+  publish({
+    ...gateway.snapshot,
+    hello: {
+      type: "hello-ok",
+      protocol: 4,
+      auth: { role: "operator", scopes: ["operator.admin"] },
+    },
+  });
+  await advance();
+  view.getByRole("button", { name: /Pause all/ }).click();
+  await advance();
+  expect(request).toHaveBeenCalledWith(
+    "cron.list",
+    expect.objectContaining({ compact: false }),
+    expect.anything(),
+  );
+  view.update({
+    sessionKey: "agent:main:other",
+    selectedSession: { key: "agent:main:other", kind: "direct", sessionId: "other" },
+  });
+  await advance();
+  inventory.resolve(cronJobsListResponse([createCronJob("scheduled-0", "Release watch")]));
+  await advance();
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+  expect(view.getByRole("button", { name: /Pause all/ })).toHaveProperty("disabled", false);
+  expect(view.queryByRole("alert")).toBeNull();
 });
 
 it("resets reveals on physical identity changes without reapplying a pending reveal", async () => {

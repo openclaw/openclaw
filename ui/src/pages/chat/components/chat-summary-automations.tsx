@@ -68,6 +68,37 @@ export function SessionAutomationRead(props: {
   );
 }
 
+export function SessionPauseAll(props: { inventory: SessionAutomationInventory }) {
+  const pending = () => props.inventory.pauseState() === "pending";
+  return (
+    <Show when={pending() || props.inventory.canPause()}>
+      <button
+        type="button"
+        class="chat-summary__automation-pause-all"
+        disabled={pending() || props.inventory.loading()}
+        aria-label={t("chat.sessionAutomation.pauseAllLabel")}
+        onClick={(event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          void props.inventory.pauseAll();
+        }}
+      >
+        {pending() ? t("chat.sessionAutomation.pausing") : t("chat.sessionAutomation.pauseAll")}
+      </button>
+    </Show>
+  );
+}
+
+export function SessionPauseError(props: { inventory: SessionAutomationInventory }) {
+  return (
+    <Show when={props.inventory.pauseState() === "failed" && props.inventory.canPause()}>
+      <div class="chat-summary__automation-error" role="alert">
+        {t("chat.sessionAutomation.pauseFailed")}
+      </div>
+    </Show>
+  );
+}
+
 type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
   inventory?: SessionAutomationInventory;
   cached?: ChatDetailsSnapshot["automations"];
@@ -253,6 +284,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     );
   const content = () => (
     <div class="chat-summary__automations" aria-busy={pending() ? "true" : "false"}>
+      <SessionPauseError inventory={inventory} />
       <For each={props.desktop && !props.desktop.expanded ? [] : jobs()} keyed={(job) => job.id}>
         {(job) => {
           let row: HTMLAnchorElement | undefined;
@@ -360,6 +392,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   <summary class="chat-details__caption">
                     {t("chat.sessionDetails.automations")}
                     <Icon name="chevronDown" />
+                    <SessionPauseAll inventory={inventory} />
                   </summary>
                   {content()}
                 </details>
@@ -369,6 +402,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                 <ChatDetailsDesktopSection
                   section="automations"
                   title={t("chat.sessionDetails.automations")}
+                  metadata={desktop().expanded && <SessionPauseAll inventory={inventory} />}
                   expanded={desktop().expanded}
                   presented={props.presented}
                   onExpandedChange={(expanded) => desktop().onExpandedChange(expanded)}

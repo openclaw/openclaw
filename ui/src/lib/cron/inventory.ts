@@ -87,15 +87,29 @@ export function readCronInventory(
       ),
     );
   }
+  return readFullCronInventory(client, params, options).then((page) =>
+    selectPage(
+      page,
+      params,
+      (job) => job.state.lastRunStatus ?? job.state.lastStatus,
+      (jobs) => sortCronJobs(jobs, params.sortBy ?? "nextRunAtMs", params.sortDir ?? "asc"),
+    ),
+  );
+}
+
+export function readFullCronInventory(
+  client: GatewayBrowserClient,
+  params: Omit<CronListParams, "compact">,
+  options: ReadOptions = {},
+) {
   const owner = getCronInventory(client);
-  return readRows(client, owner, owner.full, inventoryQuery(params), updateFull, options).then(
-    (page) =>
-      selectPage(
-        page,
-        params,
-        (job) => job.state.lastRunStatus ?? job.state.lastStatus,
-        (jobs) => sortCronJobs(jobs, params.sortBy ?? "nextRunAtMs", params.sortDir ?? "asc"),
-      ),
+  return readRows(
+    client,
+    owner,
+    owner.full,
+    inventoryQuery({ ...params, compact: false }),
+    updateFull,
+    options,
   );
 }
 
@@ -315,6 +329,20 @@ function queryKey(params: CronListParams) {
   );
 }
 
+function cachedCronInventory(client: GatewayBrowserClient, params: CronListParams) {
+  const owner = getCronInventory(client);
+  const key = queryKey(inventoryQuery(params));
+  return params.compact ? owner.compact.get(key)?.value : owner.full.get(key)?.value;
+}
+
+export function hasActiveSessionAutomations(
+  client: GatewayBrowserClient,
+  session: { sessionKey: string; sessionAgentId: string },
+) {
+  const page = cachedCronInventory(client, { ...session, compact: true });
+  return page?.jobs.some((job) => job.enabled);
+}
+
 export function cronInventoryHasJob(
   client: GatewayBrowserClient,
   params: CronListParams,
@@ -327,9 +355,6 @@ export function cronInventoryHasJob(
   ) {
     return false;
   }
-  const owner = getCronInventory(client);
-  const source = inventoryQuery(params);
-  const key = queryKey(source);
-  const page = params.compact ? owner?.compact.get(key)?.value : owner?.full.get(key)?.value;
+  const page = cachedCronInventory(client, params);
   return page?.jobs.some((job) => job.id === payload.jobId) === true;
 }

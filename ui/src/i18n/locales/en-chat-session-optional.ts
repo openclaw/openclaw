@@ -37,6 +37,10 @@ const catalog = {
     sessionAutomation: {
       created: "Created",
       pause: "Pause",
+      pauseAll: "Pause all",
+      pauseAllLabel: "Pause all automations in this session",
+      pausing: "Pausing…",
+      pauseFailed: "Couldn’t pause all automations. Check your access and try again.",
       resume: "Resume",
       open: "Open automation",
       pausedSchedule: "Paused · {schedule}",

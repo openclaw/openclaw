@@ -18,13 +18,13 @@ conversation: a sheet or panel you opened stays behind when you switch sessions
 or return to one, and a saved desktop layout never opens a sheet by itself.
 Desktop keeps the **Layout** menu and separate **Details** control.
 
-Details keeps session metadata visible. Pull requests and automations appear
-expanded when they contain items; empty sections are omitted entirely. You can
-collapse populated sections without ordinary updates reopening them. Loading or
-failed automation reads show their status and retry action without an empty
-disclosure. Task progress remains independently collapsible. If the connection
-drops, progress shows **Disconnected · Activity may be outdated** while keeping
-the saved steps visible. A failed refresh keeps the last update and offers a retry.
+**Details** shows populated pull requests and automations expanded. Updates respect
+collapsed sections. Under **Automations**, **Pause all** pauses future runs of every
+automation you can manage in this session, including those behind **Show more**.
+It uses no model tokens. List errors offer a retry.
+
+Task progress collapses independently. A disconnect shows **Disconnected · Activity
+may be outdated**. Failed refreshes keep the saved steps and offer a retry.
 
 ## OpenClaw system care
 
