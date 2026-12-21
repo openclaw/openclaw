@@ -94,18 +94,19 @@ openclaw agents add <name>
 
 ### Guided default
 
-Fresh local interactive onboarding offers **Quick start** and **Custom setup**
-after a one-line pointer to the [security guide](/gateway/security). Quick start
-records the security acknowledgment; Custom setup shows the full security note
-and asks for confirmation. Quick start uses full access, leaves telemetry
-consent unset, and skips memory import and app recommendations. Custom setup
-keeps the telemetry choice, access mode, and optional setup prompts. Both lanes
-require an explicit provider choice before a live completion or any provider
-installation, model selection, or credential write.
+**Quick start** records the security acknowledgment, uses full access, leaves
+telemetry consent unset, and skips memory import and app recommendations.
+**Custom setup** asks you to confirm the full security notice and choose
+telemetry and access settings. Both flows wait for your provider choice before
+testing, installing a provider, selecting a model, or saving credentials.
+
+On macOS, the CLI can send app names to ClawHub search and your configured
+model for recommendations. Set `wizard.appRecommendations` to `false` to
+disable CLI recommendations.
 
 Quick start follows this path:
 
-1. Choose **Quick start** after the one-line security pointer.
+1. Choose **Quick start** after the [security guide](/gateway/security) link.
 2. OpenClaw detects configured models, API-key environment variables, supported
    local AI CLIs, and tool-capable models already loaded in reachable Ollama or
    LM Studio servers on the Gateway host. Detection never downloads a model. Pi

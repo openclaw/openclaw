@@ -7,13 +7,15 @@ title: "Getting started"
 ---
 
 Install OpenClaw, run onboarding, and chat with your AI assistant in about 5
-minutes. By the end you will have a running Gateway, configured auth, and a
-working chat session.
+minutes. By the end you will have a running Gateway and a working chat session.
 
 ## What you need
 
 - **Node.js 24.16.0+ on 24.x, or 26.1.0+** (Node 26 is recommended; use 24.24.0+/26.15.1+ for the security fixes)
-- **An existing Claude Code or Codex CLI login, or a provider API key** — onboarding can reuse it
+- **A chat model.** Reuse a Claude Code or Codex CLI login or a provider API key.
+  No account? Use a [local model](/gateway/local-models) with Llama, llama.cpp,
+  LM Studio, or Ollama. On a Mac, Apple Foundation Models can help with setup
+  but cannot run agent chat.
 
 <Tip>
 Check your Node version with `node --version`.
@@ -28,18 +30,17 @@ Need to install Node? See [Node setup](/install/node).
 npx openclaw@latest
 ```
 
-On a fresh install, choose **Quick start** after a one-line pointer to the
-[security guide](/gateway/security). That is the only onboarding prompt when
-usable AI access is already available: OpenClaw
-finds an existing Claude Code or Codex CLI login or API key, verifies it with a
-real completion, saves the config, and opens the web dashboard.
+On a fresh install, review the [security guide](/gateway/security) and choose
+**Quick start**. Pick one agent or a team, then select a detected connection
+or another provider. OpenClaw checks your choice with a real reply.
 
-Quick start then asks **Keep OpenClaw running in the background?** Yes installs
-a copy of the same OpenClaw version under `~/.openclaw` and runs the Gateway as a
-background service from it, so clearing the npx cache does not stop it. No keeps
-the Gateway in this terminal until you press **Ctrl+C**; your config stays
-saved. If no detected route works, onboarding opens manual provider setup.
-Choose **Custom setup** to walk through all guided options instead.
+If asked **Keep OpenClaw running in the background?**, choose **Yes** to install
+the same version under `~/.openclaw` and run the Gateway as a service that
+survives clearing the npx cache. **No** keeps it in this terminal until you
+press **Ctrl+C**. Your settings stay saved either way.
+
+You can skip [memory embeddings](/start/onboarding#memory-embeddings).
+Choose **Custom setup** instead of Quick start for all guided options.
 
 To keep the Gateway running in the background later, install the CLI below and
 run `openclaw gateway install`, then `openclaw gateway start` to wait until it
@@ -78,7 +79,9 @@ is ready. Run `openclaw` for the TUI or
     **Quick start** to reuse detected AI access and open the dashboard, or
     **Custom setup** for the full guided flow. Provider sign-in and optional
     setup can take longer. Return later with `openclaw configure` for
-    additional settings. `openclaw onboard --classic` opens the classic
+    additional settings. To verify or change your model, run `openclaw onboard`
+    again. On a configured install, it skips **Quick start** and offers your
+    current model first. `openclaw onboard --classic` opens the classic
     step-by-step wizard instead.
 
     See [Onboarding](/start/onboarding#cli-onboarding) for the full reference.
