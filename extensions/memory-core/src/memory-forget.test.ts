@@ -585,7 +585,7 @@ describe("memory forget", () => {
       "# src/config/sessions/main/target\nKeep these notes.\n",
       `- ${example} See [main/sessions/main/other#L2-L4].\n` +
         `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
-        `- [main/sessions/main/target#L1] See [minutes](./sessions/main/other#L2) ${marker}\n` +
+        `- [main/sessions/main/target#L1] See [minutes](./main/sessions/main/other#L2) ${marker}\n` +
         `- [main/sessions/main/target#L1] https://events.example.org/sessions/keynote [conversation](sessions/main/other) ${marker}\n`,
     ]) {
       expect(scrub(content)).toBe(content);
