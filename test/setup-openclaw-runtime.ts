@@ -421,6 +421,8 @@ afterEach(async ({ task }) => {
   // A beforeAll Gateway owns its registry until shutdown; case-created or replaced owners still reset.
   if (!suiteOwner || (await readLiveGatewayRegistryOwner()) !== suiteOwner) {
     await installDefaultPluginRegistry();
+  } else {
+    await settlePluginCacheRetirements();
   }
 });
 

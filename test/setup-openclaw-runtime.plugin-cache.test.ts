@@ -39,65 +39,105 @@ async function loadRuntimeSetupHooks() {
   return { context, capture, cleanup };
 }
 
-it.each([false, true])(
-  "joins retired plugin caches in the registered runtime reset (cleanup fails: %s)",
-  async (fails) => {
+it.each(
+  [false, true].flatMap((fails) => [false, true].map((retainsOwner) => ({ fails, retainsOwner }))),
+)(
+  "joins retired plugin caches without a loaded model runtime (cleanup fails: $fails, retains suite owner: $retainsOwner)",
+  async ({ fails, retainsOwner }) => {
     const { context, capture, cleanup } = await loadRuntimeSetupHooks();
-    await capture(context);
-    const { getProcessPluginCache, retainPluginCacheInstance, waitForPluginCacheRetirement } =
-      await import("../src/plugins/plugin-cache.js");
+    const {
+      getProcessPluginCache,
+      getPluginCacheRetention,
+      resetPluginCache,
+      retainPluginCacheInstance,
+      waitForPluginCacheRetirement,
+    } = await import("../src/plugins/plugin-cache.js");
     const { PluginInstance } = await import("../src/plugins/plugin-instance.js");
-    const entered = createDeferredCore();
-    const finish = createDeferredCore();
-    const failure = new Error("synthetic plugin retirement failure");
-    const instance = new PluginInstance("runtime-reset-fixture");
-    instance.lifecycle.onDispose(async () => {
-      entered.resolve();
-      await finish.promise;
-      if (fails) {
-        throw failure;
-      }
-    });
-    retainPluginCacheInstance(instance, getProcessPluginCache());
-    let settled = false;
-    const result = cleanup(context).then(
-      () => {
-        settled = true;
-        return undefined;
-      },
-      (error: unknown) => {
-        settled = true;
-        return error;
-      },
-    );
+    const { createEmptyPluginRegistry } = await import("../src/plugins/registry-empty.js");
+    const { createPluginRegistryOwner, getActivePluginRegistry, setActivePluginRegistry } =
+      await import("../src/plugins/runtime.js");
+    const registry = createEmptyPluginRegistry();
+    if (retainsOwner) {
+      setActivePluginRegistry(registry);
+    }
+    const owner = retainsOwner ? createPluginRegistryOwner(registry) : undefined;
+    // An unloaded model runtime must not consume the retirement result before this cleanup does.
+    const runtimeApiKey = Symbol.for("openclaw.preparedModelRuntimeTestApi");
+    const previousApi = Object.getOwnPropertyDescriptor(globalThis, runtimeApiKey);
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        result,
-        "Runtime cleanup settled before entering plugin disposal",
-      );
-      expect(settled).toBe(false);
-      finish.resolve();
-      if (fails) {
-        const error = await result;
-        expect(error).toBeInstanceOf(AggregateError);
-        if (!(error instanceof AggregateError)) {
-          throw new Error("Runtime cleanup did not report the plugin retirement failure");
+      expect(Reflect.deleteProperty(globalThis, runtimeApiKey)).toBe(true);
+      await capture(context);
+      const entered = createDeferredCore();
+      const finish = createDeferredCore();
+      const failure = new Error("synthetic plugin retirement failure");
+      const instance = new PluginInstance("runtime-reset-fixture");
+      instance.lifecycle.onDispose(async () => {
+        entered.resolve();
+        await finish.promise;
+        if (fails) {
+          throw failure;
         }
-        expect(error.errors).toEqual([
-          { pluginId: "runtime-reset-fixture", hookId: "instance", error: failure },
-        ]);
-      } else {
-        await expect(result).resolves.toBeUndefined();
-      }
-      await expect(waitForPluginCacheRetirement()).resolves.toEqual({
-        cleanupCount: 0,
-        failures: [],
       });
+      const cache = getProcessPluginCache();
+      retainPluginCacheInstance(instance, cache);
+      if (retainsOwner) {
+        expect(getPluginCacheRetention(cache)).toBeUndefined();
+        resetPluginCache();
+      }
+      let settled = false;
+      const result = cleanup(context).then(
+        () => {
+          settled = true;
+          return undefined;
+        },
+        (error: unknown) => {
+          settled = true;
+          return error;
+        },
+      );
+      try {
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          result,
+          "Runtime cleanup settled before entering plugin disposal",
+        );
+        expect(settled).toBe(false);
+        finish.resolve();
+        if (fails) {
+          const error = await result;
+          expect(error).toBeInstanceOf(AggregateError);
+          if (!(error instanceof AggregateError)) {
+            throw new Error("Runtime cleanup did not report the plugin retirement failure");
+          }
+          expect(error.errors).toEqual([
+            { pluginId: "runtime-reset-fixture", hookId: "instance", error: failure },
+          ]);
+        } else {
+          await expect(result).resolves.toBeUndefined();
+        }
+        if (retainsOwner) {
+          expect(getActivePluginRegistry()).toBe(registry);
+          expect(owner?.registry).toBe(registry);
+        }
+        await expect(waitForPluginCacheRetirement()).resolves.toEqual({
+          cleanupCount: 0,
+          failures: [],
+        });
+      } finally {
+        finish.resolve();
+        await result;
+        await waitForPluginCacheRetirement();
+      }
     } finally {
-      finish.resolve();
-      await result;
-      await waitForPluginCacheRetirement();
+      try {
+        await owner?.close();
+      } finally {
+        if (previousApi) {
+          Object.defineProperty(globalThis, runtimeApiKey, previousApi);
+        } else {
+          Reflect.deleteProperty(globalThis, runtimeApiKey);
+        }
+      }
     }
   },
 );
