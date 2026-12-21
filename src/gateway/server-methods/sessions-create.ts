@@ -362,6 +362,54 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const requestedExecNode = normalizeOptionalString(p.execNode);
     let requestedProjectId = normalizeOptionalString(p.projectId);
     let requestedProjectGitUrl = p.projectGitUrl;
+    let inheritedParentKey: string | undefined;
+    if (
+      parentSessionKey &&
+      !requestedCwd &&
+      !requestedProjectId &&
+      !requestedProjectGitUrl &&
+      !repository &&
+      !deviceFolder &&
+      !requestedExecNode &&
+      !catalogId &&
+      p.worktreeSource !== "empty"
+    ) {
+      const parentAgent = resolveRequestedGlobalAgentId(cfg, parentSessionKey);
+      if (!parentAgent.ok) {
+        return respond(false, undefined, parentAgent.error);
+      }
+      if (parentAgent.agentId === explicitlyRequestedAgent.agentId) {
+        const parent = await loadGatewaySessionEntryReadOnlyInWorker({
+          cfg,
+          key: parentSessionKey,
+          agentId: parentAgent.agentId,
+          assertActive: commitGuard,
+        });
+        const entry = parent.entry;
+        if (entry && !entry.execNode && !entry.execHost && !entry.deviceFolder) {
+          const managedParent =
+            entry.worktree ||
+            entry.repositoryWorkspaceId ||
+            entry.pendingWorktree ||
+            entry.pendingProjectGitUrl;
+          if (managedParent) {
+            p.worktree ??= true;
+            if (p.worktree === true) {
+              inheritedParentKey = parentSessionKey;
+            }
+          }
+          if (!managedParent || p.worktree === false) {
+            if (entry.projectId) {
+              p.projectId = entry.projectId;
+              requestedProjectId = entry.projectId;
+            } else if (entry.spawnedCwd ?? entry.sessionRoot) {
+              p.cwd = entry.spawnedCwd ?? entry.sessionRoot;
+              requestedCwd = p.cwd;
+            }
+          }
+        }
+      }
+    }
     const projectPreparationError = validateSessionProjectPreparation({
       cwd: requestedCwd,
       execNode: requestedExecNode,
@@ -549,7 +597,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         !projectRoot &&
         !requestedCwd &&
         !requestedProjectGitUrl &&
-        spawnAgentId === agentId;
+        (inheritedParentKey !== undefined || spawnAgentId === agentId);
       prepareLifecycle = async (lifecycleTarget) => {
         const caller = creationParams.worktree === true && (await setupCaller());
         const setup = caller && sessionWorktreeSetupRequest(caller);
@@ -557,7 +605,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           cfg,
           target: lifecycleTarget,
           workspace: emptyWorkspace ? { kind: "empty" } : (projectRoot ?? requestedCwd),
-          inheritParentKey: inheritParentWorktree ? spawnRequesterSessionKey : undefined,
+          inheritParentKey: inheritParentWorktree
+            ? (inheritedParentKey ?? spawnRequesterSessionKey)
+            : undefined,
           inheritedRepositoryAuthority: inheritParentWorktree
             ? (await spawnRepositoryOperator)?.authority
             : undefined,
