@@ -380,7 +380,7 @@ export function createSqliteReadOnlyWorkerPool(
           if (
             !stateful &&
             ((options.mode === "operation" &&
-              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type)) ||
+              sqliteReadOnlyOperationRequiresProcessRetirement(options.command.type, value)) ||
               !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources)
           ) {
             await closeSlot(selected);

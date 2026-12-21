@@ -1,4 +1,5 @@
-import { execFile, fork } from "node:child_process";
+import { execFile, fork, spawn } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,13 +12,17 @@ import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-supp
 import { withEnvAsync } from "../test-utils/env.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "./openclaw-agent-db-contract.js";
 import { OpenClawAgentDatabaseMediaMigrationRequiredError } from "./openclaw-agent-db-migration-required.js";
-import { createAgentSchemaInspectionWorker } from "./openclaw-agent-schema-inspection-worker.js";
+import {
+  createAgentSchemaInspectionWorker,
+  inspectStateSchemaSnapshot,
+} from "./openclaw-agent-schema-inspection-worker.js";
 import { preflightAgentDatabasesBounded } from "./openclaw-database-preflight-agent-scheduler.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, fork: vi.fn(actual.fork) };
+  const mocked = { ...actual, fork: vi.fn(actual.fork), spawn: vi.fn(actual.spawn) };
+  return { ...mocked, default: mocked };
 });
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -34,6 +39,46 @@ function observeChild() {
   child.once("close", closed);
   return { child, closed };
 }
+
+it("retires a failed snapshot reader before its error permits snapshot cleanup", async () => {
+  const pathname = createSource("CREATE TABLE probe(value TEXT); PRAGMA user_version = 1;");
+  const preload = path.join(path.dirname(pathname), "fail-state-snapshot-close.cjs");
+  fs.writeFileSync(
+    preload,
+    `const { DatabaseSync } = require('node:sqlite');
+const close = DatabaseSync.prototype.close;
+DatabaseSync.prototype.close = function(...args) {
+  if (this.location() === ${JSON.stringify(pathname)}) {
+    throw new Error('synthetic state snapshot close failure');
+  }
+  return close.apply(this, args);
+};`,
+  );
+  const started = vi.mocked(spawn).mock.results.length;
+  try {
+    await withEnvAsync(sqliteWorkerPreloadEnv(preload), async () => {
+      await expect(
+        inspectStateSchemaSnapshot(
+          { pathname, supportedVersion: OPENCLAW_STATE_SCHEMA_VERSION, purpose: "runtime" },
+          pathname,
+          { ...process.env, OPENCLAW_STATE_DIR: path.dirname(pathname) },
+        ),
+      ).rejects.toThrow("synthetic state snapshot close failure");
+      const child = vi.mocked(spawn).mock.results.at(-1)?.value;
+      expect(child).toBeDefined();
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+      fs.unlinkSync(pathname);
+    });
+  } finally {
+    for (const { value: child } of vi.mocked(spawn).mock.results.slice(started)) {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const closed = once(child, "close");
+        child.kill("SIGKILL");
+        await closed;
+      }
+    }
+  }
+});
 
 it("reads the agent floor without projecting ownership for a newer store", async () => {
   const supportedVersion = OPENCLAW_AGENT_SCHEMA_VERSION;

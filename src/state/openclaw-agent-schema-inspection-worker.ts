@@ -21,12 +21,15 @@ import {
   readSqliteInspectionBudget,
   resolveSqliteInspectionBudget,
   sqliteInspectionTimeoutError,
+  runSqliteReadOnlyOperation,
 } from "../infra/sqlite-readonly-worker.js";
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
+import { readDatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { agentSchemaMetadataKey } from "./openclaw-agent-db-metadata.js";
 import {
   restoreAgentSchemaInspectionError,
+  restoreStateSchemaInspection,
   type AgentSchemaInspectionResponse,
 } from "./openclaw-agent-schema-inspection-response.js";
 import type {
@@ -49,6 +52,33 @@ type ReaderProcess = {
 };
 
 export type AgentSchemaInspectionSnapshot = { pathname: string; identity: FileIdentityStat };
+
+export async function inspectStateSchemaSnapshot(
+  input: StateSchemaInspectionInput,
+  snapshotPath: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<StateSchemaInspection> {
+  const identity = await readDatabasePathIdentity(snapshotPath);
+  const result = await runSqliteReadOnlyOperation(
+    snapshotPath,
+    {
+      type: "stateSchema.inspectSnapshot",
+      input: { input, identity: readSqliteIntegrityFileIdentity(snapshotPath) },
+    },
+    {
+      source: "snapshot",
+      expectedIdentity: identity.key,
+      expectedBirthtime: identity.birthtime,
+      env,
+      signal,
+    },
+  );
+  if (!result.ok) {
+    throw restoreAgentSchemaInspectionError(result.error);
+  }
+  return restoreStateSchemaInspection(result.inspection);
+}
 
 function retireReader(reader: ReaderProcess): void {
   if (reader.retired) {
@@ -307,12 +337,7 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
                 kill();
                 return;
               }
-              response.resolve({
-                ...stateInspection,
-                inspectionErrors: stateInspection.inspectionErrors.map(
-                  restoreAgentSchemaInspectionError,
-                ),
-              });
+              response.resolve(restoreStateSchemaInspection(stateInspection));
               return;
             }
             const inspection = message.inspection;

@@ -1,5 +1,6 @@
 import type { AgentDeletionSessionStoreAbsentReadOperations } from "../agents/agent-delete-session-store-safety.worker-contract.js";
 import type { StartupSessionReadHandlers } from "../commands/doctor/shared/startup-session-read.worker-contract.js";
+import type { stateSchemaSnapshotReadOperations } from "../state/openclaw-state-schema-snapshot.worker.js";
 import type { startupMetadataReadOperations } from "../state/startup-metadata-live-read.worker.js";
 import {
   createWorkerOperationRegistry,
@@ -15,7 +16,8 @@ export type SqliteReadOnlyOperations = WorkerOperations<
   typeof immutableInstallReadOperations &
     typeof pageCacheReadOperations &
     StartupSessionReadHandlers &
-    typeof startupMetadataReadOperations
+    typeof startupMetadataReadOperations &
+    typeof stateSchemaSnapshotReadOperations
 > &
   DatabaseStoreLiveReadOperations &
   DeferredSessionTranscriptReadOperations &
@@ -25,6 +27,10 @@ export const sqliteReadOnlyOperations = createWorkerOperationRegistry<
   SqliteReadOnlyOperations,
   SqliteReadOnlyOperationExecutionContext
 >({
+  stateSchema: () =>
+    import("../state/openclaw-state-schema-snapshot.worker.js").then(
+      (module) => module.stateSchemaSnapshotReadOperations,
+    ),
   startupMetadata: () =>
     import("../state/startup-metadata-live-read.worker.js").then(
       (module) => module.startupMetadataReadOperations,
