@@ -1,4 +1,8 @@
 import { createServer, type Server, type ServerResponse } from "node:http";
+import {
+  collectErrorGraphCandidates,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
@@ -66,6 +70,17 @@ vi.mock("./auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auth.js")>()),
   getGoogleChatAccessToken: vi.fn(async () => proofToken),
 }));
+
+const transportConfig = {
+  channels: {
+    googlechat: {
+      serviceAccount: {
+        client_email: "transport@example.test",
+        private_key: "not-a-real-key",
+      },
+    },
+  },
+};
 
 const account = {
   accountId: "default",
@@ -314,6 +329,42 @@ describe("Google Chat real guarded transport", () => {
     });
   });
 
+  it.each(["007", "spaces/BBB/threads/other"])(
+    "rejects saved Google Chat thread %s permanently before dispatch",
+    async (threadId) => {
+      const { withDurableGoogleChatTransport } =
+        await import("./durable-transport.test-support.js");
+      await withDurableGoogleChatTransport("googlechat-saved-thread", async (send) => {
+        const onPlatformSendDispatch = vi.fn(async () => undefined);
+        const result = await send({
+          cfg: transportConfig,
+          channel: "googlechat",
+          accountId: "default",
+          to: "spaces/AAA",
+          threadId,
+          replyToId: "spaces/AAA/threads/root",
+          payloads: [{ text: "reply" }],
+          onPlatformSendDispatch,
+        });
+        expect(onPlatformSendDispatch).not.toHaveBeenCalled();
+        expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+        expect(result).not.toHaveProperty("receipt");
+        expect(result.status).toBe("failed");
+        if (result.status !== "failed") {
+          throw new Error("Expected rejection of the saved thread");
+        }
+        const errors = collectErrorGraphCandidates(result.error, (error) => [error.cause]);
+        const rejection = errors.find(
+          (error) => error instanceof PlatformMessageNotDispatchedError,
+        );
+        expect(rejection).toMatchObject({
+          message: expect.stringContaining("--thread-id"),
+          retryable: false,
+        });
+      });
+    },
+  );
+
   it.each([undefined, "spaces/AAA/threads/root"])(
     "delivers every task-list chunk through the SDK to the selected destination (%s)",
     async (threadId) => {
@@ -353,16 +404,7 @@ describe("Google Chat real guarded transport", () => {
           await withTransportServer(server, async () => {
             const paragraph = "A".repeat(31_998);
             const result = await sendDurableMessageBatch({
-              cfg: {
-                channels: {
-                  googlechat: {
-                    serviceAccount: {
-                      client_email: "transport@example.test",
-                      private_key: "not-a-real-key",
-                    },
-                  },
-                },
-              },
+              cfg: transportConfig,
               channel: "googlechat",
               accountId: "default",
               to: "spaces/AAA",

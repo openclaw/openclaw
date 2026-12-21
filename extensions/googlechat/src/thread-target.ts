@@ -1,3 +1,5 @@
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+
 const THREAD_NAME = /^spaces\/[^/\s?#]+\/threads\/[^/\s?#]+$/u;
 
 function matchesThread(space: string, name: string) {
@@ -5,8 +7,9 @@ function matchesThread(space: string, name: string) {
 }
 
 function invalidThread() {
-  return new Error(
+  return new PlatformMessageNotDispatchedError(
     "Set --thread-id to spaces/{space}/threads/{thread} in the target Google Chat space.",
+    { cause: undefined, retryable: false },
   );
 }
 
