@@ -1,5 +1,5 @@
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { isAlias, isNode, parseDocument } from "yaml";
+import { isAlias, isMap, isNode, parseDocument } from "yaml";
 import type { MdAst } from "./ast.js";
 import { OcPathEditError } from "./edit-error.js";
 import { replaceMdSource } from "./emit.js";
@@ -20,23 +20,45 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const offset = sourceLineOffset(ast.raw, existing.line);
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
-    const value = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+    const doc = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+      keepSourceTokens: true,
       prettyErrors: false,
       logLevel: "silent",
-    }).get(existing.key, true);
+    });
+    const value = doc.get(existing.key, true);
     if (prefix === undefined || !isNode(value) || !value.range) {
       throw new OcPathEditError("unresolved");
     }
     const end = value.range[1];
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
-    const anchor = !isAlias(value) && value.anchor ? `&${value.anchor} ` : "";
+    let leading = prefix.endsWith(":") ? " " : "";
+    if (value.commentBefore != null) {
+      // Preserve the original comments, indentation and anchor, but drop the old value's type tag.
+      const start = value.range[0];
+      leading = source.slice(prefix.length, start);
+      const pair = isMap(doc.contents)
+        ? doc.contents.items.find((item) => item.value === value)
+        : undefined;
+      const tag = pair?.srcToken?.sep?.find((token) => token.type === "tag");
+      if (tag && "source" in tag) {
+        leading =
+          source.slice(prefix.length, tag.offset) +
+          source.slice(tag.offset + tag.source.length, start).replace(/^[ \t]*/, "");
+      }
+      // An indentless sequence can start at column one. Its replacement string cannot.
+      if (/[\r\n]$/.test(leading)) {
+        leading += "  ";
+      }
+    } else if (!isAlias(value) && value.anchor) {
+      leading += `&${value.anchor} `;
+    }
     const idx = ast.frontmatter.indexOf(existing);
     return replaceMdSource(
       ast,
       offset + prefix.length,
       offset + end,
-      (prefix.endsWith(":") ? " " : "") + anchor + formatFrontmatterValue(newValue) + separator,
+      leading + formatFrontmatterValue(newValue) + separator,
       (shifted) => ({
         ...shifted,
         frontmatter: shifted.frontmatter.map((entry, index) =>
