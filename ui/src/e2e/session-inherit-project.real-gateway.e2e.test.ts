@@ -199,18 +199,18 @@ suite.define(() => {
         path: projectRoot,
         name: "Inherited project",
       });
-      const parent = await client.request<{ key: string; entry: { spawnedCwd?: string } }>(
-        "sessions.create",
-        {
-          key: "agent:main:inherit-parent",
-          agentId: "main",
-          projectId: project.id,
-          worktree: true,
-          worktreeName: "inherit-parent",
-          worktreeBaseRef: "main",
-          label: "Inherited parent",
-        },
-      );
+      const parent = await client.request<{
+        key: string;
+        entry: { spawnedCwd?: string; worktree?: { id: string } };
+      }>("sessions.create", {
+        key: "agent:main:inherit-parent",
+        agentId: "main",
+        projectId: project.id,
+        worktree: true,
+        worktreeName: "inherit-parent",
+        worktreeBaseRef: "main",
+        label: "Inherited parent",
+      });
       const parentCwd = parent.entry.spawnedCwd!;
       expect(parentCwd).not.toBe(projectRoot);
       await sendAndWait(client, parent.key, "Read the project file.");
