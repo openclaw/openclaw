@@ -38,7 +38,6 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
-import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -69,6 +68,7 @@ import { hasInboundAudio } from "./inbound-media.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import {
+  canOfferLogs,
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
@@ -228,17 +228,11 @@ export async function executePreparedReplyRun(
     sourceCanRecoverHere && preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
   const authority = opts?.operatorAuthority;
   // Channel command permission alone does not establish access to the Control UI.
-  const linkedRecipient =
-    sourceCanRecoverHere &&
-    replyRoute.chatType === "direct" &&
-    authority?.channelRecoverySource &&
-    authority.canonicalIdentity &&
-    !authority.participationCeiling
-      ? authority
-      : undefined;
+  const canViewLogs = sourceCanRecoverHere && canOfferLogs(authority, replyRoute.chatType);
   const canOfferFallbackSetting =
     canChangeModel &&
-    linkedRecipient?.grant.owner === true &&
+    canViewLogs &&
+    authority?.grant.owner === true &&
     !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
@@ -247,8 +241,7 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
-        canViewLogs:
-          linkedRecipient && operatorScopeSatisfied("operator.read", linkedRecipient.scopes),
+        canViewLogs,
         askGatewayOwnerOnAuth:
           !canChangeModel && (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
             ? true

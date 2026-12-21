@@ -1,8 +1,10 @@
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveFailureDisplayNames } from "../../agents/failure-display-names.js";
 import { resolveControlUiLinkLocation } from "../../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isBlockedHostnameOrIp } from "../../infra/net/ssrf.js";
 import { findControlUiSetting } from "../../shared/control-ui-settings/index.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   renderProviderFailureChannelText,
   resolveProviderFailureNotice,
@@ -28,6 +30,19 @@ export type ProviderNoticeOptions = NonNullable<
   /** Early queue filtering needs safe text, but the provider may still choose a different sink. */
   preview?: true;
 };
+
+export function canOfferLogs(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  chatType: string | undefined,
+): boolean {
+  return (
+    chatType === "direct" &&
+    authority?.channelRecoverySource !== undefined &&
+    authority.canonicalIdentity !== null &&
+    !authority.participationCeiling &&
+    operatorScopeSatisfied("operator.read", authority.scopes)
+  );
+}
 
 function resolveExternalUrl(cfg: OpenClawConfig, path: string, hash = "") {
   const location = resolveControlUiLinkLocation(cfg);
