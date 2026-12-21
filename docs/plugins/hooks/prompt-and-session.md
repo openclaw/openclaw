@@ -367,8 +367,8 @@ Conversation access and prompt mutation have separate permission gates; see
 
 ### Final model request policy
 
-`before_model_request` is an awaited policy hook on the last step before a model sees
-a request. Its returned payload is what OpenClaw sends.
+`before_model_request` awaits screening before dispatch; OpenClaw sends the returned
+payload.
 
 | Where it runs                                                                  | When                                                                                                                 |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
@@ -395,14 +395,17 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 | `messages`     | Detached copy of the model-facing history with host metadata such as `__openclaw.senderIsOwner` and input `provenance`. On CLI runs the current user message is last. Use this metadata, not message text, to decide sender trust. |
 | `contextSpans` | Optional ranges of quoted conversation data in embedded system updates and serialized compaction history. Each has `containerText` and UTF-16 `start` (inclusive) and `end` (exclusive) offsets.                                   |
 
-Return `{ payload }` to replace the request, or nothing to send it unchanged. In-place
-edits are sent too. Handlers run in priority order and see the previous replacement.
+Return `{ payload }` or edit in place; return nothing to retain the payload.
+Handlers run in priority order, receiving previous replacements.
 
-Background requests may have no session history or session identity. Their prompts can
-still contain private data. This screening does not enable `llm_input`, `llm_output`,
-`model_call_started`, or `model_call_ended` for background requests.
-Screening handlers also receive background requests they start through OpenClaw.
-Avoid recursively invoking the same scanner for those requests.
+Background Mistral hooks receive final wire JSON: snake_case fields and SDK-converted
+metadata. Policy-added values are final wire values, with no further SDK conversion
+or field stripping. Foreground Mistral hooks still receive the SDK's camelCase DTO.
+
+Background requests can lack session history or identity and still contain private
+data. Screening does not enable `llm_input`, `llm_output`, `model_call_started`, or
+`model_call_ended`. Handlers also screen background requests they initiate; avoid
+recursive scanner calls.
 
 - A CLI replacement must keep the payload shape with string values; anything else fails
   the dispatch. Text-only CLI requests do not accept added images. The CLI's system
@@ -417,8 +420,8 @@ Avoid recursively invoking the same scanner for those requests.
   sender. A CLI `"side_question"` carries history in `payload.prompt`; use `messages` to
   locate it.
 
-The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
-`runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
+Context includes `agentId`, `sessionKey`, `sessionId`, `runId`, known channel/sender
+fields, `modelProviderId`, and `modelId`.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
 original payload is never sent. Policy denials also stop model fallback.
