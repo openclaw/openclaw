@@ -427,6 +427,10 @@ export function showRemoteSetupDialog(options: Options) {
           modal.finish(false);
           return;
         }
+        if (step() === "expired" && awaitingPopup()) {
+          void cancelAndClose().catch(() => modal.finish(false));
+          return;
+        }
         void run(cancelAndClose);
       };
       const expire = () => {
@@ -443,8 +447,17 @@ export function showRemoteSetupDialog(options: Options) {
           expire();
           return;
         }
-        guard();
-        setApproval(await setup.approve());
+        try {
+          enrollmentCode = await requestOpenClawIdLinkCode(client, account);
+          guard();
+          setApproval(await setup.approve());
+        } catch (error) {
+          if (current() && signInExpired()) {
+            expire();
+            return;
+          }
+          throw error;
+        }
         setMatched(false);
         setStep("confirm");
       };
@@ -578,11 +591,13 @@ export function showRemoteSetupDialog(options: Options) {
         }
         account = signedIn;
         checkAccount = guardOpenClawIdAccount(account);
-        enrollmentCode = await requestOpenClawIdLinkCode(client, account);
-        guard();
         if (step() === "expired") {
           await authorize();
-        } else if (status().pendingSetup) {
+          return;
+        }
+        enrollmentCode = await requestOpenClawIdLinkCode(client, account);
+        guard();
+        if (status().pendingSetup) {
           await publish();
         } else if (upgrade()) {
           await prepare();

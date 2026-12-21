@@ -889,6 +889,77 @@ it("asks to sign in again when the approval expires before confirming and keeps 
   expect(request).not.toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" });
 });
 
+it("renews the link code when the approval starts so a slow kit save cannot outlive it", async () => {
+  vi.mocked(account.requestOpenClawIdLinkCode)
+    .mockResolvedValueOnce("sign-in-code")
+    .mockResolvedValueOnce("confirm-code");
+  const request = await readyToSwitch(active);
+  await click("Switch remote access");
+  await shows("Remote access is ready");
+  expect(request).toHaveBeenCalledWith(
+    "openclawId.authority",
+    expect.objectContaining({ action: "setup_commit", enrollmentCode: "confirm-code" }),
+  );
+});
+
+it("shows the expired step when the sign-in lapses while the approval is requested", async () => {
+  const now = Date.now();
+  vi.mocked(account.signInWithOpenClawId).mockResolvedValueOnce({
+    sub: "owner",
+    idToken: "fresh",
+    email: null,
+    name: null,
+    exp: now / 1000 + 61,
+  });
+  const approve = mockPrepared(now + 120_000);
+  approve.mockImplementationOnce(async () => {
+    vi.spyOn(Date, "now").mockReturnValue(now + 2_000);
+    throw new Error("You signed out while linking was in progress. Sign in again.");
+  });
+  vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  open(upgrade("available"));
+  await click("Sign in to continue");
+  await click("Download recovery kit");
+  document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+  flush();
+  await click("Continue");
+  await shows("Your sign-in expired before you confirmed");
+  expect(document.body.textContent).not.toContain("Setup couldn’t finish");
+});
+
+it("cancels the attempt when closed while signing in again after expiry", async () => {
+  const approve = mockPrepared(Date.now() + 120_000);
+  approve.mockResolvedValueOnce({
+    bindingDigest,
+    expiresAtMs: Date.now() + 1000,
+    prove: async () => "stale",
+  });
+  const request = await readyToSwitch(upgrade("available"), approve);
+  await click("Switch remote access");
+  await shows("Your sign-in expired before you confirmed");
+  const signIn = Promise.withResolvers<Awaited<ReturnType<typeof account.signInWithOpenClawId>>>();
+  vi.mocked(account.signInWithOpenClawId).mockReturnValueOnce(signIn.promise);
+  await click("Sign in again");
+  const cancel = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Cancel",
+  )!;
+  expect(cancel.disabled).toBe(false);
+  cancel.click();
+  flush();
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("openclawId.authority", { action: "setup_cancel" }),
+  );
+  signIn.resolve({
+    sub: "owner",
+    idToken: "late",
+    email: null,
+    name: null,
+    exp: Date.now() / 1000 + 360,
+  });
+  await signIn.promise;
+  expect(approve).toHaveBeenCalledOnce();
+});
+
 it("starts with an unchecked new kit after canceling a rejected confirmation", async () => {
   const request = await readyToSwitch(upgrade("available"));
   request
