@@ -32,13 +32,37 @@ describe("Gateway core reload policy", () => {
           ["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"],
           {
             previousConfig,
-            candidateConfig,
+            candidateConfig: {
+              gateway: {
+                openclawId: {
+                  ...candidateConfig.gateway.openclawId,
+                  discoveryUrl: "https://discovery.example",
+                  loaderDomain: "claws.example",
+                },
+              },
+            },
           },
         ).restartReasons,
       ).toEqual(["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"]);
     }
     expect(buildGatewayReloadPlan(["gateway.openclawId.protocol"]).restartGateway).toBe(true);
     expect(buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"]).restartGateway).toBe(false);
+    const off = { gateway: { openclawId: { enabled: false } } };
+    for (const [previousConfig, candidateConfig] of [
+      [off, v1],
+      [v1, off],
+    ]) {
+      expect(
+        buildGatewayReloadPlan(["gateway.openclawId.enabled"], { previousConfig, candidateConfig })
+          .restartGateway,
+      ).toBe(false);
+    }
+    expect(
+      buildGatewayReloadPlan(["gateway.openclawId.enabled", "gateway.openclawId.discoveryUrl"], {
+        previousConfig: v1,
+        candidateConfig: off,
+      }).restartGateway,
+    ).toBe(false);
   });
 
   it("hot-applies DeepSeek search credentials without replacing plugin resources", async () => {

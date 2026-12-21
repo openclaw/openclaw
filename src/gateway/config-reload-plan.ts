@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { listBundledChannelIds } from "../channels/plugins/bundled-ids.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
@@ -629,6 +630,15 @@ export function buildGatewayReloadPlan(
     noopPaths: [],
   };
 
+  const { enabled: _previousEnabled, ...previousOpenClawId } =
+    options.previousConfig?.gateway?.openclawId ?? {};
+  const { enabled: _candidateEnabled, ...candidateOpenClawId } =
+    options.candidateConfig?.gateway?.openclawId ?? {};
+  const openClawIdSettingsChanged =
+    !options.previousConfig ||
+    !options.candidateConfig ||
+    !isDeepStrictEqual(previousOpenClawId, candidateOpenClawId);
+
   for (const path of changedPaths) {
     if (
       roleLivePolicyOnly &&
@@ -649,8 +659,9 @@ export function buildGatewayReloadPlan(
     const restartOpenClawId =
       matchesReloadPrefix(path, "gateway.openclawId") &&
       (path === "gateway.openclawId.protocol" ||
-        options.previousConfig?.gateway?.openclawId?.enabled ||
-        options.candidateConfig?.gateway?.openclawId?.enabled);
+        (path !== "gateway.openclawId.enabled" &&
+          options.candidateConfig?.gateway?.openclawId?.enabled === true &&
+          openClawIdSettingsChanged));
     const kind = restartOpenClawId ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&

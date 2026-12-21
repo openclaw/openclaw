@@ -394,7 +394,7 @@ See [Multiple Gateways](/gateway/multiple-gateways).
 | `ownerDeviceInactivityDays`                 | `90`    | Days before an unused owner device is removed.                              |
 | `memberDeviceInactivityDays`                | `30`    | Days before a member's unused browser is removed.                           |
 
-Restart the Gateway when changing protocols, enabling or disabling OpenClaw ID, or editing settings while enabled. To offer v2:
+Turning OpenClaw ID on or off applies without a restart. Restart the Gateway when changing protocols or editing other OpenClaw ID settings while it is enabled. To offer v2:
 
 ```json5 validate=false
 {
