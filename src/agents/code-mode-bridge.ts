@@ -36,6 +36,7 @@ import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
 import { getToolContractFailure } from "./tool-contract-error.js";
+import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
 import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
 import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
@@ -518,6 +519,14 @@ export async function runBridgeRequest(params: {
           callOptions(),
         );
         const result = called.result;
+        const refusal = readToolExecutionRefusal(result);
+        if (refusal?.kind === "gated") {
+          value = {
+            ...(isRecord(result) && isRecord(result.details) ? result.details : {}),
+            message: refusal.reason,
+          };
+          break;
+        }
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
           const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
           const detail = details?.error ?? details?.message;

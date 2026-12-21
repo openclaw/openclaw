@@ -134,6 +134,40 @@ it("denies Code Mode skill listing outside the execution allowlist", async () =>
     },
   });
 });
+it("returns gated guidance for Code Mode skill search and read outside the execution allowlist", async () => {
+  enableSkills();
+  hoisted.createOpenClawCodingToolsMock.mockImplementation((options) =>
+    createInstalledSkillTools(options?.installedSkills ?? []),
+  );
+  let result: unknown;
+  await run({
+    sessionKey: "agent:main:skill-read-gated",
+    sessionPrompt: async () => {
+      result = await sessionTool("exec").execute("gated-skills", {
+        title: "Check gated skill search and read",
+        code: 'return { read: await skills.read("demo"), search: await skills.search("demo", 1) };',
+      });
+    },
+    disableTools: false,
+    toolExecutionAllow: ["read"],
+    config: { tools: { codeMode: true } },
+  });
+  expect(result).toMatchObject({
+    details: {
+      status: "completed",
+      value: {
+        read: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_read", ["read"]),
+        },
+        search: {
+          gated: true,
+          message: formatToolExecutionGatedMessage("skills_search", ["read"]),
+        },
+      },
+    },
+  });
+});
 it("gates catalog-hidden tools during review while skill_workshop stays callable", async () => {
   const sessionManager = SessionManager.inMemory();
   const executed: string[] = [];
