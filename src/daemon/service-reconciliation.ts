@@ -35,6 +35,7 @@ export async function reconcileGatewayServiceDefinition(params: {
   install: (hooks: GatewayServiceDefinitionTransactionHooks) => Promise<void>;
   warn: (message: string) => void;
   keepOperatorEdits?: boolean;
+  windowsTaskAutoStartSuspended?: boolean;
 }): Promise<GatewayServiceDefinitionBackupReceipt> {
   return await withGatewayServiceOperationLock(params.env, async (assertCurrent) => {
     let warningIndex = 0;
@@ -122,6 +123,7 @@ export async function reconcileGatewayServiceDefinition(params: {
           env: definitionEnv,
           command,
           expectedCommand: params.expectedCommand,
+          windowsTaskAutoStartSuspended: params.windowsTaskAutoStartSuspended,
         });
         assertCurrent();
         preservePolicy = [];

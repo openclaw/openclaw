@@ -198,6 +198,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       }
       const { operands } = resolveRuntimeScriptPosition(saved.programArguments);
       const dependencies = [
+        command.sourcePath,
         saved.programArguments[0],
         command.workingDirectory,
         ...operands.map(({ value }) => value),
@@ -223,21 +224,44 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         fail("Could not locate the Gateway entry point.");
         return;
       }
-      await resolvePinnedDaemonRuntimePath(
+      const runtimePath = await resolvePinnedDaemonRuntimePath(
         saved.programArguments[0],
         resolveGatewayDaemonRuntime(saved.programArguments),
         env,
       );
+      if (
+        !runtimePath ||
+        isPathInside(await fs.realpath(previousRoot), await fs.realpath(runtimePath))
+      ) {
+        fail(
+          "The disabled Gateway runtime would be removed with npm. Update it before removing npm.",
+        );
+        return;
+      }
       const pin = await withDaemonRuntimePinMigration(env, () =>
         readDaemonRuntimePinForInstall({ kind: "gateway", env }, command, false),
       );
-      await service.stage({
+      const expectedCommand = {
         ...saved,
         programArguments: saved.programArguments.with(index, replacement),
+      };
+      definitionBackup = await reconcileGatewayServiceDefinition({
         env,
-        stdout,
-        preserveAutoStart: true,
-        runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+        root: previousRoot,
+        command,
+        expectedCommand,
+        windowsTaskAutoStartSuspended: true,
+        install: async (definitionTransaction) => {
+          await service.stage({
+            ...expectedCommand,
+            env,
+            stdout,
+            preserveAutoStart: true,
+            runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+            definitionTransaction,
+          });
+        },
+        warn,
       });
       emitMessage({
         ok: true,

@@ -201,7 +201,12 @@ describe("runDaemonInstall integration", () => {
   });
 
   describe.skipIf(process.platform !== "win32")("disabled Windows staging", () => {
-    async function fixture(customConfig: boolean, bunVersion: string, pinned = true) {
+    async function fixture(
+      customConfig: boolean,
+      bunVersion: string,
+      pinned = true,
+      retainedDependency?: "launcher" | "runtime",
+    ) {
       const previousRoot = path.join(accountHome, "npm", "node_modules", "openclaw");
       const replacementRoot = path.join(accountHome, "replacement");
       for (const root of [previousRoot, replacementRoot]) {
@@ -209,13 +214,25 @@ describe("runDaemonInstall integration", () => {
         await fs.writeFile(path.join(root, "package.json"), '{"name":"openclaw"}');
         await fs.writeFile(path.join(root, "dist", "index.js"), "");
       }
-      const executable = path.join(accountHome, "bun.exe");
+      let executable = path.join(accountHome, "bun.exe");
+      if (retainedDependency === "runtime") {
+        const runtimeDirectory = path.join(previousRoot, "runtime");
+        const junction = path.join(accountHome, "external-runtime");
+        await fs.mkdir(runtimeDirectory);
+        await fs.symlink(runtimeDirectory, junction, "junction");
+        executable = path.join(junction, "bun.exe");
+      }
       await fs.writeFile(executable, "fixture runtime", { mode: 0o700 });
       process.env.USERPROFILE = accountHome;
       process.env.USERNAME = "operator";
       const taskName = "OpenClaw Gateway Selected";
       process.env.OPENCLAW_WINDOWS_TASK_NAME = taskName;
       delete process.env.OPENCLAW_CONFIG_PATH;
+      if (retainedDependency === "launcher") {
+        process.env.OPENCLAW_TASK_SCRIPT = path.join(previousRoot, "gateway.cmd");
+      } else {
+        delete process.env.OPENCLAW_TASK_SCRIPT;
+      }
       const env = {
         ...process.env,
         OPENCLAW_CONFIG_PATH: customConfig ? path.join(tempHome, "custom.json") : configPath,
@@ -243,13 +260,36 @@ describe("runDaemonInstall integration", () => {
             OPENCLAW_CONFIG_PATH: env.OPENCLAW_CONFIG_PATH,
             OPENCLAW_SQLITE_LIBRARY: env.OPENCLAW_SQLITE_LIBRARY,
             OPENCLAW_WINDOWS_TASK_NAME: taskName,
+            ...(retainedDependency === "launcher" ? { OPENCLAW_TASK_SCRIPT: sourcePath } : {}),
           },
         }),
       );
+      const { buildScheduledTaskXml } = await import("../../daemon/schtasks-xml.js");
+      const { setScheduledTaskXmlEnabled } = await import("../../daemon/schtasks-xml-enabled.js");
+      const { resolveTaskUser } = await import("../../daemon/service-process-env.js");
+      const { resolveGatewayServiceDescription } = await import("../../daemon/constants.js");
+      const taskXml = setScheduledTaskXmlEnabled(
+        buildScheduledTaskXml({
+          taskDescription: resolveGatewayServiceDescription({ env }),
+          taskUser: resolveTaskUser(env),
+          launchPath: sourcePath,
+        }),
+        false,
+      );
       const native = await import("../../daemon/schtasks-exec.js");
       const nativeMutation = vi
-        .spyOn(native, "execSchtasks")
+        .fn<typeof native.execSchtasks>()
         .mockRejectedValue(new Error("Unexpected task mutation"));
+      vi.spyOn(native, "execSchtasks").mockImplementation(async (args) =>
+        args[0] === "/Query" && args[args.indexOf("/TN") + 1] === taskName && args.includes("/XML")
+          ? nativeResult(taskXml)
+          : nativeMutation(args),
+      );
+      vi.spyOn(native, "execScheduledTaskEnabledChange").mockImplementation((name, enabled) =>
+        nativeMutation(["/Change", "/TN", name, enabled ? "/ENABLE" : "/DISABLE"]),
+      );
+      const taskProbe = await import("../../daemon/schtasks-state-probe.js");
+      vi.spyOn(taskProbe, "probeScheduledTaskExists").mockReturnValue(true);
       const roots = await import("../../infra/openclaw-root.js");
       vi.spyOn(roots, "resolveOpenClawPackageRoot").mockResolvedValue(replacementRoot);
       const processExec = await import("../../process/exec.js");
@@ -330,6 +370,21 @@ describe("runDaemonInstall integration", () => {
       },
     );
 
+    it.each(["launcher", "runtime"] as const)(
+      "refuses a retained %s that npm retirement would delete",
+      async (dependency) => {
+        const f = await fixture(false, "1.4.4", true, dependency);
+        const before = await fs.readFile(f.sourcePath);
+        const pinBefore = runtimePinState.readDaemonRuntimePin(f.scope, f.before);
+        await expect(
+          runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true }),
+        ).rejects.toThrow("__exit__:1");
+        expect(await fs.readFile(f.sourcePath)).toEqual(before);
+        expect(runtimePinState.readDaemonRuntimePin(f.scope, await f.read())).toEqual(pinBefore);
+        expectNoCalls(f.stage, f.nativeMutation);
+      },
+    );
+
     it("rejects an unsupported saved Bun before staging and preserves its pin", async () => {
       const f = await fixture(true, "1.4.3");
       const before = await fs.readFile(f.sourcePath);
@@ -341,6 +396,52 @@ describe("runDaemonInstall integration", () => {
       expect(await fs.readFile(f.sourcePath)).toEqual(before);
       expect(runtimePinState.readDaemonRuntimePin(f.scope, await f.read())).toEqual(pinBefore);
       expectNoCalls(f.stage, f.nativeMutation);
+    });
+
+    it("restores the launcher after a pin write failure and succeeds on retry", async () => {
+      const f = await fixture(true, "1.4.4");
+      const before = await fs.readFile(f.sourcePath);
+      const pinBefore = runtimePinState.readDaemonRuntimePin(f.scope, f.before);
+      const pinStore = await import("../../daemon/runtime-pin-store.js");
+      const withStore = pinStore.withDaemonRuntimePinStore;
+      const failPinWrite = vi
+        .spyOn(pinStore, "withDaemonRuntimePinStore")
+        .mockImplementation((env, writable, operation) =>
+          withStore(env, writable, (db) => {
+            if (writable) {
+              db.exec(`CREATE TEMP TRIGGER refuse_runtime_pin_write
+                BEFORE UPDATE ON daemon_runtime_pins
+                BEGIN SELECT RAISE(ABORT, 'injected runtime pin write failure'); END;`);
+            }
+            return operation(db);
+          }),
+        );
+      await expect(
+        runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true }),
+      ).rejects.toThrow("__exit__:1");
+      expect(runtimeLogs.join("\n")).toContain("injected runtime pin write failure");
+      expect(
+        await fs.readFile(f.sourcePath),
+        "Pin-write failure must restore the launcher",
+      ).toEqual(before);
+      expect(runtimePinState.readDaemonRuntimePin(f.scope, await f.read())).toEqual(pinBefore);
+      failPinWrite.mockRestore();
+
+      await runDaemonInstall({ force: true, stageOnly: f.previousRoot, json: true });
+      const after = await f.read();
+      expect(after?.programArguments).toEqual([
+        f.executable,
+        "--no-install",
+        f.replacement,
+        "gateway",
+        "--port",
+        "19789",
+      ]);
+      expect(runtimePinState.readDaemonRuntimePin(f.scope, after)).toMatchObject({
+        stored: true,
+        pin: f.pin,
+      });
+      expectNoCalls(f.nativeMutation);
     });
 
     it("keeps a supported implicit Bun unpinned while changing only the entrypoint", async () => {
