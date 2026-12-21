@@ -350,7 +350,7 @@ openclaw gateway restart
 
 ### Inside distrobox or Toolbx
 
-In a distrobox or Toolbx container that shares the host's systemd user manager, a service installed there would run on the host, outside the container. `gateway install` and `node install` refuse it; `--json` refusals report `result: "container-shares-host-manager"`. Run `openclaw gateway run` in the container instead, or install OpenClaw on the host and install the service there.
+In a distrobox or Toolbx container that shares the host's systemd user manager, a service installed there would run on the host, outside the container. A fresh `gateway install` or `node install` there without a wrapper is refused; `--json` refusals report `result: "container-shares-host-manager"`. Run `openclaw gateway run` or `openclaw node run` in the container instead, or install OpenClaw on the host and install the service there.
 
 <AccordionGroup>
   <Accordion title="Command options">

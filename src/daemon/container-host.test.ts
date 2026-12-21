@@ -92,7 +92,7 @@ describe("resolveContainerHostServiceBlock", () => {
 
     expect(result?.message).toMatch(/^Node install blocked: .* Toolbx container "dev-box"\./u);
     expect(result?.hints[0]).toBe(
-      "Run the node in the container instead, with the same options: openclaw node run",
+      "Run the node in the container instead, with the same Gateway connection options: openclaw node run",
     );
   });
 

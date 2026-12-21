@@ -116,7 +116,7 @@ export async function resolveContainerHostServiceBlock(params: {
     hints: [
       params.service === "gateway"
         ? `Run the Gateway in the container instead: ${formatCliCommand("openclaw gateway run", env)}`
-        : `Run the node in the container instead, with the same options: ${formatCliCommand("openclaw node run", env)}`,
+        : `Run the node in the container instead, with the same Gateway connection options: ${formatCliCommand("openclaw node run", env)}`,
       "To run it as a service, install OpenClaw on the host and install the service there.",
       "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
     ],
