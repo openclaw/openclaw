@@ -514,7 +514,7 @@ export async function createFixture(
   expect((await execution.list({ includeDisabled: true })).map((job) => job.id).toSorted()).toEqual(
     [selected.id, other.id].toSorted(),
   );
-  const tick = async (waitForCore = true) => {
+  const startTick = async () => {
     finished = createDeferredCore<CronEvent>();
     lastFinished = undefined;
     const due = (await execution.list({ includeDisabled: false }))
@@ -523,6 +523,10 @@ export async function createFixture(
     clock.setTime(Math.max(clock.clock.now() + 300_000, ...due));
     const core = work.track(() => onTimer(executionState));
     void core.catch((error: unknown) => finished.reject(error));
+    return { core, finished: finished.promise };
+  };
+  const tick = async (waitForCore = true) => {
+    const { core, finished: completion } = await startTick();
     if (waitForCore) {
       await core;
       await AsyncWorkScope.runWhenAllIdle(
@@ -531,7 +535,7 @@ export async function createFixture(
       );
       return lastFinished;
     }
-    return await finished.promise;
+    return await completion;
   };
   const stop = async () => {
     execution.stop();
@@ -579,6 +583,7 @@ export async function createFixture(
     },
     seed,
     tick,
+    startTick,
     expectQuietTicks: async (count: number) => {
       for (let index = 0; index < count; index++) {
         expect(await tick()).toBeUndefined();

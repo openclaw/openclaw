@@ -20,20 +20,26 @@ export async function startControlUi(
   initial: ReturnType<typeof prepareApplicationStartup>,
   earlyGateway?: EarlyApplicationGateway,
 ): Promise<void> {
+  const waitForAsset = (asset: Element) =>
+    new Promise<void>((resolve) => {
+      const ready = () => {
+        stopLoad();
+        stopError();
+        resolve();
+      };
+      const stopLoad = listen(asset, "load", ready);
+      const stopError = listen(asset, "error", ready);
+    });
   const bootStyles = document.getElementById("openclaw-boot-styles");
   if (bootStyles instanceof HTMLLinkElement && bootStyles.media === "print") {
     if (!bootStyles.sheet && document.readyState !== "complete") {
-      await new Promise<void>((resolve) => {
-        const ready = () => {
-          stopLoad();
-          stopError();
-          resolve();
-        };
-        const stopLoad = listen(bootStyles, "load", ready);
-        const stopError = listen(bootStyles, "error", ready);
-      });
+      await waitForAsset(bootStyles);
     }
     bootStyles.media = "all";
+  }
+  const palette = document.getElementById("openclaw-boot-theme");
+  if (palette) {
+    await waitForAsset(palette);
   }
   document.documentElement.toggleAttribute(
     "data-ipad-browser",

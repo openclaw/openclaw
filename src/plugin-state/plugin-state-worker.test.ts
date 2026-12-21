@@ -25,6 +25,7 @@ import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SQLITE_WORKER_MAX_RESULT_BYTES } from "../infra/sqlite-worker-contract.js";
 import { holdForeignWriter } from "../infra/sqlite-worker-shared-state-admission.test-support.js";
+import * as workerStore from "../infra/sqlite-worker-store.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   appendMemoryHostEvent,
@@ -49,6 +50,7 @@ import {
   stateTest,
 } from "./plugin-state-fixtures.test-support.js";
 import type { FixtureOperations } from "./plugin-state-operation.test-support.js";
+import { beginPluginStatePublication } from "./plugin-state-publication.js";
 import {
   createPluginStateKeyedStore,
   createPluginStateKeyedStoreV2,
@@ -410,6 +412,41 @@ it.for(["revoked", "closing"])(
   },
 );
 
+it.for(["delete", "register"] as const)(
+  "rechecks ownership after a busy BEGIN for %s",
+  async (operation, { state }) => {
+    const store = openStore<number>("fixture", "pending", { env: state.env });
+    await store.register("record", 3);
+    const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env: state.env }));
+    const create = workerStore.createSqliteWorkerWriteAdmission;
+    const stages: string[] = [];
+    try {
+      vi.spyOn(workerStore, "createSqliteWorkerWriteAdmission").mockImplementation(
+        (check, ...rest) =>
+          create(
+            (request) => {
+              check(request);
+              stages.push(request.stage);
+              if (stages.length === 2) {
+                blocker.release();
+              }
+            },
+            ...rest,
+          ),
+      );
+      if (operation === "register") {
+        await store.register("record", 4);
+      } else {
+        await expect(store.delete("record")).resolves.toBe(true);
+      }
+    } finally {
+      blocker.close();
+    }
+    expect(stages).toEqual(["transaction", "transaction", "commit"]);
+    expect(await store.lookup("record")).toBe(operation === "register" ? 4 : undefined);
+  },
+);
+
 it("observes a nonresident key while another connection holds the writer", async ({ state }) => {
   const pluginId = "observe-fixture";
   const namespace = "large";
@@ -753,6 +790,59 @@ it("keeps filtered pages readable across values SQLite JSON cannot match exactly
   await expect(
     run({ ...range, valueFilter: { ...range.valueFilter, equals: "nul-key" } }),
   ).resolves.toEqual(["d"]);
+});
+
+it("skips the writer only for physically absent resident deletes", async ({ state }) => {
+  const pluginId = "memory-core";
+  const namespace = "delete-miss";
+  seed(pluginId, namespace, [
+    { key: "live", value: 1 },
+    { key: "expired", value: 2, expiresAt: Date.now() - 1 },
+  ]);
+  const store = openStore<number>(pluginId, namespace, { env: state.env });
+  expect(await store.lookup("live")).toBe(1);
+  const context = captureOpenClawStateWorkerContext({ env: state.env });
+  using writes = vi.spyOn(stateWriter, "runOpenClawStateWorkerOperation");
+  const blocker = holdForeignWriter(context);
+  try {
+    await expect(store.delete("missing")).resolves.toBe(false);
+    expect(writes).not.toHaveBeenCalled();
+  } finally {
+    blocker.close();
+  }
+  expect(await store.delete("expired")).toBe(true);
+  expect(await store.delete("live")).toBe(true);
+  expect(await store.delete("live")).toBe(false);
+  expect(writes).toHaveBeenCalledTimes(2);
+  const pending = store.register("new", 3);
+  await expect(store.delete("new")).resolves.toBe(true);
+  await pending;
+  expect(await store.lookup("new")).toBeUndefined();
+});
+
+it("keeps writer admission for guarded, cancellable, pending and cold deletes", async ({
+  state,
+}) => {
+  const env = state.env;
+  const store = openStore<number>("memory-core", "delete-admission", { env });
+  await store.register("entry", 1);
+  using writes = vi.spyOn(stateWriter, "runOpenClawStateWorkerOperation");
+  expect(await store.delete("cold")).toBe(false);
+  expect(writes).toHaveBeenCalledTimes(1);
+  expect(await store.lookup("entry")).toBe(1);
+  writes.mockClear();
+  expect(await store.delete("guarded", { assertCurrent: vi.fn() })).toBe(false);
+  expect(await store.delete("signal", { signal: new AbortController().signal })).toBe(false);
+  const context = captureOpenClawStateWorkerContext({ env });
+  const pending = beginPluginStatePublication(() => context.admission.identity.key);
+  try {
+    expect(await store.delete("pending")).toBe(false);
+  } finally {
+    pending.finish("completed");
+  }
+  expect(writes).toHaveBeenCalledTimes(3);
+  expect(await store.delete("warm")).toBe(false);
+  expect(writes).toHaveBeenCalledTimes(3);
 });
 
 it("preserves ordered claims, scalar equality, expiry, and corrupt JSON errors", async ({

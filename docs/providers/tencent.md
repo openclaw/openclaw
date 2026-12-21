@@ -6,7 +6,11 @@ read_when:
   - You need the TokenHub or TokenPlan API key setup
 ---
 
-Install the official Tencent Cloud provider plugin to access Tencent Hunyuan chat models (`hy4-preview`, `hy4`, `hy4-flash`, `hy3`) through two endpoints — TokenHub (`tencent-tokenhub`) and TokenPlan (`tencent-tokenplan`) — using an OpenAI-compatible API.
+The official Tencent Cloud provider plugin serves Tencent Hunyuan chat models
+(`hy4-preview`, `hy4`, `hy4-flash`, `hy3`) through two OpenAI-compatible
+endpoints: TokenHub and TokenPlan. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; Tencent-specific values are below.
 
 | Property                  | Value                                                 |
 | ------------------------- | ----------------------------------------------------- |
@@ -24,82 +28,15 @@ Install the official Tencent Cloud provider plugin to access Tencent Hunyuan cha
 | TokenPlan base URL        | `https://api.lkeap.cloud.tencent.com/plan/v3`         |
 | Default model             | `tencent-tokenhub/hy4-preview`                        |
 
-## Quick start
+If you give the API key a limited access scope, include **hy4 preview** (and
+**hy4** / **hy4 flash** / **hy3** / **hy3 preview** if you plan to use them on
+TokenHub) in the allowed models.
 
-<Steps>
-  <Step title="Create a Tencent API key">
-    Create an API key for Tencent Cloud TokenHub and TokenPlan. If you choose a limited access scope for the key, include **hy4 preview** (and **hy4** / **hy4 flash** / **hy3** / **hy3 preview** if you plan to use them on TokenHub) in the allowed models.
-  </Step>
-  <Step title="Run onboarding">
-    <CodeGroup>
-
-```bash TokenHub onboarding
-openclaw onboard --auth-choice tokenhub-api-key
-```
-
-```bash TokenHub direct flag
-openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice tokenhub-api-key \
-  --tokenhub-api-key "$TOKENHUB_API_KEY"
-```
-
-```bash TokenPlan onboarding
-openclaw onboard --auth-choice tokenplan-api-key
-```
-
-```bash TokenPlan direct flag
-openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice tokenplan-api-key \
-  --tokenplan-api-key "$TOKENPLAN_API_KEY"
-```
-
-```bash Env only
-export TOKENHUB_API_KEY=...
-export TOKENPLAN_API_KEY=...
-```
-
-    </CodeGroup>
-
-  </Step>
-  <Step title="Verify the model">
-    ```bash
-    openclaw models list --provider tencent-tokenhub
-    openclaw models list --provider tencent-tokenplan
-    ```
-  </Step>
-</Steps>
-
-Tencent's model list names models without saying which ones chat, and it includes speech models. A listed model that OpenClaw's catalog does not describe yet stays out of the default model picker; the commands above and `openclaw models list --all` list it, and a typed or configured reference to it still runs.
-
-Onboarding preserves your model entries and leaves generated catalog rows to discovery. With `models.mode: "replace"`, it also writes the built-in catalog because that mode skips discovery.
-
-## Non-interactive setup
+To use a different TokenHub endpoint, such as the global one:
 
 ```bash
-# TokenHub
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice tokenhub-api-key \
-  --tokenhub-api-key "$TOKENHUB_API_KEY" \
-  --skip-health \
-  --accept-risk
-
-# TokenPlan
-openclaw onboard --non-interactive \
-  --mode local \
-  --auth-choice tokenplan-api-key \
-  --tokenplan-api-key "$TOKENPLAN_API_KEY" \
-  --skip-health \
-  --accept-risk
+openclaw config set models.providers.tencent-tokenhub.baseUrl "https://your-endpoint/v1"
 ```
-
-<Note>
-`--accept-risk` is required alongside `--non-interactive`. `--mode` defaults to
-`local`, so these are the same runs as the **direct flag** commands above. Run
-them on the Gateway host: remote-client onboarding (`--mode remote`) only
-configures the local client connection and does not set up provider credentials
-on the server.
-</Note>
 
 ## Built-in catalog
 
@@ -115,68 +52,40 @@ on the server.
 | `tencent-tokenplan/hy4-flash`   | hy4 flash (TokenPlan)   | text, image | 1,048,576 | 65,536     | reasoning-enabled; vision; fast tier |
 | `tencent-tokenplan/hy3`         | hy3 (TokenPlan)         | text        | 256,000   | 128,000    | reasoning-enabled; previous GA       |
 
-`hy4-preview` is Tencent Hunyuan's large MoE language model for reasoning, long-context instruction following, code, and agent workflows. Tencent's OpenAI-compatible examples use `hy4-preview` as the model id and support standard chat-completions tool calling plus `reasoning_effort`.
+- `hy4-preview` is Tencent Hunyuan's large MoE model for reasoning,
+  long-context instruction following, code, and agent workflows. It supports
+  standard chat-completions tool calling and `reasoning_effort`.
+- `hy4` is the first Hy model that accepts image input (JPEG, PNG, WebP, GIF;
+  text output), with a 960,000-token input ceiling.
+- `hy4-flash` is the speed- and cost-optimized tier for high-throughput agent
+  and tool-use loops. It takes the same image formats as `hy4`, with a
+  983,040-token input ceiling.
+- For `hy4-preview`, `hy4`, and `hy4-flash`, OpenClaw sends `reasoning_effort`
+  as `none` or `high`; other thinking levels map to `high`. `high` is also the
+  default thinking level for `hy4` and `hy4-flash`.
 
-`hy4` is the GA follow-up and the first Hy model that accepts image input (JPEG,
-PNG, WebP, GIF; text output). Its window is 1,024,000 tokens with a 960,000-token
-input ceiling. Like `hy4-preview`, OpenClaw sends `reasoning_effort` as `none`
-or `high`; other thinking levels map to `high`, which is also its default.
+Tencent's model list includes speech models and does not mark which models
+chat. A listed model that OpenClaw's catalog does not describe yet stays out of
+the default model picker; `openclaw models list --provider <id>` and
+`openclaw models list --all` list it, and a typed or configured reference to it
+still runs.
 
-`hy4-flash` is the speed- and cost-optimized tier of the same generation. It
-takes the same image formats as `hy4` and the same `none`/`high` effort ladder
-(default `high`), with a 1,048,576-token window and a 983,040-token input
-ceiling. Pick it for high-throughput agent and tool-use loops where latency
-matters more than peak quality.
+Onboarding preserves your model entries and leaves generated catalog rows to
+discovery. With `models.mode: "replace"`, it also writes the built-in catalog
+because that mode skips discovery.
 
 ## Existing TokenHub configurations
 
-Fresh onboarding selects `hy4-preview` on both endpoints. Existing TokenHub
-configurations follow a separate migration policy: when a TokenHub model
+Fresh onboarding selects `hy4-preview` on both endpoints. When a TokenHub model
 allowlist is configured, `openclaw doctor --fix` changes a deprecated
-`tencent-tokenhub/hy3-preview` primary to `tencent-tokenhub/hy3`, not Hy4.
-This applies to string and object primary settings and preserves fallbacks,
-custom aliases, and unrelated settings. Explicit `hy3` and `hy4-preview`
-primaries stay unchanged.
+`tencent-tokenhub/hy3-preview` primary to `tencent-tokenhub/hy3`, not Hy4. This
+applies to string and object primary settings and preserves fallbacks, custom
+aliases, and unrelated settings. Explicit `hy3` and `hy4-preview` primaries
+stay unchanged.
 
-The catalog recommendation for `hy3-preview` remains `hy4-preview`, but it is
-not the Doctor migration destination. Moving to Hy4 is an explicit choice:
-review its different pricing and verify model access for the selected endpoint.
+The catalog recommendation for `hy3-preview` remains `hy4-preview`, but moving
+to Hy4 is an explicit choice: review its different pricing and verify model
+access for the selected endpoint.
 
-## Advanced configuration
-
-<AccordionGroup>
-  <Accordion title="Endpoint override">
-    OpenClaw's built-in catalog uses Tencent Cloud's `https://tokenhub.tencentmaas.com/v1` endpoint. Override it only if your TokenHub account or region requires a different one:
-
-    ```bash
-    openclaw config set models.providers.tencent-tokenhub.baseUrl "https://your-endpoint/v1"
-    ```
-
-  </Accordion>
-
-  <Accordion title="Environment availability for the daemon">
-    If the Gateway runs as a managed service (launchd, systemd, Docker), `TOKENHUB_API_KEY` and `TOKENPLAN_API_KEY` must be visible to that process. Set them in `~/.openclaw/.env` or via `env.shellEnv` so launchd, systemd, or Docker exec environments can read them.
-
-    <Warning>
-      Keys exported only in an interactive shell are not visible to managed gateway processes. Use the env file or config setting for persistent availability.
-    </Warning>
-
-  </Accordion>
-</AccordionGroup>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model providers" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Configuration reference" href="/gateway/configuration-reference" icon="gear">
-    Full config schema including provider settings.
-  </Card>
-  <Card title="Tencent TokenHub" href="https://cloud.tencent.com/product/tokenhub" icon="arrow-up-right-from-square">
-    Tencent Cloud's TokenHub product page.
-  </Card>
-  <Card title="Hy3 preview model card" href="https://huggingface.co/tencent/Hy3-preview" icon="square-poll-horizontal">
-    Tencent Hunyuan Hy3 preview details and benchmarks.
-  </Card>
-</CardGroup>
+See [Tencent TokenHub](https://cloud.tencent.com/product/tokenhub) and the
+[Hy3 preview model card](https://huggingface.co/tencent/Hy3-preview).

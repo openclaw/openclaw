@@ -85,12 +85,14 @@ export function getProviderPromptState(runId: string): ProviderPromptState {
 const preparedRequests = new WeakMap<ProviderPromptState, PreparedProviderRequest>();
 
 export function readSessionForkContext(attempt: {
+  modelId: string;
   model: Model;
   promptCacheKey?: string;
   runId: string;
 }): SessionForkContextSnapshot {
   const state = providerPromptStates.get(attempt.runId);
   return {
+    modelId: attempt.modelId,
     model: attempt.model,
     promptCacheKey: attempt.promptCacheKey,
     preparedRequest: state && preparedRequests.get(state),

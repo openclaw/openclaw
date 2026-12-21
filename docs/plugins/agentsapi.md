@@ -271,6 +271,15 @@ or credentials. The
 [plugin reference](https://github.com/openclaw/openclaw/blob/main/extensions/agentsapi/README.md)
 has connection settings, header references, and tool filters.
 
+### Hosted network policy
+
+`plugins.entries.agentsapi.config.openai_host.network` sets outbound access for
+`openai_hosted` sessions. `access` is `enabled`, `disabled`, or `restricted`;
+`restricted` allows only the exact hosts in `allowed_domains`. Hosted stdio MCP
+servers need `enabled`. After a change, run `/new` or `/reset`. See the
+[plugin reference](https://github.com/openclaw/openclaw/blob/main/extensions/agentsapi/README.md)
+and the [OpenAI guide](https://developers.openai.com/api/docs/guides/agents-api/environments/openai-hosted#control-network-access).
+
 ### Self-hosted execution
 
 Self-hosted execution keeps the agent harness in OpenAI's cloud and runs commands

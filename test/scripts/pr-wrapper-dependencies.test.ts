@@ -1435,7 +1435,6 @@ exec "$OPENCLAW_TEST_NODE" "$@"
       OPENCLAW_TEST_NODE: requireNodeTool("node"),
     });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain("Dependency materialization failed");
     expect(result.stderr).toMatch(
       /Dependency materialization failed in [^\r\n]+\/node_modules: PR dependency projection is not an owned physical directory/u,
     );

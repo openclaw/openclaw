@@ -361,6 +361,7 @@ function buildRoutedModel(
     upstreamModel = upstream;
   } else if (cohereChat) {
     api = "openai-completions";
+    endpoint = cohereChat.endpoint;
     baseUrl = cohereChat.url.slice(0, -"/chat/completions".length);
     upstreamModel = upstream;
   } else if (provider.id === "cohere") {

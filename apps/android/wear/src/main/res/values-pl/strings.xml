@@ -6,6 +6,7 @@
     <string name="controls" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Elementy sterujące"</string>
     <string name="talk" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Rozmowa"</string>
     <string name="real_time_audio_failed" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Dźwięk na zegarku nie zadziałał"</string>
+    <string name="live_interrupted" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Inna aplikacja przejęła kontrolę. Dotknij „Na żywo”, aby spróbować ponownie."</string>
     <string name="microphone_permission_required" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Wymagane uprawnienie do mikrofonu"</string>
     <string name="open_settings" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"Otwórz ustawienia"</string>
     <string name="dictate" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"Dyktuj"</string>

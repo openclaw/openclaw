@@ -197,7 +197,12 @@ function transformAssistant<TApi extends Api>(
     if (sameModel) {
       return trimmedId === block.id ? block : Object.assign({}, block, { id: trimmedId });
     }
-    const { thoughtSignature: _, async: _async, ...unsigned } = block;
+    const {
+      thoughtSignature: _,
+      thoughtSignatureFormat: _format,
+      async: _async,
+      ...unsigned
+    } = block;
     const id = normalizeToolCallId?.(trimmedId, model, message) ?? trimmedId;
     if (id !== trimmedId) {
       toolCallIdMap.set(trimmedId, id);

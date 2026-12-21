@@ -968,7 +968,8 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, ...eventOpts } = opts ?? {};
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, plainOnly, ...eventOpts } =
+      opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
         ok: false,
@@ -1014,13 +1015,17 @@ export function createGatewayCronTargetResolver(
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (skipRepairAfterPost) {
+          if (skipRepairAfterPost || plainOnly) {
             return { ok: true as const };
           }
           posted = true;
         } catch (error) {
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
+      }
+      if (plainOnly) {
+        enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
+        return { ok: true as const };
       }
       const receipt = enqueueSessionEventForHost(posted ? buildPostedNoticeInput(text) : text, {
         ...eventOpts,
@@ -1062,7 +1067,9 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
+    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
+      enqueue,
+    );
   };
   return {
     resolveCronAgent,

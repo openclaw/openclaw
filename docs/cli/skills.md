@@ -22,7 +22,7 @@ maintenance, and [removing ClawHub skills](/cli/skills#remove-a-clawhub-skill).
 Related:
 
 - Skills system: [Skills](/tools/skills)
-- Skill authoring: [Creating skills](/tools/creating-skills)
+- Skill authoring: [Creating skills](/tools/skills#create-a-skill)
 - Skill Workshop: [Skill Workshop](/tools/skill-workshop)
 - Skills config: [Skills config](/tools/skills-config)
 

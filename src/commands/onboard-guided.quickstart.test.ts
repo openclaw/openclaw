@@ -4,6 +4,7 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { isDisposableEntrypoint } from "../daemon/durable-service-entrypoint.js";
 import * as setupDetection from "../system-agent/setup-inference-detect.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import { VERSION } from "../version.js";
 import { createClackPrompter } from "../wizard/clack-prompter.js";
 import { setEntrypoint } from "./onboard-entrypoint.test-support.js";
@@ -217,12 +218,10 @@ describe("runGuidedOnboarding quick start", () => {
       expect(prompter.select).not.toHaveBeenCalledWith(
         expect.objectContaining({ message: "How would you like to start?" }),
       );
-      expect(prompter.select).toHaveBeenCalledWith(
-        expect.objectContaining({
-          message: "How should I set things up?",
-          initialValue: "guarded",
-        }),
-      );
+      expectPartialCall(prompter.select, {
+        message: "How should I set things up?",
+        initialValue: "guarded",
+      });
       expect(prompter.select).toHaveBeenCalledWith(
         expect.objectContaining({ message: "May I look around to find your AI access?" }),
       );
@@ -428,12 +427,10 @@ describe("runGuidedOnboarding quick start", () => {
     });
     await runGuidedOnboardingImpl({}, makeRuntime(), deps);
 
-    expect(prompter.select).toHaveBeenCalledWith(
-      expect.objectContaining({
-        message: "What would you like to create?",
-        initialValue: "one",
-      }),
-    );
+    expectPartialCall(prompter.select, {
+      message: "What would you like to create?",
+      initialValue: "one",
+    });
     expect(deps.applySetup).toHaveBeenCalledWith(
       expect.objectContaining({ firstAgent: { name: "coordinator", team: true } }),
       { beforePersistentApply: expect.any(Function) },

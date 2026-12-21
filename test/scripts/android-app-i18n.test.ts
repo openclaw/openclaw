@@ -74,7 +74,7 @@ function setNativeArtifactFixtures(
         glossaryHash: "fixture",
         locale,
         translations: locale === translatedLocale ? localeTranslations : {},
-        version: 2,
+        version: locale === translatedLocale ? 3 : 2,
       }),
     );
   }
@@ -188,7 +188,13 @@ describe("Android app i18n resources", () => {
     const { sites, translations } = await localeAppMainTranslationFixtures(locale);
     expect(Object.keys(translations)).toHaveLength(sites.length);
 
-    const catalog = await installCompleteAndroidFixtures(translations, locale, locale);
+    const grouped = Object.fromEntries(
+      Object.entries(translations).map(([id, value]) => [
+        `${id} ${id.replace("native.android.", "native.apple.")}`,
+        value,
+      ]),
+    );
+    const catalog = await installCompleteAndroidFixtures(grouped, locale, locale);
     const generatedPath = path.join(GENERATED_RESOURCE_ROOT, "values-fr", "strings.xml");
     const generated = catalog.resources.get(generatedPath);
     expect(generated).toBeDefined();

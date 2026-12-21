@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { root } from "@openclaw/fs-safe/root";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { root } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import {
   legacyMemoryHostEventParser,
   memoryHostGenerationKey,
@@ -25,7 +25,7 @@ export function memoryNoteReader(files: Pick<WorkspaceRoot, "rootReal">) {
 export type RetiredFile = {
   relative: string;
   remove: () => Promise<void>;
-  events?: unknown[];
+  journal?: true;
   archive?: { generation: string; hash: string };
   corpus?: { day: string; lines: string[] };
 };
@@ -142,7 +142,7 @@ export async function retiredMemoryFiles(
           ) {
             continue;
           }
-          file.events = records;
+          file.journal = true;
           if (eventSource.storage === "archive") {
             file.archive = { generation: memoryHostGenerationKey(eventSource.generation), hash };
           }

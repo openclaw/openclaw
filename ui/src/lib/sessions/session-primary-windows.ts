@@ -90,7 +90,29 @@ export function createSessionPrimaryWindows(
       }
       entry.coordinator.setActive(false, entry.queued !== null);
       entry.queued = null;
-      entry.retainSnapshot = false;
+      if (
+        entry.retainSnapshot &&
+        entry.scope.source === "sidebar" &&
+        entry.query.excludeSubagentKeys
+      ) {
+        entry.retainSnapshot = isPrimarySessionListQuery({
+          ...entry.scope,
+          excludeSubagentKeys: false,
+          excludeCronKeys: false,
+        });
+        entry.readGeneration += 1;
+        entry.readRevision = 0;
+        entry.receivedKeys.clear();
+        entry.snapshot = {
+          result: null,
+          agentId: null,
+          loading: false,
+          error: null,
+          readSucceeded: entry.snapshot.readSucceeded ?? false,
+        };
+      } else {
+        entry.retainSnapshot = false;
+      }
       release(entry);
     };
   };

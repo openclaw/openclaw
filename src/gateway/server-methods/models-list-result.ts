@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   ModelChoice,
@@ -24,12 +25,13 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
+import { supportsRecordingInput } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
   type CliRuntimeTwinRoute,
 } from "../../agents/model-runtime-aliases.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
 import { dedupeModelCatalogEntries } from "../../agents/model-selection-shared.js";
 import {
   createModelVisibilityPolicy,
@@ -55,17 +57,24 @@ import { captureRuntimeConfig } from "../../config/runtime-source-projection.js"
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
+import { resolveAgentSelectionPolicy } from "../agent-selection-policy.js";
 import { readDeclaredProviderNames } from "../provider-presentation.js";
 import { loadDeferredCatalog } from "../server-model-catalog-auth.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { projectWorkerPlacementAgentRuntime } from "../worker-environments/placement-session-runtime.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type { ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
-import { resolveSessionCatalogProfiles } from "./chat-metadata-session-projection.js";
+import {
+  previewSessionCatalogEntry,
+  resolveSessionCatalogProfiles,
+} from "./chat-metadata-session-projection.js";
 import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
-import type { BuildModelsListResultParams } from "./models-list-context.js";
+import {
+  preparedRecordingCatalog,
+  type BuildModelsListResultParams,
+} from "./models-list-context.js";
 import {
   buildPublicModelProjection,
   projectModelCatalogRefreshStatus,
@@ -117,16 +126,12 @@ export async function prepareModelsListResult({
           },
         }
       : publicationScope);
-  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
-    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
-    : scope?.sessionEntry;
   const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
     source.kind === "published" ? source.owner.config : source.context.getRuntimeConfig();
   const initialAgentId = resolveAmbientOwnerAgentId(initialConfig, params.agentId);
-  const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const view = params.params.view ?? "default";
   const refresh = params.params.refresh === true;
   const preloadedCatalog =
@@ -170,6 +175,16 @@ export async function prepareModelsListResult({
   const sourceOwner = publishedOwner ?? ownerSnapshot;
   const cfg = captureRuntimeConfig(sourceOwner?.config ?? initialConfig);
   const agentId = sourceOwner?.agentId ?? initialAgentId;
+  const sessionEntry: ChatMetadataSessionEntry | undefined = draft
+    ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
+    : previewSessionCatalogEntry(
+        scope?.sessionEntry,
+        initialConfig,
+        initialAgentId,
+        snapshot,
+        scope,
+      );
+  const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const workspaceDir =
     sourceOwner?.workspaceDir ??
     resolveAgentWorkspaceDir(cfg, agentId) ??
@@ -190,12 +205,19 @@ export async function prepareModelsListResult({
       snapshot: metadataSnapshot,
       catalog: snapshot.entries,
     });
-    const selectedModel = resolveSessionModelRef(cfg, scope?.sessionEntry, agentId, {
-      allowPluginNormalization: false,
-    });
+    const savedModel =
+      scope?.turnModel?.retainedOverride ??
+      (!scope?.turnModel || scope.turnModel.replacedOverride
+        ? resolveSessionModelRef(cfg, scope?.sessionEntry, agentId, {
+            allowPluginNormalization: false,
+          })
+        : undefined);
+    const selectedModel = scope?.turnModel ?? savedModel;
     const retainedModel =
-      params.includeManualSelection && view === "configured" && scope?.sessionEntry
-        ? selectedModel
+      params.includeManualSelection &&
+      view === "configured" &&
+      (scope?.sessionEntry || scope?.turnModel)
+        ? (savedModel ?? selectedModel)
         : undefined;
     const preparedCatalog = prepareModelCatalogView({
       cfg,
@@ -205,6 +227,7 @@ export async function prepareModelsListResult({
       snapshot,
       view,
       retainedModel,
+      selectedModel,
       metadataSnapshot,
       pluginRegistry: preparedPluginRegistry,
       isCurrent,
@@ -323,7 +346,7 @@ export async function prepareModelsListResult({
         : await withCurrentReadAuthority(authority, () =>
             prepareChatAccountSelection({
               authStore: projector.authStore,
-              sessionEntry,
+              sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:
                 draft?.owner ?? scope?.requesterProfileId ?? params.requesterProfileId,
             }),
@@ -357,6 +380,25 @@ export async function prepareModelsListResult({
         apiKeySupported,
       ]),
     );
+    let modelSelectionPolicy: ModelsListResult["modelSelectionPolicy"];
+    const channelModel = scope?.turnModel?.channelSelection;
+    if (scope?.turnModel?.unsupportedChat) {
+      modelSelectionPolicy = { restricted: true, defaultModel: null };
+    } else if (
+      view !== "provider-config" &&
+      (channelModel || visibilityPolicy.hasProviderWildcards) &&
+      !providerFilter
+    ) {
+      const primary =
+        channelModel ??
+        resolveDefaultModelForAgent({
+          cfg,
+          agentId,
+          manifestPlugins: metadataSnapshot,
+          ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
+        });
+      modelSelectionPolicy = resolveAgentSelectionPolicy(visibilityPolicy, primary);
+    }
     const manualSelectionAllowed = params.includeManualSelection
       ? visibilityPolicy.allows
       : undefined;
@@ -414,7 +456,9 @@ export async function prepareModelsListResult({
         const runtimeKey = runtimeChoice ?? "";
         let preparedEntry = prepared.get(entry)?.get(runtimeKey);
         if (!preparedEntry) {
-          const configuredEntry = configuredEntriesByKey.get(modelKey(entry.provider, entry.id));
+          const configuredEntry = configuredEntriesByKey.get(
+            buildModelCatalogRef(entry.provider, entry.id),
+          );
           const alias = configuredEntry?.aliases.at(-1);
           const publicEntry = configuredEntry?.aliasDisabled
             ? Object.assign({}, entry, { alias: undefined })
@@ -528,8 +572,20 @@ export async function prepareModelsListResult({
                 baseUrl: route.baseUrl,
               })
             : undefined;
+        const pinnedProfileId = decisions.pinnedProfileForEntry(entry);
+        const recording =
+          runtimeId === "openclaw" &&
+          (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
+          supportsRecordingInput(entry, route);
         const choice: ModelChoice = {
           ...preparedEntry,
+          ...(recording
+            ? {
+                input: entry.input?.includes("audio")
+                  ? entry.input
+                  : [...(entry.input ?? ["text"]), "audio" as const],
+              }
+            : {}),
           ...(supportsFastMode === undefined ? {} : { supportsFastMode }),
           ...(speedPolicy.supportsServiceTierRecovery === true
             ? { supportsServiceTierRecovery: true }
@@ -564,7 +620,7 @@ export async function prepareModelsListResult({
               }
             : {}),
         };
-        return retainModelChoiceAccountPin(choice, decisions.hasPinnedAccount(entry));
+        return retainModelChoiceAccountPin(choice, pinnedProfileId !== undefined);
       };
     };
 
@@ -647,7 +703,7 @@ export async function prepareModelsListResult({
           if (twin) {
             twinRoutes.set(key, twin);
           }
-          const ref = modelKey(entry.provider, entry.id);
+          const ref = buildModelCatalogRef(entry.provider, entry.id);
           const { host, project } = prepareModelPickerRuntimeProjection({
             cfg,
             agentId,
@@ -686,7 +742,8 @@ export async function prepareModelsListResult({
         const currentCatalog = readCatalog();
         const keyOf = createModelCatalogIdentityKeyResolver();
         const recommendationRank = createModelPickerRecommendationRank(cfg);
-        return {
+        const result: ModelsListResult = {
+          ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
           models: omitCliRuntimeAliasTwins(
             currentCatalog.filter(matchesProvider).map((entry) => {
               const key = keyOf(entry);
@@ -705,6 +762,10 @@ export async function prepareModelsListResult({
           ),
           ...readOutcomeProjection(),
         };
+        if (view === "configured" && !providerFilter) {
+          preparedRecordingCatalog.set(result.models, { projector, params: projectorParams });
+        }
+        return result;
       },
     };
   });

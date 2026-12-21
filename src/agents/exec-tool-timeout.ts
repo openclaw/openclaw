@@ -1,4 +1,5 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { EXEC_HOST_RESPONSE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
 import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
@@ -55,14 +56,17 @@ export function resolveExecLifetime<D extends number | null>(
 export function resolveNodeExecTimeouts(
   timeoutSec: number | null | undefined,
   defaultTimeoutSec: number,
+  execHost?: "app",
 ): { runTimeoutMs: number; invokeDeadlineMs: number; invokeWaitMs: number } {
   const runTimeoutSec = resolveExecLifetime(timeoutSec, defaultTimeoutSec, false).killAfterSec;
   const baseTimeoutSec =
     Number.isFinite(runTimeoutSec) && runTimeoutSec > 0 ? runTimeoutSec : defaultTimeoutSec;
+  const invokeGraceMs =
+    5_000 + (execHost === "app" && runTimeoutSec > 0 ? EXEC_HOST_RESPONSE_GRACE_MS : 0);
   const invokeDeadlineMs =
     !Number.isFinite(baseTimeoutSec) || baseTimeoutSec <= 0
       ? 10_000
-      : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, 5_000));
+      : Math.max(10_000, addSafeTimeoutDelayGraceMs(baseTimeoutSec * 1000, invokeGraceMs));
   return {
     runTimeoutMs:
       Number.isFinite(runTimeoutSec) && runTimeoutSec > 0
@@ -88,6 +92,7 @@ export function createExecToolExecutionTimeoutResolver(
     return resolveNodeExecTimeouts(
       typeof params.timeoutSeconds === "number" ? params.timeoutSeconds : undefined,
       defaultTimeoutSec,
+      "app",
     ).invokeWaitMs;
   };
 }

@@ -386,14 +386,6 @@ export async function executeWorkspaceManifestComputation(
         assertCurrent: assertBeforeMutation,
       });
     }
-    case "workspace.reconcile.diff": {
-      const { readWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
-      return await readWorkspacePatch(
-        command.input.root,
-        command.input.baseTree,
-        command.input.currentTree,
-      );
-    }
     case "workspace.reconcile.patch": {
       const { createWorkspacePatch } = await import("./workspace-reconcile-recovery.js");
       return await createWorkspacePatch(decodeManifestValue(command));

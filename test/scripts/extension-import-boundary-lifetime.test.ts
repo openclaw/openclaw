@@ -1,66 +1,23 @@
 import { promises as fs, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { CreateSnapshotParams } from "typescript/sync";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createExtensionImportBoundaryChecker } from "../../scripts/lib/extension-import-boundary-checker.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const stats = vi.hoisted(() => ({
-  snapshots: 0,
-  created: 0,
-  disposed: 0,
-  live: 0,
-  peak: 0,
-  closed: 0,
-}));
-const nativeApis = vi.hoisted(() => new Set<{ close(): void }>());
+const { stats, track, reset, close } = await vi.hoisted(async () => {
+  const { createCompilerTracker } = await import("./compiler-lifetime.test-helpers.js");
+  return createCompilerTracker();
+});
 vi.mock("typescript/sync", async (importOriginal) => {
   const actual = await importOriginal<typeof import("typescript/sync")>();
-  return {
-    ...actual,
-    API: class {
-      private native: InstanceType<typeof actual.API>;
-      constructor(options: ConstructorParameters<typeof actual.API>[0]) {
-        this.native = new actual.API(options);
-        nativeApis.add(this.native);
-      }
-      createSnapshot(options: CreateSnapshotParams) {
-        stats.snapshots++;
-        return this.native.createSnapshot(options);
-      }
-      createSourceFile(fileName: string, content: string) {
-        const source = this.native.createSourceFile(fileName, content);
-        stats.created++;
-        stats.live++;
-        stats.peak = Math.max(stats.peak, stats.live);
-        return {
-          sourceFile: source.sourceFile,
-          [Symbol.dispose]() {
-            source[Symbol.dispose]();
-            stats.disposed++;
-            stats.live--;
-          },
-        };
-      }
-      close() {
-        this.native.close();
-        nativeApis.delete(this.native);
-        stats.closed++;
-      }
-    },
-  };
+  return { ...actual, API: track(actual.API) };
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-beforeEach(() => {
-  Object.assign(stats, { snapshots: 0, created: 0, disposed: 0, live: 0, peak: 0, closed: 0 });
-});
+beforeEach(reset);
+afterEach(close);
 afterEach(() => {
   vi.restoreAllMocks();
-  for (const api of nativeApis) {
-    api.close();
-  }
-  nativeApis.clear();
 });
 
 it("keeps ordered boundary diagnostics without compiler projects or retained syntax files", async () => {

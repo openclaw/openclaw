@@ -98,10 +98,6 @@ export function runSessionBranchSummaryWorkerRequest(
   );
 }
 
-export function isSessionHistoryWorkerCold(lane: SessionHistoryWorkerLane = historyLane): boolean {
-  return lane.pending === 0 && !lane.native;
-}
-
 export async function prewarmSessionHistoryWorker(
   options: OpenClawAgentDatabaseOptions,
   lane: SessionHistoryWorkerLane = historyLane,
@@ -285,7 +281,7 @@ export function retainSessionHistoryWorkerDatabase(
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
-                    return requestLane.pool.run(
+                    return requestLane.pool.runDatabaseRead(
                       () => {
                         assertCurrent();
                         assertAgentCreationClaimAliases(readOptions);

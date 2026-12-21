@@ -5,10 +5,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import * as databaseProcessRole from "../../infra/database-engine/admission-scope.js";
-import {
-  readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanClose,
-} from "../../infra/sqlite-database-admission.js";
+import { readSqliteDatabaseIntegrityVerification } from "../../infra/sqlite-database-admission.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../../infra/sqlite-handle-lifecycle.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import {
@@ -38,7 +35,6 @@ import {
   getOpenClawAgentDatabaseIfOpen,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
-import { removeAgentIntegrityMetadataForTest } from "../../state/openclaw-agent-db.test-support.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import {
@@ -169,7 +165,6 @@ test.each(["two-leases-missing", "revoked-after-open"] as const)(
         const before = readSqliteDatabaseIntegrityVerification(database.path);
         peerLease = claimOpenClawAgentDatabaseLease({ ...options, path: database.path });
         expect(readSqliteDatabaseIntegrityVerification(database.path)).toEqual(before);
-        removeAgentIntegrityMetadataForTest(database.path);
       }
       expect(getOpenClawAgentDatabaseIfOpen(options)).toBeUndefined();
       const transferred = getOpenClawAgentDatabaseValidationForTransfer(database);
@@ -658,7 +653,6 @@ test.each(["idle", "active"] as const)(
     await Promise.all([close.mock.results[0]?.value, ...nativeCloses]);
     expect(spawned[0]?.threadId).toBe(-1);
     expect(leasesFor(fixture)).toHaveLength(0);
-    expect(readSqliteDatabaseCleanClose(fixture.database.path)).toBe(false);
     if (timing === "active") {
       expect(loadSessionEntryReadOnly(fixture.scopes[1]!)).toBeUndefined();
     }

@@ -1,8 +1,10 @@
 import { Value } from "typebox/value";
 import { expect, it, vi } from "vitest";
 import { ModelChoiceSchema } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as modelSelection from "../../agents/model-selection-shared.js";
@@ -19,7 +21,9 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { prepareModelsListResult } from "./models-list-result.js";
 import {
+  createModelsListTestContext,
   modelAuthStore,
+  requestModelsList,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -139,6 +143,56 @@ function preparePicker(
   return { params, loadGatewayModelCatalogSnapshot };
 }
 
+it("isolates configured picker metadata for literal provider-prefixed IDs", async () => {
+  await withModelsListState(
+    async (state) => {
+      const ids = ["lab/vision", "vision"];
+      const entries = ids.map((id) => modelEntry("lab", { id }));
+      const lab = {
+        baseUrl: "https://lab.example/v1",
+        api: "openai-completions" as const,
+        models: ids.map((id) => modelDefinition(id)),
+      };
+      const cfg: OpenClawConfig = {
+        models: { providers: { lab } },
+        agents: {
+          defaults: {
+            workspace: state.workspaceDir,
+            model: { primary: "lab/vision", fallbacks: ["lab/lab/vision"] },
+            modelPolicy: { allow: ["lab/vision"] },
+            models: {
+              "lab/vision": { alias: "Base", pickerRuntimes: ["base-alt"] },
+              "lab/lab/vision": { alias: "Nested", pickerRuntimes: ["nested-alt"] },
+            },
+          },
+        },
+      };
+      const { params } = preparePicker(
+        cfg,
+        { entries, routeVariants: entries },
+        { pluginRegistry: createEmptyPluginRegistry() },
+        "lab",
+      );
+      const prepared = await prepareModelsListResult({ ...params, includeManualSelection: true });
+      const rows = prepared.read().models;
+      expect(rows).toHaveLength(2);
+      expect(rows.find((row) => row.id === "vision")).toMatchObject({
+        alias: "Base",
+        tags: ["default", "configured"],
+        manualSelectionAllowed: true,
+        runtimeChoices: [{ agentRuntime: { id: "base-alt" }, available: false }],
+      });
+      expect(rows.find((row) => row.id === "lab/vision")).toMatchObject({
+        alias: "Nested",
+        tags: ["fallback#1", "configured"],
+        manualSelectionAllowed: false,
+        runtimeChoices: [{ agentRuntime: { id: "nested-alt" }, available: false }],
+      });
+    },
+    { agentEnv: "main" },
+  );
+});
+
 it.each([false, true, "revoked"] as const)(
   "indexes configured rows once while projecting several logical models (auth rejects: %s)",
   async (rejectAuth) => {
@@ -202,7 +256,7 @@ it.each([false, true, "revoked"] as const)(
         const projector = projectorFor(cfg, { entries, routeVariants: entries }, {}, provider);
         const visitsAfterConstruction = new Map(configuredRowVisits);
         if (rejectAuth === "revoked") {
-          const entered = createDeferred();
+          const entered = createTestCheckpoint();
           const release = createDeferred();
           const revoked = new Error("Session changed before private auth evaluation");
           let current = true;
@@ -219,11 +273,7 @@ it.each([false, true, "revoked"] as const)(
           });
           void preparation.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              preparation,
-              "Catalog bypassed authority",
-            );
+            await entered.waitBefore(preparation, "Catalog bypassed authority");
             current = false;
             release.resolve();
             await expect(preparation).rejects.toBe(revoked);
@@ -429,6 +479,56 @@ it.each(["selected", "alternative"] as const)(
             contextWindow: 128_000,
           });
         }
+      },
+      { agentEnv: "main" },
+    );
+  },
+);
+
+it.each([true, false])(
+  "checks recording on the selected built-in variant, not the native-first row (audio: %s)",
+  async (audio) => {
+    await withModelsListState(
+      async (state) => {
+        const provider = "picker-fixture";
+        const nativeRuntime = "picker-native";
+        const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, [
+          "openclaw",
+        ]);
+        cfg.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+        const host = modelEntry(provider, {
+          api: "openai-responses",
+          baseUrl: "https://picker.invalid/v1",
+          input: audio ? ["text", "audio"] : ["text"],
+        });
+        const native = nativeModel(host, nativeRuntime, "native-only");
+        native.input = audio ? ["text"] : ["text", "audio"];
+        const { params } = preparePicker(
+          cfg,
+          { entries: [native], routeVariants: [native, host] },
+          { pluginRegistry: registryFor(nativeRuntime) },
+          provider,
+        );
+        const prepared = await prepareModelsListResult(params);
+        const context = createModelsListTestContext({ cfg, catalog: [native] });
+        context.readPreparedModelsList = async () => prepared.read();
+        const response = await requestModelsList(context, {
+          agentId: "main",
+          view: "configured",
+          includeDetails: true,
+          recordingTarget: { provider, model: host.id, agentRuntime: "openclaw" },
+        });
+        expect(response.mock.calls[0]?.[1]).toMatchObject({
+          models: [
+            {
+              agentRuntime: { id: nativeRuntime },
+              runtimeChoices: [
+                { agentRuntime: { id: "openclaw" }, available: true, input: host.input },
+              ],
+            },
+          ],
+          recording: { supported: audio },
+        });
       },
       { agentEnv: "main" },
     );

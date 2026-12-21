@@ -18,13 +18,25 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
     Multi-account precedence:
 
-    - Omitted account `dmPolicy` and `groupPolicy` inherit the channel root. Explicit account policies win; with neither scope set, defaults remain `pairing` and `allowlist` respectively.
+    - Account `dmPolicy` and `groupPolicy` follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
     - `channels.discord.accounts.default.allowFrom` applies only to the `default` account.
     - For one account, `allowFrom` takes precedence over legacy `dm.allowFrom`.
     - Named accounts inherit `channels.discord.allowFrom` when their own `allowFrom` and legacy `dm.allowFrom` are unset.
     - Named accounts do not inherit `channels.discord.accounts.default.allowFrom`.
 
     Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
+
+    **Allow DMs from linked Gateway roles**
+
+    To let maintainers connect without individual pairing approvals, configure Discord browser sign-in and set the roles on the **specific bot account**. Use Gateway role names, not Discord server roles.
+
+    | Account key | Type | Default | Effect |
+    | --- | --- | --- | --- |
+    | `dmAllowRoles` | `string[]` | `[]` | Admit ordinary DMs from linked users with a current matching Gateway role. |
+
+    For example, set `channels.discord.accounts.team.dmAllowRoles` to `["maintainer"]` on a bot using `dmPolicy: "pairing"`. An eligible person signs in to the Control UI, opens **Profile → Discord account**, selects the bot, and chooses **Connect**. The separate [DM link code](/concepts/user-model#connect-your-own-channel-account) still requires existing DM access.
+
+    This rule also works alongside an existing allowlist. It applies to verified links, including existing links, and checks the effective role (including a configured default) on each message. Removing the role or disconnecting the link ends this grant. Independent allowlist entries and pairing approvals still apply. The rule does not enable disabled DMs, authorize commands, or change guild access.
 
     DM target format for delivery:
 
@@ -98,6 +110,17 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
     - names/tags are supported for `users`, but IDs are safer; `openclaw security audit` warns when name/tag entries are used
     - if a guild has `channels` configured, non-listed channels are denied
     - if a guild has no `channels` block, all channels in that allowlisted guild are allowed
+
+    To replace a server-name key, copy the intended server's numeric ID from Discord
+    and run `openclaw doctor --fix` in a terminal. Enter the ID when Doctor shows
+    the rule's config path. Doctor moves the entire rule, including channel, role,
+    user, and tool restrictions. If the ID already has a rule in that scope,
+    review both entries and resolve the conflict in your config.
+
+    Doctor warns about ambiguous server names without changing your saved rules.
+    Use numeric IDs in both `channels.discord.guilds` and
+    `channels.discord.accounts.<account>.guilds`. For read-only deployments,
+    update the deployment source and redeploy.
 
     Example:
 
@@ -204,7 +227,7 @@ Channel ID entries win; name or slug keys resolved at startup or on a policy rel
 
 When a thread or forum post matches a parent channel entry, that entry's configured tool policy, including sender overrides, carries into the agent. An explicit thread ID entry takes precedence over the parent. With `autoThread`, the message that opens the thread also keeps the tool policy of the channel it was posted in.
 
-Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
+Guild names must resolve to a single server at policy load. If lookup fails or multiple servers match, the name grants no access. When several servers match, their channels are disabled in memory instead of inheriting wildcard access. Explicit numeric rules still win. Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
 
 ### Applying access-policy changes
 

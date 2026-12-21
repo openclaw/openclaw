@@ -64,7 +64,7 @@ function withPrivateLineage(context: AgentRuntimeSessionSpawnContext) {
   });
 }
 
-function useTempHome(): string {
+function useTempHome(): void {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-agent-runtime-"));
   tempHomes.push(home);
   setTestEnvValue("HOME", home);
@@ -72,7 +72,6 @@ function useTempHome(): string {
   setTestEnvValue("OPENCLAW_STATE_DIR", path.join(home, ".openclaw"));
   closeOpenClawStateDatabaseForTest();
   execApprovalsStoreTesting.reset();
-  return home;
 }
 
 function readSocketToken(): string | undefined {

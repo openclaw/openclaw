@@ -34,7 +34,7 @@ If no provider is configured, choose **Connect an AI provider**. If runtime veri
 
 Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
 
-With a [required native worker](/gateway/cloud-workers/native-inference), the worker answers setup questions. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
+With a [required worker](/gateway/cloud-workers/native-inference), the Gateway answers setup questions with its own model while the required worker is connected as the session's sandbox. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
 
 Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
 
@@ -117,6 +117,8 @@ On desktop, Chat shows the shell directly when the only listed terminal is alrea
 The unified panel also hosts **Browser**, **Files**, **Review**, **Side chat**, and capability-dependent **Desktop** and **Discussion** tabs. Its open or minimized state, active tab, tab order, width, dock, and expanded state are stored per session in the current browser profile, so on desktop switching sessions or reloading restores each session's own working layout. A chat conversation without a saved panel layout does not inherit panels open in another session. Drag tabs to reorder them, close a tab without closing the other tools, or use the panel close button to minimize the whole panel.
 
 In **Review**, choose **Sync locally** to copy the command for mirroring the session’s committed changes in a local checkout. **Files** distinguishes a search with no results (**No files match your search.**) from a filter with no matches (**No files match this filter.**).
+
+Chat keeps filename links clickable when it can't finish checking whether the file is available. Use a path relative to the workspace, such as `notes/report.md`, to identify a file in a large checkout.
 
 The side-panel divider follows the pointer and arrow-key direction in both
 left-to-right and right-to-left layouts.

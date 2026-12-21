@@ -121,9 +121,12 @@ export function reconcileSessionActivityRead(
   }
   let orderChanged = false;
   const sessions = incoming.sessions.map((row) => {
-    const identity = held.size ? provenance.identity(row) : null;
+    if (!held.size) {
+      provenance.observeReadRow(row, revision, row.agentId);
+      return row;
+    }
+    const identity = provenance.observeReadIdentity(row, revision);
     const existing = identity ? held.get(identity) : undefined;
-    provenance.observeReadRow(row, revision, row.agentId);
     const merged = existing ? provenance.mergeRow(existing, row, row.agentId) : row;
     orderChanged ||=
       merged !== row && sessionActivityTimestamp(merged) !== sessionActivityTimestamp(row);
@@ -151,6 +154,14 @@ export function withActiveSessions(
   const missing = active.sessions.filter(
     (row) => isSessionWorking(row) && !held.has(activityRowIdentity(row)),
   );
+  return withMissingActiveSessions(history, missing);
+}
+
+// Carried rows already passed the same activity and overlap checks as fresh Running rows.
+export function withMissingActiveSessions(
+  history: SessionsListResult,
+  missing: readonly GatewaySessionRow[],
+): SessionsListResult {
   return missing.length
     ? {
         ...history,

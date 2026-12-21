@@ -6,7 +6,6 @@ import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentsDeleteResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import {
   createApiKeyCredential,
@@ -18,6 +17,7 @@ import {
   closeAuthProfileReadPool,
 } from "../agents/auth-profiles/sqlite-read-pool.js";
 import { saveAuthProfileStore } from "../agents/auth-profiles/store-runtime.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import {
   loadSessionEntryReadOnly,
@@ -151,21 +151,19 @@ describe("agent database recreation product proof", () => {
           ),
           maxWorkers: 1,
         });
-        const prepared = createDeferred();
-        const releaseRead = createDeferred();
+        const readGate = createEnteredGate();
         const input = { database: { agentId: AGENT_ID, path: databasePath } };
         const pendingRead = readers.run(async () => {
-          prepared.resolve();
-          await releaseRead.promise;
+          await readGate.hold();
           return input;
         }, {});
         try {
-          await prepared.promise;
+          await readGate.entered;
           await expect(
             client.request("agents.delete", { agentId: AGENT_ID, deleteFiles: false }),
           ).resolves.toMatchObject({ agentId: AGENT_ID, ok: true });
           expect((await fs.stat(databasePath, { bigint: true })).ino).toBe(originalIdentity.ino);
-          releaseRead.resolve();
+          readGate.release();
           const first = await pendingRead;
           expect(first.databaseFound).toBe(false);
           await readers.rotate();
@@ -301,7 +299,7 @@ describe("agent database recreation product proof", () => {
             closeAuthProfileReadPool({ kind: "database", databasePath: survivorPath });
           }
         } finally {
-          releaseRead.resolve();
+          readGate.release();
           await pendingRead.catch(() => {});
           await readers.close();
         }

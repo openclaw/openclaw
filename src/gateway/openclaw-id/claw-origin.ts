@@ -17,11 +17,27 @@ export function setOpenClawIdClawOriginResolver(
 
 export function clawOriginOfRecord(
   record:
-    | (Pick<StoredClaw, "authority"> & {
+    | (Pick<StoredClaw, "authority" | "client_trust"> & {
         binding: { body: { hostname: string } } | null;
       })
     | undefined,
 ): string | undefined {
+  const trust = record?.client_trust;
+  if (trust) {
+    const binding = trust.publicBinding;
+    const accepted = trust.delivery?.accepted;
+    return !record?.authority &&
+      !record?.binding &&
+      binding &&
+      accepted &&
+      !trust.pendingReset &&
+      !trust.delivery?.pending &&
+      accepted.checkpoint.membershipRevision === trust.revision &&
+      accepted.checkpoint.bindingDigest === trust.binding.bindingDigest &&
+      accepted.route.bindingDigest === trust.binding.bindingDigest
+      ? `https://${binding.hostname}`
+      : undefined;
+  }
   const hostname = record?.authority ? record.binding?.body.hostname : undefined;
   return hostname ? `https://${hostname}` : undefined;
 }

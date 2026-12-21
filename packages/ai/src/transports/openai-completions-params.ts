@@ -51,6 +51,7 @@ import {
 import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -401,6 +402,8 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
+    replayMistralThinking: endpointClass === "mistral-public",
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount
@@ -414,7 +417,7 @@ export function buildOpenAICompletionsRequest(
       !managedCompat?.requiresStringContent &&
       !compat.cacheControlSystemOnly,
   });
-  applyCompletionsReplay(convertedMessages, context, model, compat);
+  applyCompletionsReplay(convertedMessages, model, compat);
   if (options?.cachePrewarm) {
     // The prewarm's placeholder is the last cacheable user message (runtime-context carriers
     // after it are already opted out). It is never cached: the checkpoint stays where the
@@ -655,6 +658,16 @@ export function buildOpenAICompletionsRequest(
     ) {
       params.reasoning_effort = nativeEffort;
     }
+  }
+  // Native GPT-6.2 Chat Completions rejects max, including catalog-backed requests.
+  // Keep the model's max capability for requests routed to Responses.
+  // https://github.com/QwenLM/qwen-code/issues/18200
+  if (
+    params.reasoning_effort === "max" &&
+    isNativeOpenAIEndpoint(model) &&
+    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/iu.test(model.id.trim())
+  ) {
+    params.reasoning_effort = "xhigh";
   }
   if (direct) {
     if (compat.openRouterRouting) {

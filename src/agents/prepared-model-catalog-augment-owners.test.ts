@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { copyProviderCatalogOutcomes } from "../plugins/provider-catalog-result.js";
+import { withFetchPreconnect } from "../test-utils/fetch-mock.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { registerProviderPlugin } from "../test-utils/plugin-registration.js";
+import { discoverAuthStorageFacts } from "./agent-model-discovery.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { providerConfig } from "./model-catalog-fixtures.test-support.js";
+import { buildPreparedModelCatalogSnapshot } from "./model-catalog.js";
+import { createProviderApiKeyResolver } from "./models-config.providers.secrets.js";
 import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 
 const env = { OPENCLAW_STATE_DIR: "/tmp/openclaw-augment-owners-state" };
@@ -104,4 +112,121 @@ describe("catalog augment owners", () => {
     expect(listed.withInput).toEqual([]);
     expect(listed.withoutInput).not.toContain("ollama");
   });
+});
+
+it("scopes Ollama task exclusions to the selected credential profile", async () => {
+  const state = await createOpenClawTestState({ label: "ollama-augment" });
+  try {
+    const registered = await registerProviderPlugin({
+      plugin: await loadBundledProviderPlugin("ollama"),
+      id: "ollama",
+      name: "Ollama",
+    });
+    const provider = registered.providers.find((item) => item.id === "ollama");
+    if (!provider?.catalog) {
+      throw new Error("Ollama catalog missing");
+    }
+    const catalog = provider.catalog;
+    const calls: string[] = [];
+    const baseUrl = "https://ollama-profile.example";
+    const checks: boolean[][] = [];
+    vi.stubGlobal(
+      "fetch",
+      withFetchPreconnect(
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
+          calls.push(url.pathname);
+          checks.push([
+            url.origin === baseUrl,
+            new Headers(init?.headers).get("authorization") === "Bearer synthetic-catalog-key",
+          ]);
+          return Response.json(
+            url.pathname === "/api/tags"
+              ? { models: [{ name: "shared:latest", capabilities: ["embedding"] }] }
+              : { model_info: { "general.parameter_count": 500_000_000 } },
+          );
+        }),
+      ),
+    );
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          ollama: {
+            baseUrl,
+            api: "ollama",
+            models: ["shared", "shared:other"].map((id) => modelDefinition(id)),
+          },
+        },
+      },
+    };
+    const catalogEnv = { OPENCLAW_STATE_DIR: state.stateDir };
+    const agentDir = state.agentDir();
+    const workspaceDir = state.workspaceDir;
+    const stored = (profileId: string) => ({
+      version: 1,
+      profiles: {
+        [profileId]: { type: "api_key" as const, provider: "ollama", key: "synthetic-catalog-key" },
+      },
+    });
+    const source = stored("ollama:source");
+    const resolveKey = createProviderApiKeyResolver(catalogEnv, source, config);
+    const result = await catalog.run({
+      config,
+      env: catalogEnv,
+      resolveProviderApiKey: (id) => resolveKey(id ?? "ollama"),
+      resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+    });
+    const providerOutcomes = copyProviderCatalogOutcomes(result);
+    expect(providerOutcomes).toContainEqual(
+      expect.objectContaining({ provider: "ollama", profileId: "ollama:source", status: "ready" }),
+    );
+    const pluginMetadataSnapshot = loadPluginMetadataSnapshot({
+      config,
+      env: catalogEnv,
+      workspaceDir,
+    });
+    for (const profileId of ["ollama:source", "ollama:other"]) {
+      const auth = await discoverAuthStorageFacts(agentDir, {
+        config,
+        env: catalogEnv,
+        preparedStore: stored(profileId),
+        ambientCredentials: {},
+      });
+      const snapshot = await buildPreparedModelCatalogSnapshot({
+        config,
+        env: catalogEnv,
+        agentDir,
+        workspaceDir,
+        authCredentials: auth.credentials,
+        selectedProfileIds: auth.selectedProfileIds,
+        models: [],
+        providerIds: ["ollama"],
+        metadataSnapshot: pluginMetadataSnapshot,
+        providerOutcomes,
+      });
+      for (const rows of [snapshot.entries, snapshot.routeVariants]) {
+        expect(
+          rows
+            .filter((entry) => entry.provider === "ollama")
+            .toSorted((a, b) => a.id.localeCompare(b.id))
+            .map((entry) => [entry.id, entry.parameterCount]),
+        ).toEqual([
+          ["shared", profileId === "ollama:source" ? undefined : 500_000_000],
+          ["shared:other", 500_000_000],
+        ]);
+      }
+    }
+    expect(checks.every(([endpoint, authorized]) => endpoint && authorized)).toBe(true);
+    expect(calls).toEqual([
+      "/api/tags",
+      "/api/show",
+      "/api/show",
+      "/api/show",
+      "/api/show",
+      "/api/show",
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+    await state.cleanup();
+  }
 });

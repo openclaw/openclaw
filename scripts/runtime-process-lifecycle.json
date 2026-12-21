@@ -425,6 +425,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "workspaceFileHash": {
+    "parallelManifestScan": {
+      "owner": "src/gateway/worker-environments/workspace-actual-manifest.ts",
+      "start": "lazy",
+      "retire": "Admit shards through the shared compute budget for large POSIX manifest scans. Each worker exits after posting its shard, and error or abort paths terminate and join all started workers before releasing compute permits.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 128 }
+    }
+  },
   "workspaceMemory": {
     "localWatch": {
       "owner": "extensions/memory-core/src/memory/local-file-watcher.ts",

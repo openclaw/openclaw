@@ -190,6 +190,8 @@ describe("session-memory hook", () => {
         NODE_ENV: "production",
         OPENCLAW_TEST_FAST: undefined,
         VITEST: undefined,
+        VITEST_POOL_ID: undefined,
+        VITEST_WORKER_ID: undefined,
       },
       async () => {
         const { files } = await runNew({ events });

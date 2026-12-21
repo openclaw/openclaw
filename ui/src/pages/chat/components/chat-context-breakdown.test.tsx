@@ -59,21 +59,30 @@ function usageGateway(request: ReturnType<typeof createGatewayRequestMock>) {
   return { gateway, publish, client };
 }
 
-function mountPage(gateway: ContextGateway, key = "first", empty = false, compact = false) {
+function mountPage(
+  gateway: ContextGateway,
+  key = "first",
+  options: { empty?: boolean; compact?: boolean; messages?: readonly unknown[] } = {},
+) {
   return mountSolid(() => (
     <ChatContextPanel
       presented
       details={{
         currentAgentId: "main",
+        get messages() {
+          return options.messages;
+        },
         pullRequestsGateway: gateway,
         selectedSession: {
           key: `agent:main:${key}`,
           kind: "direct",
           sessionId: key,
-          ...(empty ? {} : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
+          ...(options.empty
+            ? {}
+            : { totalTokens: 50000, totalTokensFresh: true, contextTokens: 100000 }),
         },
         runActive: false,
-        ...(compact ? { onCompact: vi.fn() } : {}),
+        ...(options.compact ? { onCompact: vi.fn() } : {}),
       }}
     />
   ));
@@ -334,7 +343,7 @@ function mountContextPage(
       ),
     });
   }
-  const view = mountPage(gateway, "first", options.empty, true);
+  const view = mountPage(gateway, "first", { empty: options.empty, compact: true });
   flush();
   const requested = !options.empty && !options.offline && !options.restricted;
   expect(request).toHaveBeenCalledTimes(requested ? 1 : 0);
@@ -490,3 +499,258 @@ it.each([
     view.unmount();
   }
 });
+
+const promptUsage = (promptTokens: number) => ({
+  contextUsage: { state: "available", promptTokens, totalTokens: promptTokens + 10 },
+});
+
+it.each([20, 100, 400])(
+  "keeps %i measured tool steps grouped when the next prompt arrives",
+  async (size) => {
+    const call = (id: number, tokens: number, tool = false) => ({
+      role: "assistant",
+      content: tool
+        ? [
+            {
+              type: "toolCall",
+              id: `step-${id}`,
+              name: "read",
+              arguments: { path: `step-${id}.txt` },
+            },
+          ]
+        : [],
+      usage: promptUsage(tokens),
+    });
+    const prompt = { role: "user", content: "Check the file." };
+    const [messages, setMessages] = createSignal<unknown[]>(
+      Array.from({ length: size }, (_, i) => [
+        { ...prompt },
+        call(i, 10000 + (i * (i + 1)) / 2, true),
+        call(i, 10000 + (i * (i + 1)) / 2 + i + 1),
+      ]).flat(),
+    );
+    const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+    const { gateway } = usageGateway(request);
+    const view = mountPage(gateway, "first", {
+      get messages() {
+        return messages();
+      },
+    });
+    try {
+      await refresh(gateway);
+      flush();
+      const button = categoryButton(view.container, "messages");
+      button.click();
+      flush();
+      const section = () => view.container.querySelector('[data-context-section="messages"]')!;
+      const rows = () => Array.from(section().querySelectorAll(".chat-context__entry"));
+      expect(section().textContent).toContain("Since your last message");
+      expect(section().textContent).toContain("Earlier in this chat");
+      expect(rows()).toHaveLength(size > 20 ? 8 : size);
+      expect(rows()[0]?.textContent).toContain(`step-${size - 1}.txt`);
+      expect(rows()[1]?.textContent).toContain(`step-${size - 2}.txt`);
+      const earlierRow = rows()[1];
+      const lookup = vi.spyOn(Array.prototype, "indexOf");
+      try {
+        setMessages((held) => [...held, prompt]);
+        flush();
+        const stepLookups = lookup.mock.calls.filter(([step]) => Array.isArray(step?.cards));
+        expect(stepLookups).toHaveLength(0);
+      } finally {
+        lookup.mockRestore();
+      }
+      expect(rows()[1]).toBe(earlierRow);
+      expect(section().textContent).not.toContain("Since your last message");
+      expect(section().textContent).toContain("Earlier in this chat");
+      expect(rows()).toHaveLength(size > 20 ? 8 : size);
+      expect(rows()[0]?.textContent).toContain(`step-${size - 1}.txt`);
+      expect(rows()[0]?.textContent).toContain(String(size));
+      expect(button.getAttribute("aria-expanded")).toBe("true");
+      expect(request).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  },
+);
+
+it("retains measured rows when older steps with reused call IDs are prepended", async () => {
+  const user = { role: "user", content: "Check again." };
+  const system = { role: "system", content: "Continue." };
+  const result = { role: "toolResult", toolCallId: "reused", content: "ok" };
+  const step = (path: string, delta: number, identity?: { id: string } | { seq: number }) => [
+    {
+      role: "assistant",
+      __openclaw: identity,
+      content: [{ type: "toolCall", id: "reused", name: "read", arguments: { path } }],
+      usage: promptUsage(100),
+    },
+    result,
+    system,
+    { role: "assistant", content: [], usage: promptUsage(100 + delta) },
+  ];
+  const a = step("A.txt", 7);
+  const b = step("B.txt", 7, { id: "message-b" });
+  const c = step("C.txt", 9, { seq: 37 });
+  const [messages, setMessages] = createSignal([user, ...a, ...b, user, ...c]);
+  const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+  const { gateway } = usageGateway(request);
+  const view = mountPage(gateway, "first", {
+    get messages() {
+      return messages();
+    },
+  });
+  const groups = () =>
+    Array.from(
+      view.container.querySelectorAll('[data-context-section="messages"] .chat-context__source'),
+    );
+  const rows = (group: Element) => Array.from(group.querySelectorAll(".chat-context__entry"));
+  const contents = () =>
+    groups().map((group) =>
+      Array.from(
+        group.querySelectorAll(".chat-context__source-heading, .chat-context__entry"),
+        (row) => row.textContent,
+      ),
+    );
+  try {
+    await refresh(gateway);
+    flush();
+    const button = categoryButton(view.container, "messages");
+    button.click();
+    flush();
+    expect(contents()).toEqual([
+      ["Since your last message", "Read C.txt9"],
+      ["Earlier in this chat", "Read A.txt7", "Read B.txt7"],
+    ]);
+    const [aRow, bRow] = rows(groups()[1]!);
+    setMessages((held) => [...held, result, system, user]);
+    flush();
+    expect(contents()).toEqual([
+      ["Earlier in this chat", "Read C.txt9", "Read A.txt7", "Read B.txt7"],
+    ]);
+    const [cRow, heldA, heldB] = rows(groups()[0]!);
+    expect(heldA).toBe(aRow);
+    expect(heldB).toBe(bRow);
+
+    setMessages([
+      user,
+      ...step("Older.txt", 2),
+      user,
+      ...a,
+      ...structuredClone(b),
+      user,
+      ...structuredClone(c),
+      result,
+      system,
+      user,
+    ]);
+    flush();
+    const earlier = [
+      "Earlier in this chat",
+      "Read C.txt9",
+      "Read A.txt7",
+      "Read B.txt7",
+      "Read Older.txt2",
+    ];
+    expect(contents()).toEqual([earlier]);
+    const after = rows(groups()[0]!);
+    expect([cRow, aRow, bRow].map((row, i) => row === after[i])).toEqual([true, true, true]);
+    setMessages((held) => [...held, ...step("New.txt", 5)]);
+    flush();
+    expect(contents()).toEqual([["Since your last message", "Read New.txt5"], earlier]);
+    const previousRows = rows(groups()[1]!);
+    expect(after.every((row, i) => row === previousRows[i])).toBe(true);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each([
+  { source: "archived", action: "append" },
+  { source: "archived", action: "prepend" },
+  { source: "unpositioned sequenced", action: "append" },
+  { source: "held ID-only", action: "prepend" },
+])(
+  "retains $source Context rows with repeated message and tool IDs on $action",
+  async ({ source, action }) => {
+    const meta = (rawSeq: number) => ({
+      ...(source !== "held ID-only" && { seq: rawSeq }),
+      ...(source === "archived" && { transcriptPosition: { source: "archive-snapshot", rawSeq } }),
+    });
+    const user = { role: "user", content: "Check.", __openclaw: meta(1) };
+    const step = (path: string, seq: number, growth: number) => [
+      {
+        role: "assistant",
+        id: "shared-surface-id",
+        __openclaw: meta(seq),
+        content: [{ type: "toolCall", id: "reused", name: "read", arguments: { path } }],
+        usage: promptUsage(100),
+      },
+      {
+        role: "assistant",
+        __openclaw: meta(seq + 1),
+        content: [{ type: "text", text: "done" }],
+        usage: promptUsage(100 + growth),
+      },
+    ];
+    const pair = [...step("A.txt", 4, 7), ...step("B.txt", 6, 7)];
+    const [messages, setMessages] = createSignal([user, ...pair]);
+    const request = createGatewayRequestMock().mockResolvedValue(usage("first"));
+    const { gateway } = usageGateway(request);
+    const view = mountPage(gateway, "first", {
+      get messages() {
+        return messages();
+      },
+    });
+    const rows = () =>
+      Array.from(
+        view.container.querySelectorAll('[data-context-section="messages"] .chat-context__entry'),
+      );
+    try {
+      await refresh(gateway);
+      flush();
+      const button = categoryButton(view.container, "messages");
+      button.focus();
+      button.click();
+      flush();
+      const original = rows();
+      expect(original.map((row) => row.textContent)).toEqual(["Read A.txt7", "Read B.txt7"]);
+
+      const repeated = source === "held ID-only" ? pair : structuredClone(pair);
+      const expanded =
+        action === "append"
+          ? [...repeated, ...step("New.txt", 8, 9)]
+          : [...step("Older.txt", 2, 7), ...repeated];
+      setMessages([user, ...expanded]);
+      flush();
+      const first = action === "append" ? "Read New.txt9" : "Read Older.txt7";
+      const after = rows();
+      expect(after.map((row) => row.textContent)).toEqual([first, "Read A.txt7", "Read B.txt7"]);
+      expect(original.map((row, i) => row === after[i + 1])).toEqual([true, true]);
+
+      if (source === "archived") {
+        const hydrated = structuredClone(expanded);
+        for (const message of hydrated) {
+          Object.assign(message["__openclaw"], { id: "shared-entry-id" });
+        }
+        setMessages([user, ...hydrated]);
+        flush();
+        expect(rows()).toHaveLength(after.length);
+        expect(rows().every((row, i) => row === after[i])).toBe(true);
+      }
+      setMessages((held) => [...held, { ...user, __openclaw: meta(10) }]);
+      flush();
+      expect(
+        view.container.querySelector(
+          '[data-context-section="messages"] .chat-context__source-heading',
+        )?.textContent,
+      ).toBe("Earlier in this chat");
+      expect(rows().map((row) => row.textContent)).toEqual([first, "Read A.txt7", "Read B.txt7"]);
+      expect(document.activeElement).toBe(button);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["sessions.usage"]);
+    } finally {
+      view.unmount();
+    }
+  },
+);

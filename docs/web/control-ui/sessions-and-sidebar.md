@@ -280,13 +280,14 @@ group. The group menu offers **New session defaults** (working directory and Loc
 or Worktree), **Rename group**, **New group**, and **Delete group**. Deleting a
 group moves its sessions to Other. Creating a Worktree requires an initial commit.
 
-**Nested sessions.** Persistent child sessions and forks appear indented under their
-parent with a child count. Drag a child onto **Move to top level**, or choose **Move
-to top level** from its menu, to promote it. Promotion keeps the conversation URL,
-transcript, and workspace; promote a child before pinning it. Subagent runs never
-appear as rows; open a parent and select **Subagents**, or use `/subagents list`,
-`/subagents info <id|#>`, or `/subagents log <id|#>`. See
-[Sub-agent slash command](/tools/subagents/slash-command).
+**Nested sessions.** Drag an ungrouped chat onto another active chat in the same
+agent to nest it. The breadcrumb follows placement. Dropping onto a pin nests a
+child, pins a top-level chat, or reorders existing pins. To promote a child,
+drag it onto **Move to top level** or choose that menu action. Moves preserve
+the URL, transcript, workspace, origin, and execution.
+
+Subagent runs aren't rows. Open **Subagents** on the parent or use
+[the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
 
@@ -468,9 +469,10 @@ Ctrl-click, or middle-click opens a new tab. Each agent's **+** opens
 **Destination.** Connections with `operator.write` can choose **Local** (the Gateway
 host), **Auto** (least-busy device), or a paired device from `environments.list`.
 Administrators also see configured cloud profiles and **Connect a device**. A cloud
-profile is selectable when it supports the selected runtime. OpenClaw `worker-turn`
-needs a session host with a free worker slot; Codex `remote-exec` needs an
-authorized exec-server command and uses no slot. Unavailable destinations stay
+profile is selectable when it supports the selected runtime. OpenClaw needs a
+current session host that supports sandbox exec, so Windows hosts and hosts that
+need an update stay unavailable; Codex needs an authorized exec-server command.
+Neither uses a worker slot. Unavailable destinations stay
 visible with a reason and next step. For a cloud profile, hover to pick its
 operating system and machine class.
 

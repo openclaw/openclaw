@@ -372,6 +372,7 @@ export async function runCronSessionTurn(
           });
         },
         onExecutionPhase: params.onExecutionPhase,
+        onPotentialSideEffects: params.onPotentialSideEffects,
         onReplyCommitted: params.onReplyCommitted,
       },
       deliver: delivery

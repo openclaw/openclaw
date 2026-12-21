@@ -21,6 +21,7 @@ function fixture(
   const close = vi.fn();
   const conn: Connection = {
     remoteId: () => "aa".repeat(32),
+    tlsExporterBinding: vi.fn(),
     openBi: vi.fn(),
     acceptBi: vi.fn(),
     setMaxConcurrentBiStreams: vi.fn(),
