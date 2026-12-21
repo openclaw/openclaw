@@ -1733,9 +1733,10 @@ describe("CLI attempt execution", () => {
     const sessionKey = "agent:main:direct:acp-media-only";
     const sessionEntry = makeSessionEntry("session-acp-media-only");
     const sessionStore = await seedSessionStore(sessionKey, sessionEntry);
+    const body = "[media attached: media://inbound/image-1]";
 
     await persistAcpTurnTranscript({
-      body: "[media attached: media://inbound/image-1]",
+      body,
       terminalOutcome: { reason: "completed", status: "ok" },
       transcriptBody: "",
       userInput: {
@@ -1752,6 +1753,7 @@ describe("CLI attempt execution", () => {
         role: "user",
         content: "",
         __openclaw: {
+          modelPromptProjection: { version: 1, text: body },
           media: [
             expect.objectContaining({
               path: "/media/inbound/image-1.png",

@@ -371,7 +371,7 @@ struct RootTabs: View {
                 selectLinkedSession: self.selectSidebarSession,
                 openSessionDashboard: self.openSessionDashboard,
                 isCurrentRoute: self.subagentChat == nil,
-                floatingHeaderHasVerticalToolbar: self.hasVerticalToolbar,
+                hasVerticalToolbar: self.hasVerticalToolbar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }

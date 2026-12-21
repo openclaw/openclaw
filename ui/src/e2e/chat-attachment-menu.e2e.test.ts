@@ -204,6 +204,11 @@ suite.define(() => {
         await gateway.waitForRequest("chat.send");
         const pending = page.locator(".chat-group.user");
         await pending.getByRole("button", { name: "Play", exact: true }).waitFor();
+        expect(
+          await pending
+            .locator(".chat-bubble")
+            .evaluate((bubble) => getComputedStyle(bubble).opacity),
+        ).toBe("1");
         await pending.screenshot({ path: `${suite.artifactDir}/pending-mic.png` });
         expect(await pending.locator(".chat-assistant-attachment-card__header").count()).toBe(0);
         expect(await pending.getByRole("button", { name: /download|expand/i }).count()).toBe(0);
