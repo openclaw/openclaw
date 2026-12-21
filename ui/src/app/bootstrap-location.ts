@@ -40,6 +40,7 @@ import type {
   ApplicationNavigationOptions,
 } from "./context.ts";
 import { waitForGatewayClient } from "./gateway-readiness.ts";
+import { guestWelcomeApplies } from "./guest-welcome-handle.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
@@ -376,7 +377,7 @@ export async function resolveInitialApplicationLocation(params: {
     if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
       return resolveInitialApplicationLocation(params);
     }
-    if (!available) {
+    if (!available && !guestWelcomeApplies({ hello })) {
       return {
         ...locationForRoute("new-session", params.basePath),
         search: newSessionSearch(agentId),
