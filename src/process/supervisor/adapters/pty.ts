@@ -32,36 +32,68 @@ function linuxTerminalSettings(pid: number) {
   }
 }
 
-function linuxPtyLineBytes(pid: number, pending: number, data: string | Buffer) {
+function linuxPtyLineShape(
+  pid: number,
+  pending: { line: string; literalNext: boolean },
+  data: string | Buffer,
+) {
   if (!data.length) {
     return pending;
   }
   const settings = linuxTerminalSettings(pid);
   const flags = new Set(settings?.split(/\s+/));
-  if (!flags.has("icanon")) {
-    return 0;
+  if (!settings || !flags.has("icanon")) {
+    return { line: "", literalNext: false };
   }
-  const erase = settings?.includes("erase = ^?;") ? 0x7f : undefined;
-  const kill = settings?.includes("kill = ^U;") ? 0x15 : undefined;
-  const eof = settings?.includes("eof = ^D;") ? 0x04 : undefined;
-  let lineBytes = pending;
+  const controls = new Map<number, string>();
+  for (const [, name, key] of settings.matchAll(/\b(\w+) = (\^.|.);/gu)) {
+    if (name && key) {
+      controls.set(key.length === 2 ? key.charCodeAt(1) ^ 0x40 : key.charCodeAt(0), name);
+    }
+  }
+  let { line, literalNext } = pending;
   for (const byte of typeof data === "string" ? Buffer.from(data) : data) {
-    if (byte === erase) {
-      lineBytes = Math.max(0, lineBytes - 1);
+    const quoted = literalNext;
+    literalNext = false;
+    const control = quoted ? undefined : controls.get(byte);
+    if (flags.has("iexten") && control === "lnext") {
+      literalNext = true;
       continue;
     }
-    if (byte === 0x0d && flags.has("igncr")) {
+    if (flags.has("ixon") && (control === "start" || control === "stop")) {
+      continue;
+    }
+    if (flags.has("isig") && (control === "intr" || control === "quit" || control === "susp")) {
+      if (!flags.has("noflsh")) {
+        line = "";
+      }
+      continue;
+    }
+    if (control === "erase") {
+      line = line.slice(0, -1);
+      continue;
+    }
+    if (flags.has("iexten") && control === "werase") {
+      const lastWord = line.lastIndexOf("w");
+      line = lastWord < 0 ? "" : line.slice(0, line.lastIndexOf(".", lastWord) + 1);
+      continue;
+    }
+    if (!quoted && byte === 0x0d && flags.has("igncr")) {
       continue;
     }
     const newline = byte === 0x0a ? !flags.has("inlcr") : byte === 0x0d && flags.has("icrnl");
-    lineBytes = newline || byte === kill || byte === eof ? 0 : lineBytes + 1;
-    if (lineBytes > LINUX_CANONICAL_LINE_BYTES) {
+    if ((!quoted && newline) || control === "kill" || control === "eof") {
+      line = "";
+      continue;
+    }
+    if (line.length >= LINUX_CANONICAL_LINE_BYTES) {
       throw new Error(
         `OpenClaw rejected this entire write because Linux truncates lines over ${LINUX_CANONICAL_LINE_BYTES} bytes in canonical mode. Use a file for longer lines.`,
       );
     }
+    line += /\w/u.test(String.fromCharCode(byte)) ? "w" : ".";
   }
-  return lineBytes;
+  return { line, literalNext };
 }
 
 export async function createPtyAdapter(
@@ -176,7 +208,7 @@ export async function createPtyAdapter(
     }) ?? null;
 
   let partialLine = false;
-  let pendingLineBytes = 0;
+  let pendingLineShape = { line: "", literalNext: false };
   const stdin: ManagedRunStdin = {
     terminalName,
     get destroyed() {
@@ -193,10 +225,12 @@ export async function createPtyAdapter(
     },
     write: (data, cb) => {
       try {
-        const nextLineBytes =
-          process.platform === "linux" ? linuxPtyLineBytes(pty.pid, pendingLineBytes, data) : 0;
+        const nextLineShape =
+          process.platform === "linux"
+            ? linuxPtyLineShape(pty.pid, pendingLineShape, data)
+            : pendingLineShape;
         pty.write(data);
-        pendingLineBytes = nextLineBytes;
+        pendingLineShape = nextLineShape;
         if (data.length > 0) {
           const last = typeof data === "string" ? data.charCodeAt(data.length - 1) : data.at(-1);
           partialLine = last !== 0x0a && last !== 0x0d;

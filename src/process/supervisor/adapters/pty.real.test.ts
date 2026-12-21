@@ -15,8 +15,13 @@ test.skipIf(process.platform === "win32").for([
     ? [
         { label: "a long raw line", chunks: ["x".repeat(6000)], bytes: 6000, raw: true },
         {
+          label: "word erase at the line limit",
+          chunks: [`go ${"x".repeat(4092)}`, "\x17ok"],
+          bytes: 5,
+        },
+        {
           label: "a rejected canonical write",
-          chunks: ["discard\x15", Buffer.alloc(4094, 0x78)],
+          chunks: ["discard\x15", Buffer.alloc(4093, 0x78), "\x16", "\x03"],
           reject: "é\n",
           bytes: 4094,
         },
@@ -30,7 +35,7 @@ test.skipIf(process.platform === "win32").for([
       "-c",
       raw
         ? "stty raw -echo && printf 'READY\\n' && head -c 6000 | tr -cd x | wc -c"
-        : "stty icanon -echo icrnl kill '^U' eof '^D' && printf 'READY\\n' && wc -c; exit $?",
+        : "stty icanon -echo icrnl iexten lnext '^V' werase '^W' kill '^U' eof '^D' && printf 'READY\\n' && wc -c; exit $?",
     ],
   });
   let exited = false;
