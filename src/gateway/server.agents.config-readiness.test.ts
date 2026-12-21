@@ -52,7 +52,9 @@ const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
 const watcherFirstAgent = "watcher-first";
 let observeAcceptedWrite: (() => void) | undefined;
-let observeHotReload: ((changedPaths: string[]) => void) | undefined;
+const heldLeaseAgent = "held-lease";
+const heldLeasePublished = createDeferred();
+let heldLeaseApplications = 0;
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -104,7 +106,10 @@ beforeAll(async () => {
             await publicationGate.hold();
           }
           const result = await options.onHotReload(...args);
-          observeHotReload?.(args[0].changedPaths);
+          if (args[0].changedPaths.includes(`agents.entries.${heldLeaseAgent}`)) {
+            heldLeaseApplications++;
+            heldLeasePublished.resolve();
+          }
           return result;
         },
       });
@@ -515,50 +520,30 @@ it("uses one reload root for an agent write already published by the watcher", a
 it("reports a saved create while the lifecycle lease is held and publishes it once after release", async ({
   signal,
 }) => {
-  const id = "held-lease";
+  const id = heldLeaseAgent;
   const model = "ollama/test";
-  const published = createDeferred();
-  let applications = 0;
-  observeHotReload = (paths) => {
-    if (paths.includes(`agents.entries.${id}`)) {
-      applications++;
-      published.resolve();
-    }
-  };
-  try {
-    const before = await rpc("agents.list", {});
-    expect(before).not.toMatchObject(roster({ id }));
-    await pluginLifecycleLease.withPluginLifecycleLease({ env: state.env }, async (lease) => {
-      lease.assertOwned();
-      await expect(
-        client.request(
-          "agents.create",
-          {
-            name: id,
-            workspace: path.join(state.home, id),
-            model,
-            onboarding: false,
-          },
-          { timeoutMs: 30_000 },
-        ),
-      ).rejects.toMatchObject({
-        code: "UNAVAILABLE",
-        message: expect.stringContaining("saved but deferred"),
-        details: { application: { status: "deferred", reason: expect.stringContaining("lease") } },
-      });
-      const saved = (await readConfigFileSnapshot()).sourceConfig.agents?.entries?.[id];
-      expect(resolveAgentModelPrimaryValue(saved?.model)).toBe(model);
-      expect(await rpc("agents.list", {})).toEqual(before);
-      expect(applications).toBe(0);
-      lease.assertOwned();
+  const params = { name: id, workspace: path.join(state.home, id), model, onboarding: false };
+  const before = await rpc("agents.list", {});
+  expect(before).not.toMatchObject(roster({ id }));
+  await pluginLifecycleLease.withPluginLifecycleLease({ env: state.env }, async (lease) => {
+    lease.assertOwned();
+    await expect(
+      client.request("agents.create", params, { timeoutMs: 30_000 }),
+    ).rejects.toMatchObject({
+      code: "UNAVAILABLE",
+      message: expect.stringContaining("saved but deferred"),
+      details: { application: { status: "deferred", reason: expect.stringContaining("lease") } },
     });
-    await withinTest(published.promise, signal);
-    await matches(rpc("agents.list", {}), roster({ id }));
-    expect(applications).toBe(1);
-    expect(recoveryRestart).not.toHaveBeenCalled();
-  } finally {
-    observeHotReload = undefined;
-  }
+    const saved = (await readConfigFileSnapshot()).sourceConfig.agents?.entries?.[id];
+    expect(resolveAgentModelPrimaryValue(saved?.model)).toBe(model);
+    expect(await rpc("agents.list", {})).toEqual(before);
+    expect(heldLeaseApplications).toBe(0);
+    lease.assertOwned();
+  });
+  await withinTest(heldLeasePublished.promise, signal);
+  await matches(rpc("agents.list", {}), roster({ id }));
+  expect(heldLeaseApplications).toBe(1);
+  expect(recoveryRestart).not.toHaveBeenCalled();
 });
 
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {

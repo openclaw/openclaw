@@ -11,6 +11,8 @@ import {
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
+type DeferredApplication = { status: "deferred"; reason: string; appliesWhen: string };
+
 export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
@@ -19,13 +21,11 @@ export type RuntimeConfigWriteApplicationStatus =
   | "failed"
   | "stopped"
   | "unclaimed"
-  | { status: "deferred"; reason: string; appliesWhen: string };
+  | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
-  acknowledgeDeferred?: (
-    status: Extract<RuntimeConfigWriteApplicationStatus, { status: "deferred" }>,
-  ) => void;
+  acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;
   prepare?: (assertCurrent: () => void) => Promise<void>;
   requireImmediateApplication?: boolean;
@@ -43,13 +43,11 @@ const runtimeConfigWriteApplications = new WeakMap<object, RuntimeConfigWriteApp
 
 export function createRuntimeConfigWriteApplication(
   runTransaction?: <T>(run: () => Promise<T>) => Promise<T>,
-  {
-    allowDeferredAcknowledgement,
-    ...activation
-  }: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
+  options: Pick<RuntimeConfigWriteApplicationClaim, "prepare" | "requireImmediateApplication"> & {
     allowDeferredAcknowledgement?: boolean;
   } = {},
 ): RuntimeConfigWriteApplication {
+  const { allowDeferredAcknowledgement, ...activation } = options;
   let claimed = false;
   let settled = false;
   let isCarriedBy: RuntimeConfigWriteApplicationClaim["isCarriedBy"];
@@ -60,7 +58,7 @@ export function createRuntimeConfigWriteApplication(
       return claimed;
     },
     recordConfigChange: (previous, written) => {
-      if (!activation?.prepare && !activation?.requireImmediateApplication) {
+      if (!activation.prepare && !activation.requireImmediateApplication) {
         const patch = createMergePatch(previous, written);
         isCarriedBy = (config) => !settled && !mergePatchConflicts(written, config, patch);
       }
