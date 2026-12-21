@@ -44,7 +44,6 @@ import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
-import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import {
@@ -129,6 +128,7 @@ export async function prepareRestartCompletionCustody(
     }
   };
   assertCurrent();
+  const entriesByKey = new Map(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
   const recovered: SubagentRunRecord[] = [];
   let settledWithoutNotice = 0;
   for (const { sessionKey, entry } of entries) {
@@ -157,6 +157,20 @@ export async function prepareRestartCompletionCustody(
       `Restart completion recovery settled ${settledWithoutNotice} refused results older than 7 days without a chat notice; their results remain in the subagent run records.`,
     );
   }
+  const recoveredByRunId = new Map<string, SubagentRunRecord[]>();
+  for (const owner of recovered) {
+    const alias = owner.collect ? owner.swarmRunId : undefined;
+    for (const runId of alias !== undefined && alias !== owner.runId
+      ? [owner.runId, alias]
+      : [owner.runId]) {
+      const owners = recoveredByRunId.get(runId);
+      if (owners) {
+        owners.push(owner);
+      } else {
+        recoveredByRunId.set(runId, [owner]);
+      }
+    }
+  }
   return {
     assertCurrent,
     ownsInput: (row, agentId, yieldedRunId) => {
@@ -169,50 +183,66 @@ export async function prepareRestartCompletionCustody(
       ) {
         return false;
       }
-      const runs = [...getSubagentRunsForRequesterSession(row.session_key)];
-      const parent = entries.find(({ sessionKey, entry }) =>
-        matchesSessionTranscriptRef(
-          { sessionKey, sessionId: entry.sessionId },
-          row.session_key,
-          row.session_id,
-        ),
-      )?.entry;
+      const runs = getSubagentRunsForRequesterSession(row.session_key);
+      const parent = entriesByKey.get(row.session_key);
+      const sourceSessionKey = message.provenance.sourceSessionKey;
       if (
-        parent &&
-        (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id)) &&
-        runs.some(
-          (entry) =>
+        parent?.sessionId === row.session_id &&
+        (!yieldedRunId || matchesPersistedClientRunId(yieldedRunId, row.run_id))
+      ) {
+        for (const entry of runs) {
+          if (
             entry.lateExecCompletion?.pendingMessage !== undefined &&
             !entry.lateExecCompletion.settled &&
             subagentLateExecCompletionRunId(entry) === row.run_id &&
             entry.requesterAgentId === agentId &&
             entry.requesterOperatorSource !== undefined &&
-            entry.childSessionKey === message.provenance?.sourceSessionKey &&
-            matchesCorrectionRequester(entry, parent, target.storePath),
-        )
-      ) {
-        return true;
+            entry.childSessionKey === sourceSessionKey &&
+            matchesCorrectionRequester(entry, parent, target.storePath)
+          ) {
+            return true;
+          }
+        }
       }
-      const runsById = new Map(runs.map((entry) => [entry.runId, entry]));
-      return runs.some(
-        (entry) =>
-          (yieldedRunId === undefined ||
-            (entry.requesterSettleWake?.requesterYieldBatch === true &&
-              hasRequesterWakeForRun(entry, yieldedRunId))) &&
-          recovered.some((owner) => isSameSubagentRunOwner(entry, owner)) &&
-          !subagentRuns.isCompletionAuthorityRetired(entry) &&
-          entry.requesterSettleWake?.batchRunIds?.some(
-            (runId) =>
-              runsById.get(runId)?.childSessionKey === message.provenance?.sourceSessionKey,
-          ) === true &&
+      let runsById: Map<string, SubagentRunRecord> | undefined;
+      for (const entry of runs) {
+        const wake = entry.requesterSettleWake;
+        if (
+          !wake?.batchRunIds?.length ||
+          (yieldedRunId !== undefined &&
+            (wake.requesterYieldBatch !== true || !hasRequesterWakeForRun(entry, yieldedRunId))) ||
+          subagentRuns.isCompletionAuthorityRetired(entry)
+        ) {
+          continue;
+        }
+        const matchesOwner = (owner: SubagentRunRecord) => isSameSubagentRunOwner(entry, owner);
+        const alias = entry.collect ? entry.swarmRunId : undefined;
+        if (
+          !recoveredByRunId.get(entry.runId)?.some(matchesOwner) &&
+          (alias === undefined ||
+            alias === entry.runId ||
+            !recoveredByRunId.get(alias)?.some(matchesOwner))
+        ) {
+          continue;
+        }
+        runsById ??= new Map(Array.from(runs, (run) => [run.runId, run]));
+        const batch = runsById;
+        if (
+          wake.batchRunIds.some(
+            (runId) => batch.get(runId)?.childSessionKey === sourceSessionKey,
+          ) &&
           isRequesterSettleWakeForRun({
             entry,
             runId: row.run_id,
             requesterSessionKey: row.session_key,
             requesterAgentId: agentId,
             runsById,
-          }),
-      );
+          })
+        ) {
+          return true;
+        }
+      }
+      return false;
     },
     resume: () => {
       signal.throwIfAborted();

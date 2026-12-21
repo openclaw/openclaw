@@ -115,6 +115,7 @@ export interface ProcessSession {
   maxOutputChars: number;
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
+  hasNonWhitespaceOutput?: boolean;
   pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
@@ -554,6 +555,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     session.pendingStderrChars = pendingChars;
   }
   session.totalOutputChars += chunk.length;
+  session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
   session.truncated ||= session.output.dropped;

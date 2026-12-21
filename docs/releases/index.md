@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
-    Ask a question in a separate chat, pick up completed work after a model hits its limit, and keep unrelated notes when forgetting a session.
+    Patch fixes for interrupted chats, message delivery, updates and model settings.
   </Card>
   <Card title="v2026.12.16" href="/releases/2026.12.16">
     Fixes for missing replies, interrupted automations, and unexpected model changes, plus Google transcription for calls.
