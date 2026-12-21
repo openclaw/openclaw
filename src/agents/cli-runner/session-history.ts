@@ -666,7 +666,8 @@ function renderCliPreservedTurns(
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
   const replayFork = freshOpening
-    ? !params.forkRequesterUserEntryId
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager && !params.cliSessionBinding && !sentImages)
     : binding?.forkNextResume === true;
   const candidates =
     freshOpening && !replayFork
