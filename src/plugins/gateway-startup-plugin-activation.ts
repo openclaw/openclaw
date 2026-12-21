@@ -44,6 +44,7 @@ type GatewayStartupActivationParams = PluginStartupActivationParams & {
   autoSelectSpeechProvider: boolean;
   configuredModelProviderIds: ReadonlySet<string>;
   configuredAuthProviderIds: ReadonlySet<string>;
+  preparedAuthProviderIds?: ReadonlySet<string>;
   configuredGenerationProviderIds: ConfiguredGenerationProviderIds;
   configuredVoiceProviderIds: ConfiguredVoiceProviderIds;
   configuredMemoryEmbeddingProviderIds: ReadonlySet<string>;
@@ -258,7 +259,7 @@ function manifestOwnsConfiguredContractGroup(
 }
 
 export function canStartGatewayStartupPlugin(params: GatewayStartupActivationParams): boolean {
-  const { manifest, plugin, activationSource, config } = params;
+  const { manifest, plugin, activationSource, config, preparedAuthProviderIds } = params;
   const declaresHooks = manifest?.activation?.onCapabilities?.includes("hook") === true;
   const declaredTools = manifest?.contracts?.tools;
   const hasAvailableDeclaredTools =
@@ -270,8 +271,16 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       toolNames: declaredTools,
       config: activationSource.rootConfig ?? config,
       env: params.env ?? process.env,
-      hasAuthForProvider: (providerId) =>
-        params.configuredAuthProviderIds.has(normalizeProviderId(providerId)),
+      hasAuthForProvider:
+        preparedAuthProviderIds === undefined
+          ? () => true
+          : (providerId) => {
+              const normalized = normalizeProviderId(providerId);
+              return (
+                params.configuredAuthProviderIds.has(normalized) ||
+                preparedAuthProviderIds.has(normalized)
+              );
+            },
     });
   const needsChannelLoginHooks =
     declaresHooks &&

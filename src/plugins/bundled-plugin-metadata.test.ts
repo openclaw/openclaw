@@ -152,9 +152,29 @@ describe("bundled plugin metadata", () => {
         env: {},
         index,
         manifestRegistry,
+        preparedAuthProviderIds: new Set(),
         platform: "linux",
       }).pluginIds,
     ).toEqual(expectedPluginIds);
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        preparedAuthProviderIds: new Set(["xai"]),
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
   });
 
   it("keeps llama-cpp in Gateway startup for chat-only localService installs without mediaModels", () => {

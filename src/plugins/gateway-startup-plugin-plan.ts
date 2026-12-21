@@ -37,6 +37,7 @@ import {
 } from "./gateway-startup-plugin-providers.js";
 import { collectConfiguredSpeechProviderIds } from "./gateway-startup-speech-providers.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import { hasNonEmptyManifestEnvCandidate } from "./manifest-tool-availability.js";
 import { resolveMemoryBackendPolicyIds } from "./memory-backend.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { createPluginRegistryIdNormalizer } from "./plugin-registry-contributions.js";
@@ -45,7 +46,11 @@ import { collectConfiguredStorageProviderIds } from "./storage-provider-manifest
 import { collectConfiguredWorkerProviderIds } from "./worker-provider-config.js";
 import { normalizeWorkerProviderIds } from "./worker-provider-id.js";
 
-function collectConfiguredAuthProviderIds(config: OpenClawConfig): ReadonlySet<string> {
+function collectConfiguredAuthProviderIds(
+  config: OpenClawConfig,
+  manifestRegistry: PluginManifestRegistry,
+  env: NodeJS.ProcessEnv,
+): ReadonlySet<string> {
   const providerIds = new Set<string>();
   const profiles = config.auth?.profiles;
   if (isRecord(profiles)) {
@@ -61,8 +66,18 @@ function collectConfiguredAuthProviderIds(config: OpenClawConfig): ReadonlySet<s
   const providers = config.models?.providers;
   if (isRecord(providers)) {
     for (const [providerId, provider] of Object.entries(providers)) {
-      if (isRecord(provider) && provider.apiKey) {
+      if (isRecord(provider)) {
         const normalized = normalizeProviderId(providerId);
+        if (normalized) {
+          providerIds.add(normalized);
+        }
+      }
+    }
+  }
+  for (const manifest of manifestRegistry.plugins) {
+    for (const provider of manifest.setup?.providers ?? []) {
+      if (hasNonEmptyManifestEnvCandidate(env, provider.envVars ?? [])) {
+        const normalized = normalizeProviderId(provider.id);
         if (normalized) {
           providerIds.add(normalized);
         }
@@ -89,6 +104,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   manifestRegistry: PluginManifestRegistry;
   normalizePluginId?: NormalizePluginId;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   discovery?: PluginDiscoveryResult;
   platform?: NodeJS.Platform;
   ambientEnvTriggers?: AmbientEnvTriggerPolicy;
@@ -148,7 +164,12 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       activationSourceConfig,
       params.manifestRegistry,
     ),
-    configuredAuthProviderIds: collectConfiguredAuthProviderIds(activationSourceConfig),
+    configuredAuthProviderIds: collectConfiguredAuthProviderIds(
+      activationSourceConfig,
+      params.manifestRegistry,
+      params.env,
+    ),
+    preparedAuthProviderIds: params.preparedAuthProviderIds,
     configuredGenerationProviderIds: collectConfiguredGenerationProviderIds(activationSourceConfig),
     configuredVoiceProviderIds: collectConfiguredVoiceProviderIds(activationSourceConfig),
     configuredMemoryEmbeddingProviderIds:
