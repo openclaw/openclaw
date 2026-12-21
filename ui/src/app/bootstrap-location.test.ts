@@ -9,6 +9,7 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import {
   isResolvedDefaultLanding,
+  resolveBootstrapModelCatalogTarget,
   resolveInitialApplicationLocation,
   subscribeForegroundChatBootstrap,
 } from "./bootstrap-location.ts";
@@ -120,6 +121,42 @@ describe("isResolvedDefaultLanding", () => {
 });
 
 describe("resolveInitialApplicationLocation", () => {
+  it.each([
+    ["the default Home", "agent:main:main"],
+    ["a saved session that is gone", "agent:main:dashboard:12345678-aaaa-4000-8000-000000000001"],
+  ])("opens New Session when an invited operator cannot open %s", async (_, sessionKey) => {
+    const request = vi.fn(async () => ({ ok: false }));
+    const location = await resolveLocation({
+      sessionKey,
+      gateway: gateway({
+        client: createTestGatewayClient(request),
+        hello: { auth: { sessionCap: "invited" } },
+      }),
+      agentsList: () => makeBootRoster(),
+    });
+
+    expect(location).toEqual(makeLocation("/new", "?agent=main"));
+    expect(request).toHaveBeenLastCalledWith("sessions.resolve", {
+      key: "agent:main:main",
+      agentId: "main",
+      allowMissing: true,
+    });
+  });
+
+  it("keeps an unrestricted operator's Home landing without a visibility lookup", async () => {
+    const request = vi.fn(async () => ({ ok: true }));
+    const location = await resolveLocation({
+      gateway: gateway({
+        client: createTestGatewayClient(request),
+        hello: { auth: { sessionCap: "write" } },
+      }),
+      agentsList: () => makeBootRoster(),
+    });
+
+    expect(location).toEqual(makeLocation("/chat/main"));
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each(["agent:main:matrix:direct:@alice:example.org:thread:$Ab", "agent:main:main:thread:$Ab"])(
     "preserves a Matrix DM thread in the bootstrap request and route: %s",
     async (sessionKey) => {
@@ -279,5 +316,21 @@ describe("resolveInitialApplicationLocation", () => {
     });
 
     await expect(pending).resolves.toEqual(makeLocation("/chat/research"));
+  });
+});
+
+describe("resolveBootstrapModelCatalogTarget", () => {
+  it.each([
+    ["the default landing", "/", {}],
+    ["an explicit Home link", "/chat/main", { agentId: "main" }],
+  ])("leaves Home out until it is known to be visible on %s", (_, pathname, agentScope) => {
+    const target = (visible: boolean) =>
+      resolveBootstrapModelCatalogTarget(makeLocation(pathname), "", "ws://gateway.test", {
+        visible,
+        mainKey: "main",
+      });
+
+    expect(target(false)).toEqual(agentScope);
+    expect(target(true)).toMatchObject({ sessionKey: expect.stringMatching(/main$/u) });
   });
 });

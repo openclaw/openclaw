@@ -7,7 +7,7 @@ export function homeSessionRequiresConfirmation(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
 ): boolean {
   const cap = snapshot.hello?.auth?.sessionCap;
-  return cap === "none" || cap === "view";
+  return cap === "none" || cap === "invited" || cap === "view";
 }
 
 export async function resolveHomeSession(
