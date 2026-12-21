@@ -44,6 +44,7 @@ import { CustomEditor } from "./components/custom-editor.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
   createTuiProgramStatusReporter,
+  formatTuiActivityStatusLabel,
   isTuiBusyActivityStatus,
   type TuiRunOutcome,
 } from "./tui-activity-status.js";
@@ -975,7 +976,7 @@ async function runTuiUnlocked(
             connectionStatus: state.connectionStatus,
             phrases: waitingPhrases,
           })
-        : `${state.activityStatus} • ${elapsed} | ${state.connectionStatus}`,
+        : `${formatTuiActivityStatusLabel(state.activityStatus)} • ${elapsed} | ${state.connectionStatus}`,
     );
   };
 
@@ -1043,8 +1044,9 @@ async function runTuiUnlocked(
         statusContainer.clear();
         statusContainer.addChild(statusText);
       }
-      const text = state.activityStatus
-        ? `${state.connectionStatus} | ${state.activityStatus}`
+      const activityLabel = formatTuiActivityStatusLabel(state.activityStatus);
+      const text = activityLabel
+        ? `${state.connectionStatus} | ${activityLabel}`
         : state.connectionStatus;
       statusText.setText(theme.dim(text));
     }

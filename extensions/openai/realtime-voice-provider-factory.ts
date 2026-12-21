@@ -639,6 +639,7 @@ export function buildOpenAIRealtimeVoiceProvider(
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context)))
       );
     },
+    isBridgeExpired: (bridge) => bridge instanceof OpenAIQuicksilverGatewayBridge && bridge.expired,
     resolveGatewayRelayCapabilities: ({ providerConfig, model }) => {
       const config = normalizeProviderConfig(providerConfig);
       if (config.baseUrl) {

@@ -169,11 +169,11 @@ export async function refreshQueuedThreadStarter(
     signal.throwIfAborted();
     return;
   }
-  const body = normalizeOptionalString(latest?.body);
-  if (!body || body === captured) {
+  const body = latest?.body === null ? null : normalizeOptionalString(latest?.body);
+  if (body === undefined || body === captured) {
     return;
   }
-  const replacement = formatThreadStarterNote(normalizeInboundTextNewlines(body));
+  const replacement = body ? formatThreadStarterNote(normalizeInboundTextNewlines(body)) : "";
   const labelField = (value?: string) => {
     const label = normalizePromptMetadataString(value);
     return label && `"thread_label":${formatContextJson(label)}`;
@@ -189,18 +189,26 @@ export async function refreshQueuedThreadStarter(
     return text.slice(0, start) + text.slice(start).replace(from, () => to);
   };
   const note = original.replace(/\n{2,}/gu, "\n\n");
-  const updateText = (text: string) =>
-    text.startsWith(note)
-      ? replacement + updateLabel(text.slice(note.length))
-      : updateLabel(text).replace("\n\n" + note, () => "\n\n" + replacement);
+  const updateText = (text: string) => {
+    if (text.startsWith(note)) {
+      const rest = updateLabel(text.slice(note.length));
+      return replacement ? replacement + rest : rest.trimStart();
+    }
+    return updateLabel(text).replace("\n\n" + note, () =>
+      replacement ? "\n\n" + replacement : "",
+    );
+  };
   for (const view of [context, context.participationAssessed]) {
     if (!view) {
       continue;
     }
     view.text = updateText(view.text);
-    view.fragments = view.fragments?.map((fragment) => {
+    view.fragments = view.fragments?.flatMap((fragment) => {
       if (fragment.kind !== "conversation-data") {
         return fragment;
+      }
+      if (fragment.text === original && !replacement) {
+        return [];
       }
       const text = fragment.text === original ? replacement : updateLabel(fragment.text);
       return text === fragment.text ? fragment : { kind: fragment.kind, text };
