@@ -194,6 +194,21 @@ describe("managed plugin public surfaces", () => {
       ),
     ).toBeNull();
     expect(discovery).toHaveBeenCalledWith(expect.objectContaining({ env }));
+    const freshRoot = path.join(parent, "fresh");
+    writeSource(freshRoot, "fresh", "js");
+    const fresh = createEmptyPluginMetadataSnapshot();
+    fresh.manifestRegistry.plugins.push(
+      createPluginManifestRecordFixture({ id: "fresh", rootDir: freshRoot }),
+    );
+    discovery.mockClear().mockReturnValue(fresh);
+    stageActivePluginRegistry(second.registry, "inspection", "default");
+    expect(
+      activation.resolveRegistryPluginModuleLocation({
+        dirName: "fresh",
+        artifactBasename: "api.js",
+      }),
+    ).toMatchObject({ modulePath: path.join(freshRoot, "api.js") });
+    expect(discovery).toHaveBeenCalled();
   });
 
   it("keeps a prepared source overlay's setup web provider under a merged environment", async () => {
