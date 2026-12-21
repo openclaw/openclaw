@@ -131,11 +131,6 @@ export function ParticipantMessagePreview(props: {
           }
         }}
         onPointerLeave={leave}
-        onFocus={() => {
-          if (anchor.matches(":focus-visible")) {
-            card?.show();
-          }
-        }}
         onBlur={leave}
         onClick={(event) => {
           event.preventDefault();
@@ -169,7 +164,14 @@ export function ParticipantMessagePreview(props: {
           }
         }}
       >
-        <div onPointerEnter={cancel} onPointerLeave={leave}>
+        <div
+          onPointerEnter={cancel}
+          onPointerLeave={leave}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+        >
           <strong>{label()}</strong>
           <ul class="chat-details-people">
             <For each={props.rows} keyed={(row) => row.person.identity.id}>
