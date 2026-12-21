@@ -176,6 +176,7 @@ suite.define(() => {
                   role: "owner",
                   revision: 1,
                   digest: "rev",
+                  invites: [],
                   roles: [{ defined: true, name: "reader", admin: false }],
                 };
               }
@@ -293,7 +294,7 @@ suite.define(() => {
         });
         await popup
           .goto(new URL("openclaw-id/callback?state=demo&code=demo", suite.server.baseUrl).href)
-          .catch((error) => {
+          .catch((error: unknown) => {
             if (!popup.isClosed()) {
               throw error;
             }

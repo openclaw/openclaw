@@ -37,6 +37,7 @@ export function EnrollmentReview(props: {
   client: GatewayBrowserClient;
   current: () => boolean;
   emptyMessage?: string;
+  onRefresh?: () => void;
   onClose?: () => void;
 }) {
   let disposed = false;
@@ -236,7 +237,10 @@ export function EnrollmentReview(props: {
             type="button"
             class="btn"
             disabled={view() === "common.loading"}
-            onClick={() => void update()}
+            onClick={() => {
+              props.onRefresh?.();
+              void update();
+            }}
           >
             {t("common.refresh")}
           </button>

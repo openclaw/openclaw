@@ -82,6 +82,19 @@ async function click(label: string) {
   button()?.click();
   flush();
 }
+function redeemed(kind: string, inviteId: string, label: string) {
+  const target =
+    kind === "member"
+      ? { role: "member", accountId: label, label: "Laptop" }
+      : { role: "node", description: { display_name: "New name" } };
+  return {
+    inviteId,
+    kind,
+    label,
+    pending: { code: "ABCD-2345", request: { inviteId, target } },
+    expiresAtMs: Date.now() + 60_000,
+  };
+}
 function open(
   status: OpenClawIdStatusResult,
   next = active,
@@ -89,12 +102,7 @@ function open(
   inventory?: Promise<{ jobs: [] }>,
 ) {
   let people = initialPeople;
-  const invites: {
-    inviteId: string;
-    kind?: string;
-    pending?: { code: string };
-    expiresAtMs?: number;
-  }[] = [];
+  const invites: ({ inviteId: string } | ReturnType<typeof redeemed>)[] = [];
   let pending: unknown = null;
   const request = vi.fn(async (method, params) => {
     if (method === "openclawId.enrollment.pending") {
@@ -112,7 +120,7 @@ function open(
     }
     if (method === "openclawId.membership") {
       if (params.action !== "list") {
-        invites.push({ inviteId: "one" });
+        invites.push({ inviteId: invites.length ? "two" : "one" });
       }
       return params.action === "list"
         ? {
@@ -124,7 +132,7 @@ function open(
             roles: [{ defined: true, name: "operator", admin: false }],
           }
         : {
-            inviteId: "one",
+            inviteId: invites.at(-1)!.inviteId,
             url: "https://studio.example.test/join",
             version: "1",
             discoveryUrl: "https://discovery.example.test",
@@ -153,19 +161,21 @@ function open(
   });
   const client = createTestGatewayClient(request);
   const h = createGatewayHarness(client);
-  const result = showRemoteSetupDialog({
-    client,
-    gateway: h.gateway,
-    revision: h.gateway.connectionRevision,
-    status,
-    basePath: "",
-    interrupted: false,
-    attempt: vi.fn(),
-  });
+  const reopen = () =>
+    showRemoteSetupDialog({
+      client,
+      gateway: h.gateway,
+      revision: h.gateway.connectionRevision,
+      status,
+      basePath: "",
+      interrupted: false,
+      attempt: vi.fn(),
+    });
   return {
     request,
     invites,
-    result,
+    result: reopen(),
+    reopen,
     h,
     updatePeople: (value: setup.FormerPeople) => {
       people = value;
@@ -403,14 +413,13 @@ it.each([
   const { request, invites, updatePeople, result } = open(active, active, people);
   await click(action);
   await shows(share);
-  const expiresAtMs = Date.now() + 60_000;
-  invites.unshift({ inviteId: "other", kind, pending: { code: "WXYZ-2345" }, expiresAtMs });
+  invites.unshift(redeemed(kind, "other", "unrelated"));
   updatePeople({ ...people, ownerDevices: [{ label: "Phone", state: "waiting" }] });
   await shows("Phone");
   expect(document.body.textContent).toContain(share);
   expect(document.body.textContent).not.toContain("Review in Access");
-  invites[1] = { inviteId: "one", kind, pending: { code: "ABCD-2345" }, expiresAtMs };
-  updatePeople({ ...people });
+  invites[1] = redeemed(kind, "one", kind === "member" ? "sam" : "Studio");
+  await click("Refresh");
   await shows("Review in Access");
   expect(document.body.textContent).not.toContain("No device is waiting");
   expect(document.querySelector("textarea")).toBeNull();
@@ -418,6 +427,42 @@ it.each([
   expect(await result).toEqual({ search: `?request=${kind}%3Aone` });
   expect(request).not.toHaveBeenCalledWith("openclawId.formerPeople", { dismiss: true });
 });
+
+it.each(["member", "node"])(
+  "recovers the remaining %s review after visiting Access",
+  async (kind) => {
+    const people: setup.FormerPeople = {
+      ownerDevices: [],
+      members: [{ accountId: "sam", label: "Sam", role: "operator", state: "not_invited" }],
+      nodes: [{ name: "Studio", state: "waiting" }],
+      pendingInvites: 0,
+    };
+    const { invites, updatePeople, result, reopen } = open(active, active, people);
+    await click("Invite again");
+    await shows("Send this private link");
+    await click("Pair again");
+    await shows("Run this command");
+    invites[0] = redeemed("member", "one", "sam");
+    invites[1] = redeemed("node", "two", "Studio");
+    updatePeople({ ...people });
+    const review = (name: string) =>
+      document.querySelector<HTMLButtonElement>(`button[aria-label="Review in Access · ${name}"]`);
+    await waitForSolid(() => expect(review("Studio")).toBeTruthy());
+    const keepMember = kind === "member";
+    review(keepMember ? "Studio" : "Sam")!.click();
+    expect(await result).toEqual({
+      search: keepMember ? "?request=node%3Atwo" : "?request=member%3Aone",
+    });
+    invites.splice(keepMember ? 1 : 0, 1);
+    const reopened = reopen();
+    await waitForSolid(() => expect(review(keepMember ? "Sam" : "Studio")).toBeTruthy());
+    expect(document.body.textContent).not.toContain(keepMember ? "Invite again" : "Pair again");
+    await click("Review in Access");
+    expect(await reopened).toEqual({
+      search: keepMember ? "?request=member%3Aone" : "?request=node%3Atwo",
+    });
+  },
+);
 
 it.each(["expires", "is revoked"])(
   "restores Pair again when the node invitation %s",

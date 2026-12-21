@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import {
   DEFAULT_NODE_INVITE_LIFETIME_SECONDS,
   PENDING_REDEMPTION_TTL_SECONDS,
@@ -9,6 +9,7 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import {
   changeMembership,
   joinRequestSearch,
+  type MembershipInvite,
   readMembership,
 } from "../../lib/openclaw-id/membership.ts";
 import { distinguishMembers, type FormerPeople } from "../../lib/openclaw-id/remote-setup.ts";
@@ -25,6 +26,64 @@ type Invitation = { inviteId: string; expiresAtMs: number } & (
   | { review: string; value?: never }
 );
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
+
+function personKey(person: Person, index: number) {
+  return "accountId" in person ? `member:${person.accountId}` : `node:${index}:${person.name}`;
+}
+
+function reconcileInvitations(
+  rows: Person[],
+  invites: MembershipInvite[],
+  issued: Map<string, Invitation>,
+) {
+  const live = new Map(invites.map((invite) => [invite.inviteId, invite]));
+  const next = new Map<string, Invitation>();
+  const unmatched = new Map<string, Person>();
+  const review = (key: string, invite: MembershipInvite) => {
+    next.set(key, {
+      inviteId: invite.inviteId,
+      expiresAtMs: invite.expiresAtMs,
+      review: joinRequestSearch(invite),
+    });
+  };
+  for (const [index, person] of rows.entries()) {
+    if (person.state === "joined" || person.state === "paired") {
+      continue;
+    }
+    const key = personKey(person, index);
+    const local = issued.get(key);
+    const invite = local && live.get(local.inviteId);
+    if (invite?.pending) {
+      review(key, invite);
+    } else if (invite && local?.value) {
+      next.set(key, local);
+    } else {
+      unmatched.set(key, person);
+    }
+    if (invite) {
+      live.delete(invite.inviteId);
+    }
+  }
+  for (const invite of live.values()) {
+    const target = invite.pending?.request.target;
+    if (!target) {
+      continue;
+    }
+    for (const [key, person] of unmatched) {
+      if (
+        "accountId" in person
+          ? target.role === "member" && target.accountId === person.accountId
+          : target.role === "node" && invite.label === person.name
+      ) {
+        review(key, invite);
+        unmatched.delete(key);
+        break;
+      }
+    }
+  }
+  return next;
+}
+
 export function ReconnectPeople(props: {
   people: FormerPeople;
   busy: boolean;
@@ -59,53 +118,39 @@ export function ReconnectPeople(props: {
       return Math.max(0, next - Date.now());
     },
   );
+  const rows = createMemo(() => [
+    ...distinguishMembers(props.people.members),
+    ...props.people.nodes,
+  ]);
   let inventoryRead = 0;
-  const readInventory = async (issued = results(), clawId = props.clawId) => {
+  const readInventory = async (clawId: string, forInvite?: string) => {
     const read = ++inventoryRead;
-    const inventory = await readMembership(props.client.request.bind(props.client), { clawId });
-    if (issued.size && props.current() && read === inventoryRead) {
-      const active = new Map(inventory.invites.map((invite) => [invite.inviteId, invite]));
-      setResults((previous) => {
-        const next = new Map(previous);
-        for (const [key, invite] of issued) {
-          if (previous.get(key) !== invite) {
-            continue;
-          }
-          const live = active.get(invite.inviteId);
-          if (!live) {
-            next.delete(key);
-          } else if (live.pending) {
-            next.set(key, {
-              inviteId: live.inviteId,
-              expiresAtMs: live.expiresAtMs,
-              review: joinRequestSearch(live),
-            });
-          }
-        }
-        return next;
-      });
+    try {
+      const inventory = await readMembership(props.client.request.bind(props.client), { clawId });
+      if (!props.current() || read !== inventoryRead) {
+        return undefined;
+      }
+      const invitations = reconcileInvitations(rows(), inventory.invites, results());
+      setResults(invitations);
       setError((message) => (message === "openclawId.remoteLiveError" ? undefined : message));
+      return forInvite && invitations.has(forInvite) ? undefined : inventory;
+    } catch {
+      if (props.current() && read === inventoryRead) {
+        setError(forInvite ? "openclawId.remoteInviteError" : "openclawId.remoteLiveError");
+      }
+      return undefined;
     }
-    return inventory;
   };
   createEffect(
-    () => ({ people: props.people, issued: results(), clawId: props.clawId }),
-    ({ people, issued, clawId }, previous) => {
-      if (issued.size && people !== previous?.people) {
-        void readInventory(issued, clawId).catch(() => {
-          if (props.current()) {
-            setError("openclawId.remoteLiveError");
-          }
-        });
-      }
-    },
+    () => ({ people: props.people, clawId: props.clawId }),
+    ({ clawId }) => void readInventory(clawId),
   );
   const invite = async (person: Person, key: string, selected?: string) => {
     setError(undefined);
     try {
       const request = props.client.request.bind(props.client);
-      const inventory = await readInventory();
-      if (!props.current()) {
+      const inventory = await readInventory(props.clawId, key);
+      if (!inventory || !props.current()) {
         return;
       }
       let invitation: Invitation;
@@ -164,6 +209,7 @@ export function ReconnectPeople(props: {
         invitation = { inviteId: result.inviteId, expiresAtMs, value };
       }
       if (props.current() && invitation.expiresAtMs > Date.now()) {
+        ++inventoryRead;
         setResults((previous) => new Map(previous).set(key, invitation));
       }
     } catch {
@@ -180,7 +226,6 @@ export function ReconnectPeople(props: {
       ),
     );
   };
-  const rows = () => [...distinguishMembers(props.people.members), ...props.people.nodes];
   const labels = {
     waiting: "openclawId.remoteWaiting",
     paired: "openclawId.remotePaired",
@@ -202,6 +247,7 @@ export function ReconnectPeople(props: {
           gateway={props.gateway}
           client={props.client}
           current={() => props.current()}
+          onRefresh={() => void readInventory(props.clawId)}
           emptyMessage={
             [...results().values()].some((result) => result.review)
               ? t("openclawId.remoteJoinPending")
@@ -229,10 +275,7 @@ export function ReconnectPeople(props: {
         </For>
         <For each={rows()}>
           {(person, index) => {
-            const key = () =>
-              "accountId" in person
-                ? `member:${person.accountId}`
-                : `node:${index()}:${person.name}`;
+            const key = () => personKey(person, index());
             const complete = () => person.state === "paired" || person.state === "joined";
             const review = () => !complete() && results().get(key())?.review;
             const actionable = () => person.state === "not_invited" || person.state === "waiting";
