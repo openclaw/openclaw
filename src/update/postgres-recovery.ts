@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { sameFileIdentity } from "@openclaw/fs-safe/advanced";
 import { z } from "zod";
 import { createConfigIO } from "../config/io.factory.js";
 import { createConfigReadError, isConfigReadFailure } from "../config/io.invalid-config.js";
@@ -16,6 +17,7 @@ import {
 } from "../infra/database-engine/registry.js";
 import {
   ensureDurableDirectory,
+  publishFileExclusive,
   publishFileNoClobber,
   requireDirectorySync,
   syncDirectorySync,
@@ -24,6 +26,7 @@ import { isMissingPathError } from "../infra/errno.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import type { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { isPathStrictlyInside } from "../infra/path-guards.js";
+import { createPrivateSqliteTempDirectorySync } from "../infra/sqlite-private-directory.js";
 import {
   captureGatewayOwnerSchema,
   gatewayReleaseProofSchema,
@@ -1272,6 +1275,76 @@ export async function prepareUpdatePostgresRecovery(params: {
   );
 }
 
+async function discardEmptyRecovery(params: RecoveryCleanup) {
+  assertCleanupCurrent(params);
+  const root = directory(params.releaseRoot);
+  const file = receiptFile(params.releaseRoot);
+  const parent = {
+    path: root,
+    realPath: fs.realpathSync(root),
+    identity: fs.lstatSync(root, { bigint: true }),
+  };
+  const receiptIdentity = fs.lstatSync(file, { bigint: true });
+  {
+    using db = openExistingCloneReceipt(params);
+    if (!isEmptyPreparedRecoveryReceipt(params.releaseRoot, db)) {
+      throw new Error(invalidSourceConfig);
+    }
+  }
+  readCleanupManifest(params);
+  assertCleanupCurrent(params);
+  if (params.preserveReceipt) {
+    return;
+  }
+  const temporary = createPrivateSqliteTempDirectorySync(path.dirname(root), ".postgres-receipt-");
+  const staged = path.join(temporary, "receipts.sqlite");
+  let stagedReceipt = false;
+  try {
+    if (
+      !sameFileIdentity(parent.identity, fs.lstatSync(root, { bigint: true })) ||
+      !sameFileIdentity(receiptIdentity, fs.lstatSync(file, { bigint: true }))
+    ) {
+      throw new Error("Prepared PostgreSQL recovery receipt changed before removal");
+    }
+    fs.renameSync(file, staged);
+    stagedReceipt = true;
+    try {
+      if (
+        !sameFileIdentity(parent.identity, fs.lstatSync(root, { bigint: true })) ||
+        !sameFileIdentity(receiptIdentity, fs.lstatSync(staged, { bigint: true }))
+      ) {
+        throw new Error("Prepared PostgreSQL recovery receipt changed during removal");
+      }
+      fs.rmdirSync(root);
+    } catch (error) {
+      try {
+        const restored = await publishFileExclusive({
+          sourcePath: staged,
+          targetPath: file,
+          expectedSourceIdentity: receiptIdentity,
+          parentReceipt: parent,
+          strategy: "rename-noreplace",
+        });
+        stagedReceipt = false;
+        requireDirectorySync(restored.directorySync, "Restored PostgreSQL recovery receipt");
+      } catch (restoreError) {
+        throw new AggregateError(
+          [error, restoreError],
+          `Could not safely restore the recovery receipt from ${staged}`,
+          { cause: restoreError },
+        );
+      }
+      throw error;
+    }
+    fs.unlinkSync(staged);
+    stagedReceipt = false;
+  } finally {
+    if (!stagedReceipt) {
+      fs.rmdirSync(temporary);
+    }
+  }
+}
+
 export async function discardUpdatePostgresRecovery(
   params: RecoveryCleanup & { env: NodeJS.ProcessEnv },
 ): Promise<void> {
@@ -1292,20 +1365,6 @@ export async function discardUpdatePostgresRecovery(
         discardPreparedPostgresRecovery({ ...params, config }),
       );
     },
-    async () => {
-      assertCleanupCurrent(params);
-      readCleanupManifest(params);
-      {
-        using db = openExistingCloneReceipt(params);
-        if (!isEmptyPreparedRecoveryReceipt(params.releaseRoot, db)) {
-          throw new Error(invalidSourceConfig);
-        }
-      }
-      assertCleanupCurrent(params);
-      if (!params.preserveReceipt) {
-        fs.unlinkSync(receiptFile(params.releaseRoot));
-        fs.rmdirSync(directory(params.releaseRoot));
-      }
-    },
+    () => discardEmptyRecovery(params),
   );
 }

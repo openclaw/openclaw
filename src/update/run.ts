@@ -164,11 +164,7 @@ async function hasPublishedRecoveryManifest(container: string, runId: string) {
   if (!entry?.isFile() || entry.nlink !== 1) {
     return false;
   }
-  try {
-    return readStateUpgradeRestoreManifest(file)?.runId === runId;
-  } catch {
-    return false;
-  }
+  return readStateUpgradeRestoreManifest(file)?.runId === runId;
 }
 
 export function writeUpdateChannel(channel: UpdateChannel | undefined) {
@@ -613,21 +609,29 @@ export async function prepareUpdate(params: {
           continue;
         }
         const container = path.join(physicalPrefix, "releases", id);
-        if (!(await fs.lstat(container).catch(ignoreMissingPath))) {
-          continue;
-        }
         const target = path.join(container, "openclaw");
         const binding = recoveryBindingPattern.exec(detail);
-        if (
-          run.status === "succeeded" &&
-          binding?.[4] === ":pending" &&
-          selected?.runId !== run.runId &&
-          (await directoryVersion(container, binding[2])) === binding[2] &&
-          (await directoryVersion(target, binding[3])) === binding[3] &&
-          !(await fs.lstat(path.join(container, ".postgres-recovery")).catch(ignoreMissingPath)) &&
-          (await hasPublishedRecoveryManifest(container, run.runId)) &&
-          (await releaseIsUnselected(target, run.runId))
-        ) {
+        const historical = run.status === "succeeded" && binding?.[4] === ":pending";
+        let verifiedCleanup = false;
+        try {
+          if (!(await fs.lstat(container).catch(ignoreMissingPath))) {
+            continue;
+          }
+          verifiedCleanup =
+            historical &&
+            selected?.runId !== run.runId &&
+            (await directoryVersion(container, binding[2])) === binding[2] &&
+            (await directoryVersion(target, binding[3])) === binding[3] &&
+            !(await fs
+              .lstat(path.join(container, ".postgres-recovery"))
+              .catch(ignoreMissingPath)) &&
+            (await hasPublishedRecoveryManifest(container, run.runId));
+        } catch (error) {
+          if (!historical) {
+            throw error;
+          }
+        }
+        if (verifiedCleanup && (await releaseIsUnselected(target, run.runId))) {
           continue;
         }
         keep.push(target);

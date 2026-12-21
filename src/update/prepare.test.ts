@@ -1,8 +1,10 @@
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
@@ -3036,7 +3038,7 @@ it.each([
   90_000,
 );
 
-it.each(["retry", "supersession"] as const)(
+it.each(["retry", "supersession", "retry after failed removal"] as const)(
   "cleanup closure C1: %s of candidate-only preparation",
   async (mode) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -3094,6 +3096,32 @@ it.each(["retry", "supersession"] as const)(
           new Error("Stop after collection"),
         );
       }
+      if (mode === "retry after failed removal") {
+        const recovery = path.join(container, ".postgres-recovery");
+        const receipt = path.join(recovery, "receipts.sqlite");
+        const before = await fs.readFile(receipt);
+        const remove = fsSync.rmdirSync;
+        const refusal = vi.spyOn(fsSync, "rmdirSync").mockImplementation((file, ...rest) => {
+          if (file === recovery) {
+            throw Object.assign(new Error("Fixture removal refused"), { code: "EACCES" });
+          }
+          return remove(file, ...rest);
+        });
+        const interrupted = await createUpdateRunAsync({ trigger: "cli" });
+        expect(
+          await prepareUpdate({
+            runId: interrupted.runId,
+            runningRoot: target.checkout,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+            env,
+          }),
+        ).toMatchObject({ status: "failed", reason: "update-failed" });
+        refusal.mockRestore();
+        expect(await fs.readFile(receipt)).toEqual(before);
+        expect(await cleanupDetail(old.runId)).toBe(binding);
+      }
       const next = await createUpdateRunAsync({ trigger: "cli" });
       const discard = vi.spyOn(postgresRecovery, "discardUpdatePostgresRecovery");
       const outcome = await prepareUpdate({
@@ -3111,7 +3139,7 @@ it.each(["retry", "supersession"] as const)(
         discard.mock.calls
           .filter(([q]) => q.runId === old.runId)
           .map(([q]) => Boolean(q.preserveReceipt)),
-      ).toEqual([true, false]);
+      ).toEqual(mode === "retry after failed removal" ? [false] : [true, false]);
       if (mode === "supersession") {
         expect(await readTrial()).toMatchObject({ runId: next.runId, phase: "pending" });
       }
@@ -3136,6 +3164,7 @@ it("cleanup closure C2: collects only proven historical successes and preserves 
     openOpenClawStateDatabase({ env: process.env });
     for (const kind of [
       "eligible",
+      "unsearchable historical target",
       "no manifest",
       "wrong run",
       "invalid manifest",
@@ -3205,6 +3234,15 @@ it("cleanup closure C2: collects only proven historical successes and preserves 
       previous: path.relative(prefix, serving),
       version: "2026.11.21",
     });
+    let denied = false;
+    createFileMutationClock({
+      beforeLstat(file) {
+        if (!denied && file === paths.get("unsearchable historical target")) {
+          denied = true;
+          throw Object.assign(new Error("Historical target is not searchable"), { code: "EACCES" });
+        }
+      },
+    });
     const collector = vi.spyOn(releaseStore, "collectReleases");
     vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after collection"));
     const next = await createUpdateRunAsync({ trigger: "cli" });
@@ -3217,6 +3255,7 @@ it("cleanup closure C2: collects only proven historical successes and preserves 
         node,
       }),
     ).toMatchObject({ status: "failed", reason: "no-target" });
+    expect(denied).toBe(true);
     expect(collector).toHaveBeenCalledOnce();
     const collection = await collector.mock.results[0]?.value;
     expect(collection?.warnings).toEqual([]);
@@ -3233,3 +3272,97 @@ it("cleanup closure C2: collects only proven historical successes and preserves 
     closeOpenClawStateDatabaseForTest();
   }
 }, 90_000);
+
+it.each(["image evidence", "wrong owner", "unreadable", "verified empty"] as const)(
+  "cleanup regression R2: missing required manifest with %s at terminal trial replacement",
+  async (evidence) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("HOME", root);
+    const target = await repository(false, ">=1", true);
+    await ignoreFixtureBuildOutputs(target.checkout);
+    const configPath = path.join(root, "outgoing.json");
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ agents: { defaults: { heartbeat: { every: "4h" } } } }),
+    );
+    const env = { ...process.env, OPENCLAW_CONFIG_PATH: configPath };
+    const prefix = resolvePrefix();
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const old = await createUpdateRunAsync({ trigger: "cli" });
+      const container = path.join(prefix, "releases", randomUUID());
+      const releaseRoot = path.join(container, "openclaw");
+      await fs.mkdir(releaseRoot, { recursive: true });
+      const receipt = path.join(container, ".postgres-recovery", "receipts.sqlite");
+      const source = path.join(root, "state", "state", "openclaw.sqlite");
+      expect(
+        await postgresRecovery.prepareUpdatePostgresRecovery({
+          releaseRoot,
+          runId: evidence === "wrong owner" ? randomUUID() : old.runId,
+          sourcePaths: [source],
+          env,
+          signal: new AbortController().signal,
+        }),
+      ).toEqual({ prepared: 0, changed: 0 });
+      if (evidence === "image evidence") {
+        using db = new DatabaseSync(receipt);
+        db.prepare("INSERT INTO published_postgres_recovery VALUES(?,?,?,?,?,?)").run(
+          old.runId,
+          source,
+          "a".repeat(64),
+          "b".repeat(64),
+          source + ".pre",
+          "c".repeat(64),
+        );
+      }
+      const before = await fs.readFile(receipt);
+      await switchLink(target.checkout);
+      await writeTrial({
+        v: 2,
+        runId: old.runId,
+        phase: "rolled-back",
+        target: path.relative(prefix, releaseRoot),
+        previous: path.relative(prefix, target.checkout),
+        version: "2026.11.6",
+        createdAt: 1,
+        attempts: 1,
+        outcome: { status: "rolled-back", at: 2 },
+      });
+      const next = await createUpdateRunAsync({ trigger: "cli" });
+      const publish = vi.spyOn(releaseStore, "createTrialPending");
+      if (evidence === "unreadable") {
+        createFileMutationClock({
+          beforeLstatSync(file) {
+            if (file === receipt) {
+              throw Object.assign(new Error("Cannot inspect historical receipt"), {
+                code: "EACCES",
+              });
+            }
+          },
+        });
+      }
+      const outcome = await prepareUpdate({
+        runId: next.runId,
+        runningRoot: target.checkout,
+        runningVersion: "2026.11.6",
+        channel: "dev",
+        node,
+        env,
+      });
+      expect(await fs.readFile(receipt)).toEqual(before);
+      if (evidence === "verified empty") {
+        expect(publish).toHaveBeenCalledOnce();
+        expect(outcome).toMatchObject({ status: "pending" });
+        expect(await readTrial()).toMatchObject({ runId: next.runId, phase: "pending" });
+      } else {
+        expect(publish).not.toHaveBeenCalled();
+        expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(await readTrial()).toMatchObject({ runId: old.runId, phase: "rolled-back" });
+      }
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+  90_000,
+);

@@ -3064,8 +3064,79 @@ it.each(["creating", "prepared", "published", "replaced"] as const)(
     await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow(
       "requires valid source configuration",
     );
+    await expect(
+      discardUpdatePostgresRecovery({ ...options, requireRestoreManifest: true }),
+    ).rejects.toThrow("requires valid source configuration");
     expect(fingerprint(receipt)).toBe(before);
     expect(backup.readPostgresBackupFamily).not.toHaveBeenCalled();
     expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it.for(["parent permissions", "rmdir failure"] as const)(
+  "cleanup regression R3: preserves the same receipt across %s and retries discard",
+  async (failure, context) => {
+    if (
+      failure === "parent permissions" &&
+      (process.platform === "win32" || process.getuid?.() === 0)
+    ) {
+      context.skip();
+      return;
+    }
+    const { options, receipt, recovery } = await prepareCandidateOnlyReceipt();
+    const parent = path.dirname(recovery);
+    const before = fingerprint(receipt);
+    const mode = fs.statSync(parent).mode & 0o777;
+    const remove = fs.rmdirSync;
+    const injected = vi.spyOn(fs, "rmdirSync").mockImplementation((target, ...rest) => {
+      if (failure === "rmdir failure" && target === recovery) {
+        throw Object.assign(new Error("Fixture directory removal refused"), { code: "EACCES" });
+      }
+      return remove(target, ...rest);
+    });
+    try {
+      if (failure === "parent permissions") {
+        fs.chmodSync(parent, 0o500);
+      }
+      await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow();
+    } finally {
+      if (failure === "parent permissions") {
+        fs.chmodSync(parent, mode);
+      }
+      injected.mockRestore();
+    }
+    expect(fingerprint(receipt)).toBe(before);
+    await expect(discardUpdatePostgresRecovery({ ...options, runId: "other" })).rejects.toThrow(
+      "does not match this update run",
+    );
+    await discardUpdatePostgresRecovery(options);
+    expect(fs.readdirSync(parent)).toEqual(["openclaw"]);
+  },
+);
+
+it.each(["new receipt", "new directory"] as const)(
+  "cleanup regression R3: does not restore over a %s",
+  async (replacement) => {
+    const { options, receipt, recovery } = await prepareCandidateOnlyReceipt();
+    const remove = fs.rmdirSync;
+    const error = Object.assign(new Error("Fixture directory changed"), { code: "ENOTEMPTY" });
+    vi.spyOn(fs, "rmdirSync").mockImplementation((target, ...rest) => {
+      if (target !== recovery) {
+        return remove(target, ...rest);
+      }
+      if (replacement === "new directory") {
+        fs.renameSync(recovery, recovery + ".moved");
+        fs.mkdirSync(recovery);
+      } else {
+        fs.writeFileSync(receipt, "new owner's receipt", { flag: "wx" });
+      }
+      throw error;
+    });
+    await expect(discardUpdatePostgresRecovery(options)).rejects.toThrow();
+    if (replacement === "new receipt") {
+      expect(fs.readFileSync(receipt, "utf8")).toBe("new owner's receipt");
+    } else {
+      expect(fs.readdirSync(recovery)).toEqual([]);
+    }
   },
 );
