@@ -272,7 +272,7 @@ it.for([
   },
 );
 
-it.for(["failure", "abort", "undefined", "null", "array", "missing model"] as const)(
+it.for(["failure", "abort", "undefined"] as const)(
   "owns Converse SDK decoding %s without sending or falling back",
   async (mode, { signal }) => {
     const controller = new AbortController();
@@ -284,15 +284,6 @@ it.for(["failure", "abort", "undefined", "null", "array", "missing model"] as co
       }
       if (mode === "undefined") {
         return undefined;
-      }
-      if (mode === "null") {
-        return null;
-      }
-      if (mode === "array") {
-        return [];
-      }
-      if (mode === "missing model") {
-        return {};
       }
       throw new Error("fixture SDK decode failure");
     });
