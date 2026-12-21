@@ -132,6 +132,11 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
+// In-process serving shares this thread's scheduler, so start it only where a test checkpoints.
+function serveCheckpointer() {
+  stopCheckpointer ??= serveSqliteWalCheckpointerInProcess();
+}
+
 function observeMaintenanceOwners() {
   const scopes = vi.spyOn(GatewayScheduler.prototype, "scope");
   return () =>
@@ -141,7 +146,6 @@ function observeMaintenanceOwners() {
 
 function acquisitionFixture() {
   vi.useFakeTimers();
-  stopCheckpointer ??= serveSqliteWalCheckpointerInProcess();
   const maintenanceOwnerCount = observeMaintenanceOwners();
   const pathname = path.join(tempDirs.make("openclaw-state-acquisition-"), "state.sqlite");
   const params = {
@@ -175,6 +179,7 @@ function acquisitionFixture() {
 }
 
 async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
+  serveCheckpointer();
   const maintenanceOwnerCount = observeMaintenanceOwners();
   const reopened = acquire(params);
   const prepare = vi.spyOn(reopened.db, "prepare");
@@ -367,6 +372,7 @@ it("records and reports SQLite errors from scheduled shared-state checkpoints", 
   await withCheckpointLogging(async (warn) => {
     const clock = sqliteSchedulerClock();
     const { params, open } = acquisitionFixture();
+    serveCheckpointer();
     const database = acquire(params);
     open.mockClear();
     // The checkpointer thread's connection runs the scheduled checkpoint.
@@ -412,6 +418,7 @@ it.each([
 ])("defers checkpoints for a foreign $kind owner", async ({ owner }) => {
   await withCheckpointLogging(async (warn) => {
     const { params } = acquisitionFixture();
+    serveCheckpointer();
     const database = acquire(params);
     const seed = acquireGatewayStateOwner({ databasePath: params.pathname });
     const ownerPath = seed.path;
