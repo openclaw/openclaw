@@ -27,7 +27,10 @@ export function citesUnselectedSession(
     return false;
   }
   for (const [, owner, source] of line.replace(WEB_URL, " ").matchAll(SESSION_PATH_REFERENCE)) {
-    if (!source!.includes("/") && !parseUsageCountedSessionIdFromFileName(source!)) {
+    if (
+      !source!.includes("/") &&
+      !parseUsageCountedSessionIdFromFileName(source!.replace(/\W+$/u, ""))
+    ) {
       continue;
     }
     if (
@@ -48,7 +51,7 @@ export function referencesSession(
 ): boolean {
   const agent = escapeRegExp(agentId);
   const references = new RegExp(
-    `(?:^|[\\s[:]|\\./)(?:(?:${agent}/)?sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#;:/]+)`,
+    `(?:^|[\\s[(:]|\\./)(?:(?:${agent}/)?sessions/${agent}/|${agent}:(?!sessions/))([^\\s\\]#);:/]+)`,
     "gu",
   );
   return (
