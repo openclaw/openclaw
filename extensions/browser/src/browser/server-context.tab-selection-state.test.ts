@@ -808,23 +808,28 @@ it("waits for the last panel input on the selected tab before closing it", async
   await vi.advanceTimersByTimeAsync(250);
   controller.abort();
   expect((await cancelled).status).not.toBe(200);
-  const toolTab = createBrowserTabObservation();
-  const enter = withBrowserRequestScope({ toolTab }, () =>
-    dispatcher.dispatch({
-      method: "POST",
-      path: "/act",
-      body: { kind: "press", key: "Enter", targetId: "app" },
-    }),
-  );
+  const delayed = [
+    { kind: "press", key: "Enter" },
+    { kind: "type", selector: "input:focus", text: "Draft only", submit: true },
+  ].map((action) => {
+    const toolTab = createBrowserTabObservation();
+    const result = withBrowserRequestScope({ toolTab }, () =>
+      dispatcher.dispatch({ method: "POST", path: "/act", body: { ...action, targetId: "app" } }),
+    );
+    return { toolTab, result };
+  });
   const pending = close("app");
   await vi.advanceTimersByTimeAsync(500);
   input();
   await vi.advanceTimersByTimeAsync(3_500);
   expect(closed).toEqual(new Set(["ABCDEF123456"]));
-  expect(toolTab.signal.aborted).toBe(false);
+  expect(delayed.some(({ toolTab }) => toolTab.signal.aborted)).toBe(false);
   await vi.advanceTimersByTimeAsync(500);
-  await enter;
-  expect(toolTab.interrupted).toBe(true);
+  for (const { toolTab, result } of delayed) {
+    await result;
+    expect(toolTab.interrupted).toBe(true);
+    toolTab.release();
+  }
   await expect(pending).resolves.toMatchObject({ status: 200 });
   expect(closed.has("ABC999")).toBe(true);
 });

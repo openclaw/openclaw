@@ -86,11 +86,18 @@ export function withBrowserProfileCapabilities(
           }
           const scope = getBrowserRequestScope();
           const toolTab = scope?.toolTab;
-          const readOnlyWait = path === "/act" && body.kind === "wait" && !body.fn;
+          const readOnlyWait =
+            path === "/wait/download" || (path === "/act" && body.kind === "wait" && !body.fn);
           if (!req.requester && toolTab && !readOnlyWait) {
             const needsFreshTarget =
               path === "/act" &&
-              ["clickCoords", "press", "insertText", "batch"].includes(toStringOrEmpty(body.kind));
+              (body.selector ||
+                body.startSelector ||
+                body.endSelector ||
+                body.fn ||
+                ["clickCoords", "press", "insertText", "batch"].includes(
+                  toStringOrEmpty(body.kind),
+                ));
             return await withBrowserRequestScope(
               {
                 ...scope,

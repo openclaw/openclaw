@@ -161,11 +161,12 @@ page’s options. Click an option to select it or press Escape to close the list
 
 When you click, type, or scroll in a regular tab in the Browser panel, the
 agent pauses input on that tab. It can still read the page and work in other
-tabs. After four seconds without input, the agent can continue. If you moved
-the page or changed the selected field, a waiting click or keystroke could
-go to the wrong place. OpenClaw asks the agent to check the page again before
-using screen coordinates, sending keys, or running a group of actions.
-If an action times out while you work, it won't run later.
+tabs. After four seconds without input, the agent can continue.
+
+If a waiting action could land in the wrong place, OpenClaw asks the agent to
+check the page again. For example, scrolling can move a different button under
+a waiting click. Actions that time out won't run later. A script that the page
+already started can finish.
 
 This pause works for browsers on the Gateway host. It doesn't apply to session
 dashboards or input outside the Browser panel.

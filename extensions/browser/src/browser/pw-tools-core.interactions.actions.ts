@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { Locator, Page } from "playwright-core";
+import { BROWSER_INPUT_INTERRUPTED } from "../browser-runtime-state.js";
 import { resolveActInteractionTimeoutMs } from "./act-policy.js";
 import type { BrowserFormField } from "./client-actions.types.js";
 import { normalizeBrowserEvaluateFunctionSource } from "./evaluate-source.js";
@@ -278,7 +279,10 @@ export async function evaluateViaPlaywright(
 
   const signal = opts.signal;
   const onAbort = () => {
-    if (isBrowserObservedDialogBlockedError(signal?.reason)) {
+    if (
+      signal?.reason === BROWSER_INPUT_INTERRUPTED ||
+      isBrowserObservedDialogBlockedError(signal?.reason)
+    ) {
       return;
     }
     void forceDisconnectPlaywrightForTarget({

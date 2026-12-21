@@ -61,7 +61,7 @@ const {
 
 export { getBrowserStateRuntime, getOptionalBrowserStateRuntime, setBrowserStateRuntime };
 
-const INPUT_INTERRUPTED = "The user stepped in during browser input.";
+export const BROWSER_INPUT_INTERRUPTED = "The user stepped in during browser input.";
 
 export function createBrowserTabObservation(operatorUi = false) {
   const runtime = getOptionalBrowserStateRuntime();
@@ -89,11 +89,11 @@ export function createBrowserTabObservation(operatorUi = false) {
       }
     },
     interrupt() {
-      controller.abort(INPUT_INTERRUPTED);
+      controller.abort(BROWSER_INPUT_INTERRUPTED);
       controller.signal.throwIfAborted();
     },
     get interrupted() {
-      return controller.signal.reason === INPUT_INTERRUPTED;
+      return controller.signal.reason === BROWSER_INPUT_INTERRUPTED;
     },
     release() {
       runtime?.activeTabObservers?.delete(controller);
@@ -105,7 +105,7 @@ export function interruptBrowserInput(browser: string, targetId?: string) {
   const runtime = getOptionalBrowserStateRuntime();
   for (const [controller, tab] of runtime?.activeTabObservers ?? []) {
     if (tab.inputBrowser === browser && (!targetId || tab.targetId === targetId)) {
-      controller.abort(INPUT_INTERRUPTED);
+      controller.abort(BROWSER_INPUT_INTERRUPTED);
     }
   }
 }
