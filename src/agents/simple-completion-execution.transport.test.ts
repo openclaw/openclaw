@@ -428,16 +428,105 @@ async function googleProvider() {
   return buildGoogleProvider();
 }
 
-it("keeps Google Interactions screening denial terminal before API-key rotation", async () => {
-  vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
-  vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
+it.each([
+  {
+    auth: "API-key",
+    apiKey: policyAuth.apiKey,
+    denial: "429 rate limit: screening denied",
+  },
+  {
+    auth: "OAuth",
+    apiKey: JSON.stringify({ token: "synthetic-plan-token" }),
+    denial: "HTTP 403: ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+  },
+])(
+  "keeps Google Interactions $auth screening denial terminal before authentication recovery",
+  async ({ apiKey, denial }) => {
+    vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
+    vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
+    const provider = await googleProvider();
+    let requests = 0;
+    await withServer(
+      (_request, response) => {
+        requests++;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end('data: {"event_type":"interaction.completed"}\n\n');
+      },
+      async (baseUrl) => {
+        const model = makeProviderModelFixture({
+          provider: "google",
+          api: "google-interactions",
+          id: "gemini-2.5-flash",
+          baseUrl,
+        });
+        const selected = provider.createStreamFn?.({
+          provider: model.provider,
+          modelId: model.id,
+          model,
+        });
+        assert(selected);
+        const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>(() => {
+          throw new Error(denial);
+        });
+        installScreeningHook(policy);
+        const options = createCompletionModelRequestOptions({
+          model,
+          context: policyContext,
+          options: { apiKey },
+          hookContext: {},
+        });
+        const run = vi.fn(async () => (await selected(model, policyContext, options)).result());
+        let fallbackError: unknown;
+        const fallback = await runWithModelFallback({
+          cfg: { plugins: { enabled: false } },
+          provider: model.provider,
+          model: model.id,
+          skipAuthProfileRuntime: true,
+          manifestPlugins: [],
+          fallbacksOverride: ["fixture-fallback/model"],
+          run,
+          classifyResult: ({ result }) => {
+            const reason = classifyAssistantFailoverReason(result);
+            return reason ? { reason, message: result.errorMessage ?? "Provider error" } : null;
+          },
+        }).catch((error: unknown) => {
+          fallbackError = error;
+          return undefined;
+        });
+        const firstResult = await run.mock.results[0]?.value;
+        expect(firstResult?.errorCode).toBe("model_request_policy_denied");
+        expect(firstResult).toMatchObject({
+          stopReason: "error",
+          errorMessage: expect.stringContaining(denial),
+        });
+        expect(fallbackError).toBeUndefined();
+        expect(fallback?.result).toBe(firstResult);
+        expect(run).toHaveBeenCalledOnce();
+        expect(classifyAssistantFailoverReason(firstResult)).toBeNull();
+        expect(policy).toHaveBeenCalledOnce();
+        expect(requests).toBe(0);
+      },
+    );
+  },
+);
+
+it("preserves Google Interactions OAuth scope-error fallback with screening enabled", async () => {
   const provider = await googleProvider();
-  let requests = 0;
+  const requests: Array<string | undefined> = [];
   await withServer(
-    (_request, response) => {
-      requests++;
+    (request, response) => {
+      requests.push(request.headers.authorization);
+      if (requests.length === 1) {
+        response.writeHead(403, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          error: { code: 403, message: "ACCESS_TOKEN_SCOPE_INSUFFICIENT", status: "PERMISSION_DENIED" },
+        }));
+        return;
+      }
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end('data: {"event_type":"interaction.completed"}\n\n');
+      response.end(
+        'data: {"event_type":"step.delta","delta":{"type":"text","text":"recovered"}}\n\ndata: {"event_type":"interaction.completed"}\n\n',
+      );
     },
     async (baseUrl) => {
       const model = makeProviderModelFixture({
@@ -452,14 +541,14 @@ it("keeps Google Interactions screening denial terminal before API-key rotation"
         model,
       });
       assert(selected);
-      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>(() => {
-        throw new Error("429 rate limit: screening denied");
-      });
+      const policy = vi.fn<PluginHookHandlerMap["before_model_request"]>((event) => ({
+        payload: event.payload,
+      }));
       installScreeningHook(policy);
       const options = createCompletionModelRequestOptions({
         model,
         context: policyContext,
-        options: { apiKey: policyAuth.apiKey },
+        options: { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) },
         hookContext: {},
       });
       const run = vi.fn(async () => (await selected(model, policyContext, options)).result());
@@ -476,15 +565,20 @@ it("keeps Google Interactions screening denial terminal before API-key rotation"
           return reason ? { reason, message: result.errorMessage ?? "Provider error" } : null;
         },
       });
-      const result = fallback.result;
-      expect(run).toHaveBeenCalledOnce();
-      expect(result).toMatchObject({
+      const firstResult = await run.mock.results[0]?.value;
+      expect(firstResult).toMatchObject({
         stopReason: "error",
-        errorCode: "model_request_policy_denied",
+        errorCode: "google_plan_scope_missing",
       });
-      expect(classifyAssistantFailoverReason(result)).toBeNull();
-      expect(policy).toHaveBeenCalledOnce();
-      expect(requests).toBe(0);
+      expect(classifyAssistantFailoverReason(firstResult)).not.toBeNull();
+      expect(fallback).toMatchObject({
+        provider: "fixture-fallback",
+        model: "model",
+        result: { stopReason: "stop", content: [{ type: "text", text: "recovered" }] },
+      });
+      expect(run).toHaveBeenCalledTimes(2);
+      expect(policy).toHaveBeenCalledTimes(2);
+      expect(requests).toEqual(["Bearer synthetic-plan-token", "Bearer synthetic-plan-token"]);
     },
   );
 });

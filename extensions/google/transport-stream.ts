@@ -694,23 +694,25 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
           });
           const iterator = source[Symbol.asyncIterator]();
           const first = await iterator.next();
-          if (!first.done && first.value.type === "error" && perUserQuota) {
-            const planAuthError = readGooglePlanAuthError(first.value.error.errorMessage ?? "");
-            if (planAuthError) {
-              first.value.error.errorCode =
-                planAuthError === "scope-missing"
-                  ? "google_plan_scope_missing"
-                  : "google_plan_client_disabled";
-            }
-          }
           if (
             !first.done &&
             first.value.type === "error" &&
-            !perUserQuota &&
             first.value.error.errorCode !== "model_request_policy_denied"
           ) {
-            await iterator.return?.();
-            throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
+            if (perUserQuota) {
+              const planAuthError = readGooglePlanAuthError(first.value.error.errorMessage ?? "");
+              if (planAuthError) {
+                first.value.error.errorCode =
+                  planAuthError === "scope-missing"
+                    ? "google_plan_scope_missing"
+                    : "google_plan_client_disabled";
+              }
+            } else {
+              await iterator.return?.();
+              throw new Error(
+                first.value.error.errorMessage ?? "Google Interactions request failed",
+              );
+            }
           }
           return { first, iterator };
         };
