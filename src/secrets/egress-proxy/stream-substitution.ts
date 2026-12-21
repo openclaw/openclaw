@@ -12,6 +12,7 @@ const SENTINEL_SUFFIX_BYTES = Buffer.from(SECRET_SENTINEL_SUFFIX);
 export type SecretEgressRefusalReason =
   | "host-not-allowed"
   | "invalid-proxy-auth"
+  | "invalid-websocket-auth"
   | "missing-proxy-auth"
   | "non-https-request"
   | "destination-not-allowed"

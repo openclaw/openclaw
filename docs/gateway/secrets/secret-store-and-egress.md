@@ -168,13 +168,39 @@ Current limits:
 
 - The traffic allowlist constrains only cooperating clients that honor the proxy environment (`HTTPS_PROXY` and the CA variables). A subprocess can ignore those variables and open raw sockets, so the allowlist is defense in depth; destination-bound sentinels remain the primary defense because they survive proxy bypass.
 - HTTP/2 upstream connections are not supported; the proxy uses HTTP/1.1 upstream.
-- WebSocket upgrades support secret substitution in the handshake URL and headers. Message frames pass through unchanged; sentinels inside WebSocket messages are not substituted.
+- WebSocket upgrades support secret substitution in the handshake URL and headers. Messages pass through unchanged unless the client [opts in to first-message authentication](#websocket-authentication).
 - Non-443 HTTPS substitution is not a supported compatibility target.
 - Identity-scoped secrets are not supported; only the team store participates.
 - Allowed-host policy is exact-hostname authorization only. It does not validate the resolved IP or prevent an allowed origin from reflecting credentials.
 - Plain HTTP is refused except for proxy requests, direct or through a CONNECT tunnel as Node 24 `fetch` sends them, to literal loopback destinations (`localhost`, `127.0.0.0/8`, or `::1`). These requests stay under proxy authentication, traffic allowlist, audit, and upload limits. DNS answers do not qualify other hostnames for this exception. Requests inside a CONNECT tunnel must keep the tunnel's scheme, host, and port, regardless of the request URL or `Host` header. Loopback HTTP requests carrying a secret sentinel and plaintext WebSocket upgrades are refused; secrets are never substituted onto cleartext HTTP. A loopback CONNECT client that sends no protocol bytes within 30 seconds is disconnected; one that ends without sending bytes is closed immediately.
 - Automatic shared-store secret egress applies only to Gateway-hosted exec. Sandbox and remote `node` exec receive neither proxy variables nor sentinels, so shared-store `secret` entries are unavailable there. Provider-native harness subprocesses also do not use this proxy. The explicit Crabbox command below grants a configured model credential separately.
 - Background subprocesses retain their original secret snapshot until they exit or are stopped. Changes to stored credentials or destination bindings require a new run and a new command; stop existing commands to revoke their older grants immediately.
+
+### WebSocket authentication
+
+Some APIs, including Home Assistant, ask for a token **after** the HTTPS upgrade.
+For these APIs, send the header `OpenClaw-WebSocket-Auth: access_token` on the
+WSS upgrade through the secret egress proxy. The value names one top-level JSON
+field. The proxy removes the header and disables extension negotiation, including
+compression, for this connection.
+
+When the server asks for authentication, send a JSON text message like this
+using the sentinel from the command environment as the entire field value:
+
+```js
+socket.send(JSON.stringify({ type: "auth", access_token: process.env.HA_TOKEN }));
+```
+
+The proxy checks the process grant and the secret's exact destination binding
+before substituting that field. Use only a trusted endpoint that will not echo
+the credential. The proxy authorizes a hostname, not a path or the meaning of
+the JSON message. Other fields, later messages and server responses receive no
+substitution. This does not grant additional permissions at the service.
+
+- Use a field name of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or underscore.
+- The first outbound message must be a flat JSON object with string values. The proxy parses and re-encodes it, including JSON escaping for the secret.
+- Send it within 30 seconds. The limit is 16 KiB on the wire and 64 frames, including intervening ping and pong frames. The output payload is limited to 16 KiB. Pending authentication shares the buffered upload budget.
+- Invalid messages, binary authentication, unsupported extensions and unauthorized secrets close the connection without forwarding the authentication message. Stop the command to revoke its grant and close the connection.
 
 ## Job-scoped setup grants
 
