@@ -38,10 +38,11 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
     ChatType: scope.chatType,
     media: uploads.map(asOrdinaryAudioUpload),
   };
-  const { applyMediaUnderstanding } = await import("../media-understanding/apply.runtime.js");
+  const { applyMediaUnderstandingIfNeeded } =
+    await import("../auto-reply/reply/get-reply-preprocessing.js");
   signal?.throwIfAborted();
   assertCurrent();
-  await applyMediaUnderstanding({
+  const result = await applyMediaUnderstandingIfNeeded({
     ctx,
     cfg,
     agentId: scope.agentId,
@@ -53,6 +54,9 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   });
   signal?.throwIfAborted();
   assertCurrent();
+  if (!result) {
+    return undefined;
+  }
   const transcripts = new Map<string, string>();
   for (const output of ctx.MediaUnderstanding ?? []) {
     const file = ctx.media?.[output.attachmentIndex];

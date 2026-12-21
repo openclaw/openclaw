@@ -38,16 +38,17 @@ export function isAudioInputCandidate(attachment: ChatAttachment): boolean {
   );
 }
 
-export function initialAudioInspection(attachments: readonly ChatAttachment[]) {
+export function initialAudioInspection(attachments: readonly ChatAttachment[], maxBytes: number) {
   const candidates = attachments.filter(isAudioInputCandidate);
-  const upperBound = candidates.reduce(
-    (bytes, { content }) =>
-      bytes + (typeof content === "string" ? estimateBase64DecodedBytes(content) : 0),
-    0,
-  );
-  return upperBound > MAX_AUDIO_BYTES
-    ? candidates
-    : candidates.filter((item) => item.type === "native-audio");
+  let total = 0;
+  for (const { content } of candidates) {
+    const size = typeof content === "string" ? estimateBase64DecodedBytes(content) : 0;
+    total += size;
+    if (size > maxBytes || total > MAX_AUDIO_BYTES) {
+      return candidates;
+    }
+  }
+  return candidates.filter((item) => item.type === "native-audio");
 }
 
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {

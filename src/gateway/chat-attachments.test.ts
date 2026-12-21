@@ -723,12 +723,16 @@ it("counts dropped and pasted WAVs together even on text-only routes", async () 
 it("accepts the audio limit with a non-audio sibling before session creation", async () => {
   const half = wavOfSize(MAX_AUDIO_BYTES / 2).toString("base64");
   const upload: ChatAttachment = { origin: "paste", content: half };
-  expect(initialAudioInspection([upload, upload])).toEqual([]);
-  const batch = initialAudioInspection([
-    upload,
-    { type: "native-audio", content: half },
-    { origin: "file", fileName: "misleading.wav", mimeType: "audio/wav", content: "aGk=" },
-  ]);
+  expect(initialAudioInspection([upload, upload], MAX_AUDIO_BYTES / 2)).toEqual([]);
+  expect(initialAudioInspection([upload], MAX_AUDIO_BYTES / 2 - 1)).toHaveLength(1);
+  const batch = initialAudioInspection(
+    [
+      upload,
+      { type: "native-audio", content: half },
+      { origin: "file", fileName: "misleading.wav", mimeType: "audio/wav", content: "aGk=" },
+    ],
+    MAX_AUDIO_BYTES,
+  );
   await expect(initialRecordingError(batch, MAX_AUDIO_BYTES)).resolves.toBeUndefined();
   expect(saveMediaBufferMock).not.toHaveBeenCalled();
 });

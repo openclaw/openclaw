@@ -296,15 +296,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;
     }
-    const inspectAudio = attachments && initialAudioInspection(attachments);
+    const attachmentMaxBytes = resolveChatAttachmentMaxBytes(cfg);
+    const inspectAudio = attachments && initialAudioInspection(attachments, attachmentMaxBytes);
     if (inspectAudio?.length) {
       diagnostics?.mark("recordingInspection");
       const { initialRecordingError } = await import("../chat-attachments.js");
-      const error = await initialRecordingError(
-        inspectAudio,
-        resolveChatAttachmentMaxBytes(cfg),
-        signal,
-      );
+      const error = await initialRecordingError(inspectAudio, attachmentMaxBytes, signal);
       commitGuard();
       if (error) {
         respondError(respond, ErrorCodes.INVALID_REQUEST, error);
