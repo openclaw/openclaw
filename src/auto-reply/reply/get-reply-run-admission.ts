@@ -58,6 +58,8 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadStarterNote } from "./inbound-meta.js";
+import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
@@ -203,7 +205,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
   const threadContextNote = threadHistoryBody
     ? `[Thread history - for context]\n${threadHistoryBody}`
     : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
+      ? formatThreadStarterNote(threadStarterBody)
       : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&
@@ -331,9 +333,30 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
     if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
-      const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
-      opts?.internalEventExecution?.onFailed?.(text);
-      return finishReplyPreparation(typing, () => ({ text }));
+      const fallback = directives.hasModelDirective
+        ? undefined
+        : await resolveFallbackThinkingPolicy({
+            selectedProvider: provider,
+            selectedModel: model,
+            config: cfg,
+            sessionEntry,
+            agentId,
+            sessionKey,
+            autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
+            catalog: thinkingCatalog,
+            resolveThinkingCatalog: modelState.resolveThinkingCatalog,
+          });
+      if (!fallback || !isThinkingLevelSupported({ ...fallback, level: resolvedThinkLevel })) {
+        const active = fallback ?? {
+          provider,
+          model,
+          catalog: thinkingCatalog,
+          agentRuntime: thinkingRuntime,
+        };
+        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime)}.`;
+        opts?.internalEventExecution?.onFailed?.(text);
+        return finishReplyPreparation(typing, () => ({ text }));
+      }
     }
   }
 

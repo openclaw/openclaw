@@ -278,7 +278,7 @@ export async function prepareEmbeddedAccessProgramGuard(
         initialPrograms.length === 0 ||
         initialPrograms.includes("standard")))
   ) {
-    return assertRole;
+    return undefined;
   }
   const check = () => {
     assertRole();

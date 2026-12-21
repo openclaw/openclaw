@@ -169,7 +169,7 @@ describe("manifest model projection", () => {
   });
 });
 
-function createProviderConfig(overrides: Partial<ModelProviderConfig> = {}): ModelProviderConfig {
+function createProviderConfig(overrides: Partial<ModelProviderConfig>): ModelProviderConfig {
   return {
     api: "openai-completions",
     baseUrl: "https://default.example/v1",

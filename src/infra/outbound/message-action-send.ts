@@ -449,13 +449,14 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           accountId,
           target: to,
           currentSessionKey: input.sourceReplySessionKey,
+          ...(input.checkSessionRoute ? { requireExactSession: true } : {}),
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
           assertDirectAdapterHandoff: input.assertDirectAdapterHandoff,
         })
       : null;
-  await input.checkSessionRoute?.(outboundRoute);
+  await input.checkSessionRoute?.(outboundRoute, accountId ?? undefined);
   if (outboundRoute) {
     params["__sessionKey"] = outboundRoute.sessionKey;
   }

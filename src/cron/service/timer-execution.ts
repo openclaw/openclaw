@@ -339,6 +339,7 @@ export async function executeJobCore(
       const stateChanged = Object.hasOwn(evaluation, "state");
       triggerEval = {
         fired: evaluation.fire,
+        checks: evaluation.checks,
         stateChanged,
         ...(stateChanged ? { state: evaluation.state } : {}),
       };
@@ -616,6 +617,7 @@ async function executeDetachedCronJob(
     admissionSource: resolveCronRunAdmissionSource(job),
     message: job.payload.message,
     abortSignal,
+    onSessionAbort: options?.onSessionAbort,
     onExecutionStarted: options?.onExecutionStarted,
     onExecutionPhase: options?.onExecutionPhase,
     onPotentialSideEffects: options?.onPotentialSideEffects,
@@ -625,7 +627,13 @@ async function executeDetachedCronJob(
   });
 
   if (abortSignal?.aborted) {
-    return { ...interrupted(), hadPotentialSideEffects: res.hadPotentialSideEffects };
+    return {
+      ...interrupted(),
+      usage: res.usage,
+      hadPotentialSideEffects: res.hadPotentialSideEffects,
+      sessionId: res.sessionId,
+      sessionKey: res.sessionKey,
+    };
   }
 
   return {
@@ -644,6 +652,7 @@ async function executeDetachedCronJob(
     nextCheck: res.nextCheck,
     summary: res.summary,
     result: res.result,
+    checks: res.checks,
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,

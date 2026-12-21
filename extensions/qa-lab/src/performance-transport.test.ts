@@ -24,6 +24,63 @@ async function directory() {
   return root;
 }
 
+it.runIf(process.platform !== "win32").each([
+  {
+    name: "candidate signal",
+    code: 'require("node:fs").writeSync(2, "partial"); process.kill(process.pid, "SIGTERM")',
+    exitCode: 1,
+    diagnostic: "partial\ncandidate process terminated by signal SIGTERM\n",
+  },
+  {
+    name: "transport signal",
+    code: 'require("node:fs").writeSync(2, "partial"); process.kill(process.ppid, "SIGKILL"); process.exit(0)',
+    exitCode: 1,
+    diagnostic: "partial\ncandidate transport terminated by signal SIGKILL\n",
+  },
+  { name: "numeric exit", code: "process.exit(23)", exitCode: 23, diagnostic: "" },
+])("preserves $name diagnostics through direct and wrapped commands", async (testCase) => {
+  const root = await directory();
+  const tempRoot = path.join(root, "runtime");
+  const outputDir = path.join(root, "output");
+  await Promise.all([tempRoot, outputDir].map((dir) => fs.mkdir(dir)));
+  const transport = await createQaPerformanceTransport({
+    outputDir,
+    imports: [],
+    onProcessSpawn: () => {},
+    transport: {
+      prefix: ["/usr/bin/env"],
+      binary: nodeExecPath,
+      cwd: root,
+      env: { HOME: root, PATH: "/usr/bin:/bin" },
+      gatewayProxy: ["unused"],
+      cleanupProxy: ["unused"],
+    },
+  });
+  cleanups.push(() => transport!.stop());
+  const args = ["--eval", testCase.code];
+  const env = { OPENCLAW_QA_TEMP_ROOT: tempRoot };
+  const result = await transport!.run(nodeExecPath, args, env, root);
+  const lifetime = new QaGatewayChildLifecycle();
+  cleanups.push(() => lifetime.stop());
+  const command = transport!.wrapCommand({ executablePath: nodeExecPath, argsPrefix: args });
+  const error = await runQaGatewayCliCommand({
+    lifetime,
+    executablePath: command.executablePath,
+    argsPrefix: command.argsPrefix!,
+    args: [],
+    cwd: root,
+    env,
+  }).catch((caught: unknown) => caught);
+
+  expect(result).toEqual({ code: testCase.exitCode, stdout: "", stderr: testCase.diagnostic });
+  if (!(error instanceof Error)) {
+    throw new Error("expected wrapped command failure");
+  }
+  expect(error.message).toContain(
+    `OpenClaw CLI exited ${testCase.exitCode}: ${testCase.diagnostic}`.trim(),
+  );
+});
+
 it(
   "projects bootstrap stdin, fixture writes, imports and profiles through a real target CLI",
   { timeout: 30_000 },
@@ -263,7 +320,7 @@ it(
   },
 );
 
-it("exports final artifacts without recreating an already finalized runtime", async () => {
+it("keeps the compile cache candidate-local and exports final artifacts without recreating runtime", async () => {
   const root = await directory();
   const tempRoot = path.join(root, "runtime");
   const outputDir = path.join(root, "output");
@@ -285,12 +342,19 @@ it("exports final artifacts without recreating an already finalized runtime", as
   });
   let stopped = false;
   cleanups.push(() => (stopped ? Promise.resolve() : transport!.stop()));
+  transport!.stage(tempRoot);
+  const cache = path.join(tempRoot, "node-compile-cache");
+  const candidateCache = transport!.project(cache);
+  await fs.mkdir(candidateCache);
+  await fs.writeFile(path.join(candidateCache, "entry.tmp"), "in flight");
   await transport!.run(
     nodeExecPath,
     ["-e", "require('node:fs').writeFileSync(process.argv[1],'final evidence')", artifact],
     { OPENCLAW_QA_TEMP_ROOT: tempRoot },
     root,
   );
+  await expect(fs.stat(cache)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(await fs.readFile(path.join(candidateCache, "entry.tmp"), "utf8")).toBe("in flight");
   await fs.rm(tempRoot, { recursive: true });
   await fs.rm(artifact);
   await transport!.stop();

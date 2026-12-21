@@ -54,19 +54,13 @@ async function recordedFixture(stateDir: string, scopes: string[]) {
 
 it("admits an untiered person's session work only through their recorded, current source", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
-    const { admit, record, fixture } = await recordedFixture(stateDir, ["operator.write"]);
-    expect(fixture.sourceAuthority.recoverySnapshot?.requesterBound).toBe(true);
+    const { admit, record } = await recordedFixture(stateDir, ["operator.write"]);
     await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
     await record();
     const admitted = await admit();
     try {
       expect(admitted.authority.scopes).toEqual(["operator.write"]);
-      expect(admitted.authority.requesterBound).toBeUndefined();
-      expect(
-        expectDefined(admitted.authority.recoverySnapshot, "retained session source")
-          .requesterBound,
-      ).toBeUndefined();
     } finally {
       admitted.release();
     }

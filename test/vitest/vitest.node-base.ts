@@ -2,7 +2,7 @@ import "../helpers/postgres-pool-roots.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ViteUserConfig } from "vitest/config";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../../scripts/lib/local-check-runtime.mts";
 import {
   isCiLikeEnv,
   resolveLocalVitestScheduling,

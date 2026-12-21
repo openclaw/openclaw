@@ -1,11 +1,16 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { normalizeGitPathForFilesystem, type GitCommandOptions } from "../../infra/git-exec.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { worktreeHasGitlinks, type WorktreeGitPolicy } from "./checkout-git-config.js";
+import {
+  withWorktreeGitConfig,
+  worktreeHasGitlinks,
+  type WorktreeGitPolicy,
+} from "./checkout-git-config.js";
+import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { requireGit, worktreePathExists } from "./git.js";
 import {
   recordWorktreeTemplateProbeFailure,
@@ -23,15 +28,15 @@ type CachedCheckoutPolicy = {
   statFingerprint: string;
   externalAttrPaths: string[];
   externalAttrFingerprint: string;
-  autoSetupMerge: string;
   result:
-    | { kind: "ok"; checkoutConfig: string[] }
+    | { kind: "ok"; checkoutConfig: string[]; filtersConfigured: boolean }
     | { kind: "reject"; reason: string; checkoutPolicyComponent: string };
 };
 
 type CheckoutPolicyCacheState = {
   policies: LruCache<CachedCheckoutPolicy>;
   gitlinks: LruCache<boolean>;
+  filteredPaths: LruCache<Promise<boolean | undefined>>;
 };
 
 function checkoutPolicyCache(): CheckoutPolicyCacheState {
@@ -40,10 +45,12 @@ function checkoutPolicyCache(): CheckoutPolicyCacheState {
     () => ({
       policies: new LruCache<CachedCheckoutPolicy>(64),
       gitlinks: new LruCache<boolean>(256),
+      filteredPaths: new LruCache<Promise<boolean | undefined>>(256),
     }),
     (state) => {
       state.policies.clear();
       state.gitlinks.clear();
+      state.filteredPaths.clear();
     },
   );
 }
@@ -129,28 +136,6 @@ function policyCacheKey(
   ].join("\0");
 }
 
-export async function readCachedWorktreeAutoSetupMerge(
-  commonDir: string,
-  sourceOnly: boolean,
-): Promise<string | undefined> {
-  if (sourceOnly) {
-    return undefined;
-  }
-  const key = policyCacheKey(commonDir, false, "template");
-  if (!key) {
-    return undefined;
-  }
-  const entry = checkoutPolicyCache().policies.get(key);
-  if (!entry || entry.result.kind !== "ok") {
-    return undefined;
-  }
-  const statFingerprint = await fingerprintPaths(entry.watchedPaths);
-  if (statFingerprint !== entry.statFingerprint) {
-    return undefined;
-  }
-  return entry.autoSetupMerge;
-}
-
 export async function validateWorktreeTemplateStatus(
   record: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">,
   git: WorktreeGitPolicy,
@@ -183,6 +168,28 @@ export async function validateWorktreeTemplateStatus(
     setWorktreePreparationTemplate(undefined, { validationFailure: failure });
   }
   return !failure;
+}
+
+export async function canPrepareOrdinaryTemplate(
+  repoRoot: string,
+  commonDir: string,
+  commit: string,
+  gitOptions: GitCommandOptions,
+): Promise<boolean> {
+  try {
+    return Boolean(
+      await withWorktreeGitConfig(repoRoot, false, gitOptions, (git) =>
+        resolveWorktreeCheckoutKey({ commonDir, destination: repoRoot, commit, git, gitOptions }),
+      ),
+    );
+  } catch (error) {
+    if (hasWorktreeUnknownOutcome(error)) {
+      throw error;
+    }
+    gitOptions.signal?.throwIfAborted();
+    gitOptions.beforeRun?.();
+    return false;
+  }
 }
 
 export async function resolveWorktreeCheckoutKey(
@@ -231,6 +238,7 @@ export async function resolveWorktreeCheckoutKey(
   }
   const cacheKey = policyCacheKey(options.commonDir, git.sourceOnly, scope);
   let checkoutConfig: string[] | undefined;
+  let filtersConfigured = false;
   if (cacheKey) {
     const cached = cache.policies.get(cacheKey);
     if (cached) {
@@ -248,6 +256,7 @@ export async function resolveWorktreeCheckoutKey(
           return reject(cached.result.reason, cached.result.checkoutPolicyComponent);
         }
         checkoutConfig = cached.result.checkoutConfig;
+        filtersConfigured = cached.result.filtersConfigured;
       }
     }
   }
@@ -271,11 +280,7 @@ export async function resolveWorktreeCheckoutKey(
         } else if (origin === "command line:") {
           const splitAt = field.indexOf("\n");
           const key = (splitAt === -1 ? field : field.slice(0, splitAt)).toLowerCase();
-          if (
-            checkoutConfigKey.test(key) ||
-            key === "include.path" ||
-            key === "branch.autosetupmerge"
-          ) {
+          if (checkoutConfigKey.test(key) || key === "include.path") {
             uncacheableConfig = true;
           }
         } else if (origin) {
@@ -305,15 +310,11 @@ export async function resolveWorktreeCheckoutKey(
     const watchedPaths = cacheKey ? watchedConfigPaths(options.commonDir, originPaths) : undefined;
     const statFingerprint = watchedPaths ? await fingerprintPaths(watchedPaths) : undefined;
     const collectedConfig: string[] = [];
-    let autoSetupMerge = "";
     for (const field of config) {
       const splitAt = field.indexOf("\n");
       const key = (splitAt === -1 ? field : field.slice(0, splitAt)).toLowerCase();
       if (key === "include.path") {
         uncacheableConfig = true;
-      }
-      if (key === "branch.autosetupmerge") {
-        autoSetupMerge = (splitAt === -1 ? "" : field.slice(splitAt + 1)).trim().toLowerCase();
       }
       if (key === "extensions.worktreeconfig") {
         const value =
@@ -328,14 +329,17 @@ export async function resolveWorktreeCheckoutKey(
         }
       }
       const unsupported = key.match(unsupportedConfig)?.[0];
-      if (unsupported && !(scope === "prompt" && unsupported === "filter")) {
+      if (unsupported === "filter" && (!git.sourceOnly || scope === "prompt")) {
+        filtersConfigured = true;
+        continue;
+      }
+      if (unsupported) {
         if (cacheKey && watchedPaths && statFingerprint !== undefined && !uncacheableConfig) {
           cache.policies.set(cacheKey, {
             watchedPaths,
             statFingerprint,
             externalAttrPaths: [],
             externalAttrFingerprint: "",
-            autoSetupMerge,
             result: {
               kind: "reject",
               reason: "checkout-configuration",
@@ -357,7 +361,6 @@ export async function resolveWorktreeCheckoutKey(
           statFingerprint,
           externalAttrPaths: [repoAttributesPath],
           externalAttrFingerprint: await fingerprintPaths([repoAttributesPath], "lstat"),
-          autoSetupMerge,
           result: {
             kind: "reject",
             reason: "repository-attributes",
@@ -413,7 +416,6 @@ export async function resolveWorktreeCheckoutKey(
             statFingerprint,
             externalAttrPaths,
             externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
-            autoSetupMerge,
             result: {
               kind: "reject",
               reason: "external-attributes",
@@ -434,14 +436,58 @@ export async function resolveWorktreeCheckoutKey(
         statFingerprint,
         externalAttrPaths,
         externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
-        autoSetupMerge,
-        result: { kind: "ok", checkoutConfig },
+        result: { kind: "ok", checkoutConfig, filtersConfigured },
       });
     }
   }
   const contentKey = createHash("sha256")
     .update(`source-v2\n${git.sourceOnly}\n${commit}\n${checkoutConfig.join("\0")}`)
     .digest("hex");
+  if (filtersConfigured && scope === "template") {
+    const key = `${options.commonDir}\0${contentKey}`;
+    let probe = cache.filteredPaths.get(key);
+    if (!probe) {
+      probe = git
+        .run(
+          options.destination,
+          [
+            `--attr-source=${commit}`,
+            "ls-files",
+            `--with-tree=${commit}`,
+            "-z",
+            "--",
+            ":(exclude,attr:!filter)",
+          ],
+          {
+            ...options.gitOptions,
+            env: {
+              GIT_INDEX_FILE: path.join(os.tmpdir(), randomUUID()),
+              GIT_NO_LAZY_FETCH: "1",
+              GIT_LITERAL_PATHSPECS: "0",
+            },
+            maxOutputBytes: { stdout: 1 },
+          },
+        )
+        .then((result) =>
+          result.termination === "exit" && result.code === 0 && !result.stderr
+            ? Boolean(result.stdout || result.stdoutTruncatedBytes)
+            : undefined,
+        );
+      cache.filteredPaths.set(key, probe);
+    }
+    let filtered: boolean | undefined;
+    try {
+      filtered = await probe;
+    } finally {
+      if (filtered === undefined && cache.filteredPaths.peek(key) === probe) {
+        cache.filteredPaths.delete(key);
+      }
+    }
+    options.gitOptions.signal?.throwIfAborted();
+    if (filtered !== false) {
+      return reject("checkout-configuration", "filter");
+    }
+  }
   if (expectedContentKey && contentKey !== expectedContentKey) {
     setWorktreePreparationTemplate(undefined, { checkoutPolicyComponent: "git-config" });
   }

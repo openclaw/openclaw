@@ -46,6 +46,16 @@ function preparePendingInputMessage(
   };
 }
 
+export function sourceTurnMediaRequestHash(
+  message: PersistedUserTurnMessage,
+  identities: readonly unknown[],
+) {
+  return preparePendingInputMessage({
+    ...message,
+    __openclaw: { ...message["__openclaw"], media: identities },
+  }).requestHash;
+}
+
 function matchAcceptedPendingInputMessage(
   message: PersistedUserTurnMessage,
   acceptedHash: string,

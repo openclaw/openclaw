@@ -33,6 +33,7 @@
 - List config keys and flags in a table: key, type, default, one line.
 - Remove retired features and add a `docs/docs.json` redirect.
 - Add sections before `## Related`.
+- Keep pages under 3,000 words. `pnpm docs:budget` rejects a new page over the cap and growth of a page grandfathered in `config/docs-word-budget-baseline.txt`. After you shrink one, run `pnpm docs:budget --prune`. `docs/releases/` and generated pages are exempt.
 
 ## Internal Docs
 

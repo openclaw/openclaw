@@ -1,24 +1,42 @@
 import { createHash } from "node:crypto";
-import { constants, fstatSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
+import { fstatSync, lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { isMainThread } from "node:worker_threads";
+import { isMainThread, Worker } from "node:worker_threads";
 import { readFileWindowFully } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "../../infra/directory-durability.js";
 import {
   FsSafeError,
-  isPathInside,
   resolveOpenedFileRealPathForHandle,
   root as fsRoot,
 } from "../../infra/fs-safe.js";
 import { hasNodeErrorCode } from "../../infra/path-guards.js";
+import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
+import {
+  resolveRuntimeWorkerThreadExecArgv,
+  resolveRuntimeWorkerUrl,
+} from "../../infra/runtime-worker-url.js";
+import { acquireWorkerComputeSlots } from "../../infra/worker-task-capacity.js";
 import { createStagedInputPathMatcher } from "../../media/staged-inputs.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import {
+  finalizeWorkspaceFileSnapshot,
+  resolveWorkspaceFileReadPlan,
+  WORKSPACE_FILE_OPEN_FLAGS,
+  WORKSPACE_HASH_ABORT_BYTE_LIMIT,
+  WORKSPACE_HASH_ABORT_STOP,
+  type WorkspaceFileHashWorkerInput,
+  type WorkspaceFileHashWorkerResult,
+  type WorkspaceFileSnapshot,
+} from "./workspace-file-read-policy.js";
+import {
   activeWorkspaceHashContext,
+  withWorkspaceHashMemo,
   workspaceCtimeIsReusable,
   workspaceStatIdentity,
+  type WorkspaceHashMetrics,
 } from "./workspace-hash-memo.js";
 import {
   MAX_WORKSPACE_INVENTORY_ENTRIES,
@@ -34,13 +52,10 @@ import {
 import {
   isDerivedWorkspacePath,
   isIgnoredWorkspaceBuildOutput,
+  isWorkspaceBuildOutput,
   buildCacheInputPaths,
   type LegacyDerivedEligibilitySubset,
 } from "./workspace-path-exclusions.js";
-
-type WorkspaceFileSnapshot =
-  | { type: "file"; mode: number; size: number; sha256: string }
-  | { type: "unsupported" };
 
 type WorkspaceFileContents =
   | (Extract<WorkspaceFileSnapshot, { type: "file" }> & { content: Buffer })
@@ -52,6 +67,7 @@ type WorkspaceFileRead = {
   root?: string;
   signal?: AbortSignal;
   onIdentity?: (identity: string, reusable: boolean) => void;
+  startedAtMs?: number;
 };
 
 export function isPortableRootContainedSymlink(
@@ -71,12 +87,20 @@ export function isPortableRootContainedSymlink(
   return resolved === root || resolved.startsWith(`${root}${path.sep}`);
 }
 
+function recordContentHash(metrics: WorkspaceHashMetrics | undefined, size: number): void {
+  void size;
+  if (metrics) {
+    metrics.contentHashCount += 1;
+  }
+}
+
 export async function readWorkspaceFileSnapshotWithLimit(
   expectedPath: string,
   maxBytes: number | ((openedSize: number) => number),
   root?: string,
   signal?: AbortSignal,
   onIdentity?: (identity: string, reusable: boolean) => void,
+  startedAtMs?: number,
 ): Promise<WorkspaceFileSnapshot> {
   return await readWorkspaceFile({
     expectedPath,
@@ -85,6 +109,7 @@ export async function readWorkspaceFileSnapshotWithLimit(
     signal,
     contents: false,
     onIdentity,
+    startedAtMs,
   });
 }
 
@@ -105,12 +130,9 @@ async function readWorkspaceFile(
   params: WorkspaceFileRead & { contents: boolean },
 ): Promise<WorkspaceFileSnapshot | WorkspaceFileContents> {
   const { expectedPath, maxBytes, root, signal } = params;
-  const startedAtMs = Date.now();
+  const startedAtMs = params.startedAtMs ?? Date.now();
   signal?.throwIfAborted();
-  const handle = await fs.open(
-    expectedPath,
-    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-  );
+  const handle = await fs.open(expectedPath, WORKSPACE_FILE_OPEN_FLAGS);
   let buffer: Buffer | undefined;
   try {
     signal?.throwIfAborted();
@@ -119,33 +141,34 @@ async function readWorkspaceFile(
       ? await handle.stat({ bigint: true })
       : fstatSync(handle.fd, { bigint: true });
     const realPath = await resolveOpenedFileRealPathForHandle(handle, expectedPath);
-    if (!before.isFile() || (root && !isPathInside(root, realPath))) {
-      throw new Error("Gateway workspace file changed while it was being read");
+    const plan = resolveWorkspaceFileReadPlan({
+      before,
+      realPath,
+      root,
+      maxBytes,
+      owner,
+      startedAtMs,
+      hashMemo,
+      metrics,
+      needContents: params.contents,
+    });
+    if (plan.type === "unsupported") {
+      return plan;
     }
-    const byteLimit = typeof maxBytes === "number" ? maxBytes : maxBytes(Number(before.size));
-    if (before.size > BigInt(byteLimit)) {
-      return { type: "unsupported" };
-    }
-    const identity = workspaceStatIdentity(owner, before);
-    const reusable = workspaceCtimeIsReusable(before.ctimeNs, startedAtMs);
-    let sha256 = params.contents || !reusable ? undefined : hashMemo?.get(identity);
+    let sha256 = plan.cachedSha256;
     let size = Number(before.size);
-    if (sha256) {
-      if (metrics) {
-        metrics.memoHitCount += 1;
-      }
-    } else {
+    if (!sha256) {
       if (params.contents) {
         buffer = Buffer.allocUnsafe(Number(before.size) + 1);
         size = await readFileWindowFully(handle, buffer, 0, { signal });
-        if (size > byteLimit) {
+        if (size > plan.byteLimit) {
           return { type: "unsupported" };
         }
         sha256 = createHash("sha256").update(buffer.subarray(0, size)).digest("hex");
       } else {
         try {
           ({ bytes: size, digest: sha256 } = await sha256File(handle, {
-            maxBytes: byteLimit,
+            maxBytes: plan.byteLimit,
             signal,
           }));
         } catch (error) {
@@ -161,27 +184,22 @@ async function readWorkspaceFile(
           return { type: "unsupported" };
         }
       }
-      if (metrics) {
-        metrics.contentHashCount += 1;
-      }
+      recordContentHash(metrics, size);
     }
     const after = isMainThread
       ? await handle.stat({ bigint: true })
       : fstatSync(handle.fd, { bigint: true });
     signal?.throwIfAborted();
-    if (after.size !== BigInt(size) || workspaceStatIdentity(owner, after) !== identity) {
-      throw new Error("Gateway workspace file changed while it was being read");
-    }
-    if (reusable) {
-      hashMemo?.set(identity, sha256);
-    }
-    params.onIdentity?.(identity, reusable);
-    const snapshot = {
-      type: "file" as const,
-      mode: gitFileMode(Number(after.mode & 0o777n)),
+    const snapshot = finalizeWorkspaceFileSnapshot({
+      owner,
       size,
+      after,
+      identity: plan.identity,
+      reusable: plan.reusable,
       sha256,
-    };
+      hashMemo,
+      onIdentity: params.onIdentity,
+    });
     return params.contents && buffer
       ? { ...snapshot, content: buffer.subarray(0, size) }
       : snapshot;
@@ -203,12 +221,134 @@ type ActualWorkspaceManifestOptions = {
 
 type ActualWorkspaceNode = WorkerWorkspaceManifestEntry | { path: string; type: "directory" };
 
+export class WorkspaceInventoryByteLimitError extends Error {
+  constructor() {
+    super("Gateway workspace manifest exceeds its eligible byte limit");
+  }
+}
+
+const PARALLEL_HASH_MIN_FILES = 256;
+const MAX_PARALLEL_HASH_WORKERS = 6;
+
+async function hashWorkspaceFilesInParallel(params: {
+  root: string;
+  rootPrefix: string;
+  filePaths: readonly string[];
+  owner: "gateway" | "worker";
+  initialTotalBytes: number;
+  signal: AbortSignal;
+}): Promise<WorkspaceFileHashWorkerResult[][] | undefined> {
+  const desiredWorkers = Math.min(
+    MAX_PARALLEL_HASH_WORKERS,
+    os.availableParallelism(),
+    Math.max(2, Math.ceil(params.filePaths.length / 128)),
+  );
+  const computeSlots = await acquireWorkerComputeSlots(desiredWorkers);
+  const workerCount = computeSlots.parentPermitCount + computeSlots.granted;
+  if (workerCount < 2) {
+    await computeSlots.release();
+    return undefined;
+  }
+  const workerUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.workspaceFileHash);
+  const execArgv = resolveRuntimeWorkerThreadExecArgv(workerUrl);
+  const abortFlag = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const sharedTotalBytes = new BigInt64Array(
+    new SharedArrayBuffer(BigInt64Array.BYTES_PER_ELEMENT),
+  );
+  Atomics.store(sharedTotalBytes, 0, BigInt(params.initialTotalBytes));
+  const startedAtMs = Date.now();
+  const chunkSize = Math.ceil(params.filePaths.length / workerCount);
+  const workers: Worker[] = [];
+  const terminateAll = () => {
+    Atomics.compareExchange(abortFlag, 0, 0, WORKSPACE_HASH_ABORT_STOP);
+    for (const worker of workers) {
+      void worker.terminate();
+    }
+  };
+  let firstError: Error | undefined;
+  const recordFailure = (error: unknown) => {
+    firstError ??= error instanceof Error ? error : new Error(String(error));
+    terminateAll();
+  };
+  const onAbort = () => {
+    terminateAll();
+  };
+  params.signal.addEventListener("abort", onAbort, { once: true });
+  const promises: Array<Promise<WorkspaceFileHashWorkerResult[]>> = [];
+  try {
+    params.signal.throwIfAborted();
+    for (let shardIndex = 0; shardIndex < workerCount; shardIndex++) {
+      const slice = params.filePaths.slice(shardIndex * chunkSize, (shardIndex + 1) * chunkSize);
+      let worker: Worker;
+      try {
+        const workerData: WorkspaceFileHashWorkerInput = {
+          root: params.root,
+          rootPrefix: params.rootPrefix,
+          files: slice,
+          owner: params.owner,
+          startedAtMs,
+          maxTotalBytes: BigInt(MAX_WORKSPACE_INVENTORY_TOTAL_BYTES),
+          abortFlag,
+          sharedTotalBytes,
+        };
+        worker = new Worker(workerUrl, {
+          execArgv,
+          resourceLimits: { maxOldGenerationSizeMb: 128 },
+          workerData,
+        });
+      } catch (error) {
+        recordFailure(error);
+        break;
+      }
+      workers.push(worker);
+      promises.push(
+        new Promise<WorkspaceFileHashWorkerResult[]>((resolve) => {
+          let received: WorkspaceFileHashWorkerResult[] | undefined;
+          let errored = false;
+          worker.on("message", (value: WorkspaceFileHashWorkerResult[]) => {
+            received = value;
+          });
+          worker.on("error", (error: unknown) => {
+            errored = true;
+            recordFailure(error);
+          });
+          worker.on("exit", (code) => {
+            if (!errored && received !== undefined && code === 0) {
+              resolve(received);
+              return;
+            }
+            if (!errored && !params.signal.aborted && firstError === undefined) {
+              recordFailure(new Error(`Workspace hash worker exited unexpectedly (code ${code})`));
+            }
+            resolve([]);
+          });
+        }),
+      );
+    }
+    const results = await Promise.all(promises);
+    params.signal.throwIfAborted();
+    if (Atomics.load(abortFlag, 0) === WORKSPACE_HASH_ABORT_BYTE_LIMIT) {
+      return [[{ kind: "byteLimit" }]];
+    }
+    if (firstError !== undefined) {
+      throw firstError;
+    }
+    return results;
+  } finally {
+    params.signal.removeEventListener("abort", onAbort);
+    terminateAll();
+    await computeSlots.release();
+  }
+}
+
 export async function scanActualWorkspaceManifest(
   params: ActualWorkspaceManifestOptions & {
     onEntry: (entry: ActualWorkspaceNode, identity?: string, reusable?: boolean) => void;
     legacyDerivedEligibilitySubset?: LegacyDerivedEligibilitySubset;
     unchangedProbe?: boolean;
+    disableParallelHash?: boolean;
     btrfsSnapshot?: boolean;
+    loadGitIgnore?: () => Promise<NonNullable<ActualWorkspaceManifestOptions["gitIgnore"]>>;
     reuseFile?: (
       entryPath: string,
       stats: BigIntStats,
@@ -230,7 +370,7 @@ export async function scanActualWorkspaceManifest(
   const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
   const absolutePath = (relative: string) =>
     path.sep === "/" ? rootPrefix + relative : path.join(root, relative);
-  const ignored = params.gitIgnore?.paths;
+  let pendingGitIgnore: ReturnType<NonNullable<typeof params.loadGitIgnore>> | undefined;
   const isExcluded = async (relative: string): Promise<boolean> => {
     const retainedInput = retained.has(relative) || (await isStagedInput(relative));
     if (
@@ -243,10 +383,19 @@ export async function scanActualWorkspaceManifest(
     ) {
       return true;
     }
-    if (!ignored?.size || retainedInput || params.gitIgnore?.retainedPaths.has(relative)) {
+    if (retainedInput) {
       return false;
     }
-    return isIgnoredWorkspaceBuildOutput(relative, ignored);
+    const gitIgnore =
+      params.gitIgnore ??
+      (params.loadGitIgnore && isWorkspaceBuildOutput(relative)
+        ? await (pendingGitIgnore ??= params.loadGitIgnore())
+        : undefined);
+    return Boolean(
+      gitIgnore?.paths.size &&
+      !gitIgnore.retainedPaths.has(relative) &&
+      isIgnoredWorkspaceBuildOutput(relative, gitIgnore.paths),
+    );
   };
   let entryCount = 0;
   let totalBytes = 0;
@@ -256,7 +405,7 @@ export async function scanActualWorkspaceManifest(
   const addBytes = (bytes: number): void => {
     totalBytes += bytes;
     if (totalBytes > MAX_WORKSPACE_INVENTORY_TOTAL_BYTES) {
-      throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+      throw new WorkspaceInventoryByteLimitError();
     }
   };
   const addEntry = (
@@ -292,6 +441,8 @@ export async function scanActualWorkspaceManifest(
     }
   };
   const filePaths: string[] = [];
+  const duplicateIdentityPaths: string[] = [];
+  const seenPendingIdentities = new Set<string>();
   const hashContext = activeWorkspaceHashContext();
   const scanConcurrency = 4;
   const discoveryBatchSize = 32;
@@ -362,7 +513,7 @@ export async function scanActualWorkspaceManifest(
       addEntry({ path: relative, ...snapshot }, 0, identity, reusable);
       return;
     }
-    throw new Error("Gateway workspace manifest exceeds its eligible byte limit");
+    throw new WorkspaceInventoryByteLimitError();
   };
   const addLeaf = async (
     relative: string,
@@ -412,7 +563,16 @@ export async function scanActualWorkspaceManifest(
         }
       } else if (params.unchangedProbe) {
         await addFile(relative);
+      } else if (
+        identity !== undefined &&
+        workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs) &&
+        seenPendingIdentities.has(identity)
+      ) {
+        duplicateIdentityPaths.push(relative);
       } else {
+        if (identity !== undefined && workspaceCtimeIsReusable(stats.ctimeNs, startedAtMs)) {
+          seenPendingIdentities.add(identity);
+        }
         filePaths.push(relative);
       }
     } else {
@@ -561,13 +721,73 @@ export async function scanActualWorkspaceManifest(
   }
   // Directory entries, links and memoized files are already counted. Each
   // pending file can contribute at most one more entry to the final manifest.
-  params.checkDiscoveredCount?.(entryCount + filePaths.length);
-  await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+  params.checkDiscoveredCount?.(entryCount + filePaths.length + duplicateIdentityPaths.length);
+  const scanMemo = hashContext?.memo ?? new Map<string, string>();
+  await withWorkspaceHashMemo(scanMemo, async () => {
+    if (
+      !params.disableParallelHash &&
+      process.platform !== "win32" &&
+      filePaths.length >= PARALLEL_HASH_MIN_FILES &&
+      os.availableParallelism() >= 2
+    ) {
+      const shards = await hashWorkspaceFilesInParallel({
+        root,
+        rootPrefix,
+        filePaths,
+        owner: hashContext?.owner ?? "gateway",
+        initialTotalBytes: totalBytes,
+        signal: scanSignal,
+      });
+      scanSignal.throwIfAborted();
+      if (shards === undefined) {
+        await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+      } else {
+        for (const shard of shards) {
+          for (const item of shard) {
+            if (item.kind === "byteLimit") {
+              throw new WorkspaceInventoryByteLimitError();
+            }
+            if (item.reusable) {
+              scanMemo.set(item.identity, item.sha256);
+            }
+            if (item.memoHit) {
+              if (hashContext?.metrics) {
+                hashContext.metrics.memoHitCount += 1;
+              }
+            } else {
+              recordContentHash(hashContext?.metrics, item.size);
+            }
+            addEntry(
+              {
+                path: item.path,
+                type: "file",
+                mode: item.mode,
+                size: item.size,
+                sha256: item.sha256,
+              },
+              item.size,
+              item.identity,
+              item.reusable,
+            );
+          }
+        }
+      }
+    } else {
+      await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
+    }
+    if (duplicateIdentityPaths.length > 0) {
+      await runScans(0, duplicateIdentityPaths.length, (index) =>
+        addFile(duplicateIdentityPaths[index]!),
+      );
+    }
+  });
   scanSignal.throwIfAborted();
 }
 
 export async function readActualWorkspaceManifestImpl(
-  params: ActualWorkspaceManifestOptions,
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
   reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
   observeFile?: (path: string, identity: string, reusable?: boolean) => void,
 ): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
@@ -575,11 +795,15 @@ export async function readActualWorkspaceManifestImpl(
   const directories: string[] = [];
   await scanActualWorkspaceManifest({
     ...params,
+    disableParallelHash: Boolean(params.checkFileDigest),
     reuseFile,
     onEntry(entry, identity, reusable) {
       if (entry.type === "directory") {
         directories.push(entry.path);
       } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
         entries.push(entry);
       }
       if (identity !== undefined) {

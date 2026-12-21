@@ -72,7 +72,7 @@ Parameters:
 - In the Control UI, a chat that yields to wait for a background command stays in Current Work and is marked as waiting while the command runs. It remains in `sessions.list` with `activeOnly: true` without claiming a model run is executing. The indicator is not restored after a Gateway restart.
 - If automatic completion wake is unavailable, or `tools.exec.notifyOnExitEmptySuccess=false` keeps silent successes quiet, poll with `process`.
 - Hidden subagent runs and isolated cron runs end with their final reply, so their running results say to call `sessions_yield` if only waiting remains. `sessions_yield` awaits the wake-armed commands this run started, bounded by each command's `timeoutSeconds`, and the first exit resumes the run. If a hidden subagent's command already exited and nothing else runs, `sessions_yield` returns that result instead. Without the yield, the subagent's final reply ends its task and OpenClaw stops the command. Visible spawned sessions are woken like other sessions.
-- Ordinary background processes, including every yielded command, end with the Gateway, and their handles are not restored. Use `background: true` for work that must survive a restart; on a supported Linux or macOS Gateway it runs as a [durable process](#durable-processes). Check saved output and side effects before repeating work whose outcome is unknown.
+- Ordinary background processes, including every yielded command, end with the Gateway, and their handles are not restored. Use `background: true` for work that must survive a restart; on a supported Linux or macOS Gateway it runs as a [durable process](#durable-processes). While an automatic update restart is pending and not on hold, each turn that could start a durable process tells the agent, for that turn only, to use `background: true` for unattended `exec` work expected to take over 2 minutes that needs no input and may outlive a request Stop. Check saved output and side effects before repeating work whose outcome is unknown.
 
 ### Env overrides
 
@@ -411,9 +411,14 @@ Send stdin:
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "y\n" }
 ```
 
-To finish input, set `eof: true` on a `write` action. On macOS and Linux,
-canonical PTY commands such as `cat` and `wc` receive the final partial line
-and EOF without an added newline:
+In confirmed Linux canonical mode, OpenClaw rejects an entire PTY write if
+a plain text line would exceed 4,095 bytes across writes. Input stays open.
+Newlines and carriage returns end lines. Raw input and writes containing
+other control keys pass through unchanged and reset the count. Use a file
+for longer lines or edited input.
+
+Set `eof: true` to finish input. On macOS and Linux, canonical PTY commands
+such as `cat` and `wc` receive the final partial line and EOF without an added newline.
 
 ```json
 { "tool": "process", "action": "write", "sessionId": "<id>", "data": "abc", "eof": true }

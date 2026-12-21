@@ -1,9 +1,16 @@
 import type {
   ChatAttachment,
   ChatGoalDraftMode,
+  ChatInputDraft,
   ChatReplyTarget,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { ChatInputRecall } from "./input-history.ts";
+
+export const goalEditDrafts = new WeakMap<
+  ChatGoalDraftMode,
+  ChatInputDraft & { chatInputRecall?: ChatInputRecall; chatAttachments: ChatAttachment[] }
+>();
 
 export function normalizeChatComposerDraft(value: string): string {
   return value.trim().length === 0 ? "" : value;
@@ -32,6 +39,7 @@ export function chatAttachmentDraftSignature(
       attachment.id,
       attachment.mimeType,
       attachment.origin ?? null,
+      attachment.recordedAudio ?? false,
       attachment.fileName ?? "",
       attachment.sizeBytes ?? -1,
       attachment.browserAnnotation ?? null,

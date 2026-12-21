@@ -87,7 +87,7 @@ export function projectDevicePlacements(
         return [];
       }
       const deviceId = environment.id.slice("node:".length).trim();
-      if (!deviceId) {
+      if (!deviceId || deviceId.startsWith("ssh:")) {
         return [];
       }
       const disabledReason = placementDisabledReason ?? unavailableReason(environment, requirement);

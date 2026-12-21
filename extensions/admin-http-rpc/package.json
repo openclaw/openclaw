@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/admin-http-rpc",
-  "version": "2026.12.14",
+  "version": "2026.12.16",
   "private": true,
   "description": "OpenClaw admin HTTP RPC endpoint",
   "type": "module",

@@ -66,6 +66,29 @@ export function registerSignalExitGate(
   return () => activeGates.delete(gate);
 }
 
+export async function runWithSignalExitAbort<T>(
+  options: { reason?: unknown; hangup?: boolean },
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const finished = createDeferredCore();
+  const releaseGate = registerSignalExitGate(finished.promise, () =>
+    controller.abort(options.reason),
+  );
+  if (options.hangup) {
+    process.prependListener("SIGHUP", cliSignalListeners.SIGHUP);
+  }
+  try {
+    return await run(controller.signal);
+  } finally {
+    if (options.hangup) {
+      process.off("SIGHUP", cliSignalListeners.SIGHUP);
+    }
+    releaseGate();
+    finished.resolve();
+  }
+}
+
 export function registerSignalExitBarrier(barrier: SignalExitBarrier): () => void {
   activeBarriers.add(barrier);
   return () => activeBarriers.delete(barrier);

@@ -73,10 +73,38 @@ function summarizeChildren(
   };
 }
 
+export function isIndependentSessionRoot(
+  row: GatewaySessionRow | undefined,
+  grouping: SidebarSessionsGrouping,
+  previewRoot?: (row: GatewaySessionRow) => boolean,
+) {
+  return (
+    row &&
+    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
+      ((grouping === "category" || grouping === "none") && previewRoot?.(row)))
+  );
+}
+
+/**
+ * Tree nodes from earlier projections, keyed by the node's own projected row. That row is
+ * already memoized on every input of its own presentation, so a node is reused when it and
+ * every input of its subtree summary are unchanged: one changed row rebuilds its node and
+ * its ancestors only.
+ */
+export type SidebarSessionNodeCache = WeakMap<
+  SidebarRecentSession,
+  { inputs: readonly unknown[]; node: SidebarRecentSession }
+>;
+
+function sameInputs(a: readonly unknown[], b: readonly unknown[]) {
+  return a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+}
+
 export function projectSessionTree(params: {
   roots: readonly GatewaySessionRow[];
   grouping?: SidebarSessionsGrouping;
   previewRoot?: (row: GatewaySessionRow) => boolean;
+  pendingLineage?: ReadonlySet<string>;
   mainSessionKeys?: ReadonlySet<string>;
   rowsByKey: ReadonlyMap<string, GatewaySessionRow>;
   childKeysByParent?: ReadonlyMap<string, readonly string[]>;
@@ -85,6 +113,7 @@ export function projectSessionTree(params: {
   compareSessions?: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
   resolveAttention: (row: Pick<GatewaySessionRow, "key" | "agentId">) => SidebarSessionAttention;
   toSidebarSession: (row: GatewaySessionRow, isChild?: boolean) => SidebarRecentSession;
+  nodes?: SidebarSessionNodeCache;
 }): SidebarRecentSession[] {
   const {
     roots,
@@ -97,11 +126,6 @@ export function projectSessionTree(params: {
     toSidebarSession,
   } = params;
   let childKeysByParent = params.childKeysByParent;
-
-  const isIndependentRoot = (row: GatewaySessionRow | undefined) =>
-    row &&
-    ((grouping === "category" && row.category?.trim() && !isSubagentSessionKey(row.key)) ||
-      ((grouping === "category" || grouping === "none") && params.previewRoot?.(row)));
 
   const nestedKeys = new Set<string>();
   const sourceRows = new WeakMap<SidebarRecentSession, GatewaySessionRow>();
@@ -119,7 +143,7 @@ export function projectSessionTree(params: {
             ) ?? []
           ).filter(
             (key) =>
-              !isIndependentRoot(rowsByKey.get(key)) &&
+              !isIndependentSessionRoot(rowsByKey.get(key), grouping, params.previewRoot) &&
               (params.isChildSessionVisible?.(row.key, key, rowsByKey.get(key)) ?? true),
           );
     const ownsAncestor = !ancestors.has(row.key);
@@ -158,6 +182,24 @@ export function projectSessionTree(params: {
         agentId: parseAgentSessionKey(key)?.agentId ?? projected.agentId,
       }),
     }));
+    const loadingChildren = [...childLoadParentKeys].some((key) => loadingChildKeys.has(key));
+    const inputs = params.nodes
+      ? [
+          row,
+          loadingChildren,
+          childSessionKeys.length,
+          ...childSessionKeys,
+          descendants.length,
+          ...descendants,
+          ...children,
+          ...unloadedAttention.map((entry) => entry.attention),
+        ]
+      : [];
+    const reused = params.nodes?.get(projected);
+    if (reused && sameInputs(reused.inputs, inputs)) {
+      sourceRows.set(reused.node, row);
+      return reused.node;
+    }
     const summary = summarizeChildren(
       descendants,
       unloadedAttention.map((entry) => entry.attention),
@@ -190,7 +232,7 @@ export function projectSessionTree(params: {
       childSessionKeys: navigationChildKeys,
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,
-      loadingChildren: [...childLoadParentKeys].some((key) => loadingChildKeys.has(key)),
+      loadingChildren,
       hasRunningDescendant: descendants.some(
         (child) =>
           child.hasRunningDescendant ||
@@ -203,6 +245,7 @@ export function projectSessionTree(params: {
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };
     sourceRows.set(session, row);
+    params.nodes?.set(projected, { inputs, node: session });
     return session;
   };
 
@@ -212,8 +255,11 @@ export function projectSessionTree(params: {
       if (isSubagentSessionKey(row.key)) {
         return false;
       }
-      if (isIndependentRoot(row)) {
+      if (isIndependentSessionRoot(row, grouping, params.previewRoot)) {
         return true;
+      }
+      if (params.pendingLineage?.has(row.key)) {
+        return false;
       }
       const parentKey = resolveSidebarSessionParentKey(row, mainSessionKeys);
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {

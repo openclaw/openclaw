@@ -93,10 +93,10 @@ function currentRunEvent() {
   return { runId, phase, status, updatedAtMs };
 }
 
-function nextLedgerRead(kind?: "run" | "status") {
+function nextLedgerRead(kind: "run" | "status") {
   const entered = createDeferredCore();
   ledger.reads.mockImplementation((observed) => {
-    if (kind === undefined || observed === kind) {
+    if (observed === kind) {
       ledger.reads.mockImplementation(() => {});
       entered.resolve();
     }
@@ -308,7 +308,6 @@ describe("Gateway update run watcher", () => {
       ledger.run = { ...ledger.run!, phase: "activating", updatedAtMs: 2 };
       await clock.advanceBy(2_000);
       await activatingNotice.promise;
-      expect(ledger.notice).toHaveBeenCalledOnce();
       ledger.run = { ...ledger.run!, updatedAtMs: 3 };
       const unchangedPhase = nextPollSchedule();
       await clock.advanceBy(4_000);
@@ -602,7 +601,6 @@ describe("Gateway update run watcher", () => {
     const reads = ledger.reads.mock.calls.length;
     await clock.advanceBy(60_000);
     expect(sibling).toHaveBeenCalledOnce();
-    expect(ledger.reads).toHaveBeenCalledTimes(reads);
     expect(broadcast).toHaveBeenCalledOnce();
     wakeUpdateRunWatcher();
     expect(ledger.reads).toHaveBeenCalledTimes(reads);

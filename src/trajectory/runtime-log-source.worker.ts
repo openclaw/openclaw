@@ -1,3 +1,5 @@
+import { readdir } from "node:fs/promises";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   executeSqliteQuerySync,
@@ -135,8 +137,17 @@ export function retireTrajectoryLogSource(
   );
 }
 
-export async function embedTrajectoryLogsInSnapshot(database: DatabaseSync, sourcePath: string) {
-  const files = await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
+export async function embedTrajectoryLogsInSnapshot(
+  database: DatabaseSync,
+  sourcePath: string,
+  trajectoryDirectory?: string,
+) {
+  const files = trajectoryDirectory
+    ? (await readdir(trajectoryDirectory))
+        .filter((name) => /^[a-f0-9]{64}\.log$/.test(name))
+        .toSorted()
+        .map((name) => path.join(trajectoryDirectory, name))
+    : await trajectoryLogFiles(await resolveDatabasePathKeyAsync(sourcePath));
   if (!files.length) {
     return;
   }

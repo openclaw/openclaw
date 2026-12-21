@@ -383,12 +383,12 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel, selectedK
 
 export function buildReconciledSidebarZone(input: {
   sidebarEntries: readonly string[];
-  rows: SidebarRecentSession[];
+  sessionRows: ReadonlyMap<string, SidebarRecentSession>;
   pluginNavigation: readonly ControlUiRegistration<ControlUiNavigationItem>[];
   pluginTabs: readonly GatewayControlUiPluginTab[] | undefined;
   pendingPlugins?: Pick<SidebarSnapshotModel, "entries" | "plugins"> | null;
 }) {
-  const navigation = input.pluginNavigation;
+  const { pluginNavigation: navigation, sessionRows } = input;
   const occupiedPlacements = new Set(SIDEBAR_NAV_ROUTES.map((route) => `route:${route}`));
   const pluginTabs = new Map<string, SidebarPluginTab>(
     sidebarPluginTabs(input.pluginTabs)
@@ -401,7 +401,6 @@ export function buildReconciledSidebarZone(input: {
       )
       .map((tab) => [pluginTabKey(tab), tab]),
   );
-  const sessionRows = new Map(input.rows.map((row) => [row.key, row]));
   const canonical = sidebarEntriesByKey(input.sidebarEntries);
   const navigationKeys = new Set([...pluginTabs.keys(), ...navigation.map((item) => item.key)]);
   const entries = [...canonical.values()].filter((entry) =>

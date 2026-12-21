@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { SessionEventTarget } from "../auto-reply/reply/session-event-contract.js";
+import type {
+  SessionEventReceipt,
+  SessionEventTarget,
+} from "../auto-reply/reply/session-event-contract.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import type { ExecRequestOwner } from "../infra/exec-request-context.js";
@@ -23,6 +26,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
@@ -87,6 +91,8 @@ export interface ProcessSession {
   eventRouting?: EventSessionRoutingPolicy;
   notifyDeliveryContext?: DeliveryContext;
   notifySessionTarget?: SessionEventTarget;
+  // Null means this command already used its one stall notice.
+  stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
   exitWakeAfterYield?: true;
   resumesYieldedRun?: boolean;
@@ -117,6 +123,7 @@ export interface ProcessSession {
   output: ProcessOutput;
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
@@ -205,6 +212,41 @@ const processChat = (session: ProcessSession) =>
   session.sessionKey && session.agentId
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
+
+type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
+const execYieldResumes = new Map<string, ExecYieldResume>();
+
+export function getExecYieldResume(session: ProcessSession) {
+  const key = processChat(session);
+  return key ? execYieldResumes.get(key) : undefined;
+}
+
+export function openExecYieldResume(chat: ExecChat) {
+  const key = execChatKey(chat);
+  const state: ExecYieldResume = { awaited: new Set(), exits: [] };
+  execYieldResumes.set(key, state);
+  return {
+    async next(signal?: AbortSignal): Promise<string | undefined> {
+      for (;;) {
+        if (state.exits.length > 0) {
+          return state.exits.splice(0).join("\n\n");
+        }
+        if (state.awaited.size === 0 || signal?.aborted) {
+          return undefined;
+        }
+        await new Promise<void>((resolve) => {
+          state.changed = resolve;
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+    },
+    [Symbol.dispose]() {
+      if (execYieldResumes.get(key) === state) {
+        execYieldResumes.delete(key);
+      }
+    },
+  };
+}
 
 export function listChatRunningSessions(chat: ExecChat): ProcessSession[] {
   const key = execChatKey(chat);

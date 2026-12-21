@@ -438,6 +438,7 @@ export type GatewayRequestContext = GatewayKernelContext &
   GatewayResidentBridgeContext & {
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     localEmbedded?: true;
+    oneShotCliSessionKey?: string;
     loadReplyDispatchRuntime?: (params: {
       agentId: string;
       abortSignal?: AbortSignal;

@@ -898,6 +898,9 @@ extension DashboardManager {
         }
         let retiringNavigationIntent = self.navigationIntents[target]?.id
         return Task { @MainActor in
+            if target == .primary, forceReload, source.isShowingFailurePage {
+                await GatewayEndpointStore.shared.retryRemoteSignIn()
+            }
             guard self.controller(in: window, for: currentTarget)?.pendingGatewaySwitch === intent else { return }
             do {
                 let (configuration, endpoint) = try await self.windowConfiguration(
@@ -1234,6 +1237,8 @@ extension DashboardManager {
             websiteDataStore: configuration.operatorDataStore ?? browserStore?.dataStore ?? self.websiteDataStore,
             isolatesReadingTabs: configuration.operatorDataStore != nil,
             cookieRule: configuration.operatorCookieRule,
+            membershipSigner: configuration.operatorCookieRule == nil ? nil :
+                MacOpenClawIDOperatorRoute.shared.membershipSigner(for: configuration.url),
             updater: self.updater,
             updateBridgeEnabled: primaryLocal && Self.updateBridgeEnabled(mode: configuration.mode),
             tlsParams: configuration.tlsParams,

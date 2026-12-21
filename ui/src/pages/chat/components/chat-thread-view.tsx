@@ -1,5 +1,15 @@
 import type { JSX } from "@solidjs/web";
-import { Loading, Show, lazy, createMemo, createSignal, onSettled, useContext } from "solid-js";
+import {
+  merge,
+  For,
+  Loading,
+  Show,
+  lazy,
+  createMemo,
+  createSignal,
+  onSettled,
+  useContext,
+} from "solid-js";
 import { routeIdFromPath } from "../../../app-route-paths.ts";
 import { handleMarkdownCodeBlockClick } from "../../../components/markdown-code-blocks.ts";
 import {
@@ -18,6 +28,7 @@ import { handleMarkdownTableInteraction } from "../../../components/markdown-tab
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
+import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import {
@@ -36,6 +47,7 @@ import {
   loadAutomationProjection,
   type AutomationProjection,
 } from "../chat-automation-projection-loader.ts";
+import { nativeHistoryMessagePosition } from "../chat-history-pagination.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
 import {
   getExpandedToolCards,
@@ -68,6 +80,7 @@ import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
+registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatSessionEnglish);
 
 const TemplateReferenceView = lazy(
@@ -299,11 +312,32 @@ function ChatThreadContent(
   const splitColdRows =
     !input.props.restoring && !input.props.initialSubmission && splitChatConstruction;
   const started = splitColdRows ? performance.now() : 0;
+  const [expandedContext, setExpandedContext] = createSignal<string | undefined>(undefined);
+  const localMessages = createMemo(() => {
+    if (input.props.selectedSession?.createdSurface !== "side-chat") {
+      return undefined;
+    }
+    const messages = input.props.messages;
+    const local = messages.filter((message) => !nativeHistoryMessagePosition(message)?.inherited);
+    return local.length === messages.length ? undefined : local;
+  });
+  const contextExpanded = () =>
+    expandedContext() === input.props.sessionKey || search().read().open;
+  const collapsed = () => localMessages() !== undefined && !contextExpanded();
+  const contextThread = createMemo(() => {
+    const messages = localMessages();
+    if (!messages) {
+      return input.props;
+    }
+    const thread = merge(input.props, { messages });
+    return thread;
+  });
   const current = createMemo(() => {
     const searchState = search().read();
     const { session } = presentation();
+    const thread = collapsed() ? contextThread() : input.props;
     const projection = projectChatTranscript(
-      input.props,
+      thread,
       session,
       searchState,
       input.projectAutomations,
@@ -343,20 +377,49 @@ function ChatThreadContent(
     () => input.props.workspaceFileLinkScope,
   );
   const headerContent = (
-    <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
-      {(pagination) => (
-        <ChatHistoryBoundary
-          {...pagination()}
-          bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
-        />
-      )}
-    </Show>
+    <>
+      <Show when={!collapsed()}>
+        <Show when={input.props.historyPagination} fallback={input.historySupplement?.content}>
+          {(pagination) => (
+            <ChatHistoryBoundary
+              {...pagination()}
+              bindAction={(button) => handoffRetiringChatHistoryAction(button, root)}
+            />
+          )}
+        </Show>
+      </Show>
+      <Show when={localMessages() && !search().read().open}>
+        <div class="chat-history-boundary">
+          <span class="chat-history-boundary__line" aria-hidden="true" />
+          <button
+            type="button"
+            class="chat-history-boundary__action"
+            aria-expanded={contextExpanded() ? "true" : "false"}
+            onClick={() =>
+              setExpandedContext(contextExpanded() ? undefined : input.props.sessionKey)
+            }
+          >
+            {contextExpanded() ? t("chat.thread.hideContext") : t("chat.thread.showContext")}
+          </button>
+          <span
+            class="chat-history-boundary__line chat-history-boundary__line--trailing"
+            aria-hidden="true"
+          />
+        </div>
+      </Show>
+    </>
   );
   const historyHeader = (): TranscriptHeader | null => {
-    const height = input.props.historyPagination
-      ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
-      : input.historySupplement?.height;
-    return height === undefined ? null : { content: headerContent, height };
+    const height = collapsed()
+      ? 0
+      : input.props.historyPagination
+        ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX
+        : (input.historySupplement?.height ?? 0);
+    const contextHeight =
+      localMessages() && !search().read().open ? CHAT_HISTORY_BOUNDARY_HEIGHT_PX : 0;
+    return height + contextHeight === 0
+      ? null
+      : { content: headerContent, height: height + contextHeight };
   };
   const contents = createMemo(() => {
     if (!renderReady()) {
@@ -387,7 +450,7 @@ function ChatThreadContent(
               <PanelLoadingSkeleton variant="chat" label={t("chat.thread.loading")} />
             )
           ) : undefined}
-          {isEmpty() && !showLoadingSkeleton() && !noSearchMatches() ? (
+          {isEmpty() && !collapsed() && !showLoadingSkeleton() && !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
           ) : undefined}
         </div>
@@ -558,6 +621,17 @@ function ChatThreadContent(
           <Show when={announcement()} keyed>
             {(entry) => <span>{entry.text}</span>}
           </Show>
+        </span>
+        <span
+          class="chat-delivery-announcement sr-only"
+          role="status"
+          aria-live={input.props.announceTranscript !== false ? "polite" : "off"}
+          aria-atomic="false"
+          aria-relevant="additions"
+        >
+          <For each={current().projection.pendingDeliveryKeys}>
+            {() => <span>{t("chat.queue.states.waitingToSend")}</span>}
+          </For>
         </span>
         <ChatPositionRail
           positions={current().projection.positionIndex}

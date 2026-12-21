@@ -53,7 +53,7 @@ async function createStreamCapture(
   params: Pick<ProviderWrapStreamFnContext, "extraParams" | "thinkingLevel"> & {
     modelId?: string;
     model?: Model<"openai-completions">;
-  } = {},
+  },
   direct = false,
 ) {
   const provider = await registerSingleProviderPlugin(plugin);

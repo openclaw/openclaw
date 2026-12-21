@@ -5,10 +5,7 @@ import {
 } from "../infra/kysely-sync-cache-state.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import {
-  prepareSqliteDatabaseCleanClose,
-  revokeSqliteDatabaseAdmissionsForPath,
-} from "../infra/sqlite-database-admission.js";
+import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import { releaseAgentCreationClaimHandle } from "./agent-creation-claim.js";
 import { releaseAgentDeletionDatabaseCleanup } from "./agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabase } from "./openclaw-agent-db-contract.js";
@@ -41,8 +38,7 @@ export function createAgentDatabaseHandleCloser(cache: {
     const postgres = isPostgresSqlConnection(database.db);
     const anchor = sqlPublicationAnchor(database.db);
     assertNodeSqliteDisposalAllowed(anchor);
-    using seal = !alreadyClosed && !postgres ? prepareSqliteDatabaseCleanClose(anchor) : undefined;
-    let clean: { path: string; publishSeal: () => boolean } | undefined;
+    let clean: { path: string } | undefined;
     let retainRuntimeProof: boolean;
     try {
       if (!alreadyClosed && !postgres) {
@@ -77,8 +73,8 @@ export function createAgentDatabaseHandleCloser(cache: {
         const { canonicalPath } = readOpenClawAgentDatabaseIdentity(database);
         const walBytes = statSync(`${canonicalPath}-wal`, { throwIfNoEntry: false })?.size ?? 0;
         timing.checkpoint.walBytes = walBytes;
-        if (seal && walBytes === 0) {
-          clean = { path: database.path, publishSeal: seal.publish };
+        if (walBytes === 0) {
+          clean = { path: database.path };
         }
       }
     } catch (error) {

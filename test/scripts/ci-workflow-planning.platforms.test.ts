@@ -297,6 +297,12 @@ describe("ci workflow guards", () => {
           const lintOwner = rows.find(
             (row: Record<string, unknown>) => row.app_lint === "third-party",
           );
+          expect(
+            evaluateWorkflowExpression(readCiWorkflow().jobs.android["timeout-minutes"], {
+              ...context,
+              matrix: lintOwner,
+            }),
+          ).toBe(35);
           expect(runAndroidTask(lintOwner, context, ":app:lintThirdPartyDebug").status).not.toBe(0);
         }
       },
@@ -2735,7 +2741,12 @@ describe("ci workflow guards", () => {
       "needs.preflight.outputs.run_ui_real_gateway == 'true' && needs.preflight.outputs.compatibility_target != 'true'",
     );
     expect(uiE2eRealGateway.env).toBeUndefined();
-    expect(uiE2eRealGateway.strategy).toEqual({
+    expect({
+      ...uiE2eRealGateway.strategy,
+      "max-parallel": evaluateWorkflow(uiE2eRealGateway.strategy["max-parallel"], {
+        preflightOutputs: { validation_tier: "full" },
+      }),
+    }).toEqual({
       "fail-fast": false,
       "max-parallel": 2,
       matrix: "${{ fromJson(needs.preflight.outputs.ui_real_gateway_matrix) }}",

@@ -1,6 +1,7 @@
 import { isTimeoutReason } from "../process/supervisor/cancellation-policy.js";
 import type { RunExit, TerminationReason } from "../process/supervisor/types.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 
@@ -45,6 +46,8 @@ export type ExecProcessOutcome =
 export const EXEC_NO_OUTPUT_PLACEHOLDER = "(no output)";
 export const EXEC_MANUAL_COLLECTION_FOLLOW_UP =
   "Automatic completion wake is unavailable after ending this turn. If the task needs this result, use poll with a timeout to collect it before ending the turn, unless another continuation is already arranged.";
+export const EXEC_BUSY_WAKE_FOLLOW_UP =
+  "The completion queue is full. An exit wake may be delayed or missed. If you need this result, use process poll with a timeout before ending this turn.";
 export const MAX_EXEC_YIELD_MS = 120_000;
 const BACKGROUND_EXEC_FOLLOW_UP =
   "Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) to control it. New output while it runs does not start another turn. Ending the turn does not stop it; use process kill when it is no longer needed. This is not a saved, restartable automation.";
@@ -88,12 +91,15 @@ export function buildBackgroundExecFollowUp(
   session: ExitWakeFacts,
   requestedYieldMs: number | undefined,
   otherRunning: string[],
+  wakeQueueFull: boolean,
 ): string {
   const exitWake = describeExitWake(session);
   return [
     (requestedYieldMs ?? 0) > MAX_EXEC_YIELD_MS && `yieldMs is capped at ${MAX_EXEC_YIELD_MS}.`,
     exitWake &&
-      `${exitWake} now; do not poll it or start another command for the same result. ${EXEC_WAIT_RECIPE}`,
+      (wakeQueueFull
+        ? EXEC_BUSY_WAKE_FOLLOW_UP
+        : `${exitWake} now; do not poll it or start another command for the same result. ${EXEC_WAIT_RECIPE}`),
     otherRunning.length > 0 &&
       `Also running in this conversation: ${otherRunning.join("; ")}. Keep one command per awaited result.`,
     BACKGROUND_EXEC_FOLLOW_UP,
@@ -118,10 +124,12 @@ export function renderExecOutputFile(file: PrivateTempFileStream): string {
 }
 
 export type ExecDroppedOutputFacts = {
+  command?: string;
   totalOutputChars: number;
   output: { length: number };
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
 };
 
 export function renderExecDroppedOutputNote(session: ExecDroppedOutputFacts): string {

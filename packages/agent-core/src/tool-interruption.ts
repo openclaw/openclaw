@@ -1,7 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolPendingInput } from "./tool-execution-context.js";
 
-export type InterruptibleToolCall = { toolCallId: string; toolName: string };
+type InterruptibleToolCall = { toolCallId: string; toolName: string };
 
 export type ToolInterruptionStatus = {
   interruptible: InterruptibleToolCall[];

@@ -30,6 +30,7 @@ import {
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
 import { resolveFastModeForElapsed } from "../fast-mode.js";
+import { emitContextHandoff } from "../harness/context-handoff.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -76,6 +77,7 @@ import {
 } from "./native-session-system-prompt.js";
 import { composeCliPromptContext } from "./prompt-context.js";
 import { resolveCliNoOutputTimeoutMs, resolveCliRunTimeoutOverrideMs } from "./reliability.js";
+import { loadCliSessionPromptContext } from "./session-history.js";
 import { recordCliModelCompleted, recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -143,20 +145,38 @@ export async function executePreparedCliRun(
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
   const preparedSessionId = resolveCliSessionId(context.reusableCliSession);
+  const resumesPreparedSession = useResume && cliSessionIdToUse === preparedSessionId;
+  const binding = params.cliSessionBinding;
   const preparedResume =
-    useResume &&
-    cliSessionIdToUse === preparedSessionId &&
+    resumesPreparedSession &&
     (params.forkCliSessionOnResume
-      ? params.cliSessionBinding?.forkNextResume &&
-        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
-      : !params.cliSessionBinding?.forkNextResume);
+      ? binding?.forkNextResume && params.cliSessionResumeAt === binding.resumeCheckpointId
+      : !binding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !preparedSessionId;
   const historyImages = cliSessionIdToUse ? undefined : context.historyImages;
+  const retryResumeContext =
+    context.resumeContext &&
+    context.cliHistoryAdmission?.replaysHistory &&
+    resumesPreparedSession &&
+    params.forkCliSessionOnResume &&
+    binding &&
+    !binding.forkNextResume &&
+    params.cliSessionResumeAt === binding.resumeCheckpointId
+      ? (
+          await loadCliSessionPromptContext({
+            ...params,
+            nativeSessionId: cliSessionIdToUse,
+            cliSessionBinding: { ...binding, forkNextResume: true },
+            forkRequesterUserEntryId:
+              params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
+          })
+        ).resumeContext
+      : undefined;
   const handoff = historyImages
     ? "Screenshots refer to the numbered attachments in the recovered history."
     : preparedResume || preparedFresh
       ? context.resumeContext
-      : context.freshForkImageContext;
+      : (retryResumeContext ?? context.freshForkImageContext);
   const { contextEngineSystemPromptAddition, promptContext: privateContext } = context;
   let prompt = attemptPrompt;
   let prependContext = privateContext?.prependContext;
@@ -623,7 +643,21 @@ export async function executePreparedCliRun(
           imagesCount: inputImages.length || imagePayload.imagePaths?.length || 0,
         });
       }
+      const handoffRecord =
+        !cliSessionIdToUse && context.openClawHistoryPrompt !== undefined
+          ? context.contextHandoff
+          : undefined;
       runOutput = await executeCliProcess({
+        ...(handoffRecord && {
+          onPromptSubmitted: () =>
+            emitContextHandoff({
+              runId: params.runId,
+              sessionKey: params.sessionKey,
+              provider: params.provider,
+              model: context.modelId,
+              record: handoffRecord,
+            }),
+        }),
         context,
         backend,
         events,

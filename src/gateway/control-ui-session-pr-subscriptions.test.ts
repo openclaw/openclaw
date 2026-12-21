@@ -2,6 +2,7 @@ import { getEventListeners } from "node:events";
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { bindPreparedSessionEntryPublication } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { createRetainedCache } from "../infra/retained-cache.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import {
@@ -628,5 +629,118 @@ describe("control UI session PR subscriptions", () => {
     active.readPrepared(failedTarget);
     const failedRead = await active.read(failedTarget, () => {});
     expect(failedRead).toBe(active.readPrepared(failedTarget));
+  });
+
+  it("coalesces bursts of session changes into one drain per tick and processes mid-drain changes on the next tick", async () => {
+    const readSource = createTestSessionPrReadSource();
+    let assertCalls = 0;
+    let armed = false;
+    let emittedMidDrain = false;
+    const readCurrent = vi.fn(async (): Promise<ControlUiSessionPrTarget> => ({
+      params: { sessionKey: "session", agentId: "main" },
+      identity: "session-coalesce",
+      readSource,
+      source: null,
+      taskReceipts: { sessions: [] },
+      assertCurrent: () => {
+        if (!armed) {
+          return;
+        }
+        assertCalls += 1;
+        if (assertCalls === 1 && !emittedMidDrain) {
+          emittedMidDrain = true;
+          sessionChanges.emit({ sessionKey: "session", factsInvalidated: true });
+        }
+      },
+    }));
+    const active = start({ prepareRead: async () => readCurrent });
+    await active.replace("reader", ["session"]);
+    armed = true;
+
+    for (let index = 0; index < 10; index += 1) {
+      sessionChanges.emit({ sessionKey: "session", factsInvalidated: true });
+    }
+    await vi.waitFor(() => expect(assertCalls).toBe(2));
+    await nextEventLoopTurn();
+    expect(emittedMidDrain).toBe(true);
+    expect(assertCalls).toBe(2);
+  });
+
+  it("skips unrelated removed and acp session changes while revalidating affected lineage targets", async () => {
+    const readSource = createTestSessionPrReadSource();
+    const assertCalls = new Map<string, number>();
+    const active = start({
+      prepareRead:
+        async (_connId, { sessionKey }) =>
+        async (): Promise<ControlUiSessionPrTarget> => ({
+          params: { sessionKey, agentId: "main" },
+          identity: `target-${sessionKey}`,
+          readSource,
+          source: null,
+          taskReceipts: {
+            sessions:
+              sessionKey === "session-a"
+                ? [
+                    {
+                      agentId: "main",
+                      sessionKey: "session-a",
+                      sessionId: "a",
+                      lifecycleRevision: null,
+                    },
+                    {
+                      agentId: "main",
+                      sessionKey: "child-a",
+                      sessionId: "ca",
+                      lifecycleRevision: null,
+                    },
+                  ]
+                : [
+                    {
+                      agentId: "main",
+                      sessionKey: "session-b",
+                      sessionId: "b",
+                      lifecycleRevision: null,
+                    },
+                  ],
+          },
+          assertCurrent: () => {
+            assertCalls.set(sessionKey, (assertCalls.get(sessionKey) ?? 0) + 1);
+          },
+        }),
+    });
+    await active.replace("reader", ["session-a", "session-b"]);
+    assertCalls.clear();
+
+    sessionChanges.emit({ sessionKey: "unrelated", facts: { kind: "removed" } });
+    sessionChanges.emit({
+      sessionKey: "unrelated",
+      facts: { kind: "acp", sessionId: "u", lifecycleRevision: null, acp: null },
+    });
+    // Metadata-only entry write on child-a with unchanged sharing skips the parent subscription.
+    const unchangedChildChange = {
+      sessionKey: "child-a",
+      facts: {
+        kind: "entry" as const,
+        previousSessionId: "ca",
+        sessionId: "ca",
+        category: null,
+        clearMembers: false,
+      },
+    };
+    bindPreparedSessionEntryPublication(unchangedChildChange, {
+      kind: "marker",
+      sharingChange: "unchanged",
+    });
+    sessionChanges.emit(unchangedChildChange);
+    await nextEventLoopTurn();
+    await nextEventLoopTurn();
+    expect(assertCalls.get("session-a") ?? 0).toBe(0);
+    expect(assertCalls.get("session-b") ?? 0).toBe(0);
+
+    sessionChanges.emit({ sessionKey: "child-a", facts: { kind: "removed" } });
+    await nextEventLoopTurn();
+    await nextEventLoopTurn();
+    expect(assertCalls.get("session-a")).toBe(1);
+    expect(assertCalls.get("session-b") ?? 0).toBe(0);
   });
 });
