@@ -1548,8 +1548,11 @@ it("reports an upgrade as unavailable to a read-only CLI while Discovery serves 
         reason: expect.stringMatching(/doesn't support OpenClaw ID v2/),
       },
     });
-    expect(String(network.mock.calls[0]![0])).toBe(`${config.discoveryUrl}/v2/account/claws`);
-    expect(new Headers(network.mock.calls[0]![1]?.headers).has("authorization")).toBe(false);
+    const [probe, init] = network.mock.calls[0]!;
+    expect(probe instanceof URL ? probe.href : probe).toBe(
+      `${config.discoveryUrl}/v2/account/claws`,
+    );
+    expect(new Headers(init?.headers).has("authorization")).toBe(false);
     expect((await rpc({}, "openclawId.status", "reader"))[1].upgrade.state).toBe("available");
   } finally {
     await owner.stop();
