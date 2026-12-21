@@ -27,7 +27,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -193,7 +195,6 @@ class ChatRealtimeTalkTest {
   fun pendingDesktopWaitsForLiveCameraDismissal() {
     val model = MainViewModel(app, prefs, SavedStateHandle())
     model.setForeground(true)
-    model.setVoiceScreenActive(true)
     shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
     gateway.respond = { request ->
       if (request.method == "talk.config") {
@@ -202,7 +203,11 @@ class ChatRealtimeTalkTest {
         null
       }
     }
-    runBlocking { gateway.connect(methods = setOf("agents.list", "talk.config", "talk.catalog", "talk.client.create", "question.list")) }
+    runBlocking {
+      gateway.connect(methods = setOf("agents.list", "talk.config", "talk.catalog", "talk.client.create", "question.list"))
+      model.setVoiceScreenActive(true)
+      withTimeout(5_000) { runtime.talkSetupReadiness.first { it.webRtcCallConfigured == true } }
+    }
     composeRule.setContent {
       ClawDesignTheme {
         ChatScreen(
