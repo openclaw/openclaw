@@ -106,6 +106,7 @@ import {
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
@@ -3276,6 +3277,15 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
+      if (kind === "file") {
+        host.chatMessages = [{ role: "user", content: message }];
+        host.chatMessage = "Unsent draft";
+        await handleChatInputHistoryKey(host, {
+          key: "ArrowUp",
+          selectionStart: 0,
+          selectionEnd: 0,
+        });
+      }
       await handleSendChat(host);
       expect(host.chatMessage).toBe(message);
       expect(host.chatQueue).toStrictEqual([]);
@@ -3295,6 +3305,7 @@ describe("handleSendChat", () => {
       }
       if (kind === "file") {
         expect(host.chatRunId).toBeNull();
+        expect(chatDraftForPersistence(host).chatMessage).toBe("Unsent draft");
       }
     },
   );

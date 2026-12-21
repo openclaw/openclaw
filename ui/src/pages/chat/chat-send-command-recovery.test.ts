@@ -18,6 +18,7 @@ import { groupsOf, messagesOf, nativeMessage } from "./chat-thread-fixtures.test
 import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { buildItems } from "./chat-thread.test-support.ts";
 import { reconcileChatInputCustody, reduceChatSessionProjection } from "./history-merge.ts";
+import { handleChatInputHistoryKey } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 
@@ -429,6 +430,11 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
       },
       { chatAttachments: [attachment], ...(failed ? {} : { chatRunId: "active-run" }) },
     );
+    if (status === "rejected") {
+      host.chatMessages = [{ role: "user", content: draft }];
+      host.chatMessage = "Unsent draft";
+      await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+    }
     await handleSendChat(host);
     expect(findChatSendPayload(host).attachments).toMatchObject([{ fileName: "brief.pdf" }]);
     expect(host).toMatchObject({
@@ -438,6 +444,15 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
     expect(getChatAttachmentDataUrl(failed ? host.chatAttachments[0]! : attachment)).toBe(
       failed ? attachmentDataUrl : null,
     );
+    if (status === "rejected") {
+      const end = draft.length;
+      await handleChatInputHistoryKey(host, {
+        key: "ArrowDown",
+        selectionStart: end,
+        selectionEnd: end,
+      });
+      expect(host.chatMessage).toBe("Unsent draft");
+    }
     if (failed) {
       expect(host.chatQueue).toEqual([]);
       expect(host.chatError).toBeTruthy();
