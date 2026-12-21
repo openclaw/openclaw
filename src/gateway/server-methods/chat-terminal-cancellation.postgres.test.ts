@@ -15,7 +15,14 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { waitForSessionMaintenance } from "../../agents/session-maintenance/coordinator.js";
+import {
+  prepareSessionMaintenanceRequest,
+  scheduleSessionMaintenance,
+} from "../../agents/session-maintenance/run.js";
+import { createTestFollowupRun } from "../../auto-reply/reply/agent-runner.test-fixtures.js";
 import * as entryOwner from "../../config/sessions/session-accessor.sqlite-entry.js";
+import * as maintenanceReads from "../../config/sessions/session-entry-read-runtime.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
 import * as agentEventOwner from "../../infra/agent-events.js";
@@ -30,6 +37,8 @@ import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanu
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import * as deletionAdmission from "../../sessions/session-agent-work-admission.js";
 import * as stopNotification from "../../sessions/session-run-stopped.js";
 import * as cancellationPublisher from "../../sessions/terminal-cancellation-save.js";
@@ -95,6 +104,7 @@ it
     "disjoint",
     "disjoint-loaded",
     "queued-label",
+    "queued-maintenance",
     "two-held",
     "trajectory",
     "trajectory-nested",
@@ -115,7 +125,8 @@ it
   "settles an exact RPC cancellation on its owned PostgreSQL generation: %s",
   { timeout: 120_000 },
   async (mode, { signal, annotate }) => {
-    const withBackgroundWrites = mode === "disjoint-loaded" || mode === "queued-label";
+    const withBackgroundWrites =
+      mode === "disjoint-loaded" || mode === "queued-label" || mode === "queued-maintenance";
     const disjoint = mode === "disjoint" || withBackgroundWrites || mode === "two-held";
     const trajectoryMode =
       mode === "trajectory" ||
@@ -1013,6 +1024,24 @@ it
     await expect
       .poll(row, { timeout: 10_000 })
       .toMatchObject({ id: a, writer: runId, lifecycle: runId, status: null });
+    const maintenanceKey = "agent:main:scheduled";
+    let scheduled: Awaited<ReturnType<typeof prepareSessionMaintenanceRequest>>;
+    if (mode === "queued-maintenance") {
+      const { sessionId } = await rpc<{ sessionId: string }>("sessions.create", {
+        key: maintenanceKey,
+        agentId: "main",
+      });
+      const { storePath } = await loadEntry({ agentId: "main", key: maintenanceKey, cfg: {} });
+      scheduled = await prepareSessionMaintenanceRequest({
+        prepared: { cfg: {}, storePath, sessionKey: maintenanceKey, timeoutMs: 60_000 },
+        followupRun: createTestFollowupRun({ sessionKey: maintenanceKey, sessionId }),
+        lifecycleGeneration: agentEventOwner.getAgentEventLifecycleGeneration(),
+        lifecycleRevision: "retired-before-maintenance",
+        sessionId,
+        startedAt: Date.now(),
+      });
+      expect(scheduled).toBeDefined();
+    }
     const loadSessions: { sessionKey: string; sessionId: string; seed: string }[] = [];
     const labelKey = "agent:main:label-target";
     if (mode === "queued-label") {
@@ -1623,6 +1652,29 @@ it
       }
       return;
     }
+    const finishMaintenanceRead = createDeferred();
+    if (scheduled) {
+      let reading = false;
+      const read = maintenanceReads.withSessionEntryReadOnlyInWorker;
+      probes.use(
+        vi
+          .spyOn(maintenanceReads, "withSessionEntryReadOnlyInWorker")
+          .mockImplementation(async (input, assertCurrent, consume, prepareSource, lane) => {
+            if (input.sessionKey === maintenanceKey) {
+              reading = true;
+              await finishMaintenanceRead.promise;
+            }
+            return read(input, assertCurrent, consume, prepareSource, lane);
+          }),
+      );
+      probes.defer(() => finishMaintenanceRead.resolve());
+      const request = scheduled;
+      withPluginRuntimeGatewayRequestScope(
+        { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
+        () => scheduleSessionMaintenance(request),
+      );
+      await expect.poll(() => reading, { timeout: 8_000 }).toBe(true);
+    }
     let labelEdit: Promise<unknown> | undefined;
     if (mode === "queued-label") {
       labelEdit = watch(rpc("sessions.patch", { key: labelKey, label: "independent edit" }));
@@ -1681,7 +1733,14 @@ it
           throw error;
         }),
     );
-    if (secondId || labelEdit) {
+    if (scheduled) {
+      try {
+        await Promise.all(background);
+      } finally {
+        finishMaintenanceRead.resolve();
+      }
+    }
+    if (secondId || labelEdit || scheduled) {
       await expect
         .poll(row, { timeout: 8_000 })
         .toMatchObject({ id: a, status: "killed", run: runId });
@@ -2313,6 +2372,9 @@ it
       }),
     );
     stream.checkClosed();
+    if (scheduled) {
+      await waitForSessionMaintenance(maintenanceKey);
+    }
     if (labelEdit) {
       await labelEdit;
       const stored = await control.query(

@@ -2,6 +2,7 @@ import { isMainThread } from "node:worker_threads";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
+import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import {
   captureSessionTranscriptTargetBinding,
   type CapturedSessionTranscriptTargetBinding,
@@ -15,6 +16,7 @@ import {
   racePromiseWithAbortSignal,
 } from "../../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   getSqliteDatabaseAdmissionSourceForPath,
@@ -295,6 +297,9 @@ export function scheduleSessionMaintenance(
                             agentId: followupRun.run.agentId,
                             scope: prepared.storePath,
                             identities: [sessionKey, request.sessionId],
+                            storeWriterIdentities: getDatabaseEngineInput("agent")
+                              ? sessionStoreWriterIdentities(sessionKey)
+                              : undefined,
                             signal: operationSignal,
                             operation,
                             onInterrupt: () =>
