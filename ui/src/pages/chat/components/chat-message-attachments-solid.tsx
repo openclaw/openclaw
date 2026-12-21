@@ -428,12 +428,17 @@ function AttachmentContent(
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
     scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
-  const previewable = () =>
-    props.gallery ||
-    (model().media?.playback ??
-      attachment().playback ??
-      (isCanonicalInboundMediaSource(attachment().url) ? "native" : undefined)) === "native" ||
-    quickTimeSize();
+  const previewable = () => {
+    const playback = model().media?.playback ?? attachment().playback;
+    return (
+      props.gallery ||
+      playback === "native" ||
+      quickTimeSize() ||
+      (playback === undefined &&
+        isCanonicalInboundMediaSource(attachment().url) &&
+        (attachment().mimeType === "video/mp4" || attachment().mimeType === "video/x-m4v"))
+    );
+  };
   const preview = createMemo(() => {
     if (props.presentation !== "preview" || attachment().kind !== "video" || !ready()) {
       localPoster = undefined;

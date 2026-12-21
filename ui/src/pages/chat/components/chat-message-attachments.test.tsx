@@ -72,25 +72,23 @@ function AttachmentContent(props: AttachmentTestProps) {
   );
 }
 
-it.each(["native", "transcode"] as const)(
-  "keeps the %s video presentation through delayed metadata",
-  async (playback) => {
+it.each([
+  ["survey.mp4", "video/mp4", undefined, "native"],
+  ["capture.mov", "video/quicktime", undefined, "transcode"],
+  ["converted.mp4", "video/mp4", "transcode", "transcode"],
+] as const)(
+  "keeps the presentation of %s through delayed metadata",
+  async (label, mimeType, hint, playback) => {
     const metadata = Promise.withResolvers<Response>();
     vi.stubGlobal(
       "fetch",
       vi.fn(() => metadata.promise),
     );
     const native = playback === "native";
-    const label = native ? "survey.mp4" : "survey.mov";
-    const item = makeAttachment(
-      `media://inbound/${label}`,
-      label,
-      native ? "video/mp4" : "video/quicktime",
-      {
-        kind: "video",
-        playback,
-      },
-    );
+    const item = makeAttachment(`media://inbound/${label}`, label, mimeType, {
+      kind: "video",
+      playback: hint,
+    });
     const view = mountSolid(() => (
       <MessageAttachment item={item} options={{}} presentation="preview" onOpenSidebar={vi.fn()} />
     ));
