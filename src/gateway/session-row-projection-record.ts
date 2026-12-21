@@ -779,7 +779,10 @@ export function acquireSessionRowEntry(params: {
   put(next);
   if (entry.archivedAt !== undefined && row.entry?.archivedAt === undefined) {
     next = archive.demote(next);
-  } else if (entry.archivedAt === undefined) {
+  } else if (
+    !next.materialized ||
+    (entry.archivedAt === undefined && row.entry?.archivedAt !== undefined)
+  ) {
     archive.forget(identity(next));
   }
   if (reparented) {

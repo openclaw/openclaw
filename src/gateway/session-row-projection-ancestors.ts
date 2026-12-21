@@ -426,7 +426,7 @@ export function createSessionRowAncestorReads(owner: {
     exactRows?: readonly (records.Row | undefined)[],
   ) => Promise<void> | undefined;
   retainExactPreparation: () => () => void;
-  retainArchiveRows: () => { update: (ids: readonly string[]) => void; release: () => void };
+  retainMaterializedRows: () => { update: (ids: readonly string[]) => void; release: () => void };
   describe: SessionRowReadView["describe"];
   inOwnerContext: ReturnType<typeof AsyncLocalStorage.snapshot>;
   placementFacts: ReturnType<typeof createSessionRowPlacementProjection>;
@@ -527,7 +527,7 @@ export function createSessionRowAncestorReads(owner: {
               });
             }
           : queries;
-      const archivedRows = options?.metadataOnly ? undefined : owner.retainArchiveRows();
+      const materializedRows = options?.metadataOnly ? undefined : owner.retainMaterializedRows();
       const releaseExactPreparation = owner.retainExactPreparation();
       let membershipPrepared = false;
       const preparedRows = new Map<string, number>();
@@ -541,7 +541,7 @@ export function createSessionRowAncestorReads(owner: {
               owner.lookup,
               selected,
               (targets, selectedRows) => {
-                archivedRows?.update(
+                materializedRows?.update(
                   targets.flatMap((query, index) => {
                     if (
                       !options?.selection &&
@@ -550,7 +550,7 @@ export function createSessionRowAncestorReads(owner: {
                       return [];
                     }
                     const row = selectedRows[index];
-                    return row?.entry?.archivedAt !== undefined ? [records.identity(row)] : [];
+                    return row ? [records.identity(row)] : [];
                   }),
                 );
                 if (
@@ -604,7 +604,7 @@ export function createSessionRowAncestorReads(owner: {
         throw new Error("Session row projection is no longer active");
       } finally {
         releaseExactPreparation();
-        archivedRows?.release();
+        materializedRows?.release();
       }
     },
   };
