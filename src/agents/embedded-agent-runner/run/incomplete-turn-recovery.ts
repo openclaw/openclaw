@@ -427,6 +427,8 @@ export function resolveSettledToolBatchEvidence(
     hasStaleToolError,
     hasUnsettledToolError,
     intentionalTermination,
+    terminatedAtPendingYield:
+      intentionalTermination && requestedToolCalls.some(({ name }) => name === "sessions_yield"),
   };
 }
 

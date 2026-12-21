@@ -67,6 +67,7 @@ async function resolve(turn: Turn, attempt: ReturnType<typeof assistantAttempt>)
   return {
     texts: payloads.map((payload) => payload.text),
     disposition: resolved.result.meta.terminalReply?.disposition,
+    intentionalTerminalCompletion: resolved.result.meta.intentionalTerminalCompletion,
     payloads,
   };
 }
@@ -112,6 +113,7 @@ describe("optional settle wake terminal reply", () => {
     expect(await resolve(optionalSettleWake, statusThenPendingYield())).toMatchObject({
       texts: [],
       disposition: "silent",
+      intentionalTerminalCompletion: "tool-batch",
     });
   });
 
@@ -134,8 +136,12 @@ describe("optional settle wake terminal reply", () => {
   });
 
   it.each(controls)("keeps narration before a terminating yield in %s", async (_name, turn) => {
-    const { texts, payloads } = await resolve(turn, statusThenPendingYield());
+    const { texts, payloads, intentionalTerminalCompletion } = await resolve(
+      turn,
+      statusThenPendingYield(),
+    );
     expect(texts).toEqual([STATUS]);
+    expect(intentionalTerminalCompletion).toBe("pending-yield");
     expect(payloads.some((payload) => payload.isCommentary)).toBe(false);
   });
 });
