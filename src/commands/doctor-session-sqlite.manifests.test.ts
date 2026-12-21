@@ -69,7 +69,7 @@ it.runIf(process.platform === "linux")(
   async (context) => {
     const transcriptLines = [
       ...RECOVERY_TRANSCRIPT_LINES,
-      '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":"second message"}}',
+      '{"type":"message","id":"two","parentId":"one","message":{"role":"assistant","content":[{"type":"text","text":"second message"}]}}',
     ];
     const store = createLegacyStore({ transcriptLines });
     context.skip(

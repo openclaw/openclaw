@@ -1469,10 +1469,9 @@ async function archiveLegacyArtifacts(
       ) {
         continue;
       }
-      const artifacts = entries.map(({ move, owners: refs }) => ({
-        ...move,
-        sessionKey: refs.get(owner),
-      }));
+      const artifacts = entries.map(({ move, owners: refs }) =>
+        Object.assign({}, move, { sessionKey: refs.get(owner) }),
+      );
       try {
         if (
           tryArchiveImportedSessionDirectory({
