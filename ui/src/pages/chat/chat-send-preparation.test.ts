@@ -139,6 +139,56 @@ it.each([
   },
 );
 
+it("does not send into an active run while history prepares its stream", async () => {
+  const initial = idleChatHistory();
+  initial.sessionInfo.sessionId = "conversation";
+  initial.sessionInfo.activeLeafEntryId = "displayed";
+  const preparing = createDeferred();
+  const release = createDeferred();
+  const host = makeChatHost({
+    requestHandlers: {
+      "chat.history": vi
+        .fn()
+        .mockResolvedValueOnce(initial)
+        .mockResolvedValue({
+          ...initial,
+          sessionInfo: {
+            ...initial.sessionInfo,
+            hasActiveRun: true,
+            activeRunIds: ["other"],
+            status: "running",
+          },
+          inFlightRun: { runId: "other", text: "Working", events: [] },
+        }),
+      "chat.send": { status: "started", messageSeq: 3 },
+    },
+  });
+  await loadChatHistory(host, { deferBranches: true });
+  await import("./chat-send-delivery.runtime.ts");
+  vi.doMock("./chat-history-live-stream.ts", async (importOriginal) => {
+    preparing.resolve();
+    await release.promise;
+    return importOriginal<typeof import("./chat-history-live-stream.ts")>();
+  });
+  const loading = loadChatHistory(host, { deferBranches: true });
+  let sending: ReturnType<typeof handleSendChat> | undefined;
+  try {
+    await awaitGateBeforeSettlement(preparing.promise, loading, "No active stream to prepare");
+    sending = handleSendChat(host, "Queue for later");
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expectNoRpc(host.request, "chat.send");
+  } finally {
+    release.resolve();
+    await Promise.all([loading, sending]);
+    vi.doUnmock("./chat-history-live-stream.ts");
+    host.sessions.dispose();
+  }
+  expectNoRpc(host.request, "chat.send");
+  expect(host.chatQueue).toMatchObject([{ sendState: "waiting-idle", sendAttempts: 0 }]);
+});
+
 it("sends once when a connected resume overlaps lazy delivery of a memory-only input", async () => {
   const requested = createDeferred();
   const transport = createDeferred();

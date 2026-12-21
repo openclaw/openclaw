@@ -223,17 +223,20 @@ function handleSessionMessageEvent(
     event.agentId ?? undefined,
   );
   const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
-  const previous =
-    matchesChat && event.hasActiveRun === false && !state.chatRunId
-      ? readSessionMessageIdentity(state.chatMessages.at(-1))
-      : null;
+  const load = matchesChat ? getChatHistoryLoadState(state) : undefined;
+  const previous = matchesChat ? readSessionMessageIdentity(state.chatMessages.at(-1)) : null;
+  const previousSequence =
+    (load?.phase === "in-flight" ? load.idleAppendSequence : undefined) ??
+    (previous?.id && previous.id === state.chatDisplayedLeafEntryId
+      ? previous.sequence
+      : undefined);
   const idleAppend = Boolean(
-    previous?.id &&
-    previous.id === state.chatDisplayedLeafEntryId &&
-    previous.sequence &&
+    event.hasActiveRun === false &&
+    !state.chatRunId &&
+    previousSequence &&
     message?.id &&
     !message.isImported &&
-    message.sequence === previous.sequence + 1 &&
+    message.sequence === previousSequence + 1 &&
     !message.runId &&
     !event.runId &&
     !event.clientRunId &&
@@ -242,7 +245,7 @@ function handleSessionMessageEvent(
   );
   if (matchesChat) {
     invalidateChatBranches(state);
-    if (getChatHistoryLoadState(state).phase === "in-flight") {
+    if (load?.phase === "in-flight") {
       refreshChatEventHistory(state, presentation(), "append", !idleAppend);
     }
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
@@ -300,6 +303,12 @@ function handleSessionMessageEvent(
   if (matchesChat) {
     state.pendingSessionMessageReloadSessionKey = null;
     refreshChatEventHistory(state, presentation(), undefined, !idleAppend);
+    if (idleAppend && message?.sequence) {
+      const current = getChatHistoryLoadState(state);
+      if (current.phase === "in-flight") {
+        current.idleAppendSequence = message.sequence;
+      }
+    }
   }
   return matchesChat;
 }
