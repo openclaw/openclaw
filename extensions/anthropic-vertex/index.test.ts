@@ -196,7 +196,7 @@ describe("anthropic-vertex provider plugin", () => {
       }),
     ).toBe(supported);
     const payload = {};
-    let rates;
+    let rates: Model["cost"] | undefined;
     const stream = provider.wrapStreamFn?.({
       provider: model.provider,
       modelId: id,
@@ -210,7 +210,7 @@ describe("anthropic-vertex provider plugin", () => {
     await stream?.(model, { messages: [] });
     const fast = supported && fastMode;
     expect(payload).toEqual(fast ? { speed: "fast" } : {});
-    expect(rates).toEqual(fast ? { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 } : cost);
+    expect(rates).toEqual(cost);
   });
 
   it("registers the shared thinking policy with canonical alias support", () => {

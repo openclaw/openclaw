@@ -49,21 +49,12 @@ export default definePluginEntry({
           if (!supportsVertexFastMode(model)) {
             return streamFn(model, context, options);
           }
-          const {
-            applyAnthropicFastModePricing,
-            resolveAnthropicFastMode,
-            streamWithPayloadPatch,
-          } = await import("openclaw/plugin-sdk/provider-stream-shared");
+          const { resolveAnthropicFastMode, streamWithPayloadPatch } =
+            await import("openclaw/plugin-sdk/provider-stream-shared");
           return resolveAnthropicFastMode(extraParams)
-            ? streamWithPayloadPatch(
-                streamFn,
-                applyAnthropicFastModePricing(model),
-                context,
-                options,
-                (payload) => {
-                  payload.speed = "fast";
-                },
-              )
+            ? streamWithPayloadPatch(streamFn, model, context, options, (payload) => {
+                payload.speed = "fast";
+              })
             : streamFn(model, context, options);
         };
       },
