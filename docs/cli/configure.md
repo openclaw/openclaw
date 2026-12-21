@@ -43,6 +43,8 @@ Workspace, model, memory, plugin, skill, and channel sections use the configured
 
 The Gateway section offers an auth-mode picker. The mode selects the configured secret; clients may send it in either `auth.token` or `auth.password`. Tailscale Funnel requires password mode. (First-run `openclaw onboard` and `openclaw setup` generate a token without a picker and keep existing password mode; pass `--gateway-auth password` or `--gateway-password <value>` there to choose a password.)
 
+Changing an existing Gateway from a network bind to **Loopback** (directly or because Tailscale requires it) shows a warning before saving: remote nodes still using the old address disconnect while staying paired. Give them a reachable endpoint first; see [Remote access](/gateway/remote).
+
 Remote configuration asks for one **Gateway secret** and stores it as `gateway.remote.token`, whether the remote Gateway calls it a token or password.
 
 For **Trusted Proxy** auth, enter comma-separated IPv4 or IPv6 addresses or CIDR ranges, such as `10.0.0.1, ::1, 10.0.0.0/24`. Malformed addresses and empty entries are rejected; surrounding whitespace is ignored. An entry matching a loopback source shows a security warning and asks for consent before setting `gateway.auth.trustedProxy.allowLoopback`; declining leaves it unset, and loopback proxy requests are rejected at runtime. When reconfiguring, the prompt defaults to the existing choice and `deviceAutoApprove` is kept; an explicit refusal revokes loopback consent, and without a matching loopback source the existing setting is kept. See [Trusted proxy auth](/gateway/trusted-proxy-auth#configure-with-the-wizard).
