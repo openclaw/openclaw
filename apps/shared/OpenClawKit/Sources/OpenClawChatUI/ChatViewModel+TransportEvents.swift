@@ -16,6 +16,9 @@ extension OpenClawChatViewModel {
     @discardableResult
     func handleTransportEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never>? {
         guard !self.isTransportDetached else { return nil }
+        #if os(iOS)
+        self.refreshForwardedAccessIfNeeded(evt)
+        #endif
         self.handleSidebarEvent(evt)
         if case .sessionObserver = evt, self.sidebarData != nil { return nil }
         if self.usesWebConversation {
@@ -64,50 +67,64 @@ extension OpenClawChatViewModel {
         case .presence, .sessionTyping, .sessionParticipantApproval, .sessionSuggestion:
             self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
-            self.forgetActivityChildrenOnRouteChange(evt)
-            self.resetSessionPresence()
-            self.resetSessionParticipation()
-            self.resetSessionReactions()
-            self.invalidateSessionMetadataReadiness()
-            self.syncSessionReactions(refreshMetadata: true)
-            self.cancelHistoryInvalidationRefresh()
-            self.invalidateModelChoices()
-            self.sourcePreviewState.invalidate()
-            self.invalidateAgentCatalog(clear: true)
-            switch evt {
-            case .routeChanged, .reconnected:
-                self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
-                self.resetSessionPullRequests()
-                self.questionAttentionOwnerID = UUID()
-                self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
-                self.applyProgressCard(nil)
-            default: break
-            }
-            // Apple transports publish replacement sockets through either event.
-            // Old known-absent state must not authorize legacy plans on the new Gateway.
-            self.progressCardStoreAvailable = nil
-            self.invalidateProgressCardTarget()
-            // A sequence gap also needs a fresh watch, but does not change the owner.
-            self.pullRequestWatch.key = nil
-            self.modelAvailabilityIsSessionScoped = false
-            self.invalidateComposerCapabilities()
-            self.errorText = nil
-            self.swarmEnabled = false
-            self.resetSwarmProgress()
-            self.invalidateHistoryAfterTransportEvent(evt)
-            self.invalidateRunSnapshots()
-            self.clearPendingRuns()
-            self.invalidateIncompleteLiveRunUsage()
-            self.clearStreamingActivity()
-            let context = self.beginHistoryRequest()
-            let recoveryID = UUID()
-            self.pendingTransportRecoveryID = recoveryID
-            return Task {
-                let history = await self.refreshHistoryAfterRun(historyRequest: context)
-                await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
-            }
+            return self.handleTransportRecoveryEvent(evt)
         }
         return nil
+    }
+
+    private func handleTransportRecoveryEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never> {
+        self.forgetActivityChildrenOnRouteChange(evt)
+        self.resetSessionPresence()
+        self.resetSessionParticipation()
+        self.resetSessionReactions()
+        self.invalidateSessionMetadataReadiness()
+        self.syncSessionReactions(refreshMetadata: true)
+        self.cancelHistoryInvalidationRefresh()
+        self.invalidateModelChoices()
+        self.sourcePreviewState.invalidate()
+        self.invalidateAgentCatalog(clear: true)
+        switch evt {
+        case .routeChanged, .reconnected:
+            #if os(iOS)
+            self.pendingRewind = nil
+            self.appliedRewindRevision = nil
+            #endif
+            self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
+            self.resetSessionPullRequests()
+            self.questionAttentionOwnerID = UUID()
+            self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
+            self.applyProgressCard(nil)
+            // A gap keeps its connection, so a settled run failure stays visible.
+            self.errorText = nil
+        default: break
+        }
+        // Apple transports publish replacement sockets through either event.
+        // Old known-absent state must not authorize legacy plans on the new Gateway.
+        self.progressCardStoreAvailable = nil
+        self.invalidateProgressCardTarget()
+        // A sequence gap also needs a fresh watch, but does not change the owner.
+        self.pullRequestWatch.key = nil
+        self.modelAvailabilityIsSessionScoped = false
+        self.invalidateComposerCapabilities()
+        self.swarmEnabled = false
+        self.resetSwarmProgress()
+        self.invalidateHistoryAfterTransportEvent(evt)
+        self.invalidateRunSnapshots()
+        if case .seqGap = evt {
+            self.gapReleasedRunIDs.formUnion(self.pendingRuns)
+        } else {
+            self.gapReleasedRunIDs.removeAll()
+        }
+        self.clearPendingRuns()
+        self.invalidateIncompleteLiveRunUsage()
+        self.clearStreamingActivity()
+        let context = self.beginHistoryRequest()
+        let recoveryID = UUID()
+        self.pendingTransportRecoveryID = recoveryID
+        return Task {
+            let history = await self.refreshHistoryAfterRun(historyRequest: context)
+            await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
+        }
     }
 
     private func handleTransportHealth(_ ok: Bool) {
@@ -260,26 +277,21 @@ extension OpenClawChatViewModel {
         }
         if change.reason == "rewind" || change.reason == "branch-switch" {
             guard matchesCurrentSession(change.sessionKey) else { return nil }
-            self.invalidateHistoryCursor(replacingCanonicalHistory: true)
-            self.replyTarget = nil
-            self.narration = ChatNarration()
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            let context = self.beginHistoryRequest()
-            if change.reason == "branch-switch" {
-                let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)
-                return Task {
-                    defer { self.endSessionBranchSwitchActivity(switchActivity) }
-                    await self.reconcileSessionBranchChange(
-                        switchActivity,
-                        confirmFromBranchRefresh: true)
+            #if os(iOS)
+            if change.reason == "rewind", let revision = change.session?.lifecycleRevision, !revision.isEmpty {
+                if let pendingRewind = self.pendingRewind {
+                    pendingRewind.revisions.insert(revision)
+                    return nil
                 }
+                if revision == self.appliedRewindRevision { return nil }
+                let rewind = PendingRewind()
+                rewind.revisions.insert(revision)
+                self.pendingRewind = rewind
+                let session = self.currentSessionSnapshot()
+                return Task { await self.reconcileRewindNotifications(rewind, for: session) }
             }
-            return Task {
-                await self.refreshHistoryAfterRun(historyRequest: context)
-                guard self.isCurrentSession(context.session) else { return }
-                await self.refreshSessionBranches(confirmingBranchChange: true)
-            }
+            #endif
+            return self.refreshAfterSessionCut(branchSwitch: change.reason == "branch-switch")
         }
         if phase == "message", matchesCurrentSession(eventSessionKey) {
             self.cancelHistoryInvalidationRefresh()
@@ -295,6 +307,29 @@ extension OpenClawChatViewModel {
         guard matchesCurrentSession(eventSessionKey) else { return nil }
         let session = self.currentSessionSnapshot()
         return Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) }
+    }
+
+    func refreshAfterSessionCut(branchSwitch: Bool) -> Task<Void, Never> {
+        self.invalidateHistoryCursor(replacingCanonicalHistory: true)
+        self.replyTarget = nil
+        self.narration = ChatNarration()
+        self.runMessageScopesByRunID.removeAll()
+        self.provisionalFinalMessagesByID.removeAll()
+        let context = self.beginHistoryRequest()
+        if branchSwitch {
+            let switchActivity = self.beginSessionBranchSwitchActivity(for: context.session)
+            return Task {
+                defer { self.endSessionBranchSwitchActivity(switchActivity) }
+                await self.reconcileSessionBranchChange(
+                    switchActivity,
+                    confirmFromBranchRefresh: true)
+            }
+        }
+        return Task {
+            await self.refreshHistoryAfterRun(historyRequest: context)
+            guard self.isCurrentSession(context.session) else { return }
+            await self.finishRewindRefresh(context)
+        }
     }
 
     private func handleLifecycleSessionChange(
@@ -582,8 +617,7 @@ extension OpenClawChatViewModel {
             return
         }
 
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + ingested)
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + ingested))
         pruneProvisionalFinalMessages()
         pruneRunMessageScopes()
         self.clearActiveSessionRunIndicatorIfLatestUserAnswered()
@@ -638,12 +672,16 @@ extension OpenClawChatViewModel {
                 includeAdvertisedRuns: false)
             : nil
         let ownsTerminalRun = terminalRunID.map { self.pendingRuns.contains($0) } == true
+        let releasedByGap = isTerminal && explicitRunID.map { self.gapReleasedRunIDs.remove($0) != nil } == true
         let settlesAdvertisedRun = matchesCurrentSession && explicitRunID.map {
             self.activeSessionRunIDs.contains($0)
         } == true
         let settlesBooleanOnlyRun =
             matchesCurrentSession && explicitRunID == nil && self.pendingRuns.isEmpty &&
             self.activeSessionRunIDs.isEmpty && self.hasActiveSessionRunWithoutChatSnapshot
+        #if os(iOS)
+        self.recordInterruption(chat, run: terminalRunID)
+        #endif
         if isTerminal {
             self.invalidateHistorySnapshots()
             if settlesAdvertisedRun, !ownsTerminalRun {
@@ -655,10 +693,14 @@ extension OpenClawChatViewModel {
         }
         self.invalidateRunSnapshots()
 
+        if !ownsTerminalRun { self.adoptLifecycleFailedRunError(chat, runID: explicitRunID) }
         guard isOurRun || ownsTerminalRun else {
             // Another client's completion refreshes durable history, but cannot
             // erase singleton activity owned by this client's selected run.
             if isTerminal {
+                if releasedByGap, chat.state == "error", let explicitRunID {
+                    self.presentRunFailure(chat, runID: explicitRunID)
+                }
                 if self.liveLocalRunIDs.isEmpty {
                     self.updateStreamingAssistantText(nil)
                     self.turnToolCallsById = [:]
@@ -671,10 +713,7 @@ extension OpenClawChatViewModel {
         }
 
         guard isTerminal, let terminalRunID else { return nil }
-        if chat.state == "error" {
-            chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
-            self.errorText = String(localized: "Couldn’t finish the reply.")
-        }
+        if chat.state == "error" { self.presentRunFailure(chat, runID: terminalRunID) }
         let hapticEvent: OpenClawChatHaptics.Event? = switch chat.state {
         case "final": .runCompleted
         case "error": .runFailed
@@ -687,13 +726,46 @@ extension OpenClawChatViewModel {
         return self.clearStreamingActivityAfterHistory(context)
     }
 
+    private func presentRunFailure(_ chat: OpenClawChatEventPayload, runID: String) {
+        chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
+        #if os(iOS)
+        if !self.postRunBlockingFailure(chat) { self.showFailedReply(runID: runID) }
+        #else
+        self.errorText = String(localized: "Couldn’t finish the reply.")
+        #endif
+    }
+
+    /// A lifecycle failure already settled this client's run; its later chat error only adds the cause.
+    private func adoptLifecycleFailedRunError(_ chat: OpenClawChatEventPayload, runID: String?) {
+        guard chat.state == "error", let runID,
+              let index = self.lifecycleFailedLocalRunIDs.firstIndex(of: runID) else { return }
+        self.lifecycleFailedLocalRunIDs.remove(at: index)
+        #if os(iOS)
+        if self.postRunBlockingFailure(chat) { self.errorText = nil }
+        #endif
+    }
+
+    #if os(iOS)
+    /// Posts the strip line for a failure that blocks the next message; false when the failure has none.
+    private func postRunBlockingFailure(_ chat: OpenClawChatEventPayload) -> Bool {
+        guard let failure = ChatRunBlockingFailure(chat) else { return false }
+        self.statusStrip.clear(ChatRunFailure.stripID)
+        self.statusStrip.clear(ChatRunFailure.receiptStripID)
+        self.statusStrip.post(failure.status { [weak self] in
+            guard let self, await self.refreshHistoryAfterRun().applied else { return }
+            self.statusStrip.clear(ChatRunBlockingFailure.stripID)
+        })
+        return true
+    }
+    #endif
+
     private func appendFinalChatMessageIfPresent(_ chat: OpenClawChatEventPayload) {
         guard chat.state == "final", let text = OpenClawChatEventText.assistantText(from: chat) else { return }
 
         let decoded = chat.message.flatMap {
             try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self)
         }
-        var message = if let decoded,
+        let message = if let decoded,
                          Self.isAssistantMessage(decoded)
         {
             Self.messageWithTimestampIfNeeded(decoded)
@@ -709,7 +781,140 @@ extension OpenClawChatViewModel {
                 stopReason: "stop")
         }
 
-        let runId = ChatPayloadDecoding.trimmedNonEmptyString(chat.runId)
+        self.appendTerminalReply(message, runId: ChatPayloadDecoding.trimmedNonEmptyString(chat.runId))
+    }
+
+    #if os(iOS)
+    private static func isTimeout(_ reason: String?) -> Bool {
+        reason == "timeout" || reason == "timed_out"
+    }
+
+    private func recordInterruption(_ chat: OpenClawChatEventPayload, run: String?) {
+        guard chat.state == "aborted", !Self.isTimeout(chat.stopReason), let run else { return }
+        self.appendInterruptedReply(run: run, event: chat)
+    }
+
+    private func appendInterruptedReply(run: String, event: OpenClawChatEventPayload? = nil, started: Bool = false) {
+        let received = event?.message.flatMap { try? GatewayPayloadDecoding.decode($0, as: OpenClawChatMessage.self) }
+        let words = event.flatMap(OpenClawChatEventText.assistantText(from:)) ??
+            (self.streamingAssistantRunID == run ? self.liveText(self.streamingAssistantText) : nil)
+        // The Gateway leaves out text the run already saved in its own rows. Older Gateways send the whole
+        // buffer, which starts with exactly that saved text when it is the reply's opening.
+        let displayed = event?.message.flatMap(Self.gatewayDisplayContent(in:))
+        let receivedContent = received.flatMap { Self.isAssistantMessage($0) && !$0.content.isEmpty ? $0.content : nil }
+        let saved = displayed == nil ? self.savedText(of: run) : nil
+        let trimmed = receivedContent.flatMap { Self.removingSavedText(saved, from: $0) }
+        let content = displayed ?? trimmed ?? receivedContent ??
+            words.map { [OpenClawChatMessageContent(type: "text", text: $0)] } ?? []
+        // A queued input withdrawn before it ran is also aborted, but there is no reply to mark.
+        guard !content.isEmpty || started || self.runStarted(run) else {
+            if self.unconfirmedStopRunIDs.count >= 32 { self.unconfirmedStopRunIDs.removeAll() }
+            self.unconfirmedStopRunIDs.insert(run)
+            return
+        }
+        self.unconfirmedStopRunIDs.remove(run)
+        var message = OpenClawChatMessage(
+            role: "assistant",
+            content: content,
+            timestamp: received?.timestamp ?? Date().timeIntervalSince1970 * 1000,
+            transcriptRunID: run,
+            stopReason: "aborted")
+        message.isOwnerAborted = true
+        message.removedSavedText = trimmed == nil ? nil : saved
+        if let index = self.messages.lastIndex(where: { $0.isInterruptedReply && $0.workRunID == run }) {
+            let existing = self.messages[index]
+            // A stop carrying a message is authoritative; a message-less repeat keeps the richer row.
+            let detailed = displayed != nil || receivedContent != nil
+            let changed = message.content != existing.content || message.removedSavedText != existing.removedSavedText
+            if self.provisionalFinalMessagesByID[existing.id] != nil, changed,
+               detailed || (!content.isEmpty && message.rawText.hasPrefix(existing.rawText))
+            {
+                var updated = self.messages
+                updated[index].content = content
+                updated[index].removedSavedText = message.removedSavedText
+                self.replaceMessages(updated)
+                self.provisionalFinalMessagesByID[existing.id]?.reconciliationKey =
+                    Self.finalMessageReconciliationKey(for: updated[index]) ?? "interrupted:\(run)"
+            }
+            return
+        }
+        if let index = self.messages.lastIndex(where: {
+            Self.isAssistantMessage($0) && $0.workRunID == run &&
+                ["aborted", "canceled", "cancelled"].contains($0.stopReason?.lowercased() ?? "")
+        }) {
+            var updated = self.messages
+            updated[index].isOwnerAborted = true
+            self.replaceMessages(updated)
+            return
+        }
+        self.appendTerminalReply(message, runId: run)
+    }
+
+    /// Advertised run IDs also list queued inputs, so only the run's own events or output count.
+    private func runStarted(_ run: String) -> Bool {
+        // Retiring a run records a terminal entry with no sequence or output; that is not a start.
+        let state = self.liveRunStateStorage[run]
+        return state.map { $0.sequence > 0 || $0.outputTokens != nil || $0.hasAgentAssistantText } == true ||
+            self.streamingAssistantRunID == run ||
+            self.turnToolCallsById.values.contains { $0.runID == run } ||
+            self.messages.contains { $0.workRunID == run && Self.isAssistantMessage($0) }
+    }
+
+    private func savedText(of run: String) -> [String]? {
+        let rows = self.messages.filter {
+            Self.isAssistantMessage($0) && $0.workRunID == run && !$0.isInterruptedReply && !$0.rawText.isEmpty
+        }
+        return rows.isEmpty ? nil : rows.map(\.rawText)
+    }
+
+    /// Content without the saved rows when its text starts with exactly those words and none of them
+    /// appears again; nil otherwise.
+    static func removingSavedText(
+        _ saved: [String]?,
+        from content: [OpenClawChatMessageContent]) -> [OpenClawChatMessageContent]?
+    {
+        let isText = { (block: OpenClawChatMessageContent) in
+            ChatMessageVisibleText.isVisibleContentType(block.type, role: "assistant")
+        }
+        let text = content.filter(isText).compactMap(\.text).joined(separator: "\n")
+        let rows = (saved ?? []).map { $0.split(whereSeparator: \.isWhitespace) }.filter { !$0.isEmpty }
+        let savedWords = Array(rows.joined())
+        guard !savedWords.isEmpty else { return nil }
+        var rest = Substring(text).drop(while: \.isWhitespace)
+        for (index, word) in savedWords.enumerated() {
+            if index > 0 {
+                guard rest.first?.isWhitespace == true else { return nil }
+                rest = rest.drop(while: \.isWhitespace)
+            }
+            guard rest.hasPrefix(word) else { return nil }
+            rest = rest.dropFirst(word.count)
+        }
+        guard rest.isEmpty || rest.first?.isWhitespace == true else { return nil }
+        let tail = rest.drop(while: \.isWhitespace)
+        // A saved row that appears again leaves which copy was saved unknown; keep the buffer as sent.
+        let tailWords = tail.split(whereSeparator: \.isWhitespace)
+        let repeats = rows.contains { row in
+            tailWords.count >= row.count && (0...(tailWords.count - row.count)).contains {
+                tailWords[$0..<($0 + row.count)].elementsEqual(row)
+            }
+        }
+        if repeats { return nil }
+        var placed = false
+        return content.compactMap { block in
+            guard isText(block) else { return block }
+            defer { placed = true }
+            return placed || tail.isEmpty ? nil : OpenClawChatMessageContent(type: "text", text: String(tail))
+        }
+    }
+
+    private static func gatewayDisplayContent(in message: AnyCodable) -> [OpenClawChatMessageContent]? {
+        guard let display = message.dictionaryValue?["openclawDisplayContent"] else { return nil }
+        return try? GatewayPayloadDecoding.decode(display, as: [OpenClawChatMessageContent].self)
+    }
+    #endif
+
+    private func appendTerminalReply(_ terminal: OpenClawChatMessage, runId: String?) {
+        var message = terminal
         let scope = runMessageScope(for: runId)
         guard self.isCurrentSession(scope.session) else { return }
         guard let reconciliationKey = Self.finalMessageReconciliationKey(for: message) else { return }
@@ -745,8 +950,7 @@ extension OpenClawChatViewModel {
         // Only the provisional row joins its live run (reading position and grouping). Stamping before
         // the canonical checks made a run-less canonical session message look foreign: duplicate reply.
         if message.workRunID == nil { message.transcriptRunID = runId }
-        let reconciled = Self.reconcileMessageIDs(previous: self.messages, incoming: self.messages + [message])
-        replaceMessages(Self.dedupeMessages(reconciled))
+        replaceMessages(Self.dedupeMessages(self.messages + [message]))
         if self.messages.contains(where: { $0.id == message.id }) {
             self.provisionalFinalMessagesByID[message.id] = ProvisionalFinalMessage(
                 reconciliationKey: reconciliationKey,
@@ -758,7 +962,8 @@ extension OpenClawChatViewModel {
     }
 
     static func isAssistantMessage(_ message: OpenClawChatMessage) -> Bool {
-        message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
+        message.modelFallback == nil &&
+            message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant"
     }
 
     private static func messageWithTimestampIfNeeded(_ message: OpenClawChatMessage) -> OpenClawChatMessage {
@@ -844,7 +1049,8 @@ extension OpenClawChatViewModel {
         let isAdvertisedRun = self.activeSessionRunIDs.contains(evt.runId)
         let isLegacySessionStream = self.pendingRuns.isEmpty && self.sessionId == evt.runId
         if evt.stream == "lifecycle" {
-            guard isPendingRun || isAdvertisedRun || isLegacySessionStream else { return nil }
+            guard isPendingRun || isAdvertisedRun || isLegacySessionStream ||
+                self.unconfirmedStopRunIDs.contains(evt.runId) else { return nil }
             return self.handleAgentLifecycleEvent(
                 evt,
                 isPendingRun: isPendingRun,
@@ -953,6 +1159,18 @@ extension OpenClawChatViewModel {
             return nil
         }
         guard isTerminalPhase || isFailure || aborted || isSuccessfulStatus else { return nil }
+        #if os(iOS)
+        // Accepting this stop creates live run state, so check what started before it. The Gateway sends
+        // startedAt only for a run that executed, even if this client never saw its output.
+        let startedBeforeStop = (self.runStarted(evt.runId) || evt.data["startedAt"] != nil) &&
+            evt.data["executionStarted"]?.boolValue != false
+        let stopsRun = !isLegacySessionStream &&
+            (aborted || [phase, status].contains("aborted") || status == "cancelled" || status == "canceled") &&
+            !Self.isTimeout(Self.lowercasedAgentEventString(evt.data["stopReason"]))
+        if self.unconfirmedStopRunIDs.remove(evt.runId) != nil, stopsRun, startedBeforeStop {
+            self.appendInterruptedReply(run: evt.runId, started: true)
+        }
+        #endif
         let acceptedLifecycle = if isLegacySessionStream {
             true
         } else if let sequence = evt.seq {
@@ -962,11 +1180,22 @@ extension OpenClawChatViewModel {
         }
         guard acceptedLifecycle else { return nil }
 
+        #if os(iOS)
+        // A legacy stream carries the session ID, not a run ID, so it keeps the stop notice instead of a row.
+        let interrupted = stopsRun && startedBeforeStop
+        if interrupted { self.appendInterruptedReply(run: evt.runId, started: true) }
+        #else
+        let interrupted = false
+        #endif
         self.invalidateHistorySnapshots()
+        if isPendingRun, isFailure, !aborted {
+            self.lifecycleFailedLocalRunIDs.append(evt.runId)
+            self.lifecycleFailedLocalRunIDs = Array(self.lifecycleFailedLocalRunIDs.suffix(8))
+        }
         if isPendingRun {
             self.retirePendingRun(
                 evt.runId,
-                hapticEvent: isFailure || aborted ? .runFailed : .runCompleted)
+                hapticEvent: interrupted ? nil : (isFailure || aborted ? .runFailed : .runCompleted))
         } else if !isLegacySessionStream || evt.seq == nil {
             // Sequenced legacy streams carry a session ID.
             self.retireTerminalRun(evt.runId)
@@ -977,8 +1206,16 @@ extension OpenClawChatViewModel {
         }
 
         self.updateActiveSessionRunWithoutChatSnapshot(false)
-        if isFailure || aborted {
+        if !interrupted, isFailure || aborted {
+            #if os(iOS)
+            if aborted {
+                self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: true)
+            } else {
+                self.showFailedReply(runID: evt.runId)
+            }
+            #else
             self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: aborted)
+            #endif
         }
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
@@ -1004,6 +1241,13 @@ extension OpenClawChatViewModel {
             _ = await self.refreshHistoryAfterRun(historyRequest: context)
             // A run started meanwhile owns the live text now.
             guard self.isCurrentSession(context.session), !self.hasBlockingRunActivity else { return }
+            #if os(iOS)
+            // A stopped run's visible steps stay, settled, until history records their calls.
+            if self.messages.last?.isInterruptedReply == true {
+                self.settleToolActivitiesAfterStop()
+                return
+            }
+            #endif
             self.clearStreamingActivity()
         }
     }
@@ -1095,7 +1339,11 @@ extension OpenClawChatViewModel {
                 return false
             }
             chatUILogger.error("chat run failed: \(message, privacy: .public)")
+            #if os(iOS)
+            self.showFailedReply(runID: runId)
+            #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
+            #endif
             self.retirePendingRun(runId, hapticEvent: .runFailed)
             self.clearStreamingActivity()
             return false
@@ -1223,7 +1471,7 @@ extension OpenClawChatViewModel {
     {
         let nextIndex = messages.index(after: userIndex)
         return messages[nextIndex...].contains { message in
-            guard message.role.lowercased() == "assistant", message.streamSegmentID == nil else { return false }
+            guard self.isAssistantMessage(message), message.streamSegmentID == nil else { return false }
             let text = message.content.compactMap(\.text).joined(separator: "\n")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return !text.isEmpty || message.errorMessage != nil
@@ -1233,11 +1481,7 @@ extension OpenClawChatViewModel {
     private static func assistantHapticEvent(
         for message: OpenClawChatMessage) -> OpenClawChatHaptics.Event?
     {
-        guard message.role.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "assistant",
-              message.streamSegmentID == nil
-        else {
-            return nil
-        }
+        guard self.isAssistantMessage(message), message.streamSegmentID == nil else { return nil }
         let text = message.content.compactMap(\.text).joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || message.errorMessage != nil else { return nil }
@@ -1300,10 +1544,7 @@ extension OpenClawChatViewModel {
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
-                    if result.cancelled {
-                        self.applyTransportHealth(false)
-                        return
-                    }
+                    if result.cancelled { return }
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
@@ -1318,7 +1559,6 @@ extension OpenClawChatViewModel {
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
                 // unconfirmed row durable for a later matching reconnect.
-                applyTransportHealth(false)
                 return
             } catch {
                 self.logDiagnostic(

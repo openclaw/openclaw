@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
@@ -85,8 +85,7 @@ describe("managed media response authority", () => {
       authorizeGatewayHttpRequestOrReplyMock.mockResolvedValue({});
       resolveSharedSecretHttpOperatorScopesMock.mockReturnValue(["operator.read"]);
       resolveOpenAiCompatibleHttpSenderIsOwnerMock.mockReturnValue(true);
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       const readDatabases = history.withSessionHistoryWorkerDatabases;
       let databasePath: string | undefined;
       let closing: Promise<boolean> | undefined;
@@ -102,8 +101,7 @@ describe("managed media response authority", () => {
                   ...owner,
                   async readExactEntries(input) {
                     const result = await owner.readExactEntries(input);
-                    entered.resolve();
-                    await resume.promise;
+                    await gate.hold();
                     if (outcome === "rejected") {
                       throw new Error("worker read rejected");
                     }
@@ -127,7 +125,7 @@ describe("managed media response authority", () => {
       });
       try {
         await Promise.race([
-          entered.promise,
+          gate.entered,
           handled.then(() => {
             throw new Error("ownership read was bypassed");
           }),
@@ -136,7 +134,7 @@ describe("managed media response authority", () => {
           expect(databasePath).toBeDefined();
           closing = closeOpenClawAgentDatabaseByPathAsync(databasePath!);
         }
-        resume.resolve();
+        gate.release();
         if (outcome === "schema-missing") {
           await expect(handled).resolves.toBe(true);
           expect(res.statusCode).toBe(404);
@@ -151,7 +149,7 @@ describe("managed media response authority", () => {
         ).toBe(false);
         expect(readSessionMessagesMock).not.toHaveBeenCalled();
       } finally {
-        resume.resolve();
+        gate.release();
         await handled.catch(() => {});
         await closing;
         readSpy.mockRestore();

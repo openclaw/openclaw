@@ -10,11 +10,9 @@ import { ComposerMicrophoneOwner } from "./composer-microphone-picker.ts";
 type DirectDictationTextarea = ReturnType<typeof createDirectDictationTextarea>;
 type PlaceTranscript = ComposerDictationOwner["placeTranscript"];
 
-/** Caret mutations stay synchronous so partial and late transcripts target one draft snapshot. */
 export function createDirectDictationTextarea(read: () => HTMLTextAreaElement | null) {
   let capturedSelection: { start: number; end: number; value: string } | null = null;
   return {
-    /** Keep the pre-preview draft so partial dictation does not compound insertions. */
     captureSelection() {
       const textarea = read();
       capturedSelection = textarea
@@ -32,7 +30,6 @@ export function createDirectDictationTextarea(read: () => HTMLTextAreaElement | 
           })?.value
         : undefined;
     },
-    /** Commit live keystrokes before the owning draft rerenders. */
     insertTranscript(
       place: PlaceTranscript,
       transcript: string,
@@ -40,7 +37,6 @@ export function createDirectDictationTextarea(read: () => HTMLTextAreaElement | 
       preservePreview?: true,
     ): string | null {
       const target = read();
-      // Delayed finals must not replace edits made after Stop unlocked this draft.
       const insertion =
         target &&
         place(
@@ -91,10 +87,6 @@ type DirectDictationOptions = {
   onOpenDictationSettings?: () => void;
 };
 
-/**
- * Dictation for composers without a Talk capability (New Session, Side chat).
- * Their microphone enters the shared dictation session directly on click.
- */
 export class DirectDictationControl extends EventTarget {
   private readonly devicePicker = new ComposerMicrophoneOwner();
   private session: ComposerDictationOwner | null = null;
@@ -102,7 +94,6 @@ export class DirectDictationControl extends EventTarget {
 
   constructor(private readonly options: DirectDictationOptions) {
     super();
-    // Forward the owned device picker's receipts through the dictation owner's projection.
     this.devicePicker.subscribe(this.changed);
   }
 
@@ -166,8 +157,6 @@ export class DirectDictationControl extends EventTarget {
       readDictationReady: this.devicePicker.readDictationReady,
       realtimeTalkActive: false,
       onCommit: (transcript: string, late?: true, preservePreview?: true) => {
-        // Owner changes replace draft ownership. Object identity keeps even an
-        // A -> B -> A transition from accepting the prior owner's snapshot.
         if (!ownsDraft() || !this.options.canCommit()) {
           return;
         }
@@ -192,7 +181,6 @@ export class DirectDictationControl extends EventTarget {
     };
     if (!this.session) {
       this.session = new ComposerDictationOwner(dictationOptions);
-      // Forward the owned recording session's receipts without copying its mutable state.
       this.session.subscribe(this.changed);
     }
     this.session.update(dictationOptions);

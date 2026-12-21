@@ -68,7 +68,6 @@ it("keeps admitted reads free of schema checks and freshness probes", async () =
   ).toBe(false);
   trace.queries.length = 0;
 
-  // No await: all 100 reads of each entry point occur in the same event-loop turn.
   for (let i = 0; i < 100; i++) {
     read();
   }

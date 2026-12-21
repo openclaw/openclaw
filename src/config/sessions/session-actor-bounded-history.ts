@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import type { SessionActorHotState } from "./session-actor-state.types.js";
 import { fitBackgroundResultDependencies } from "./session-background-result-dependencies.js";
@@ -105,6 +106,18 @@ export function readSessionActorBoundedHistory(
       truncated = true;
     }
   }
+  const settings = boundedLimits
+    ? [
+        active.findLast(({ event }) => isRecord(event) && event.type === "thinking_level_change"),
+        active.findLast(
+          ({ event }) =>
+            isRecord(event) &&
+            event.type === "model_change" &&
+            !isTranscriptArtifactProvider(event.provider),
+        ),
+      ].flatMap((row) => (row ? [row] : []))
+    : [];
+  const detachedSettings = new Set(settings.filter((row) => !selectedRows.includes(row)));
   const fitted = fitBackgroundResultDependencies(
     rows.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
     active.map((row) => ({
@@ -115,10 +128,20 @@ export function readSessionActorBoundedHistory(
     headerBytes,
     boundedLimits?.maxBytes,
     boundaryReserved ? boundary?.rawSeq : undefined,
+    settings.map((row) => ({ seq: row.rawSeq, serialized_bytes: row.serialized_bytes })),
   );
   const bySequence = new Map(active.map((row) => [row.rawSeq, row]));
   rows.splice(0, rows.length, ...fitted.rows.map((row) => bySequence.get(row.seq)!));
   const serializedBytes = fitted.serializedBytes;
+  const retainedRows = fitted.truncated ? new Set(rows) : undefined;
+  const omittedAfterBoundary =
+    boundary &&
+    ((selection.omittedRow !== undefined &&
+      selection.omittedRow.activePosition > boundary.activePosition) ||
+      (retainedRows &&
+        selectedRows.some(
+          (row) => row.activePosition > boundary.activePosition && !retainedRows.has(row),
+        )));
   truncated ||= fitted.truncated;
   if (injected && !rows.includes(injected)) {
     injected = undefined;
@@ -162,7 +185,10 @@ export function readSessionActorBoundedHistory(
       continue;
     }
     let startIndex = endIndex > 0 && rows[0]!.rawSeq >= first.rawSeq ? 0 : Math.min(1, endIndex);
-    while (startIndex < endIndex && rows[startIndex]!.rawSeq < first.rawSeq) {
+    while (
+      startIndex < endIndex &&
+      (rows[startIndex]!.rawSeq < first.rawSeq || detachedSettings.has(rows[startIndex]!))
+    ) {
       startIndex++;
     }
     firstKeptRanges.set(row.node.id, {
@@ -203,6 +229,7 @@ export function readSessionActorBoundedHistory(
       totalEvents: active.length,
       transcriptMutationAt: version.updatedAt,
       truncated,
+      ...(omittedAfterBoundary ? { omittedAfterBoundary: true as const } : {}),
       ...(!truncated && selectedRows.length === active.length ? { completeActivePath: true } : {}),
     },
   };

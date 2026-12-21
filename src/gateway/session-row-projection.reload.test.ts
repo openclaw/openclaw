@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { notifyPreparedModelRuntimePublication } from "../agents/prepared-model-runtime.publication-events.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
@@ -65,11 +66,9 @@ it.for([
         getModelCatalog: async () => published,
       });
       const context = bindSessionRowProjection(requestContext(cfg), () => projection);
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       watchRowFacts((owner) => async (...args) => {
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return owner.readRowFacts(...args);
       });
       seedRow(key, {
@@ -91,7 +90,7 @@ it.for([
       const replacement = createDeferredCore();
       let release: (() => void) | undefined;
       try {
-        await waitForRead(entered.promise, pending, signal, "RPC finished before row read");
+        await waitForRead(gate.entered, pending, signal, "RPC finished before row read");
         release = old.reserveReplacement();
         notifyPreparedModelRuntimePublication({
           phase: "invalidated",
@@ -102,8 +101,7 @@ it.for([
           current.quiesce();
         }
         published = catalog(current);
-        resume.resolve();
-        // The read has to encounter the retired callback before renewal finishes.
+        gate.release();
         await waitForRead(
           attempted.promise,
           pending,
@@ -127,7 +125,6 @@ it.for([
         await requestSessionRow(handler, context, method, { key }, respond, null);
         expect(respond).toHaveBeenCalledOnce();
         if (retired) {
-          // Presentation never waits for the reload: the unavailable provider shows base levels.
           expect(respond.mock.calls[0]?.[0]).toBe(true);
           expect(respond.mock.calls[0]?.[1]).toMatchObject({
             session: { sessionId: "reload", thinkingDefault: "off" },
@@ -149,7 +146,7 @@ it.for([
       } finally {
         release?.();
         replacement.resolve();
-        resume.resolve();
+        gate.release();
         await pending.catch(() => {});
       }
     });

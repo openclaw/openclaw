@@ -12,8 +12,6 @@ const requestSignals = resolveGlobalSingleton<AsyncLocalStorage<AbortSignal>>(
 export function getSessionMcpRequestSignal(): AbortSignal | undefined {
   const caller = requestSignals.getStore();
   const owner = getAsyncWorkSignal();
-  // Retiring a work owner must cancel MCP requests before joining their handlers;
-  // transport disposal happens later, after the handlers release their leases.
   return caller && owner ? AbortSignal.any([caller, owner]) : (caller ?? owner);
 }
 
@@ -31,7 +29,6 @@ const callAuthorities = resolveGlobalSingleton<AsyncLocalStorage<CallAuthority>>
   () => new AsyncLocalStorage(),
 );
 
-/** Caller-owned liveness check that MCP tools/call re-runs immediately before server I/O. */
 function getSessionMcpToolCallAuthority(): (() => void) | undefined {
   const current = callAuthorities.getStore();
   return typeof current === "function" ? current : current?.delegated;
@@ -64,16 +61,10 @@ export function runWithDelegatedMcpToolCallAuthority<T>(
   return callAuthorities.run({ delegated }, run);
 }
 
-/** Process-owned work must not inherit the launching tool call's liveness check. */
 export function runOutsideSessionMcpToolCallAuthority<T>(run: () => T): T {
   return callAuthorities.exit(run);
 }
 
-/**
- * Binds a configured-server request to the loopback caller's grant: it is
- * rechecked at the request boundary, including after reconnection or catalog
- * refresh waits, and carried into guarded fetches.
- */
 export function withSessionMcpCallerAuthority<A extends unknown[], T>(
   request: (...args: A) => Promise<T>,
 ): (...args: A) => Promise<T> {

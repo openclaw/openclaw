@@ -11,8 +11,8 @@ import type { AgentToolResult } from "./runtime/index.js";
 
 export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   workdir: string;
+  shellPathBaseline?: string;
   title?: string;
-  /** Released scratch-bound grants only; never sent to approval creation. */
   legacyScratchRequestedEnv?: Record<string, string>;
   hostAddedEnvKeys?: readonly string[];
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
@@ -30,7 +30,6 @@ export type ProcessGatewayAllowlistParams = ExecHostCommandParams & {
   cleanupMs?: number;
 };
 
-/** Gateway allowlist outcome before command execution continues. */
 export type ProcessGatewayAllowlistResult = {
   execCommandOverride?: string;
   allowWithoutEnforcedCommand?: boolean;

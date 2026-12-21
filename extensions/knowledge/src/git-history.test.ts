@@ -56,7 +56,6 @@ const edit = (record: any) => ({
 it("default repository, exact grouped content, clean index, actor, and one commit per publication", async () => {
   const f = await fixture(),
     input = { ...draft(), source: { text: "Evidence bytes\n", attribution: "Source" } };
-  // Git must not hold the operational database writer while spawning subprocesses.
   let checkedWriter = false;
   const service = new KnowledgeStorage(f.config, f.store, (stage) => {
     if (stage === "before-git-ref") {
@@ -460,7 +459,6 @@ it("observation re-resolves source descriptors when an external edit adds a reco
       f.access,
       "agent",
     );
-  // Settle every stamp so observation caches this record's dependencies.
   const clock = vi.spyOn(Date, "now").mockImplementation(() => 4102444800000);
   afterTest(() => clock.mockRestore());
   const { source: first, ...origin } = (await f.read(saved.id))!.metadata.evidence![0]!;
@@ -470,7 +468,6 @@ it("observation re-resolves source descriptors when an external edit adds a reco
   await writeFile(path.join(f.root, "private", second.path), second.raw);
   const file = path.join(f.root, "private", saved.path),
     raw = await readFile(file, "utf8");
-  // Add a citation and keep the first, so every cached descriptor stamp still matches.
   expect(raw.includes(`  - source: ${first}\n`)).toBeTruthy();
   await writeFile(
     file,

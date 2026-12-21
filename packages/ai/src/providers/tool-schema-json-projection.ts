@@ -27,11 +27,21 @@ export type RuntimeToolInputSchemaProjection = {
   readonly violations: readonly string[];
 };
 
+type PublishedSchemaCache = {
+  get(json: string): RuntimeToolInputSchemaProjection | undefined;
+  set(json: string, projection: RuntimeToolInputSchemaProjection): void;
+};
+
 type PublishedRuntimeToolInputSchema = {
   readonly projection: RuntimeToolInputSchemaProjection;
   readonly json: string;
   readonly fingerprint: string;
   readonly canonicalFingerprint: string;
+  readonly compactHints: {
+    input?: string;
+    completeInput?: string | null;
+    output?: string | null;
+  };
 };
 
 const publishedSchemas = new WeakMap<object, PublishedRuntimeToolInputSchema>();
@@ -46,14 +56,19 @@ export function publishRuntimeToolInputSchema(
   schema: unknown,
   path = "parameters",
   toolName?: string,
+  cache?: PublishedSchemaCache,
 ): RuntimeToolInputSchemaProjection {
   const published = getPublishedRuntimeToolInputSchema(schema);
   if (published) {
     return projectRuntimeToolInputSchema(schema, path, toolName);
   }
   let json = "";
-  const projection = projectToolInputSchema(schema, path, (text) => (json = text), toolName);
-  if (projection.violations.length > 0 || !isJsonObject(projection.schema)) {
+  const projection = projectToolInputSchema(schema, path, (text) => (json = text), toolName, cache);
+  if (
+    projection.violations.length > 0 ||
+    !isJsonObject(projection.schema) ||
+    (cache && getPublishedRuntimeToolInputSchema(projection.schema))
+  ) {
     return projection;
   }
   inheritToolSchemaTruncation(schema, projection.schema);
@@ -71,6 +86,7 @@ export function publishRuntimeToolInputSchema(
   Object.freeze(projection);
   let fingerprint: string | undefined;
   let canonicalFingerprint: string | undefined;
+  let compactHints: PublishedRuntimeToolInputSchema["compactHints"] | undefined;
   publishedSchemas.set(
     projection.schema,
     Object.freeze({
@@ -82,8 +98,14 @@ export function publishRuntimeToolInputSchema(
       get canonicalFingerprint() {
         return (canonicalFingerprint ??= sha256Hex(stableStringify(projection.schema)));
       },
+      get compactHints() {
+        return (compactHints ??= {});
+      },
     }),
   );
+  if (cache && !wasToolSchemaTruncated(projection.schema)) {
+    cache.set(json, projection);
+  }
   return projection;
 }
 
@@ -102,6 +124,7 @@ function projectToolInputSchema(
   path: string,
   captureJson?: (text: string) => void,
   toolName?: string,
+  cache?: PublishedSchemaCache,
 ): RuntimeToolInputSchemaProjection {
   const nonFiniteNumber = {
     path: null as string | null,
@@ -164,6 +187,11 @@ function projectToolInputSchema(
   }
   if (truncated) {
     reportToolSchemaTruncation(value, toolName);
+  } else if (cache && !wasToolSchemaTruncated(value)) {
+    const cached = cache.get(text);
+    if (cached) {
+      return cached;
+    }
   }
   const schema = inheritToolSchemaTruncation(
     undefined,

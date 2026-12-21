@@ -58,7 +58,6 @@ it("preserves computed defaults from cold startup through a live config reload",
     const initialConfig = getRuntimeConfig();
     expect(initialConfig).not.toBe(kernel.cfgAtStart);
     expect(kernel.gatewayRequestContext.getCommittedRuntimeConfig?.()).toBe(initialConfig);
-    // The provider plugin is active by default; the config need not name it.
     expect(
       getActivePluginRegistry()?.plugins.find((plugin) => plugin.id === "anthropic"),
     ).toMatchObject({ enabled: true, status: "loaded" });

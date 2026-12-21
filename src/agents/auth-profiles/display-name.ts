@@ -1,9 +1,12 @@
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { continueAuthProfileAuthorizationForDisplayName } from "./authorization-lifetime.js";
+import { normalizeAuthProfileCredential } from "./credential-normalize.js";
 import { isPersistedExternalCliAuthProfile } from "./external-cli-sync.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
+import { normalizeRawCredentialEntry } from "./persisted-credential.js";
 import { getScopedAuthProfileEnv } from "./runtime-scope.js";
 import { isSharedAuthProfileWrite } from "./shared-store-bootstrap.js";
 import { updateAuthProfileStoreWithLock } from "./store-runtime.js";
@@ -44,8 +47,6 @@ export function resolveAuthProfileDisplayNameTarget(params: {
   if (store.runtimeLocalProfileIds?.includes(profileId)) {
     return "local";
   }
-  // The canonical main agent owns shared accounts even when their rows are in the
-  // state database. An inheriting agent may not write through to that store.
   if (
     store.runtimePersistedProfileIds?.includes(profileId) &&
     isSharedAuthProfileWrite({
@@ -59,20 +60,24 @@ export function resolveAuthProfileDisplayNameTarget(params: {
   return undefined;
 }
 
-/** Update only the metadata on an existing credential; never enroll or copy a credential. */
 export async function setAuthProfileDisplayName(params: {
   agentDir?: string;
   profileId: string;
   displayName: string | null;
   preserveStateProfileIds: Iterable<string>;
+  /** The login prompt can outlive the credential it was shown for. */
+  login?: { credential: AuthProfileCredential; stateDir?: string; signal?: AbortSignal };
 }): Promise<"saved" | "unwritable" | "unavailable"> {
-  const { profileId, displayName } = params;
+  const { profileId, displayName, login } = params;
   if (isUserModelAuthProfileId(profileId)) {
     return "unwritable";
   }
   let writable = false;
+  const expected =
+    login && normalizeRawCredentialEntry(normalizeAuthProfileCredential(login.credential));
   const store = await updateAuthProfileStoreWithLock({
     agentDir: params.agentDir,
+    ...(login && { sharedStoreWrite: true, stateDir: login.stateDir }),
     saveOptions: {
       filterExternalAuthProfiles: false,
       syncExternalCli: false,
@@ -84,6 +89,7 @@ export async function setAuthProfileDisplayName(params: {
         : undefined;
       if (
         !credential ||
+        (login && (login.signal?.aborted || !isDeepStrictEqual(credential, expected))) ||
         credential.setup ||
         isExternallyOwned(profileId, credential) ||
         shouldUseMainOwnerForLocalOAuthCredential({

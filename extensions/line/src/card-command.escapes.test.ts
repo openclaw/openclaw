@@ -1,4 +1,3 @@
-// Line tests cover escaped separators inside card option values.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { handleLineCardCommand } from "./card-command.js";

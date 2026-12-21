@@ -275,7 +275,6 @@ const views = resolveGlobalSingleton(
   "close-and-restart",
 );
 
-/** Called while the approval-store FIFO owns the read and any required repair. */
 export async function prepareOperatorApprovalPendingView(
   context: OpenClawStateWorkerContext,
   loadPage: (cursor?: string) => Promise<PendingApprovalPage>,

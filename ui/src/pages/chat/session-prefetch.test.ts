@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
@@ -265,7 +266,6 @@ describe("session navigation intent prefetch", () => {
     await advancePrefetch(300);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
 
-    // The user opens another session while the first warm-up is in flight.
     updatePrefetch({ ...state, loadingSessionKeys: ["agent:main:main"] });
     fixture.intend("agent:main:recent-2");
     response.resolve(historyResult("agent:main:recent-1"));
@@ -303,7 +303,6 @@ describe("session navigation intent prefetch", () => {
     expect(readSpy).toHaveBeenCalledWith(cacheKey(sessionKey));
     expect(request).not.toHaveBeenCalled();
 
-    // The presented pane starts loading while IndexedDB is still answering.
     const pane = host.firstElementChild as HTMLElement & { transcriptLoading: boolean };
     pane.transcriptLoading = true;
     pane.dispatchEvent(
@@ -426,11 +425,7 @@ describe("session navigation intent prefetch", () => {
     await store.flush();
     const previousSavedAt = store.readSavedAt(cacheKey(sessionKey));
     cache.clear();
-    const liveMessage = {
-      role: "user",
-      content: "live broadcast",
-      __openclaw: { id: "live-user", seq: 6 },
-    };
+    const liveMessage = untimedMessage("user", "live broadcast", { id: "live-user", seq: 6 });
     const liveEvent = {
       sessionKey,
       message: liveMessage,
@@ -438,11 +433,11 @@ describe("session navigation intent prefetch", () => {
       messageSeq: 6,
     };
     appendChatMessageToCache(cache, snapshotHost, { sessionKey }, liveMessage, liveEvent);
-    const deltaMessage = {
-      role: "assistant",
-      content: [{ type: "toolCall", id: "wait", name: "sessions_yield", arguments: {} }],
-      __openclaw: { id: "delta-assistant", seq: 7 },
-    };
+    const deltaMessage = untimedMessage(
+      "assistant",
+      [{ type: "toolCall", id: "wait", name: "sessions_yield", arguments: {} }],
+      { id: "delta-assistant", seq: 7 },
+    );
     const preparedDeltaMessage = { ...deltaMessage, activity: [] };
     const request = vi.fn(async () => ({
       kind: "delta",

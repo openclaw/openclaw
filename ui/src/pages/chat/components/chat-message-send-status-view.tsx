@@ -4,7 +4,7 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { PendingSteer } from "../chat-pending-inputs.ts";
-import { describePendingSteerWait, isChatSendReconnecting } from "../chat-send-presentation.ts";
+import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import type { readPendingSendStatus } from "../chat-thread-items.ts";
 
 registerEnglishCatalog(registerChatComposerEnglish);
@@ -44,7 +44,6 @@ function SendStatusAction(props: {
           }
           title={props.kind === "discard" ? t("chat.queue.discardPendingMessage") : undefined}
           onClick={(event: MouseEvent) => {
-            // Chromium may retarget click 2 to the next row after removal.
             if (props.kind === "retry" || event.detail <= 1) {
               props.callback?.(props.id);
             }
@@ -89,18 +88,13 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
         return t("chat.queue.states.applyingSettings");
       case "submitting":
       case "waiting-idle":
+      case "sending":
         return t("chat.queue.states.waitingToSend");
       case "waiting-reconnect":
         return t(
           reconnecting()
             ? "chat.queue.states.waitingForReconnect"
             : "chat.queue.states.waitingToSend",
-        );
-      case "sending":
-        return t(
-          action()?.waitingForPlacement
-            ? "chat.queue.states.waitingToSend"
-            : "chat.queue.states.sending",
         );
     }
     return state satisfies never;
@@ -137,43 +131,24 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
 }
 
 export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
-  // One row speaks for every waiting steer: Send now when the viewer can use it,
-  // otherwise Steering… on the newest.
-  const sendNow = () => Boolean(props.onSend && props.input?.sendNow);
-  const label = () => props.input?.newest && !(props.onSend && props.input.deferToSendNow);
-  const queued = () => props.input?.queued && t("chat.queue.states.followup");
   return (
-    <Show when={(sendNow() || label()) && props.input?.steerNow}>
-      {(steerNow) => (
-        <div class="chat-steer-now chat-message-source chat-send-status__part">
-          {sendNow() && queued() ? <span role="status">{queued()}</span> : null}
-          {sendNow() ? (
-            <button
-              class="chat-send-status__action"
-              type="button"
-              onClick={() => props.onSend?.(props.input!.runId!)}
-            >
-              {t("chat.pendingInputs.sendNow")}
-            </button>
-          ) : (
-            <span
-              role="status"
-              title={queued() || describePendingSteerWait(steerNow())}
-              aria-label={queued() || describePendingSteerWait(steerNow())}
-            >
-              {queued() || t("chat.pendingInputs.steering")}
-            </span>
-          )}
-        </div>
-      )}
+    <Show when={props.input?.sendNow && props.onSend}>
+      <div class="chat-steer-now chat-message-source chat-send-status__part">
+        <button
+          class="chat-send-status__action"
+          type="button"
+          onClick={() => props.onSend?.(props.input!.runId!)}
+        >
+          {t("chat.pendingInputs.sendNow")}
+        </button>
+      </div>
     </Show>
   );
 }
 
-/** Earlier undelivered steers keep a delivered message's action-row space for their steer row. */
 export function ChatSteerRow(props: { input?: PendingSteer; onSend?: (runId: string) => void }) {
   return (
-    <Show when={props.input}>
+    <Show when={props.input?.sendNow && props.onSend}>
       <div class="chat-message-actions-row chat-message-actions-row--steer">
         <ChatSteerNow input={props.input} onSend={props.onSend} />
       </div>

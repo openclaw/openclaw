@@ -8,7 +8,6 @@ import {
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 
-// Read workers need the ledger query, never the migration writer's runtime.
 export function readPendingMigrationRows(database: EngineConnection, includeDeferred = false) {
   return executeSqliteQuerySync(
     database,

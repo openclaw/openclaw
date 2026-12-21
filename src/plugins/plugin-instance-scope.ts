@@ -39,8 +39,8 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly hasRetainedConsumers: boolean;
   readonly owner?: PluginInstanceOwner;
   toolRegistrationComplete: boolean;
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T;
   runConsumer<T>(consume: () => T): T;
-  allowsAdmittedRuntimeCall(): boolean;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
   markServiceSchedulerCall(): void;
   adopt<T>(value: T): T;
@@ -113,28 +113,6 @@ export const pluginInvocationContext = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginInvocationContext"),
   () => new AsyncLocalStorage<PluginInvocationContext>(),
 );
-
-const admittedPluginToolCalls = resolveGlobalSingleton(
-  Symbol.for("openclaw.admittedPluginToolCalls"),
-  () => new AsyncLocalStorage<readonly PluginInstanceHandle[]>(),
-);
-
-export function runAdmittedPluginToolCall<T>(instance: PluginInstanceHandle, run: () => T): T {
-  const scope = pluginInvocationContext.getStore();
-  if (!scope?.retainedInstances?.includes(instance)) {
-    return run();
-  }
-  const admitted = admittedPluginToolCalls.getStore();
-  return admittedPluginToolCalls.run(
-    admitted?.includes(instance) ? admitted : [...(admitted ?? []), instance],
-    run,
-  );
-}
-
-/** Admission minted by a retained tool call is scoped to the instance that owns that tool. */
-export function isAdmittedPluginToolCall(instance: PluginInstanceHandle): boolean {
-  return admittedPluginToolCalls.getStore()?.includes(instance) === true;
-}
 
 export function runOutsidePluginInvocationScope<T>(run: () => T): T {
   return pluginInvocationContext.exit(() => pluginInstanceInvocation.exit(run));

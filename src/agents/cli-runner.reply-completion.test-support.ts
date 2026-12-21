@@ -20,7 +20,6 @@ import { FailoverError, hasModelFallbackStop } from "./failover-error.js";
 import { extractStoredAssistantText } from "./tools/chat-history-text.js";
 import { createMessageTool } from "./tools/message-tool-execution.js";
 
-/** Register required-reply cases inside the reliability suite's existing process fixture. */
 export function registerCliReplyCompletionTests({
   createContext,
   completeToolCall,
@@ -179,7 +178,6 @@ export function registerCliReplyCompletionTests({
             action: "send",
             params: args,
             sessionKey,
-            // runMessageAction settles the run session before execution.
             sourceReplySessionKey: sessionKey,
             messageActionAuthorization: { toolContext },
           },

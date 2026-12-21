@@ -43,7 +43,6 @@ function readOwnErrorDataProperty(value: object, key: string): unknown {
   }
 }
 
-/** Retired admission cannot recover by replaying a channel, model, or state operation. */
 export function isStateDatabaseAdmissionClosedError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some((candidate) => {
     const fields =
@@ -60,9 +59,7 @@ export function isStateDatabaseAdmissionClosedError(error: unknown): boolean {
   });
 }
 
-/** These outcomes must leave tool execution without becoming model-visible tool errors. */
 export function isLocalStorageOutcomeError(error: unknown): boolean {
-  // Presentation can select a primary failure, but every uncertain write still fences continuation.
   if (hasSqliteWorkerOutcomeUnknown(error)) {
     return true;
   }
@@ -73,19 +70,15 @@ export function isLocalStorageOutcomeError(error: unknown): boolean {
     const failure = classifyGatewayStorageFailure(error);
     return failure === "session_actor_reconciliation" || failure === "57014";
   } catch {
-    // Optional diagnostics must not replace an ordinary tool failure.
     return false;
   }
 }
 
-/** Classify native errors before flattening; legacy rows require exact known messages. */
 export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFailure | undefined {
   let primaryError = error;
   let outcomeUnknown = false;
   let unavailable: GatewayStorageFailure | undefined;
   const seen = new Set<unknown>();
-  // Cleanup envelopes explicitly identify the operation's primary failure.
-  // Secondary cleanup diagnostics must not replace its user-facing outcome.
   for (let current = error; current instanceof Error && !seen.has(current);) {
     seen.add(current);
     outcomeUnknown ||= hasSqliteWorkerErrorCode(current, "outcome-unknown");
@@ -126,7 +119,6 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
       return failure;
     }
   }
-  // Native storage diagnostics can refine the guidance without promoting a known rollback.
   return (
     unavailable ??
     reconciliation ??
@@ -183,15 +175,12 @@ function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefin
   const fields = typeof error === "string" ? { message: error } : isRecord(error) ? error : {};
   const code =
     readOwnErrorDataProperty(fields, "errorCode") ?? readOwnErrorDataProperty(fields, "code");
-  // Only the host projection's typed pair carries confirmed rollback presentation.
   if (
     code === "unavailable" &&
     readOwnErrorDataProperty(fields, "errorType") === "SqliteWorkerError"
   ) {
     return "unavailable";
   }
-  // The decoder's name survives the actor's name/message-only error projection.
-  // A provider's unrelated 57014 code must not acquire storage semantics.
   if (
     readOwnErrorDataProperty(fields, "errorType") === POSTGRES_QUERY_CANCELED_ERROR_NAME ||
     readOwnErrorDataProperty(fields, "name") === POSTGRES_QUERY_CANCELED_ERROR_NAME
@@ -260,7 +249,6 @@ const snapshotFailureScopes = resolveGlobalSingleton(
   () => new AsyncLocalStorage<SqliteSnapshotFailureScope>(),
 );
 
-/** A failed native request stays an inspection failure if an optional consumer catches it. */
 export async function withSqliteSnapshotFailureScope<T>(operation: () => Promise<T>): Promise<T> {
   if (snapshotFailureScopes.getStore()) {
     return operation();
@@ -273,7 +261,6 @@ export async function withSqliteSnapshotFailureScope<T>(operation: () => Promise
   return result;
 }
 
-/** Call after request cleanup settles, with the final error and its native cause intact. */
 export function recordSqliteSnapshotFailure(error: unknown): void {
   const scope = snapshotFailureScopes.getStore();
   if (scope) {
@@ -287,7 +274,6 @@ export function markSqliteNativeOpenFailure(error: unknown): void {
   }
 }
 
-/** Record the native effect without changing its error or tagging surrounding authority checks. */
 export function withSqliteNativeOpen<T>(open: () => T): T {
   try {
     return open();
@@ -344,8 +330,6 @@ export function readSqliteInspectionOperation(
 function readSqliteErrorDetails(error: unknown) {
   const details = new Set<string>();
   let operation: SqliteInspectionOperation | undefined;
-  // Preserve native codes through wrappers without exposing cause prose or metadata.
-  // The depth cap also bounds cyclic causes; Node's SQLite errcode is a signed int.
   for (let current = error, depth = 0; depth < 8 && isRecord(current); depth += 1) {
     operation = inspectionOperations.get(current) ?? operation;
     const code = extractErrorCode(current);
@@ -366,14 +350,11 @@ function readSqliteErrorDetails(error: unknown) {
   return { suffix: details.size > 0 ? ` (${[...details].join(", ")})` : "", operation };
 }
 
-// Native snapshot coordination needs classification without loading transaction logging.
 const SQLITE_LOCK_ERROR_CODES = new Set(["SQLITE_BUSY", "SQLITE_LOCKED"]);
-// Node reports SQLite failures with a generic string code and the extended
-// SQLite result in `errcode`; the low byte identifies BUSY or LOCKED.
 const SQLITE_BUSY_RESULT_CODE = 5;
 const SQLITE_LOCKED_RESULT_CODE = 6;
-const SQLITE_CORRUPT_RESULT_CODE = 11;
 const SQLITE_NOTADB_RESULT_CODE = 26;
+const SQLITE_CORRUPTION_RESULT_CODES = new Set([11, SQLITE_NOTADB_RESULT_CODE]);
 const SQLITE_PRIMARY_RESULT_CODE_MASK = 0xff;
 
 export function sqliteErrorCode(error: unknown): string | undefined {
@@ -400,13 +381,14 @@ export function isSqliteLockError(error: unknown): boolean {
   return primaryCode === SQLITE_BUSY_RESULT_CODE || primaryCode === SQLITE_LOCKED_RESULT_CODE;
 }
 
-/** Report proven file damage (corrupt page or non-database header), not transient failure. */
 export function isSqliteCorruptionError(error: unknown): boolean {
-  const primaryCode = sqlitePrimaryResultCode(error);
-  return primaryCode === SQLITE_CORRUPT_RESULT_CODE || primaryCode === SQLITE_NOTADB_RESULT_CODE;
+  return collectNestedErrorCandidates(error).some(
+    (candidate) =>
+      SQLITE_CORRUPTION_RESULT_CODES.has(sqlitePrimaryResultCode(candidate) ?? 0) ||
+      /^SQLITE_(?:CORRUPT|NOTADB)(?:_|$)/u.test(sqliteErrorCode(candidate) ?? ""),
+  );
 }
 
-/** SQLite read a file whose header is not a database header. */
 export function isSqliteNotADatabaseError(error: unknown): boolean {
   return sqlitePrimaryResultCode(error) === SQLITE_NOTADB_RESULT_CODE;
 }

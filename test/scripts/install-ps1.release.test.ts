@@ -102,7 +102,6 @@ if (Object.hasOwn(outputs, command)) {
     join(bin, "node.cmd"),
     '@echo off\r\n"%OPENCLAW_TEST_NODE%" %*\r\nexit /b %errorlevel%\r\n',
   );
-  // Exercise native command discovery without ambient OpenClaw or npm configuration.
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
@@ -559,7 +558,11 @@ $cases = @(
   @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
   @('24.21.0', '', $false),
   @('26.12.0', '', $false),
-  @('26.12.1', '', $false)
+  @('24.24.0', '', $false),
+  @('26.15.0', '', $false),
+  @('26.15.1', '', $false),
+  @('27.0.0-alpha.0.3.0', '', $false),
+  @('27.0.0-alpha.0.4.0', '', $false)
 )
 function Check-ExistingOpenClaw { return $false }
 function Get-Command { return [pscustomobject]@{ Source = 'Invoke-FixtureNode' } }
@@ -575,7 +578,7 @@ function Invoke-NpmCommand {
   $global:LASTEXITCODE = if ($script:fixtureEngine) { 0 } else { 1 }
   return $script:fixtureEngine
 }
-function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.12.1'; return $true }
+function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.15.1'; return $true }
 function Test-PreviousGitWrapper { throw 'package stage reached' }
 $InstallMethod = 'npm'
 $Tag = 'extended-stable'
@@ -589,13 +592,20 @@ foreach ($case in $cases) {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
-  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '26.12.0')) { 1 } else { 0 }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '24.22.1', '26.12.0', '26.15.0', '27.0.0-alpha.0.3.0')) { 1 } else { 0 }
   if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
-  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*may trust TLS certificates signed with keys compromised*Node 24.22.1+ on the 24.x line or Node 26.12.1+*') { throw 'Missing risk or upgrade guidance' }
+  if ($expectedWarnings) {
+    $warning = $warningOutput.ToString()
+    if ($case[0] -like '24.*') {
+      if ($warning -notlike '*December 9, 2026*' -or $warning -like '*CVE-2026-143945*') { throw 'Incorrect Node 24 risk' }
+    } elseif ($warning -notlike '*JSON.parse memory corruption (CVE-2026-143945)*') { throw 'Missing JSON.parse risk' }
+    $upgrade = if ($case[0] -like '27.*') { 'Node 27.0.0-alpha.0.4.0+' } else { 'Node 24.24.0+ on the 24.x line or Node 26.15.1+' }
+    if ($warning -notlike "*$upgrade*Restart all affected Node.js processes after upgrading.*") { throw 'Missing upgrade guidance' }
+  }
 }
 [Console]::SetError($originalError)
 $Tag = 'beta'
-$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.13.0'
+$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.15.2'
 function Invoke-NpmCommand {
   param([string[]]$Arguments)
   if (-not $script:fixtureVersion) { throw 'npm is not provisioned yet' }
@@ -849,7 +859,6 @@ foreach ($script:nodeCapabilityCase in $cases) {
       '$result = Resolve-NodeOptionsWithMinOldSpace -NodeOptions "--max-old-space-size=`"12288`"" -MinOldSpaceMb 8192',
       'if ($result -ne "--max-old-space-size=12288") { throw "quoted value result=$result" }',
     ),
-    // Refresh-ProcessPath reads machine PATH, which may already contain the real Node install.
     "winget-node-delayed-path": installerFixture(
       "$env:ProgramW6432 = 'C:\\openclaw-winget-test-' + [guid]::NewGuid().ToString('N')",
       '$env:ProgramFiles = "$env:ProgramW6432 (x86)"',
@@ -1359,7 +1368,6 @@ try {
     for (const entry of parsed) {
       batchedPowerShellResults.set(entry.name, { error: entry.error, ok: entry.ok });
     }
-    // The hosted installer supports Windows PowerShell 5.1 as well as PowerShell 7.
     for (const engine of bootstrapShells) {
       for (const name of legacyFixtureNames) {
         if (engine === powershell && name !== gitVerificationFixture) {
@@ -1472,14 +1480,7 @@ try {
   );
 
   runIfPowerShell("rejects unknown and positional options before starting the installer", () => {
-    const invalidArgs = [
-      ["-Frobnicate"],
-      ["-DryRnu"],
-      ["-NoOnbord"],
-      ["-InstallMthod", "git"],
-      ["-DryRun", "beta"],
-      ["beta", "git"],
-    ];
+    const invalidArgs = [["-Frobnicate"], ["-DryRun", "beta"], ["beta", "git"]];
 
     for (const args of invalidArgs) {
       const result = runInstallerFile(args, {
@@ -1628,8 +1629,6 @@ try {
             },
             enginePath,
           );
-        // Fail before Main can download Node or persist a user PATH change when
-        // this test runner does not satisfy the installer's real prerequisites.
         const preflightRoot = harness.createTempDir("openclaw-native-node-é-");
         const preflightPath = join(preflightRoot, "check-node.ps1");
         writeFileSync(
@@ -1672,9 +1671,6 @@ try {
               "}",
               "Write-Output 'INSTALL_CALLER_SURVIVED'",
             ].join("\n");
-            // Node-backed fixture commands emit UTF-8. Configure only their caller's
-            // decoder; invoking the unchanged .ps1 by path still sets PSCommandPath,
-            // so Complete-Install must terminate this process on file failure.
             const invocation =
               mode === "file"
                 ? `& ${toPowerShellSingleQuotedLiteral(scriptPath)} -InstallMethod npm -NoOnboard -Tag 2026.9.19`

@@ -12,6 +12,11 @@ title: "Worker"
 launcher to start inside a prepared cloud or paired-node worker environment.
 It is not a general-purpose command for manual worker registration.
 
+No new placement launches this command. OpenClaw sessions on paired devices and
+cloud workers run on the Gateway, which uses the node only as the session's
+sandbox (see [session hosting](/nodes/session-hosting)). This page describes the
+retired runtime until it's removed.
+
 The Gateway installs the matching OpenClaw bundle through the enrolled node's
 authenticated connection. The worker launcher starts this command with a
 prepared assignment, and the worker connects back to the Gateway over its own
@@ -91,9 +96,8 @@ The process runs the normal embedded agent loop with a restricted backend:
 - The `read`, `write`, `edit`, `apply_patch`, `exec`, and `process` coding tools
   run locally in the worker workspace when present in the Gateway-issued turn
   authority. An empty authority runs the model with no tools.
-- Model calls use the Gateway inference proxy by default. Explicitly configured
-  paired-device profiles can select [worker-local inference](/gateway/cloud-workers/native-inference)
-  with node-provisioned model configuration and externally scoped proxy auth; no Gateway auth profile is loaded.
+- Model calls use the Gateway inference proxy. Worker-local inference is retired:
+  dispatch refuses profiles that select it.
 - Transcript writes use the gateway transcript-commit RPC.
 - Streaming and tool lifecycle updates use the gateway live-event RPC.
 - Only the assigned session and turn are accepted.
@@ -101,10 +105,8 @@ The process runs the normal embedded agent loop with a restricted backend:
 Worker mode does not start channels, Gateway HTTP surfaces, or plugin auto-start
 beyond the assigned session toolset. It uses a throwaway state directory. Proxied
 workers have no model provider credentials, and worker `exec` does not read or
-project the Gateway secret store. Explicitly selected local-inference workers hold
-their node-granted opaque auth values in runtime memory. An external custodian must
-keep actual provider keys outside an untrusted worker workload; the worker process
-is not a same-user credential-isolation boundary. When the Gateway's effective shared GitHub identity
+project the Gateway secret store. The worker process is not a same-user
+credential-isolation boundary. When the Gateway's effective shared GitHub identity
 is available, the worker receives a turn-bound access token in its private launch
 envelope. The token is materialized in a private per-turn profile inside the
 throwaway state directory, with earlier profiles removed before the next binding,

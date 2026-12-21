@@ -47,7 +47,6 @@ async function readPreferenceValues(
   return reply?.values ?? new Map<string, unknown>();
 }
 
-/** Read one preference for a canonical profile batch without opening SQLite on the caller. */
 export async function getUserPreferenceValues(
   profileIds: readonly string[],
   key: string,
@@ -62,7 +61,6 @@ export async function getUserPreferenceValues(
   return { values: await readPreferenceValues(context, ids, key), isCurrent };
 }
 
-/** An already-authorized profile lookup; cold reads select one profile and one preference key. */
 export function readProfileSidebarOrder(
   profileId: string,
   aliases: ReadonlySet<string>,
@@ -101,9 +99,7 @@ export async function setCanonicalUserPreferences(
     assertCurrent?: () => void;
     expectedEntries?: Record<string, unknown>;
     cronFailure?: PreparedUserPreferenceUpdate["cronFailure"];
-    /** Internal authenticated-proxy import only; never accepted from preference RPC parameters. */
     trustedProxyGitCoauthor?: true;
-    /** Internal current-policy projection; never accepted from preference RPC parameters. */
     organizationPolicy?: string | null;
   } = {},
 ): Promise<
@@ -185,7 +181,6 @@ export async function setCanonicalUserPreferences(
             let receiptValid = false;
             try {
               const receipt = admission.committed;
-              // Ordinary writes may publish an engine receipt without coauthor authority facts.
               if (receipt && pending) {
                 if (!isDeepStrictEqual(receipt.facts, pending.facts)) {
                   throw new Error("Profile preference receipt changed its prepared mutation");
@@ -205,7 +200,6 @@ export async function setCanonicalUserPreferences(
       },
     );
   } finally {
-    // Caller revocation cannot discard a committed preference change or its authority fence.
     try {
       await publicationSettled;
     } finally {

@@ -16,7 +16,6 @@ const loadEntrypoints = createLazyRuntimeModule(
   () => import("./memory/manager-cpu-entrypoints.js"),
 );
 
-/** Keep Forget's retained executor current across replans and every worker grant. */
 export async function withMemoryForgetWorker<T>(
   options: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0],
   execution: OpenClawAgentDatabaseExecution,

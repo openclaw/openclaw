@@ -1,9 +1,10 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
 import "../../components/modal-dialog.tsx";
+import { roleText } from "./access-text.ts";
 import type { CreatedNodeInvite } from "./nodes.ts";
 import type { NodeInvite } from "./types.ts";
 
-export type NodeDialogProps = {
+type NodeDialogProps = {
   invite?: NodeInvite;
   error?: string;
   disabled: boolean;
@@ -25,7 +26,6 @@ function sensitiveSurface(name: string) {
   );
 }
 
-/** Shared dialog body; all self-reported node fields render as text. */
 function NodeDialogContent(props: NodeDialogProps) {
   const [label, setLabel] = createSignal("");
   const [created, setCreated] = createSignal<CreatedNodeInvite>();
@@ -42,7 +42,8 @@ function NodeDialogContent(props: NodeDialogProps) {
   });
   const state = () =>
     outcome() ??
-    (props.invite?.status === "open" && props.invite.expiresAt <= now()
+    ((props.invite?.status === "open" || props.invite?.status === "pending") &&
+    (props.invite.pending?.decideBy ?? props.invite.expiresAt) <= now()
       ? "expired"
       : props.invite?.status) ??
     (created() ? (created()!.expiresAt <= now() ? "expired" : "open") : "create");
@@ -133,47 +134,49 @@ function NodeDialogContent(props: NodeDialogProps) {
               >
                 Copy invite link
               </button>
-              <details>
-                <summary>Use the command line</summary>
-                <Show
-                  when={made().commands}
-                  fallback={
-                    <p class="callout info">
-                      Configure the OpenClaw ID Discovery address on the Gateway to get a command.
-                    </p>
-                  }
-                >
-                  {(commands) => (
-                    <>
-                      <p class="ocid-access__hint">
-                        Run this in a POSIX shell on the computer you want to add. It installs and
-                        starts the node service after approval.
+              <Show when={made().commands !== undefined}>
+                <details>
+                  <summary>Use the command line</summary>
+                  <Show
+                    when={made().commands}
+                    fallback={
+                      <p class="callout info">
+                        Configure the OpenClaw ID Discovery address on the Gateway to get a command.
                       </p>
-                      <pre class="ocid-node-dialog__command">
-                        <code>{commands().command}</code>
-                      </pre>
-                      <button
-                        type="button"
-                        class="btn btn--sm"
-                        onClick={() => void copy(commands().command)}
-                      >
-                        Copy command
-                      </button>
-                      <p class="ocid-access__hint">Already have OpenClaw installed?</p>
-                      <pre class="ocid-node-dialog__command">
-                        <code>{commands().installedCommand}</code>
-                      </pre>
-                      <button
-                        type="button"
-                        class="btn btn--sm"
-                        onClick={() => void copy(commands().installedCommand)}
-                      >
-                        Copy installed command
-                      </button>
-                    </>
-                  )}
-                </Show>
-              </details>
+                    }
+                  >
+                    {(commands) => (
+                      <>
+                        <p class="ocid-access__hint">
+                          Run this in a POSIX shell on the computer you want to add. It installs and
+                          starts the node service after approval.
+                        </p>
+                        <pre class="ocid-node-dialog__command">
+                          <code>{commands().command}</code>
+                        </pre>
+                        <button
+                          type="button"
+                          class="btn btn--sm"
+                          onClick={() => void copy(commands().command)}
+                        >
+                          Copy command
+                        </button>
+                        <p class="ocid-access__hint">Already have OpenClaw installed?</p>
+                        <pre class="ocid-node-dialog__command">
+                          <code>{commands().installedCommand}</code>
+                        </pre>
+                        <button
+                          type="button"
+                          class="btn btn--sm"
+                          onClick={() => void copy(commands().installedCommand)}
+                        >
+                          Copy installed command
+                        </button>
+                      </>
+                    )}
+                  </Show>
+                </details>
+              </Show>
               <p class="ocid-access__hint">
                 Keep this link private. It works once and expires in {countdown()}.
               </p>
@@ -195,11 +198,21 @@ function NodeDialogContent(props: NodeDialogProps) {
               Name and platform are self-reported. Review every command and capability before
               allowing access.
             </p>
+            <Show when={props.invite?.parentPeerKey}>
+              <p class="callout info">{roleText("linkedNodeReview")}</p>
+            </Show>
             <div class="callout info">
               <strong class="ocid-node-dialog__code">
-                {pending.verificationCode.slice(0, 3)}-{pending.verificationCode.slice(3)}
+                {pending.verificationCode.replace(/^(\d{3})(\d{3})$/, "$1-$2")}
               </strong>
-              <p>Compare all 6 digits with the node’s terminal. Approve only if they match.</p>
+              <Show
+                when={pending.verificationCode.includes("-")}
+                fallback={
+                  <p>Compare all 6 digits with the node’s terminal. Approve only if they match.</p>
+                }
+              >
+                <p>{roleText("compareNode")}</p>
+              </Show>
             </div>
             <For each={["commands", "caps"] as const}>
               {(kind) => (
@@ -278,7 +291,6 @@ function NodeDialogContent(props: NodeDialogProps) {
   );
 }
 
-/** The Control UI modal owns the shell, focus and dismissal; this page owns its content. */
 export function NodeDialog(props: NodeDialogProps) {
   return (
     <openclaw-modal-dialog

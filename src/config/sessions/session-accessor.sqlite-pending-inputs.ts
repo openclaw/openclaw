@@ -289,6 +289,24 @@ export function hasRegisteredSessionPendingInputOwner(
   );
 }
 
+export function projectLivePendingInputMedia(
+  databasePath: string,
+  row: SessionPendingInputRow,
+): SessionPendingInputRow {
+  const owner = owners.live.get(row.input_id);
+  if (
+    row.state !== "queued" ||
+    !owner?.redeliveredMedia ||
+    owner.consumed ||
+    owner.messageJson !== row.message_json ||
+    !hasRegisteredSessionPendingInputOwner(databasePath, row)
+  ) {
+    return row;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json, owner.redeliveredMedia);
+  return { ...row, message_json: JSON.stringify(message) };
+}
+
 export function listLiveSessionPendingInputs(
   databasePath: string,
   sessionKey: string,
@@ -731,10 +749,23 @@ export function resolveSessionPendingInputAppend(
   if (row) {
     assertPendingInputOwnerCurrent(owner);
   }
+  const input = parseSessionPendingInputMessage(
+    row?.message_json ?? owner.messageJson,
+    owner.redeliveredMedia,
+  );
+  const requesterSettleRecovery =
+    row?.origin_source_json &&
+    row.run_id.startsWith("announce:requester-settle:") &&
+    idempotencyKey === `${row.run_id}:user` &&
+    input.provenance?.kind === "inter_session" &&
+    input.provenance.sourceTool === "subagent_settle"
+      ? { runId: row.run_id, originSourceJson: row.origin_source_json }
+      : undefined;
   return {
     inputId: transcriptInputId,
-    message: parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson),
+    message: input,
     alreadyPromoted: !row,
+    requesterSettleRecovery,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),
   };

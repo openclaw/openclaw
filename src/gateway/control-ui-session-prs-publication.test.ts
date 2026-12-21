@@ -104,7 +104,6 @@ it("shows the bound original PR before any publication, independent of the check
   expect(result.branch).toBeUndefined();
   expect((await readOriginal()).pullRequests).toEqual(result.pullRequests);
 
-  // Status/head observations can advance while the prepared source stays unchanged.
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(Date.now() + 11_000);
   original = {
@@ -361,7 +360,6 @@ it("reads known merged heads without network access only for the same live sessi
     /source changed or closed/,
   );
 
-  // Identical session rows at the same path do not inherit a retired physical source's cache.
   await closeOpenClawAgentDatabaseByPathAsync(target.readSource.path);
   const replacement = `${target.readSource.path}.replacement`;
   await fs.copyFile(target.readSource.path, replacement);

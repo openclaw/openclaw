@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -221,7 +220,6 @@ it.each([
       expect(params).toMatchObject({ ...target, sessionId, lifecycleRevision });
       const result = await run(cancel);
       if (race === "retired owner") {
-        // Registry retirement cannot revoke cancellation that already settled.
         setActivePluginRegistry(createEmptyPluginRegistry());
       }
       return result;
@@ -274,7 +272,6 @@ it.each([
         expect(loadSessionEntry(target)?.lifecycleRunId).toBeUndefined();
       } else {
         if (race === "new run" || race === "compacted transcript") {
-          // The same chat gets the wake; its newer writer keeps the row.
           expect(context.broadcast).toHaveBeenCalledWith("chat", terminal, expect.anything());
         } else {
           expect(context.broadcast).not.toHaveBeenCalledWith("chat", terminal, expect.anything());

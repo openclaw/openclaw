@@ -10,7 +10,6 @@ import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillLibraryAuthoringPresentation } from "./authoring-presentation.js";
 import { validateSkillLibraryPath } from "./bundle.js";
 
-/** Model edits are named changes; unread binary resources retain their exact bytes and modes. */
 export function mergeSkillLibrarySupportFiles(
   current: readonly SkillLibraryFile[],
   upserts: readonly SkillLibraryFile[] = [],
@@ -63,12 +62,9 @@ type SkillLibraryAuthoringInput = {
   files?: SkillLibraryFile[];
   deleteFiles?: string[];
 };
-/** Host-held namespace capability; never persisted or reconstructed from session attribution. */
 export type SkillLibraryAuthoringCapability = SkillLibraryAuthoringPresentation & {
   target: "personal";
-  /** Set on a grant that only keeps the declaration of an earlier human turn. */
   expired?: true;
-  /** Gate for Workshop calls through the workspace-default wrapper, given the run's sandbox state. */
   assertWorkspaceCurrent?: (run?: { sandboxed?: boolean }) => void;
   bind: (context: AdmittedRunContext) => void;
   invoke: (

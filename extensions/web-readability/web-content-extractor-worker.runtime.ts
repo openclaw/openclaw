@@ -16,8 +16,6 @@ const pool = new WorkerTaskPool<WebContentExtractionRequest, WebContentExtractio
   sharedCompute: true,
 });
 
-export function extractInWorker(request: WebContentExtractionRequest) {
-  // Cancellation belongs to web-fetch: admitted extraction finishes within the existing
-  // HTML caps and its late result is discarded. Rare aborts do not terminate a worker.
-  return pool.run(request, { inputBytes: request.html.length * 2 });
+export function extractInWorker({ signal, ...request }: WebContentExtractionRequest) {
+  return pool.run(request, { signal, inputBytes: request.html.length * 2 });
 }

@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { Page } from "playwright";
 import { assert, expect, it } from "vitest";
 import type { ChatQueueItem } from "../lib/chat/chat-types.ts";
@@ -6,7 +7,11 @@ import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { navigateToControlUiSession } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  controlUiBundledGatewayUrl,
+  navigateToControlUiSession,
+} from "../test-helpers/control-ui-e2e-session-urls.ts";
+import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import {
   createChatFlowE2eSuite,
   controlUiSessionUrl,
@@ -28,6 +33,10 @@ import {
   countOutboxPayloads as payloadCount,
   stageOutboxAttachment as stage,
 } from "./chat-outbox-payloads.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const retainedText = "Mock Gateway: retained v3 Blob submission";
@@ -50,7 +59,6 @@ async function restoreInput(page: Page, gateway: Gateway, text: string, destinat
   await button(dialog, "Restore").click();
 }
 
-// Legacy metadata shares the v4 prefix but is not the current account's admitted queue.
 async function readQueue(page: Page): Promise<ChatQueueItem[]> {
   return paneFor(page).evaluate((element) => {
     const { state } = element as HTMLElement & { state: ChatPageHost };
@@ -68,6 +76,91 @@ async function readQueue(page: Page): Promise<ChatQueueItem[]> {
 }
 
 suite.define(() => {
+  it("retains saved recovery and the composer when its rows chunk fails, then recovers its actions", () =>
+    suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+      const gateway = await installMockGateway(page, { historyMessages: history });
+      await page.route("**/recovery-chunk-seed", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic recovery chunk fixture" }),
+      );
+      await page.goto(`${suite.server.baseUrl}recovery-chunk-seed`);
+      await page.evaluate((gatewayOwner) => {
+        sessionStorage.setItem(
+          `openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayOwner)}`,
+          JSON.stringify({
+            version: 2,
+            gatewayOwner,
+            sessions: {
+              "global\u0000agent:main": {
+                draft: "Saved input survives a missing recovery view",
+                draftRevision: 1,
+                updatedAt: 1,
+              },
+            },
+          }),
+        );
+      }, controlUiBundledGatewayUrl(suite.server.baseUrl));
+      const failure = await failControlUiModuleForDocuments(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/chat-outbox-recovery-content.tsx"),
+      );
+      let available = false;
+      await page.route("**/*", async (route) => {
+        if (route.request().headers()["x-openclaw-reachability-probe"] === "1" && !available) {
+          await route.fulfill({ status: 503 });
+          return;
+        }
+        await route.fallback();
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+      await waitForControlUiGatewayReady(page);
+      const pane = paneFor(page);
+      const composer = composerFor(page);
+      const recovery = pane.locator(".chat-outbox-recovery");
+      const error = recovery.locator(".lazy-view-error");
+      await error.waitFor();
+      expect(await error.textContent()).toContain("Failed to fetch dynamically imported module");
+      expect(failure.documentCount()).toBe(1);
+      await composer.fill("Keep editing while recovery is unavailable");
+      await waitForCommittedComposerDraft(
+        page,
+        "chat:v3:agent:main:main\u0000agent:main",
+        "Keep editing while recovery is unavailable",
+        0,
+      );
+      expect(
+        await page.evaluate((gatewayOwner) => {
+          const prefix = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}`;
+          return Object.keys(sessionStorage)
+            .filter((key) => key.startsWith(prefix))
+            .some((key) =>
+              sessionStorage.getItem(key)?.includes("Saved input survives a missing recovery view"),
+            );
+        }, controlUiBundledGatewayUrl(suite.server.baseUrl)),
+      ).toBe(true);
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      const reloaded = page.waitForEvent("domcontentloaded");
+      await error.locator(".lazy-view-error__action").click();
+      available = true;
+      await reloaded;
+      await waitForControlUiGatewayReady(page);
+      const row = recovery.locator(".chat-outbox-recovery-row", {
+        hasText: "Saved input survives a missing recovery view",
+      });
+      await row.waitFor();
+      expect(failure.documentCount()).toBe(2);
+      expect(await error.count()).toBe(0);
+      expect(await composer.inputValue()).toBe("Keep editing while recovery is unavailable");
+      await button(row, "Delete").click();
+      const dialog = page.locator("openclaw-modal-dialog");
+      await dialog
+        .getByText("Saved input survives a missing recovery view", { exact: true })
+        .waitFor();
+      await button(dialog, "Delete").click();
+      await row.waitFor({ state: "detached" });
+      expect(await composer.inputValue()).toBe("Keep editing while recovery is unavailable");
+      await expectRequestCountStable(gateway, "chat.send", 0);
+    }));
+
   it("preserves qualified and global v3 Blobs through migration, reload, explicit retries and independent retirement", () =>
     suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
       const pane = paneFor(page);
@@ -110,7 +203,6 @@ suite.define(() => {
         const reference = original.attachmentPayload;
         assert(reference, "Admission must own the Blob before migration");
         inputs.push({ ...destination, original, reference });
-        // Finish the durable clear before deleting v4's revision fence for the legacy seed.
         await waitForCommittedComposerDraft(page, draftScope, null, 0);
       }
       const [topic, global] = inputs;
@@ -121,7 +213,6 @@ suite.define(() => {
       await page.route("**/outbox-legacy-seed", (route) =>
         route.fulfill({ contentType: "text/html", body: "Synthetic v3 metadata seed" }),
       );
-      // Leave both composers before replacing metadata; no old writer races the legacy producer.
       await page.goto(`${suite.server.baseUrl}outbox-legacy-seed`);
       const legacyKey = await page.evaluate((retained) => {
         const first = retained[0]!;
@@ -286,7 +377,6 @@ suite.define(() => {
       await expect.poll(() => pane.locator(".chat-attachment-thumb").count()).toBe(1);
       expect(await readQueue(page)).toEqual([]);
       expect(await pane.locator(".chat-queue__item").count()).toBe(0);
-      // Recovery cannot overwrite the independently migrated durable draft.
       await composer.fill("");
       await button(pane, "Remove draft.txt").click();
       await waitForCommittedComposerDraft(page, "chat:v3:agent:main:main\u0000agent:main", null, 0);
@@ -323,4 +413,249 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe("Mock Gateway: newer independent draft");
       await expectRequestCountStable(gateway, "chat.send", 0);
     }));
+
+  it.each([
+    { label: "different bucket", destination: "agent:main:review", same: false },
+    {
+      label: "case-distinct sibling",
+      destination: "agent:main:matrix:direct:@alice:example.org:thread:$ab",
+      same: false,
+    },
+    {
+      label: "same opaque conversation",
+      destination: "agent:main:matrix:direct:@alice:example.org:thread:$Ab",
+      same: true,
+    },
+  ])(
+    "restores a recorded Blob only to its confirmed $label",
+    async ({ label, destination, same }) =>
+      suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+        const source = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+        const sourcePhysical = "recorded-source-physical";
+        const destinationPhysical = same ? sourcePhysical : "recorded-destination-physical";
+        const text = "Recorded Blob for confirmed recovery";
+        const gateway = await installMockGateway(page, {
+          sessionKey: source,
+          sessions: [
+            createControlUiSessionRow(source, "Recorded source", 1, { sessionId: sourcePhysical }),
+            ...(same
+              ? []
+              : [
+                  createControlUiSessionRow(destination, "Chosen destination", 2, {
+                    sessionId: destinationPhysical,
+                  }),
+                ]),
+          ],
+          historyMessages: history,
+          deferredMethods: ["chat.send"],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, source));
+        await waitForControlUiGatewayReady(page);
+        await paneFor(page)
+          .getByText("Mock Gateway: payload lifecycle proof.", { exact: true })
+          .waitFor();
+        await stage(page, text);
+        await button(paneFor(page), "Send message").click();
+        const first = await gateway.waitForRequest("chat.send");
+        expect(first.params).toMatchObject({
+          sessionKey: source,
+          sessionId: sourcePhysical,
+          message: text,
+          attachments: [outboxAttachment],
+        });
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        const original = (await readQueue(page))[0];
+        assert(original?.attachmentPayload && original.storageScope);
+        expect(original.routingSessionKey).toBe(source);
+        await expectOutboxPayload(page, original.attachmentPayload.key);
+        await page.route("**/recorded-recovery-seed", (route) =>
+          route.fulfill({ contentType: "text/html", body: "Synthetic recorded recovery fixture" }),
+        );
+        await page.goto(`${suite.server.baseUrl}recorded-recovery-seed`);
+        await page.evaluate((item) => {
+          const [gatewayOwner, recoveryScope] = JSON.parse(item.storageScope!) as [string, string];
+          const key = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`;
+          const store = JSON.parse(sessionStorage.getItem(key) ?? "null") as {
+            sessions: Record<string, { queue?: ChatQueueItem[]; updatedAt: number }>;
+            recovery: Record<string, unknown>;
+          };
+          const scopeKey = `${item.sessionKey}\u0000agent:${item.agentId}`;
+          const current = store.sessions[scopeKey];
+          if (!current?.queue?.some((row) => row.id === item.id)) {
+            throw new Error("Missing recorded source custody");
+          }
+          store.recovery[`confirmed:${item.id}`] = {
+            sourceVersion: 4,
+            sourceScopeKey: scopeKey,
+            session: { ...current, queue: [item] },
+          };
+          delete store.sessions[scopeKey];
+          sessionStorage.setItem(key, JSON.stringify(store));
+        }, original);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, destination));
+        await gateway.setOnline(true);
+        await waitForControlUiGatewayReady(page);
+        let retryPending = false;
+        try {
+          await restoreInput(
+            page,
+            gateway,
+            text,
+            same
+              ? /Add this saved copy to “Recorded source”/
+              : /Add this saved copy to “Chosen destination”/,
+          );
+          await expect
+            .poll(async () => (await readQueue(page)).some((item) => item.id === original.id))
+            .toBe(true);
+          await page.reload();
+          await waitForControlUiGatewayReady(page);
+          const retry = paneFor(page).getByRole("button", {
+            name: "Retry queued message",
+            exact: true,
+          });
+          await retry.waitFor();
+          await expectRequestCountStable(gateway, "chat.send", 0);
+          await expectOutboxPayload(page, original.attachmentPayload.key);
+          await retry.click();
+          const sent = await gateway.waitForRequest("chat.send");
+          retryPending = true;
+          const params = requireRecord(sent.params);
+          expect(params).toMatchObject({
+            sessionKey: destination,
+            sessionId: destinationPhysical,
+            message: text,
+            attachments: [outboxAttachment],
+          });
+          if (same) {
+            expect(params.idempotencyKey).toBe(original.sendRunId);
+          } else {
+            expect(params.idempotencyKey).not.toBe(original.sendRunId);
+          }
+          await expectOutboxPayload(page, original.attachmentPayload.key);
+          await gateway.resolveDeferred("chat.send");
+          retryPending = false;
+          await expect.poll(async () => (await readQueue(page)).length).toBe(0);
+          await expect.poll(() => payloadCount(page)).toBe(0);
+          await expectRequestCountStable(gateway, "chat.send", 1);
+          await page.screenshot({
+            path: path.join(
+              suite.artifactDir,
+              `recorded-recovery-${label.replaceAll(" ", "-")}.png`,
+            ),
+          });
+        } finally {
+          if (retryPending) {
+            await gateway.resolveDeferred("chat.send");
+          }
+        }
+      }),
+  );
+
+  it.each([
+    {
+      label: "original destination",
+      known: true,
+      message:
+        "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+    },
+    {
+      label: "unverifiable destination",
+      known: false,
+      message:
+        "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
+    },
+  ])("explains a restricted recovery's $label", ({ known, message }) =>
+    suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+      const source = "agent:main:original";
+      const destination = "agent:main:review";
+      const text = "Retained restricted recovery";
+      const gateway = await installMockGateway(page, {
+        sessionKey: destination,
+        sessions: [
+          createControlUiSessionRow(source, "Original destination", 1),
+          createControlUiSessionRow(destination, "Review destination", 2),
+        ],
+        historyMessages: history,
+      });
+      const gatewayOwner = controlUiBundledGatewayUrl(suite.server.baseUrl);
+      const recoveryScope = "e2e-recovery-scope";
+      const storageKey = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${recoveryScope}`;
+      await page.route("**/restricted-recovery-seed", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic restricted recovery fixture" }),
+      );
+      await page.goto(`${suite.server.baseUrl}restricted-recovery-seed`);
+      await page.evaluate(
+        (seed) => {
+          sessionStorage.setItem(
+            seed.storageKey,
+            JSON.stringify({
+              version: 4,
+              gatewayOwner: seed.gatewayOwner,
+              sessions: {},
+              recovery: {
+                restricted: {
+                  sourceVersion: 4,
+                  sourceScopeKey: seed.known ? `${seed.source}\u0000agent:main` : "unverifiable",
+                  session: {
+                    updatedAt: 1,
+                    queue: [
+                      {
+                        id: "restricted",
+                        text: seed.text,
+                        createdAt: 1,
+                        agentId: "main",
+                        ...(seed.known ? { sessionKey: seed.source } : {}),
+                        localCommandName: "compact",
+                        storageScope: JSON.stringify([seed.gatewayOwner, seed.recoveryScope]),
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          );
+        },
+        { storageKey, gatewayOwner, recoveryScope, source, known, text },
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, destination));
+      await waitForControlUiGatewayReady(page);
+      await restoreInput(page, gateway, text, /Review destination/);
+      const error = paneFor(page).locator(".chat-outbox-recovery__error");
+      await expect.poll(() => error.textContent()).toBe(message);
+      expect(await readQueue(page)).toEqual([]);
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      await expectRequestCountStable(gateway, "sessions.compact", 0);
+      await page.screenshot({
+        path: path.join(
+          suite.artifactDir,
+          `restricted-recovery-${known ? "known" : "unknown"}.png`,
+        ),
+      });
+      await page.reload();
+      await waitForControlUiGatewayReady(page);
+      await paneFor(page).getByText(text, { exact: true }).waitFor();
+      expect(
+        await page.evaluate(
+          (key) => JSON.parse(sessionStorage.getItem(key)!).recovery.restricted.session.queue[0].id,
+          storageKey,
+        ),
+      ).toBe("restricted");
+      expect(await readQueue(page)).toEqual([]);
+      if (known) {
+        await navigateToControlUiSession(page, source);
+        await restoreInput(page, gateway, text, /Original destination/);
+        await expect.poll(async () => (await readQueue(page)).length).toBe(1);
+        expect((await readQueue(page))[0]).toMatchObject({
+          id: "restricted",
+          sessionKey: source,
+          localCommandName: "compact",
+          sendState: "failed",
+        });
+      }
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      await expectRequestCountStable(gateway, "sessions.compact", 0);
+    }),
+  );
 });

@@ -1,4 +1,3 @@
-// Package update utility tests cover version ordering used by update reporting.
 import { describe, expect, it } from "vitest";
 import { comparePackageUpdateVersions, isPackageVersionDowngrade } from "./package-update-utils.js";
 

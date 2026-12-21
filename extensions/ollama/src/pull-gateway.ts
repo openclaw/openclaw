@@ -1,19 +1,17 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { findNormalizedProviderKey } from "openclaw/plugin-sdk/provider-model-metadata";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { OLLAMA_DEFAULT_BASE_URL } from "./defaults.js";
+import { normalizeModelRef } from "./model-ref.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import { resolveOllamaApiBase } from "./provider-models.js";
 
 const OLLAMA_PULL_START_METHOD = "ollama.pull.start";
 const OLLAMA_PULL_CANCEL_METHOD = "ollama.pull.cancel";
+const OLLAMA_PULL_SEARCH_METHOD = "ollama.pull.search";
 const OLLAMA_PULL_PROGRESS_EVENT = "plugin.ollama.pull.progress";
 
-// llmman and Ollama share the `/api/pull` stream, so one pull owner serves both. The llmman
-// default mirrors extensions/llmman/index.ts; a configured provider baseUrl wins for either.
-// Ollama ties a pull to its request, so closing the request stops the download. llmman starts
-// the download on a worker that outlives its request (handle_pull in llmman's
-// src/cmd/serve/ollama.rs), so closing the request only stops this Gateway from watching.
 const PULL_SERVERS = {
   llmman: {
     label: "llmman",
@@ -25,7 +23,7 @@ const PULL_SERVERS = {
 
 type PullProvider = keyof typeof PULL_SERVERS;
 
-const MAX_MODEL_REF_LENGTH = 512;
+const MAX_SEARCH_QUERY_LENGTH = 200;
 const PROGRESS_INTERVAL_MS = 200;
 
 function isPullProvider(value: unknown): value is PullProvider {
@@ -36,13 +34,14 @@ function invalid(message: string) {
   return { code: "INVALID_REQUEST", message } as const;
 }
 
-/**
- * Registers the Control UI's "Pull a model" methods. A pull is one request that stays open
- * until the server finishes, so nothing outlives its caller: progress goes to the requesting
- * connection only, a dropped request or Gateway connection closes the request, and a pull
- * stays cancellable only by the connection that started it. Closing the request cancels the
- * download on Ollama ("cancelled"); on llmman it only stops watching ("detached").
- */
+function resolvePullBaseUrl(config: OpenClawConfig, provider: PullProvider): string {
+  const providers = config.models?.providers;
+  const configured = readProviderBaseUrl(
+    providers?.[findNormalizedProviderKey(providers, provider) ?? provider],
+  );
+  return resolveOllamaApiBase(configured ?? PULL_SERVERS[provider].defaultBaseUrl);
+}
+
 export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
   const active = new Map<string, { controller: AbortController; connId: string | undefined }>();
 
@@ -57,7 +56,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         return undefined;
       }
       const pullId = typeof params.pullId === "string" ? params.pullId : "";
-      const model = typeof params.model === "string" ? params.model.trim() : "";
+      const model = normalizeModelRef(params.model);
       const provider = params.provider;
       if (!pullId || pullId.length > 128) {
         respond(false, undefined, invalid("pullId must be a non-empty string."));
@@ -67,7 +66,7 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         respond(false, undefined, invalid("provider must be llmman or ollama."));
         return undefined;
       }
-      if (!model || model.length > MAX_MODEL_REF_LENGTH || /[\s\p{Cc}]/u.test(model)) {
+      if (!model) {
         respond(false, undefined, invalid("Enter a model reference without spaces."));
         return undefined;
       }
@@ -76,16 +75,10 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
         return undefined;
       }
       const server = PULL_SERVERS[provider];
-      const providers = context.getRuntimeConfig().models?.providers;
-      const configured = readProviderBaseUrl(
-        providers?.[findNormalizedProviderKey(providers, provider) ?? provider],
-      );
-      const baseUrl = resolveOllamaApiBase(configured ?? server.defaultBaseUrl);
+      const baseUrl = resolvePullBaseUrl(context.getRuntimeConfig(), provider);
 
       const connId = client?.connId;
       const controller = new AbortController();
-      // Admitted plugin methods outlive their WebSocket, so the connection signal is how a
-      // dropped requester stops the download.
       const pullSignal = AbortSignal.any(
         [controller.signal, signal, client?.connectionSignal].filter(
           (candidate) => candidate !== undefined,
@@ -96,7 +89,6 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
       let lastSentAt = 0;
       let lastStatus: string | undefined;
       try {
-        // Setup code stays out of Gateway startup until someone pulls.
         const { pullOllamaModelCore } = await import("./setup-pull.js");
         const result = await pullOllamaModelCore({
           baseUrl,
@@ -154,6 +146,48 @@ export function registerOllamaPullGatewayMethods(api: OpenClawPluginApi) {
       }
       entry.controller.abort();
       return { cancelled: true };
+    },
+    { scope: "operator.admin" },
+  );
+
+  api.registerGatewayMethod(
+    OLLAMA_PULL_SEARCH_METHOD,
+    async ({ params, client, context, signal, respond }) => {
+      if (
+        !isRecord(params) ||
+        Object.keys(params).some((key) => key !== "provider" && key !== "query")
+      ) {
+        respond(false, undefined, invalid("Send provider and query."));
+        return undefined;
+      }
+      if (params.provider !== "llmman") {
+        respond(false, undefined, invalid("search is only available for llmman"));
+        return undefined;
+      }
+      const query = typeof params.query === "string" ? params.query.trim() : "";
+      if (!query || query.length > MAX_SEARCH_QUERY_LENGTH || /\p{Cc}/u.test(query)) {
+        respond(
+          false,
+          undefined,
+          invalid(
+            `query must be text of at most ${MAX_SEARCH_QUERY_LENGTH} characters without control characters.`,
+          ),
+        );
+        return undefined;
+      }
+      const { searchLlmmanModels } = await import("./pull-search.js");
+      const result = await searchLlmmanModels({
+        baseUrl: resolvePullBaseUrl(context.getRuntimeConfig(), "llmman"),
+        query,
+        signal: AbortSignal.any(
+          [signal, client?.connectionSignal].filter((candidate) => candidate !== undefined),
+        ),
+      });
+      if (!result.ok) {
+        respond(false, undefined, { code: "UNAVAILABLE", message: result.message });
+        return undefined;
+      }
+      return { models: result.models };
     },
     { scope: "operator.admin" },
   );

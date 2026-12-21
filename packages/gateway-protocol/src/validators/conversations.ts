@@ -114,6 +114,14 @@ export const validateUsersLinkEmailResult = createProtocolValidator(
   S.UsersLinkEmailResultSchema,
   Checks.isUsersLinkEmailResult,
 );
+export const validateUsersCreateParams = createProtocolValidator(
+  S.UsersCreateParamsSchema,
+  Checks.isUsersCreateParams,
+);
+export const validateUsersCreateResult = createProtocolValidator(
+  S.UsersCreateResultSchema,
+  Checks.isUsersCreateResult,
+);
 export const validateUsersMergeParams = createProtocolValidator(
   S.UsersMergeParamsSchema,
   Checks.isUsersMergeParams,

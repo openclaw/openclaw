@@ -125,7 +125,6 @@ it("retires stale duplicates without advancing their shared source", async () =>
   await page.poll();
   const source = onlySourcedLine(page.read().pendingLines.slice(0, 1)).source;
   revise(page, row, extended, [row, stale]);
-  // Expire cross-node matching so the survivor keeps its stale lifecycle.
   page.advance(2_000);
   page.show([stale]);
   const committed = onlySourcedLine(lines(page));

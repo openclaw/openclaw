@@ -3,8 +3,12 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { isAnthropicFamilyCacheTtlEligible } from "../../llm/providers/stream-wrappers/anthropic-family-cache-semantics.js";
 import type { Model } from "../../llm/types.js";
-import { resolveProviderCacheTtlEligibility } from "../../plugins/provider-runtime.js";
+import {
+  resolveProviderCacheTtlEligibility,
+  resolveProviderPromptCacheLifetimeMs,
+} from "../../plugins/provider-runtime.js";
 import type { ProviderCacheTtlEligibilityContext } from "../../plugins/provider-transport.types.js";
+import type { AgentMessage } from "../runtime/index.js";
 import type { SessionManagerCore } from "../sessions/session-manager-core.js";
 import {
   type CacheTtlContext,
@@ -35,7 +39,6 @@ export function isCacheTtlEligibleProvider(
     return pluginEligibility;
   }
   return (
-    // Config-only OpenAI-compatible providers have no hook; require an explicit opt-in.
     (route?.supportsPromptCacheKey === true &&
       (modelApi === "openai-responses" ||
         modelApi === "openai-completions" ||
@@ -50,11 +53,6 @@ export function isCacheTtlEligibleProvider(
   );
 }
 
-/**
- * Last cache touch of this session on the route: the transcript marker, moved forward by the
- * session's recorded prewarm (`SessionEntry.promptCacheKeepWarm`) when the reply it warmed is
- * in this transcript and the route matches. No marker means no clock, as before.
- */
 export function readLastCacheTtlTimestamp(
   sessionManager: Pick<SessionManagerCore, typeof sessionManagerReadCacheTtlTimestamp>,
   context?: CacheTtlContext,
@@ -78,20 +76,111 @@ export function readObservedPromptCacheTtlMs(
     if (entry.type !== "message" || entry.message.role !== "assistant") {
       continue;
     }
-    const message = entry.message;
-    if (message.provider !== route.provider || message.model !== route.model) {
-      return undefined;
-    }
-    if ((message.usage?.cacheWrite5m ?? 0) > 0) {
-      return 5 * 60_000;
-    }
-    if ((message.usage?.cacheWrite1h ?? 0) > 0) {
-      return 60 * 60_000;
+    const observed = observeReplyCacheTtl(entry.message, route);
+    if (observed !== "unwritten") {
+      return observed;
     }
   }
   return undefined;
 }
 
+/** A reply's written cache tier; 5m wins over 1h, another route ends the search. */
+function observeReplyCacheTtl(
+  message: {
+    provider?: string;
+    model?: string;
+    usage?: { cacheWrite5m?: number; cacheWrite1h?: number };
+  },
+  route: { provider: string; model: string },
+): number | undefined | "unwritten" {
+  if (message.provider !== route.provider || message.model !== route.model) {
+    return undefined;
+  }
+  if ((message.usage?.cacheWrite5m ?? 0) > 0) {
+    return 5 * 60_000;
+  }
+  if ((message.usage?.cacheWrite1h ?? 0) > 0) {
+    return 60 * 60_000;
+  }
+  return "unwritten";
+}
+
+/** The lifetime the route's configuration sets (OpenAI Responses), before observed tiers. */
+function resolveConfiguredPromptCacheLifetimeMs(params: {
+  model: Model;
+  retention: "none" | "short" | "long" | undefined;
+  promptCacheTtl: unknown;
+}): number | undefined {
+  return resolveOpenAIResponsesPromptCacheLifetimeMs(
+    params.model,
+    params.retention ?? "short",
+    params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
+      ? params.promptCacheTtl
+      : undefined,
+  );
+}
+
+/** The lifetime the route's provider plugin declares for an implicit cache, after observed tiers. */
+function resolveDeclaredPromptCacheLifetimeMs(
+  model: Model,
+  retention: "short" | "long" | undefined,
+): number | undefined {
+  return resolveProviderPromptCacheLifetimeMs({
+    provider: model.provider,
+    context: {
+      provider: model.provider,
+      modelId: model.id,
+      modelApi: model.api,
+      baseUrl: model.baseUrl,
+      ...(retention ? { cacheRetention: retention } : {}),
+    },
+  });
+}
+
+/**
+ * The route's prompt-cache lifetime as of replay history ending at its own reply: none when
+ * caching is off, else the configured OpenAI lifetime, else the tier its latest replies wrote.
+ */
+export function resolveReplayCacheLifetimeMs(params: {
+  model: Model;
+  route: { provider: string; model: string };
+  history: readonly AgentMessage[];
+  retention: "none" | "short" | "long" | undefined;
+  promptCacheTtl: unknown;
+}): number | undefined {
+  if (params.retention === "none") {
+    return undefined;
+  }
+  const configured = resolveConfiguredPromptCacheLifetimeMs(params);
+  if (configured !== undefined) {
+    return configured;
+  }
+  // An implicit cache holds what the route's own replies sent, so a declared lifetime needs one.
+  let served = false;
+  for (const message of params.history.toReversed()) {
+    if (message.role === "compactionSummary") {
+      break;
+    }
+    if (message.role !== "assistant") {
+      continue;
+    }
+    const observed = observeReplyCacheTtl(message, params.route);
+    if (observed !== "unwritten") {
+      return (
+        observed ??
+        (served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined)
+      );
+    }
+    served = true;
+  }
+  return served ? resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention) : undefined;
+}
+
+/**
+ * The idle lifetime of the route's prompt cache, for keep-warm and the cache countdown: the
+ * documented OpenAI Responses lifetime, else the write tier the session's own responses reported,
+ * else the lifetime the route's provider plugin declares.
+ */
 export function resolvePromptCacheLifetimeMs(params: {
   model: Model;
   route: { provider: string; model: string };
@@ -99,13 +188,12 @@ export function resolvePromptCacheLifetimeMs(params: {
   retention: "none" | "short" | "long" | undefined;
   promptCacheTtl: unknown;
 }): number | undefined {
+  if (params.retention === "none") {
+    return undefined;
+  }
   return (
-    resolveOpenAIResponsesPromptCacheLifetimeMs(
-      params.model,
-      params.retention ?? "short",
-      params.promptCacheTtl === "12h" || params.promptCacheTtl === "30m"
-        ? params.promptCacheTtl
-        : undefined,
-    ) ?? readObservedPromptCacheTtlMs(params.readBranch(), params.route)
+    resolveConfiguredPromptCacheLifetimeMs(params) ??
+    readObservedPromptCacheTtlMs(params.readBranch(), params.route) ??
+    resolveDeclaredPromptCacheLifetimeMs(params.model, params.retention)
   );
 }

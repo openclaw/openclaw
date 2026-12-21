@@ -27,7 +27,6 @@ import type { SampleVault } from "./vault.js";
 
 type Snapshot = Awaited<ReturnType<SampleVault["scan"]>>;
 type Resolution = Pick<RememberResult, "subject" | "subjectId" | "candidates">;
-/** One item's resolved subject plus, when it repeats saved knowledge, the claim it repeats. */
 export type PlannedItem = Resolution & { duplicateOf?: string; sameAs?: number };
 export type ClaimPayload = Omit<
   ClaimInput,
@@ -52,7 +51,6 @@ function matchesClaim(
   );
 }
 
-/** Preserve source precision and assertion scope instead of treating equal words as equal facts. */
 const assertionKey = (
   metadata: Pick<
     Envelope,
@@ -80,12 +78,10 @@ function itemAssertionKey(item: RememberItem) {
   return assertionKey({ ...item, assertion_origin: item.origin });
 }
 
-/** Match a suppressed item only when it made the same historical subject lookup. */
 export function legacyRememberRepeatKey(item: RememberItem): string {
   const subject = item.subject?.trim();
   const claim = [item.kind, normalize(item.text), itemAssertionKey(item)];
   if (subject) {
-    // Titles and aliases fold case. A literal record ID also makes an exact lookup.
     return JSON.stringify([
       claim,
       "named",
@@ -102,7 +98,6 @@ export function legacyRememberRepeatKey(item: RememberItem): string {
   ]);
 }
 
-/** A bare passage locator identifies bytes and lines, leaving the source origin unspecified. */
 const locatorFields = new Set(["path", "sha256", "start_line", "end_line", "quote"]);
 function isBareOccurrenceLocator(citation: Evidence): boolean {
   return Object.entries(citation).every(
@@ -110,7 +105,6 @@ function isBareOccurrenceLocator(citation: Evidence): boolean {
   );
 }
 
-/** Select the original passage without overwriting a different submitted origin. */
 function retainedOccurrenceEvidence(old: Envelope, before: Evidence, metadata: Envelope) {
   const evidence = metadata.evidence ?? [];
   const originalKey = citationKey(before, old.attribution);
@@ -137,8 +131,6 @@ function retainedOccurrenceEvidence(old: Envelope, before: Evidence, metadata: E
       (other) =>
         matches(locator, other) && citationKey(other, metadata.attribution) !== submittedKey,
     );
-  // A bare locator can hash to the original descriptor while also describing
-  // another source. Prefer an exact citation only if its submitted fields select it.
   if (
     compatible.some(
       (locator) =>
@@ -149,8 +141,6 @@ function retainedOccurrenceEvidence(old: Envelope, before: Evidence, metadata: E
     return { evidence, citation: originalKey };
   }
   const locator = compatible[0];
-  // Descriptor IDs and explicitly authored origin metadata must reach the
-  // encoder unchanged. Only a bare passage locator can inherit an origin.
   if (!locator || !compatible.every(isBareOccurrenceLocator)) {
     return undefined;
   }
@@ -176,7 +166,6 @@ function retainedOccurrenceEvidence(old: Envelope, before: Evidence, metadata: E
   };
 }
 
-/** A date-only correction keeps the original precision for redelivery of the same evidence. */
 function originalOccurrencePeriod(
   prior: LoadedRecord,
   next: ClaimInput,
@@ -220,7 +209,6 @@ function originalOccurrencePeriod(
   };
 }
 
-/** Keep the current occurrence and the original source period in separate fields. */
 export function applyClaimOccurrence(
   metadata: Envelope,
   input: ClaimInput,
@@ -243,12 +231,6 @@ export function applyClaimOccurrence(
   }
 }
 
-/**
- * Resolve one item's subject. A named subject uses exact ID/title/alias
- * lookup and never guesses; an omitted one is inferred from the `about` hint,
- * then the claim text, only when it names exactly one entity page and no
- * competing name.
- */
 function resolveRememberSubject(
   data: Snapshot,
   item: RememberItem,
@@ -276,12 +258,6 @@ function resolveRememberSubject(
   return { subject: "missing" };
 }
 
-/**
- * Plan one remember call against the current authorized snapshot.
- * Each item gets a subject resolution and, when an active claim with the same
- * normalized text, kind, linked subjects and assertion metadata exists (or an earlier item
- * in this call says the same thing), a duplicate marker so nothing is rewritten.
- */
 export function planRemember(
   data: Snapshot,
   active: LoadedRecord[],
@@ -302,19 +278,16 @@ export function planRemember(
     const assertion = itemAssertionKey(item);
     const partialDate = isOccurrencePeriod(item.occurred_at);
     const excerpt = item.excerpt ?? input.excerpt;
-    // Both saved and within-call duplicates must describe the same assertion.
     let current: LoadedRecord | undefined;
     let otherAttribution: LoadedRecord | undefined;
     const submittedDigest =
       partialDate && excerpt !== undefined ? occurrenceExcerptDigest(excerpt) : undefined;
-    // A null match means multiple corrections identify the remembered excerpt.
     let correction: LoadedRecord | null | undefined;
     for (const r of claims) {
       if (!matchesClaim(r, item.kind, text, entities)) {
         continue;
       }
       const stored = readClaimOccurrence(r.metadata);
-      // Older untagged claims used the top-level occurrence as their repeat key.
       const occurrence =
         stored || partialDate ? recordOccurrence(r.metadata, stored) : r.metadata.occurred_at;
       if (assertionKey(r.metadata, occurrence) === assertion) {
@@ -355,17 +328,11 @@ export function planRemember(
         correction = correction === undefined ? r : null;
       }
     }
-    // Prefer the matching current source, including an unverified current
-    // period that cannot be distinguished from a correction to a different day.
     const existing = current ?? correction ?? otherAttribution;
-    // Exact repeat inside this call collapses to its first occurrence.
-    // An unverified excerpt can still be compared exactly within this submission.
     const passage =
       partialDate && !submittedDigest && excerpt !== undefined ? { excerpt } : submittedDigest;
     const key = JSON.stringify([item.kind, text, entities, assertion, passage]),
       earlier = keys.indexOf(key);
-    // Only an insert can supply a within-call duplicate. A source-specific
-    // match against a correction does not cover another excerpt.
     keys.push(existing || (partialDate && passage === undefined) ? undefined : key);
     planned.push({
       ...resolution,
@@ -375,8 +342,7 @@ export function planRemember(
   return planned;
 }
 
-/** Shorten a long claim to a title at a word boundary. */
-function title(text: string): string {
+export function claimTitle(text: string): string {
   const clean = text.trim().replace(/\s+/gu, " ");
   if (clean.length <= 200) {
     return clean;
@@ -386,8 +352,6 @@ function title(text: string): string {
   return `${(space > 100 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-/** Build the claim one remembered item publishes, citing the retained excerpt.
- * An unmatched subject leaves the claim without entities; nothing is guessed. */
 export function claimPayload(
   item: RememberItem,
   plan: PlannedItem,
@@ -395,7 +359,7 @@ export function claimPayload(
   attribution: string,
 ): ClaimPayload {
   return {
-    title: title(item.text),
+    title: claimTitle(item.text),
     body: item.text,
     claim_kind: item.kind,
     assertion_origin: item.origin ?? "source",
@@ -410,7 +374,6 @@ export function claimPayload(
   };
 }
 
-/** Reconstruct the response from the decisions made when this save was accepted. */
 export function rememberOutput(
   plan: PlannedItem[],
   receipt: Receipt | null,

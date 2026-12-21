@@ -24,6 +24,7 @@ import {
   GitHubToolIdentitySchema,
 } from "./zod-schema.github-identity.js";
 import { MemorySearchSchema } from "./zod-schema.memory-search.js";
+import { ExecMachineNameSchema } from "./zod-schema.node-host.js";
 import {
   SandboxBrowserSchema,
   SandboxDockerSchema,
@@ -270,8 +271,7 @@ function addExecPolicyModeConflictIssue(
 
 const ToolExecSchema = z
   .strictObject(ToolExecBaseShape)
-  .superRefine(addExecPolicyModeConflictIssue)
-  .optional();
+  .superRefine(addExecPolicyModeConflictIssue);
 
 const ToolFsSchema = z
   .strictObject({
@@ -445,7 +445,9 @@ const AgentToolsSchema = z
     codeMode: CodeModeSchema,
     swarm: SwarmSchema,
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.safeExtend({
+      allowMachines: z.array(ExecMachineNameSchema).optional(),
+    }).optional(),
     openclaw: OpenClawToolConfigSchema,
     github: AgentGitHubToolIdentitySchema,
     fs: ToolFsSchema,
@@ -465,6 +467,33 @@ const AgentToolsSchema = z
   )
   .optional();
 
+const PUBLIC_CARD_IMAGE_PREFIX = "data:image/png;base64,";
+const PUBLIC_CARD_IMAGE_BYTES = 256 * 1024;
+const PUBLIC_CARD_IMAGE_CHARS =
+  PUBLIC_CARD_IMAGE_PREFIX.length + Math.ceil(PUBLIC_CARD_IMAGE_BYTES / 3) * 4;
+const PublicCardImageSchema = z
+  .string()
+  .max(PUBLIC_CARD_IMAGE_CHARS)
+  .refine((value) => {
+    if (!value.startsWith(PUBLIC_CARD_IMAGE_PREFIX) || value.length > PUBLIC_CARD_IMAGE_CHARS) {
+      return false;
+    }
+    const encoded = value.slice(PUBLIC_CARD_IMAGE_PREFIX.length);
+    const image = Buffer.from(encoded, "base64");
+    if (
+      image.length < 45 ||
+      image.length > PUBLIC_CARD_IMAGE_BYTES ||
+      image.toString("hex", image.length - 12) !== "0000000049454e44ae426082" ||
+      image.toString("base64") !== encoded ||
+      image.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452"
+    ) {
+      return false;
+    }
+    const width = image.readUInt32BE(16);
+    const height = image.readUInt32BE(20);
+    return width > 0 && height > 0 && width <= 2048 && height <= 2048;
+  }, "Use a base64 PNG data URI up to 256 KiB and 2048 pixels per side.");
+
 export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   nativeRuntimeConsent: z.array(z.string().trim().min(1)).optional(),
   memory: z
@@ -478,7 +507,18 @@ export const AgentEntrySchema = AgentEntryBaseSchema.extend({
   skillsLimits: AgentSkillsLimitsSchema,
   contextLimits: AgentContextLimitsSchema,
   identity: IdentitySchema,
-  groupChat: GroupChatSchema.unwrap().omit({ visibleReplies: true }).optional(),
+  publicCard: z
+    .strictObject({
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+      artwork: PublicCardImageSchema.optional(),
+    })
+    .optional(),
+  groupChat: GroupChatSchema.unwrap()
+    .omit({ visibleReplies: true, providerErrorDetails: true })
+    .optional(),
   sandbox: AgentSandboxSchema,
   tools: AgentToolsSchema,
 }).strict();
@@ -527,7 +567,7 @@ const ToolsObjectSchema = z
       })
       .optional(),
     elevated: ElevatedToolsSchema,
-    exec: ToolExecSchema,
+    exec: ToolExecSchema.optional(),
     openclaw: OpenClawToolConfigSchema,
     fs: ToolFsSchema,
     subagents: NestedToolPolicySchema,

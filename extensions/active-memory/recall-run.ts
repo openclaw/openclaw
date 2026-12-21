@@ -8,7 +8,6 @@ import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   cleanupSessionLifecycleArtifacts,
-  formatSqliteSessionFileMarker,
   parseSqliteSessionFileMarker,
   prepareSessionEntryPatch,
   rethrowIncognitoSessionError,
@@ -160,18 +159,13 @@ export async function runRecallSubagent(params: {
   const artifactSessionFile =
     persistedDir !== undefined ? path.join(persistedDir, `${subagentSessionId}.jsonl`) : undefined;
   const storePath = params.storePath;
-  const runtimeSessionFile = formatSqliteSessionFileMarker({
-    agentId: params.agentId,
-    sessionId: subagentSessionId,
-    storePath,
-  });
-  const runtimeSource: ActiveMemoryTranscriptSource = {
+  const runtimeSource = {
     agentId: params.agentId,
     sessionId: subagentSessionId,
     sessionKey: subagentSessionKey,
     storePath,
   };
-  const transcriptSources = [runtimeSource];
+  const transcriptSources: ActiveMemoryTranscriptSource[] = [runtimeSource];
 
   let harnessHasUsableMemoryResult = false;
   let harnessHasUnavailableMemorySearchResult = false;
@@ -219,7 +213,6 @@ export async function runRecallSubagent(params: {
         });
       }
     } catch (error) {
-      // Cleanup failure invalidates recall, independently of the completed agent outcome.
       attachPartialTimeoutData(error, { cleanupFailed: true });
       throw error;
     }
@@ -229,7 +222,6 @@ export async function runRecallSubagent(params: {
     const runtimeEntry: SessionEntry = {
       pluginOwnerId: params.api.id,
       sessionId: subagentSessionId,
-      sessionFile: runtimeSessionFile,
       updatedAt: Date.now(),
       ...(incognito ? { incognito: true } : {}),
     };
@@ -269,16 +261,10 @@ export async function runRecallSubagent(params: {
         sessionId: subagentSessionId,
         sessionKey: subagentSessionKey,
         agentId: params.agentId,
-        sessionTarget: {
-          agentId: params.agentId,
-          sessionId: subagentSessionId,
-          sessionKey: subagentSessionKey,
-          storePath,
-        },
+        sessionTarget: runtimeSource,
         messageChannel,
         messageProvider,
         senderId: params.senderId,
-        sessionFile: runtimeSessionFile,
         workspaceDir,
         agentDir,
         config: params.runtimeConfig,
@@ -301,10 +287,6 @@ export async function runRecallSubagent(params: {
         reasoningLevel: "off",
         silentExpected: true,
         authProfileFailurePolicy: "local",
-        // On subscription-only claude-cli setups, direct provider API calls
-        // either fail with a billing rejection or silently draw metered extra
-        // usage; route recall through the CLI backend so it runs on plan
-        // limits like the session's main turns.
         cliBackendDispatch: "subscription-auth",
         cleanupBundleMcpOnRunEnd: true,
         abortSignal: params.abortSignal,
@@ -322,8 +304,6 @@ export async function runRecallSubagent(params: {
     const agentMeta = result.meta.agentMeta;
     const activeSessionFile = normalizeOptionalString(agentMeta?.sessionFile);
     const marker = parseSqliteSessionFileMarker(activeSessionFile);
-    // The host validates successors against this binding. CLI results without
-    // sessionFile carry a native sessionId, not an OpenClaw transcript identity.
     const activeSessionId =
       marker?.sessionId ??
       (activeSessionFile === subagentSessionKey

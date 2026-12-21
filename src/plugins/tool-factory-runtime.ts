@@ -1,5 +1,6 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { withPluginExecCall } from "../agents/plugin-session-exec.js";
 import { captureToolReadReceipt, withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -11,7 +12,8 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
-import { getPluginInstance, runAdmittedPluginToolCall } from "./plugin-instance-scope.js";
+import { markPluginToolRefusedBeforeEntry } from "./plugin-instance-error.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -55,13 +57,18 @@ export function bindPluginToolCallbacks(
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const instance = record && getPluginInstance(record);
-  const authority = capturePluginLifecycleAuthority(registry, record, {
-    scopedRuntime: true,
-    admittedRuntime: true,
-  });
-  const invoke = <T>(run: () => T): T => {
-    if (!authority?.()) {
-      throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);
+  const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  const retainedAuthority =
+    instance && capturePluginLifecycleAuthority(registry, record, { admittedRuntime: true });
+  // Read while the plugin is admitted; a refused instance cannot serve a getter-backed name.
+  const toolName = tool.name;
+  const invokeChecked = <T>(run: () => T, retained: boolean): T => {
+    if (!authority?.() && !(retained && retainedAuthority?.())) {
+      // The lifecycle check covers a replaced, quiesced or retired instance before any tool code runs.
+      throw markPluginToolRefusedBeforeEntry(
+        new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`),
+        toolName,
+      );
     }
     assertInvocationCurrent?.();
     const result = run();
@@ -74,6 +81,10 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
+  const invoke = <T>(run: () => T): T =>
+    instance
+      ? instance.runToolCallback(registry, (retained) => invokeChecked(run, retained))
+      : invokeChecked(run, false);
   const verifyRead = readActions?.length ? entry.verifyRead : undefined;
   const executor = verifyRead ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
@@ -92,17 +103,19 @@ export function bindPluginToolCallbacks(
     if (pending) {
       await racePromiseWithAbortSignal(pending, signal);
     }
-    const run = () =>
-      invoke(() => {
-        const execute = (executionSignal?: AbortSignal) =>
-          executor
-            ? executor(toolCallId, params, executionSignal, onUpdate)
-            : tool.execute(toolCallId, params, executionSignal, onUpdate);
-        return signal ? runWithTrackedCancellation(signal, execute) : execute();
-      });
     const result = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
-      () => (instance ? runAdmittedPluginToolCall(instance, run) : run()),
+      () =>
+        invoke(() => {
+          const execute = (executionSignal?: AbortSignal) =>
+            executor
+              ? executor(toolCallId, params, executionSignal, onUpdate)
+              : tool.execute(toolCallId, params, executionSignal, onUpdate);
+          const dispatch = () => (signal ? runWithTrackedCancellation(signal, execute) : execute());
+          return entry.contextVersion === 2 && entry.workspaceAccess === "execute"
+            ? withPluginExecCall(assertInvocationCurrent ?? entry, signal, dispatch)
+            : dispatch();
+        }),
       registry,
     );
     const bound = bindPluginInlineViewInvocation(
@@ -118,12 +131,7 @@ export function bindPluginToolCallbacks(
   const callbacks = {
     execute: executeBound,
     ...(prepare
-      ? {
-          prepareArguments: (args: unknown) =>
-            instance
-              ? runAdmittedPluginToolCall(instance, () => invoke(() => prepare.call(tool, args)))
-              : invoke(() => prepare.call(tool, args)),
-        }
+      ? { prepareArguments: (args: unknown) => invoke(() => prepare.call(tool, args)) }
       : {}),
   };
   const wrapped = new Proxy<AnyAgentTool>(Object.create(Object.getPrototypeOf(tool)), {

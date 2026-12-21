@@ -1,9 +1,16 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
+import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
+import { capturePluginForcedRetirementObserver } from "./plugin-forced-retirement-observer.js";
 import { createPluginBackgroundRunner, createResumeSignal } from "./plugin-instance-background.js";
 import { createPluginInstanceBindings } from "./plugin-instance-bindings.js";
 import {
@@ -17,7 +24,6 @@ import {
 import {
   pluginInstanceState,
   createPluginInstanceCallRefusal,
-  isAdmittedPluginToolCall,
   pluginInvocationContext,
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
@@ -54,6 +60,8 @@ export { readPluginReplacementOperation } from "./plugin-replacement-operation.j
 
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
+
+const callTraces = new WeakMap<object, DiagnosticTraceContext>();
 
 function blocksServiceStop(call: PluginInstanceCall): boolean {
   return !call.ownerLifetime && !call.joinedByServiceStop;
@@ -191,10 +199,27 @@ export class PluginInstance {
     if (scoped) {
       return scoped.run(run);
     }
-    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
+    if (!this.accepting || this.owner?.revoked) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run);
+  }
+
+  // A retained turn may finish a tool call while ordinary admission is closed.
+  // Use a real call lease so nested callbacks share its lifetime, not the turn's.
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T {
+    if (
+      !this.accepting &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this)
+    ) {
+      return this.hasActiveCall
+        ? run(true)
+        : this.invoke(() => run(true), this.lease({ registry }));
+    }
+    return run(false);
   }
 
   runInRegistry<T>(
@@ -206,28 +231,10 @@ export class PluginInstance {
     if (current) {
       return this.invoke(run, { token: current.token, release: () => undefined });
     }
-    if ((!this.accepting || this.owner?.revoked) && !this.allowsClosedAdmissionCall()) {
+    if (!this.accepting || this.owner?.revoked) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run, this.lease({ registry, joinDisposal: options?.joinDisposal }));
-  }
-
-  private allowsClosedAdmissionCall(): boolean {
-    return (
-      isAdmittedPluginToolCall(this) &&
-      !this.owner?.revoked &&
-      !this.disposing &&
-      !this.controller.signal.aborted &&
-      pluginInvocationContext.getStore()?.retainedInstances?.includes(this) === true
-    );
-  }
-
-  /**
-   * Single admission decision for work an active turn already holds.
-   * Registry guards delegate retained-call admission here instead of restating it.
-   */
-  allowsAdmittedRuntimeCall(): boolean {
-    return this.hasActiveCall || this.allowsClosedAdmissionCall();
   }
 
   adopt<T>(value: T): T {
@@ -467,7 +474,6 @@ export class PluginInstance {
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
-    // Only an invocation that passed admission records custody; a refused lookup must not.
     pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
@@ -517,6 +523,14 @@ export class PluginInstance {
       ownerJoined: !cleanup && !joinDisposal,
       ownerLifetime: options.ownerLifetime,
     });
+    const trace =
+      areDiagnosticsEnabledForProcess() &&
+      hasInternalDiagnosticEventInterest("diagnostic.phase.completed", true)
+        ? getActiveDiagnosticTraceContext()
+        : undefined;
+    if (trace) {
+      callTraces.set(token, trace);
+    }
     return {
       token,
       release: () => {
@@ -741,6 +755,7 @@ export class PluginInstance {
         }
       });
       void settled.catch(() => {});
+      const observeForcedRetirement = capturePluginForcedRetirementObserver();
       const observed = new Promise<PluginInstanceDisposalResult>((resolve, reject) => {
         const timer = setTimeout(() => {
           const fact = {
@@ -748,6 +763,12 @@ export class PluginInstance {
             retainedConsumerCount: this.consumers.size,
           };
           this.forcedRetirement = true;
+          for (const [token, call] of this.calls) {
+            const trace = callTraces.get(token);
+            if (trace && !call.cleanup) {
+              observeForcedRetirement?.(this.pluginId, trace);
+            }
+          }
           this.abortDisposal(work);
           const error = new PluginInstanceDrainTimeoutError(
             `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms: ${fact.activeCallCount} still-running call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,

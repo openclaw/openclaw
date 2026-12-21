@@ -25,6 +25,13 @@ describe("applyResponsesServiceTierPricing", () => {
     ["GPT-6.2 Sol Fast doubles cost", "priority", "gpt-6.2-sol", 7.5],
     ["served Fast doubles cost", "fast", "gpt-6.2-sol", 7.5],
     ["served Fast keeps the GPT-5.5 rate", "fast", "gpt-5.5", 9.375],
+    [
+      "qualified Astra Ultrafast uses the standard premium",
+      "ultrafast",
+      "openai/gpt-6-astra",
+      22.5,
+    ],
+    ["dated Sol Ultrafast uses the standard premium", "ultrafast", "gpt-6.1-sol-2026-08-20", 22.5],
   ] as const)("%s", (_name, tier, modelId, expectedTotal) => {
     const value = usage();
     applyResponsesServiceTierPricing(value, tier, { id: modelId });

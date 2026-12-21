@@ -25,11 +25,9 @@ function assertValidConfig(next: Record<string, unknown>, action: string): OpenC
       `Config invalid after ${action} (${issue.path}: ${issue.message}).`,
     );
   }
-  // Validation materializes runtime defaults; the mutation must retain source shape.
   return next;
 }
 
-/** Applies a source-config path edit; a missing unset path skips the write. */
 export async function mutateConfigPath(
   path: string[],
   mutation: { action: "set"; value: unknown } | { action: "unset" },
@@ -56,7 +54,6 @@ export async function mutateConfigPath(
   }
 }
 
-/** Toggles plugin enablement from a chat command. */
 export async function setPluginEnabledFromCommand(params: {
   pluginId: string;
   action: "enable" | "disable";
@@ -83,7 +80,6 @@ export async function setPluginEnabledFromCommand(params: {
   });
 }
 
-/** Applies a channel allowlist edit through a plugin-provided config mutation hook. */
 export async function applyAllowlistConfigMutation(params: {
   accountId?: string | null;
   scope: "dm" | "group";

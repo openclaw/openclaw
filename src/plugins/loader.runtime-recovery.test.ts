@@ -15,6 +15,7 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { observeMainThreadFs } from "../test-utils/main-thread-fs-spies.test-support.js";
 import {
   getCurrentPluginMetadataSnapshot,
   setGatewayPluginMetadataSnapshot,
@@ -80,6 +81,52 @@ describe("runtime recovery", () => {
     registries.push(registry);
     return registry;
   }
+
+  it("prepares inbound bundled plugin fingerprints off the main thread", async () => {
+    expect(isMainThread).toBe(true);
+    const bundled = makePluginLoaderTempDir();
+    const plugin = writePlugin({
+      id: "bundled-inbound",
+      dir: path.join(bundled, "bundled-inbound"),
+      filename: "index.cjs",
+      registration: "",
+    });
+    fs.writeFileSync(path.join(plugin.dir, "resource.txt"), "bundled resource");
+    const input = {
+      config: {
+        plugins: {
+          allow: [plugin.id],
+          entries: { [plugin.id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      },
+    };
+    await withEnvAsync(
+      { OPENCLAW_BUNDLED_PLUGINS_DIR: bundled, OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined },
+      async () => {
+        await using cache = createPluginCache();
+        await withPluginCache(cache, async () => {
+          const metadata = loadPluginMetadataSnapshot(input);
+          using observer = observeMainThreadFs();
+          const registry = await createPreparedInboundRegistryLoader()(input, metadata);
+          expect(registry.plugins.find(({ id }) => id === plugin.id)).toMatchObject({
+            origin: "bundled",
+            status: "loaded",
+          });
+          expect(
+            observer
+              .stacks()
+              .filter(
+                ({ stack }) =>
+                  stack.includes("plugin-runtime-artifact-fingerprint") ||
+                  stack.includes("captureBundledEntryIdentitySync"),
+              )
+              .map(({ api, calls }) => ({ api, calls })),
+          ).toEqual([]);
+        });
+      },
+    );
+  });
 
   function resolveProbe(registry: PluginRegistry) {
     const tool = registry.tools
@@ -216,7 +263,7 @@ describe("runtime recovery", () => {
 
                 const loadInbound = createPreparedInboundRegistryLoader();
                 for (let pass = 0; pass < 2; pass++) {
-                  const inbound = withPluginRuntimeRegistryScope(restored, () =>
+                  const inbound = await withPluginRuntimeRegistryScope(restored, () =>
                     loadInbound({ ...context, allowGatewaySubagentBinding: true }, metadata),
                   );
                   expect(inbound).toBe(restored);
@@ -574,7 +621,38 @@ describe("module recovery", () => {
     writeEntry(1);
     expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
     resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
     writeEntry(2);
+    expect(getSharedPluginCodeReloadWarning(load())).toBe(
+      "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
+    );
+  });
+
+  it("still detects non-entry edits on reload for bundled plugins with state operations", () => {
+    const root = temp.make("bundled-operation-drift-");
+    const entry = path.join(root, "index.cjs");
+    const helperDir = path.join(root, "src");
+    const helper = path.join(helperDir, "handler.cjs");
+    fs.mkdirSync(helperDir, { recursive: true });
+    fs.writeFileSync(entry, "exports.handler = require('./src/handler.cjs');");
+    fs.writeFileSync(path.join(root, "state-operation-api.cjs"), "exports.ok = true;");
+    fs.writeFileSync(helper, "module.exports = { version: 1 };");
+    const load = () => {
+      const created = newInstance("bundled-operation-drift", {
+        origin: "bundled",
+        source: entry,
+        rootDir: root,
+      });
+      created.loadModule(entry);
+      return created;
+    };
+
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    expect(getSharedPluginCodeReloadWarning(load())).toBeUndefined();
+    resetPluginCache();
+    fs.writeFileSync(helper, "module.exports = { version: 2 };");
     expect(getSharedPluginCodeReloadWarning(load())).toBe(
       "Bundled plugin code remains loaded. Restart the Gateway to load edited code.",
     );

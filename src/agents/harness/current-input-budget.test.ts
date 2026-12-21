@@ -3,8 +3,6 @@ import type { MediaFact } from "../../media/media-facts.js";
 import { readMediaBuffer } from "../../media/store.js";
 import { fitOversizedCurrentInput } from "./current-input-budget.js";
 
-// Shape of a hook agent message: instruction, opening untrusted-content marker,
-// a large body, the closing marker, then trailing run guidance.
 const instruction = "Reply with exactly ZEBRA-4217.";
 const prompt =
   `${instruction}\n<<<EXTERNAL_UNTRUSTED_CONTENT id="a1">>>\n${"b".repeat(20_000)}` +

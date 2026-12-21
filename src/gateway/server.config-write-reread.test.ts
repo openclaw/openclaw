@@ -11,8 +11,6 @@ import {
 import { getRuntimeConfig } from "../config/io.runtime.js";
 import { invalidateConfigGetResponseCache } from "./config-get-response.js";
 
-// The first write validates and reenters config.get inside the write hook;
-// fixture restoration separately joins config.apply and waits for the reload.
 const CONFIG_WRITE_TIMEOUT_MS = 45_000;
 
 describe("gateway config canonical rereads", () => {

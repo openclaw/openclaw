@@ -9,7 +9,6 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMantleAnthropicStreamFn } from "./mantle-anthropic.runtime.js";
 
-// Keep real defaults for the payload boundary proof; only synthetic cases replace them.
 vi.mock("@anthropic-ai/sdk", { spy: true });
 vi.mock("openclaw/plugin-sdk/llm", { spy: true });
 afterEach(() => vi.resetAllMocks());
@@ -120,18 +119,25 @@ describe("createMantleAnthropicStreamFn", () => {
     );
     const result = createMantleAnthropicStreamFn()(model, context, options);
     expect(result).toBe(resultStream);
+    const streamOptions = firstStreamOptions(model, context);
+    const guardedFetch = vi.fn() as unknown as typeof globalThis.fetch;
+    const createClient = streamOptions.createClient as (options: {
+      fetch: typeof globalThis.fetch;
+      maxRetries: 0;
+    }) => unknown;
+    const client = requireRecord(createClient({ fetch: guardedFetch, maxRetries: 0 }), "client");
     const clientOptions = requireRecord(clientMock.mock.calls[0]?.[0], "client options");
     expect(clientOptions).toMatchObject({
       apiKey: null,
       authToken: "bedrock-bearer-token",
       baseURL: "https://bedrock-mantle.us-east-1.api.aws/anthropic",
-      fetch: expect.any(Function),
+      fetch: guardedFetch,
+      maxRetries: 0,
     });
+    expect(streamOptions).not.toHaveProperty("client");
     expect(JSON.stringify(clientOptions.defaultHeaders)).toBe(
       '{"accept":"application/json","anthropic-dangerous-direct-browser-access":"true","anthropic-beta":"fine-grained-tool-streaming-2025-05-14","X-Test":"model-header","X-Caller":"caller-header"}',
     );
-    const streamOptions = firstStreamOptions(model, context);
-    const client = requireRecord(streamOptions.client, "stream client");
     expect(requireRecord(client.options, "stream client options").authToken).toBe(
       "bedrock-bearer-token",
     );
@@ -216,6 +222,13 @@ describe("createMantleAnthropicStreamFn", () => {
     });
   });
 
+  it.each(["claude-opus-5-6", "claude-sonnet-5-6"])("defaults %s to adaptive medium", (id) => {
+    expect(captureStreamOptions(createReasoningModel(id, id))).toMatchObject({
+      thinkingEnabled: true,
+      effort: "medium",
+    });
+  });
+
   it("defaults Mythos 5 to adaptive high reasoning", () => {
     const options = captureStreamOptions(
       createReasoningModel("claude-mythos-5", "Claude Mythos 5", {
@@ -226,5 +239,73 @@ describe("createMantleAnthropicStreamFn", () => {
     expect(options).toMatchObject({ thinkingEnabled: true, effort: "high", maxTokens: 1_000 });
     expect(options).not.toHaveProperty("thinkingBudgetTokens");
     expect(options.temperature).toBeUndefined();
+  });
+
+  it("applies transport effort only on omission for the admitted Claude families", async () => {
+    vi.resetModules();
+    vi.doMock("./model-profiles/claude-effort.generated.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./model-profiles/claude-effort.generated.js")>()),
+      MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL: "medium",
+    }));
+    try {
+      const { createMantleAnthropicStreamFn: create } =
+        await import("./mantle-anthropic.runtime.js");
+      const send = create();
+      async function capture(id: string, reasoning?: SimpleStreamOptions["reasoning"]) {
+        let payload: unknown;
+        const events = await send(
+          createReasoningModel(id, id),
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          {
+            apiKey: "synthetic-test-key",
+            maxTokens: 1000,
+            temperature: 0.2,
+            reasoning,
+            onPayload: (request) => {
+              payload = request;
+              throw new Error("payload captured before network");
+            },
+          },
+        );
+        await events.result();
+        return requireRecord(payload, "Mantle payload");
+      }
+      for (const id of [
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+      ]) {
+        const request = await capture(id);
+        expect(request).toMatchObject({
+          model: `anthropic.${id}`,
+          max_tokens: 1000,
+          thinking: { type: "adaptive" },
+          output_config: { effort: "medium" },
+        });
+        expect(request).not.toHaveProperty("temperature");
+        expect((await capture(id, "high")).output_config).toMatchObject({ effort: "high" });
+        expect((await capture(id, "minimal")).output_config).toMatchObject({ effort: "low" });
+      }
+      for (const id of [
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+      ]) {
+        expect((await capture(id, "off")).output_config).toMatchObject({ effort: "low" });
+      }
+      for (const level of ["max", "xhigh"] as const) {
+        expect((await capture("claude-mythos-preview", level)).output_config).toMatchObject({
+          effort: "high",
+        });
+      }
+      expect(await capture("claude-opus-5", "off")).not.toHaveProperty("output_config");
+      expect(await capture("claude-opus-4-7")).not.toHaveProperty("output_config");
+    } finally {
+      vi.doUnmock("./model-profiles/claude-effort.generated.js");
+      vi.resetModules();
+    }
   });
 });

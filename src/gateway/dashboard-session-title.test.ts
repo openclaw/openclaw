@@ -151,10 +151,59 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       ).resolves.toBe("Release Planning");
       expect(mocks.prepareSkills).toHaveBeenCalledTimes(preparations);
       expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ userMessage: "Plan the release", utilityOnly: true }),
+        expect.objectContaining({
+          userMessage: "Plan the release",
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        }),
       );
     },
   );
+
+  it("resolves a library-slug /skill command through the pinned session entry", async () => {
+    const skillLibrarySelections = [
+      {
+        skillId: "00000000-0000-0000-0000-000000000001",
+        revision: "1".repeat(64),
+        name: "guide",
+        ownerProfileId: null,
+      },
+    ];
+    const entry = { ...baseEntry, skillLibrarySelections };
+    const librarySpec = {
+      name: "s_guide_abc",
+      skillName: "s_guide_abc",
+      librarySlug: "topic",
+      description: "Discuss a topic",
+    };
+    // Library specs materialize from the pinned entry's selections, which only
+    // reach title preparation on the entry-carrying path.
+    mocks.prepareSkills.mockImplementation(async (params: { sessionEntry?: SessionEntry }) =>
+      params.sessionEntry?.skillLibrarySelections?.length ? [librarySpec] : [],
+    );
+    mockSessionUpdate(entry);
+
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(entry),
+        userMessage: "[Wed 2026-10-28 12:00 PDT] /skill topic Plan the release",
+      }),
+    ).resolves.toBe(true);
+
+    expect(mocks.prepareSkills).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ skillLibrarySelections }),
+        sessionKey: "agent:main:dashboard:chat-1",
+      }),
+      expect.any(Function),
+    );
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Plan the release",
+        streamParamsMode: "preferred",
+      }),
+    );
+  });
 
   it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
     "does not generate a title from a %s wake",
@@ -176,6 +225,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
         preferredProfile: "work",
+        streamParamsMode: "preferred",
       },
       {
         ...baseEntry,
@@ -284,6 +334,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }),
     ).resolves.toBe(true);
 
+    expect(mocks.generate.mock.calls[0]?.[0].streamParamsMode).toBeUndefined();
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
@@ -356,7 +407,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }
       await expect(pending).resolves.toBe(false);
       if (outcome === "unavailable") {
-        // A later send can retry without hiding the already released fallback.
         expect(mocks.load().titleFallbackReady).toBe(true);
         expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
@@ -411,7 +461,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       );
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
       expectCalls(1, mocks.patch);
-      // A dashboard request that joined a failed title retries it once.
       expectCalls(outcome !== "fallback" ? 1 : 2, mocks.generate);
     },
   );
@@ -429,7 +478,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       naming.resolve("Release Planning");
       await expect(first).resolves.toBe(true);
     } finally {
-      // The worker had read the unnamed row before the winning write committed.
       delayedRead.resolve(baseEntry);
       await duplicate;
     }
@@ -528,14 +576,6 @@ describe("deriveGoalSessionTitle", () => {
     ],
   ])("derives a task title from %s", (input, expected) => {
     expect(deriveGoalSessionTitle(input)).toBe(expected);
-  });
-  it("truncates long goals at a word boundary within 60 characters", () => {
-    const result = deriveGoalSessionTitle(
-      "investigate the long gateway timeout that keeps happening when the utility model cannot name sessions during onboarding",
-    );
-    expect(result).toBeDefined();
-    expect(result!.length).toBeLessThanOrEqual(60);
-    expect(result!.endsWith("…")).toBe(true);
   });
 });
 

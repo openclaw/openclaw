@@ -53,9 +53,9 @@ openclaw tui --local
 - Chat log: user messages, assistant replies, system notices, tool cards.
 - On terminals with hyperlink support, Markdown links open their authored destination, including wrapped links and URL-shaped labels.
 - On terminals with image support, image attachments appear as inline previews in messages and tool output.
-- Status line: connection/run state (connecting, running, streaming, idle, error).
+- Status line: connection/run state (connecting, running, working, idle, error).
 - Footer: agent + session + model + goal state + think/fast/verbose/trace/reasoning + token counts + deliver.
-- Input: text editor with autocomplete.
+- Input: text editor with autocomplete and emoji shortcodes. Type a complete shortcode such as `:heart:` to insert the Unicode emoji on the closing `:`, or type `:` plus at least two characters (such as `:hea`) for suggestions (`Tab` or `Enter` inserts, `Esc` dismisses). Code, URLs, slash commands, `!` shell lines, escaped shortcodes, pasted text, and unknown names stay literal.
 
 ## Mental model: agents + sessions
 
@@ -71,7 +71,7 @@ openclaw tui --local
 - If the session has a [goal](/tools/goal), the footer shows its compact state:
   `Pursuing goal`, `Goal paused (/goal resume)`, `Goal blocked (/goal resume)`, or `Goal achieved`.
 - When started without `--session`, gateway-mode TUI resumes the last selected session. The gateway, agent, and session scope must match, and that session must still exist. Passing `--session`, `/session`, `/new`, or `/reset` remains explicit.
-- If the remembered chat cannot be checked, the TUI temporarily shows Home without forgetting that chat. A healthy reconnect tries it again. Choosing a session explicitly, including Home, cancels that retry. An initial `--message` waits for the remembered chat and is sent once after a healthy reconnect restores it. If that reconnect finds the remembered chat no longer exists, the TUI stays on Home and reports that the initial message was not sent. An explicit session selection still takes precedence.
+- If the remembered chat cannot be checked, the TUI temporarily shows Home without forgetting that chat. A healthy reconnect tries the same chat again, even if another terminal has since selected a different chat. Choosing a session explicitly in this TUI, including Home, cancels that retry. An initial `--message` waits for the remembered chat and is sent once after a healthy reconnect restores it. If that reconnect finds the remembered chat no longer exists, the TUI stays on Home and reports that the initial message was not sent. An explicit session selection still takes precedence.
 - Session details and remembered-session restoration keep the selected agent and exact conversation, even when another agent has the same session name. After reconnecting, metadata from the previous connection is discarded.
 - Bare `global` selects the agent's Home: `agent:<id>:main` in per-sender scope, or `global` in global scope. An explicit `agent:<id>:global` selects that stored conversation when it exists. If an exact history read confirms it is absent, the legacy alias selects the same agent's Home. History errors never select a fallback conversation.
 - Unsent drafts stay with their chat while the TUI is open. Switch back to continue a draft. Text typed after a picker selection goes to the selected chat; text typed while `/new` opens a chat stays in the new chat’s editor.
@@ -89,7 +89,7 @@ openclaw tui --local
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion, thinking visibility, and emoji shortcodes. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 

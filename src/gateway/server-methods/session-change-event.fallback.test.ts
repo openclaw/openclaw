@@ -14,7 +14,7 @@ import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-ag
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import type { SerializedGatewayFrame } from "../serialized-json.js";
+import { SerializedGatewayFrame } from "../serialized-json.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
 import { createGatewayConnectionState } from "../server-connection-state.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -278,3 +278,96 @@ it.each(["main", "global"])(
     });
   },
 );
+
+it("reuses shared payload segment buffers across distinct audiences in emitSessionsChanged and fallback broadcasts", async () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+  const sessionKey = "agent:main:dashboard:reuse-envelope";
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    agentId: "main",
+    store: { [sessionKey]: { sessionId: "reuse-session", updatedAt: 1, label: "Shared" } },
+  });
+  const connection = createGatewayConnectionState({
+    scheduler: createTestGatewayScheduler(),
+    bootId: "reuse-proof",
+    cfg,
+  });
+  const detach = connection.attachSessionRowProjection(projection);
+  const deliveredA: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const deliveredB: Array<string | Buffer | SerializedGatewayFrame> = [];
+  const clientA = {
+    connId: "conn-a",
+    preparedRecipientProfileId: "user-a",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: ["session-row-deltas"],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredA.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  const clientB = {
+    connId: "conn-b",
+    preparedRecipientProfileId: "user-b",
+    usesSharedGatewayAuth: false,
+    connect: {
+      ...gatewayConnect(
+        ["operator.admin"],
+        { id: "openclaw-control-ui", mode: "ui", version: "1" },
+        4,
+      ),
+      caps: [],
+    },
+    socket: createInertGatewayTestSocket((frame) => {
+      deliveredB.push(frame);
+    }),
+  } satisfies GatewayWsClient;
+  connection.clients.add(clientA);
+  connection.clients.add(clientB);
+  const connIds = new Set(["conn-a", "conn-b"]);
+  const context = {
+    broadcastToConnIds: connection.broadcastToConnIds,
+    getRuntimeConfig: () => cfg,
+    ...bindSessionRowProjection({}, () => projection),
+    getSessionEventSubscriberConnIds: () => connIds,
+  };
+  try {
+    // 1. emitSessionsChanged (session-change-event.ts:239)
+    emitSessionsChanged(context, { sessionKey, reason: "rename" });
+    await flushPendingSessionsChangedEvents(context);
+    expect(deliveredA).toHaveLength(1);
+    expect(deliveredB).toHaveLength(1);
+    const changeA = deliveredA[0];
+    const changeB = deliveredB[0];
+    expect(changeA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(changeB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((changeA as SerializedGatewayFrame).segments[1]).toBe(
+      (changeB as SerializedGatewayFrame).segments[1],
+    );
+
+    // 2. Fallback broadcastToConnIds without explicit prepareSessionProjection (server-connection-state.ts:190)
+    connection.broadcastToConnIds(
+      "sessions.changed",
+      { sessionKey, agentId: "main", reason: "patch", ts: 2 },
+      connIds,
+    );
+    expect(deliveredA).toHaveLength(2);
+    expect(deliveredB).toHaveLength(2);
+    const fallbackA = deliveredA[1];
+    const fallbackB = deliveredB[1];
+    expect(fallbackA).toBeInstanceOf(SerializedGatewayFrame);
+    expect(fallbackB).toBeInstanceOf(SerializedGatewayFrame);
+    expect((fallbackA as SerializedGatewayFrame).segments[1]).toBe(
+      (fallbackB as SerializedGatewayFrame).segments[1],
+    );
+  } finally {
+    await flushPendingSessionsChangedEvents(context);
+    detach();
+    projection.dispose();
+  }
+});

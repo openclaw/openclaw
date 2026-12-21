@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Export versioned CI evidence from existing Vitest resource receipts; no test execution.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { collectTestObservations } from "./lib/ci-test-observations.mjs";

@@ -1,4 +1,3 @@
-// WebSocket message-handler health tests cover post-connect startup-unavailable and health-gated dispatch.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
@@ -24,6 +23,7 @@ import {
   ensureProfileForEmail,
   ensureProfileForTailscaleIdentity,
 } from "../../../state/user-profiles.js";
+import { expectPartialCall } from "../../../test-utils/expect-partial-call.js";
 import { observeMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createOpenClawTestState,
@@ -1011,14 +1011,12 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
         expect.objectContaining({ timeZone: "Europe/Vienna" }),
         { pending: true },
       );
-      expect(createAuthenticatedGitHubIdentitySyncMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          authResult: expect.objectContaining({ method: "trusted-proxy" }),
-          authConfig: expect.objectContaining({
-            trustedProxy: expect.objectContaining({ userHeader: "x-forwarded-user" }),
-          }),
+      expectPartialCall(createAuthenticatedGitHubIdentitySyncMock, {
+        authResult: expect.objectContaining({ method: "trusted-proxy" }),
+        authConfig: expect.objectContaining({
+          trustedProxy: expect.objectContaining({ userHeader: "x-forwarded-user" }),
         }),
-      );
+      });
       expect(first.harness.client).not.toHaveProperty("authenticatedGitHubIdentitySync");
       const profileId = first.presence.user?.id;
       expect(first.presence.user).toEqual({
@@ -1153,11 +1151,9 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           authenticatedUserProfile: { hasAvatar: true, updatedAt: adoptedUpdatedAt },
         });
       });
-      expect(createAuthenticatedGitHubIdentitySyncMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          authResult: expect.objectContaining({ method: "tailscale", user: "ada@passkey" }),
-        }),
-      );
+      expectPartialCall(createAuthenticatedGitHubIdentitySyncMock, {
+        authResult: expect.objectContaining({ method: "tailscale", user: "ada@passkey" }),
+      });
     });
   });
 
@@ -1199,11 +1195,9 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
           expect(localUserIngressFor(harness.client)).toMatchObject({
             facts: { invoker: { state: "unknown" } },
           });
-          expect(createAuthenticatedGitHubIdentitySyncMock).toHaveBeenCalledWith(
-            expect.objectContaining({
-              authResult: expect.objectContaining({ method: "tailscale", user: "ada@github" }),
-            }),
-          );
+          expectPartialCall(createAuthenticatedGitHubIdentitySyncMock, {
+            authResult: expect.objectContaining({ method: "tailscale", user: "ada@github" }),
+          });
           expect(sync).toHaveBeenCalledOnce();
         });
         const initialPresence = upsertPresenceMock.mock.calls.find(
@@ -1784,7 +1778,6 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     const client = harness.client as GatewayWsClient;
     expect(client.internal?.isLocalClient).toBe(true);
     expect(client.authPolicy?.authMethod).toBe("none");
-    // Gateway startup creates the owner profile for an authless Gateway.
     await ensureCanonicalGatewayOwnerProfile("Owner");
     const admitted = await prepareGatewayOperatorRunAuthority({
       client,

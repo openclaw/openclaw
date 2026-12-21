@@ -1,10 +1,9 @@
-// The recovery kit as Make reachable shows it once: the kit
-// code and its facts, save options (download, print/PDF, copy) and
-// the "saved" checkbox. A save action that succeeds counts as saved.
+import "./recovery-kit.css";
 import { createSignal, Show } from "solid-js";
 import {
   downloadRecoveryKit,
   printRecoveryKit,
+  recoveryKitCopyText,
   type RecoveryKitDetails,
 } from "../../lib/openclaw-id/kit-export.ts";
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
@@ -15,22 +14,21 @@ import { Checkbox } from "../solid/checkbox.tsx";
 import { Icon } from "../solid/icon.tsx";
 import { RecoveryAccountField, RecoveryCodeField } from "./recovery-kit-form.tsx";
 
-/** The kit, its save options and the "I've saved it" checkbox. */
 export function RecoveryKitPanel(props: {
   details: RecoveryKitDetails;
   accountEmail?: string | null;
   saved: boolean;
   onSaved: (saved: boolean) => void;
+  onExported?: () => void;
 }) {
   let copyLabel!: HTMLSpanElement;
   const [downloaded, setDownloaded] = createSignal(false);
   const [printed, setPrinted] = createSignal(false);
-  // Marks the kit saved after a save action, as ticking the box does.
   const save = async (action: () => boolean | Promise<boolean>, onSuccess?: () => void) => {
     try {
       if (await action()) {
         onSuccess?.();
-        props.onSaved(true);
+        props.onExported?.();
       } else {
         showToast({ severity: "error", message: t("openclawId.kitActionUnavailable") });
       }
@@ -105,7 +103,7 @@ export function RecoveryKitPanel(props: {
           class="btn btn--sm"
           onClick={(event) =>
             void save(() =>
-              handleCopyButton(event, props.details.kit.text, t("common.copy"), {
+              handleCopyButton(event, recoveryKitCopyText(props.details), t("common.copy"), {
                 label: copyLabel,
               }),
             )

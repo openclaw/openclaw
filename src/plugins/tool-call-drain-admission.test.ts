@@ -1,5 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { createRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createOwnedInstance } from "./plugin-instance.test-support.js";
@@ -35,7 +34,7 @@ function createToolFixture(id: string, options: { activated?: boolean } = {}) {
     instance,
     scope,
     tool,
-    turn: scope.run(() => AsyncLocalStorage.snapshot()),
+    turn: <T>(run: () => T) => scope.run(run),
     async release() {
       scope.release();
       work.release();
@@ -66,19 +65,6 @@ it("keeps a turn's resolved tool callable while the plugin drains", async () => 
   }
 });
 
-it("still refuses a tool call that would start fresh work during a drain", async () => {
-  const fixture = createToolFixture("tool-drain-fresh");
-  try {
-    fixture.instance.quiesce();
-    await expect(fixture.turn(() => fixture.tool.execute("call-1", {}))).rejects.toThrow(
-      "was reloaded or disabled",
-    );
-    expect(fixture.instance.ordinaryCallCount).toBe(0);
-  } finally {
-    await fixture.release();
-  }
-});
-
 it("does not treat a refused invocation as prior tool admission", async () => {
   const fixture = createToolFixture("tool-drain-refused");
   try {
@@ -91,32 +77,6 @@ it("does not treat a refused invocation as prior tool admission", async () => {
     );
     expect(fixture.instance.ordinaryCallCount).toBe(0);
     expect(fixture.instance.retainedWorkCount).toBe(0);
-  } finally {
-    await fixture.release();
-  }
-});
-
-it("delegates retained-tool admission to the owning instance", async () => {
-  const fixture = createToolFixture("tool-drain-owner", { activated: true });
-  try {
-    await expect(fixture.turn(() => fixture.tool.execute("call-1", {}))).resolves.toMatchObject({
-      content: [{ type: "text", text: "served" }],
-    });
-    fixture.instance.quiesce();
-
-    // The registry guard must not restate the closed-admission rule: when the
-    // managed instance denies the retained call, the held tool call must fail.
-    const admission = vi.spyOn(fixture.instance, "allowsAdmittedRuntimeCall");
-    admission.mockReturnValue(false);
-    await expect(fixture.turn(() => fixture.tool.execute("call-2", {}))).rejects.toThrow(
-      "no longer active",
-    );
-    expect(admission).toHaveBeenCalled();
-
-    admission.mockRestore();
-    await expect(fixture.turn(() => fixture.tool.execute("call-3", {}))).resolves.toMatchObject({
-      content: [{ type: "text", text: "served" }],
-    });
   } finally {
     await fixture.release();
   }
@@ -155,9 +115,9 @@ it("scopes one tool's retained admission to its exact owning instance", async ()
     factory: () => raw,
   };
   const tool = bindPluginToolCallbacks(entry, owner.registry, raw);
-  const turn = scope.run(() => AsyncLocalStorage.snapshot());
+
   try {
-    await expect(turn(() => tool.execute("call-1", {}))).resolves.toMatchObject({
+    await expect(scope.run(() => tool.execute("call-1", {}))).resolves.toMatchObject({
       content: [{ type: "text", text: expect.stringContaining("was reloaded or disabled") }],
     });
   } finally {
@@ -184,10 +144,13 @@ it("keeps a held turn serving through the published-registry guard while drainin
   }
 });
 
-it("still refuses fresh published-registry work during a drain", async () => {
+it("does not admit a fresh published tool just because its plugin has an active call", async () => {
   const fixture = createToolFixture("tool-drain-published-fresh", { activated: true });
   try {
-    fixture.instance.quiesce();
+    await fixture.instance.run(async () => {
+      fixture.instance.quiesce();
+      await expect(fixture.tool.execute("fresh", {})).rejects.toThrow("no longer active");
+    });
     await expect(fixture.turn(() => fixture.tool.execute("call-1", {}))).rejects.toThrow(
       "no longer active",
     );

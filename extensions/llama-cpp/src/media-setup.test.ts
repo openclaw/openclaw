@@ -213,7 +213,6 @@ it.each(["chat", "embedding-only"])(
     const actual =
       await vi.importActual<typeof import("./managed-server.js")>("./managed-server.js");
     let port = 20010;
-    // Keep real preset/config transitions behind mocked hardware, downloads and inference.
     mocks.prepare.mockImplementation(
       (params: Parameters<typeof actual.prepareManagedLlamaServer>[0]) =>
         actual.prepareManagedLlamaServer({ ...params, port: port++ }),
