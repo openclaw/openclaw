@@ -1661,6 +1661,33 @@ type StagingStatus = {
   leases?: string[];
 };
 
+function writerSettlement(root: string, receipt: Receipt): Receipt | undefined {
+  if (receipt.users !== "admitted" || receipt.state !== "admitted") {
+    return undefined;
+  }
+  let hold = receipt.hold;
+  if (receipt.writerGeneration) {
+    if (!writerClosureRecorded(root, receipt.writerGeneration)) {
+      return undefined;
+    }
+  } else {
+    const recorded = receipt.ownerProvenance;
+    const current = currentProcessProvenance();
+    if (
+      recorded?.platform !== "darwin" ||
+      !current ||
+      !sameHost(recorded, current) ||
+      recorded.bootId === current.bootId
+    ) {
+      return undefined;
+    }
+    if (hold === "writers") {
+      hold = undefined;
+    }
+  }
+  return { ...receipt, users: "settled", state: "settled", hold };
+}
+
 function metadataStatus(
   root: string,
   receipt: Receipt,
@@ -1726,20 +1753,15 @@ function metadataStatus(
         "Preparation or durable recovery metadata is incomplete; preserve this copy for inspection.",
     };
   }
-  const writerClosed =
-    receipt.users === "admitted" &&
-    receipt.state === "admitted" &&
-    receipt.writerGeneration &&
-    writerClosureRecorded(root, receipt.writerGeneration);
-  const state = writerClosed ? "settled" : receipt.state;
-  if ((!writerClosed && receipt.users === "admitted") || state === "preparing") {
+  const { users, state, hold } = writerSettlement(root, receipt) ?? receipt;
+  if (users === "admitted" || state === "preparing") {
     return {
       ...base,
       status: "protected",
       reason: "Writer settlement was not recorded; PID absence does not authorize removal.",
     };
   }
-  if (receipt.hold === "writers" || receipt.hold === "registration") {
+  if (hold === "writers" || hold === "registration") {
     return {
       ...base,
       status: "protected",
@@ -1747,10 +1769,7 @@ function metadataStatus(
         "Writer or registration settlement is unverified; inspect and preserve this copy before manual disposition.",
     };
   }
-  if (
-    !explicit &&
-    (receipt.hold || ((writerClosed || receipt.users === "settled") && state === "settled"))
-  ) {
+  if (!explicit && (hold || (users === "settled" && state === "settled"))) {
     return {
       ...base,
       status: "protected",
@@ -2267,10 +2286,10 @@ async function recoverStaging(syncRoot: string, id: string, options: RecoveryOpt
       currentSignature = receiptSignature(receipt);
     };
     if (receipt.users === "admitted") {
-      if (!receipt.writerGeneration || !writerClosureRecorded(root, receipt.writerGeneration)) {
+      const settled = writerSettlement(root, receipt);
+      if (!settled) {
         throw new Error("Staging writer settlement changed while acquiring recovery.");
       }
-      const settled: Receipt = { ...receipt, users: "settled", state: "settled" };
       if (options.dryRun) {
         receipt = settled;
       } else {

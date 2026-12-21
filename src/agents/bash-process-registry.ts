@@ -26,6 +26,7 @@ import {
   ProcessOutput,
   renderPendingOutput,
 } from "./bash-process-output.js";
+import type { ExecOutputTrimPlan } from "./bash-tools.exec-output-trim.js";
 import { hasExitWake } from "./bash-tools.exec-output.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
@@ -114,6 +115,7 @@ export interface ProcessSession {
   maxOutputChars: number;
   pendingMaxOutputChars?: number;
   totalOutputChars: number;
+  hasNonWhitespaceOutput?: boolean;
   pendingOutput: PendingStreams | string;
   pendingStdoutChars: number;
   pendingStderrChars: number;
@@ -122,6 +124,7 @@ export interface ProcessSession {
   output: ProcessOutput;
   outputFile?: PrivateTempFileStream;
   logPath?: string;
+  foregroundTrimPlan?: ExecOutputTrimPlan;
   readonly aggregated: string;
   readonly tail: string;
   exitCode?: number | null;
@@ -552,6 +555,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     session.pendingStderrChars = pendingChars;
   }
   session.totalOutputChars += chunk.length;
+  session.hasNonWhitespaceOutput ||= chunk.trimStart().length > 0;
   session.outputFile?.write(chunk);
   session.output.append(ownedChunk, session.maxOutputChars, chunk.length);
   session.truncated ||= session.output.dropped;

@@ -107,6 +107,7 @@ export type SessionListFilterParams = {
   getTarget: SessionListTargetLookup;
   agentReplyFor?: (key: string) => SessionAgentActivity["reply"];
   getModelFacts?: SessionListModelFactsLookup;
+  agentKeyRuntimeMayMatch?: () => boolean;
   modelSearchMayMatch?: (search: string) => boolean;
   modelCatalog?: SessionListModelCatalog | ModelCatalogEntry[];
   opts: SessionsListParams;
@@ -491,9 +492,9 @@ export function filterSessionEntries(
         if (identityMatch) {
           return true;
         }
-        searchModels ??=
-          searchAgentKey ||
-          expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
+        searchModels ??= searchAgentKey
+          ? (params.agentKeyRuntimeMayMatch?.() ?? true)
+          : expectDefined(params.modelSearchMayMatch, "prepared search model vocabulary")(search);
         if (!searchModels) {
           return false;
         }
