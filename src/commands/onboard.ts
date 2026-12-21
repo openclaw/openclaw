@@ -573,11 +573,17 @@ export async function setupWizardCommand(
     }
   }
 
+  let foregroundGateway: (() => Promise<void>) | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
     : wantsClassicInteractiveSetup(normalizedOpts)
       ? (await import("./onboard-interactive.js")).runInteractiveSetup
-      : (await import("./onboard-guided.js")).runGuidedOnboarding;
+      : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) =>
+          (await import("./onboard-guided.js")).runGuidedOnboarding(setupOpts, setupRuntime, {
+            deferForegroundGateway: (host) => {
+              foregroundGateway = host;
+            },
+          });
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
@@ -668,4 +674,5 @@ export async function setupWizardCommand(
     await runSetup(normalizedOpts, runtime);
   };
   await withSetupMigrationTargetLock(resolveStateDir(), runSetupAfterOptionalReset);
+  await foregroundGateway?.();
 }
