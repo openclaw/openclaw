@@ -8,6 +8,12 @@ type SessionSendDeliveryEndpoint = {
   lifecycleRevision?: string;
 };
 
+export type WorkerAssignment = {
+  profileId: string;
+  source: SessionSendDeliveryEndpoint;
+  target: SessionSendDeliveryEndpoint;
+};
+
 type SessionSendDelivery = {
   version: 1;
   runId: string;

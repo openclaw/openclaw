@@ -14,6 +14,7 @@ export type {
 export { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 export { isExpectedRunCancellation } from "../process/expected-run-cancellation.js";
 export { canonicalizePath } from "../agents/utils/paths.js";
+export { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 export { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 export { resolveFailoverReasonFromError } from "../agents/failover-error.js";
 

@@ -93,10 +93,6 @@ export function getChatComposerState(paneId: string): ChatComposerState {
   return state;
 }
 
-export function discardComposerRecording(paneId: string): void {
-  composerStates.get(paneId)?.dictation?.discardClip();
-}
-
 export function composerDraftKey(
   props: Pick<ChatComposerProps, "currentAgentId" | "sessionKey">,
 ): string {
@@ -107,7 +103,6 @@ export function commitComposerDraft(
   props: ChatComposerProps,
   value: string,
   mentions?: readonly HumanMention[],
-  ...origin: [source?: "dictation"]
 ): void {
   const currentDraft = props.getDraft ? props.getDraft() : props.draft;
   const currentMentions = props.getMentions?.() ?? props.mentions;
@@ -119,7 +114,7 @@ export function commitComposerDraft(
     return;
   }
   getChatComposerState(props.paneId).editRevision += 1;
-  props.onDraftChange(value, selected, ...origin);
+  props.onDraftChange(value, selected);
 }
 
 export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {

@@ -124,6 +124,7 @@ const cases = [
   "prefix-rewrite",
   "unscoped-write",
   "snapshot-rewrite",
+  "sibling-rewrite",
   "prior-reset",
   "reset",
   "branch",
@@ -147,23 +148,25 @@ const cases = [
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
-    const scope = {
+    const scopeFor = (sessionId: string) => ({
       agentId: "main",
-      sessionId: kind,
-      sessionKey: `agent:main:${kind}`,
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
       storePath: state.statePath("transcript.sqlite"),
-    };
+    });
+    const scope = scopeFor(kind);
+    const rewriteTarget = kind === "sibling-rewrite" ? scopeFor("sibling") : scope;
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
-    const seed = () =>
+    const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
-          ...scope,
-          entry: { sessionId: kind, updatedAt: 1 },
+          ...target,
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
           transcriptMtimeMs: 1,
           readTranscriptEvents(append) {
-            append({ ...header, id: kind });
+            append({ ...header, id: target.sessionId });
             let parentId: string | null = null;
             const add = (id: string, event: Record<string, unknown>) => {
               append({ id, parentId, timestamp, ...event });
@@ -428,6 +431,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         },
       ]);
     await seed();
+    if (kind === "sibling-rewrite") {
+      await seed(rewriteTarget);
+    }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
@@ -462,6 +468,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "pending" || kind === "excluded-prefix") {
+      requests.push({ mode: "messages" }, { limits: { ...requests[0]!.limits!, maxEvents: 200 } });
+    }
     if (kind === "placed" || kind === "prefix-model" || imported) {
       requests.push({ mode: "messages" });
     }
@@ -471,7 +480,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
       });
     }
-    if (kind === "unscoped-write" || kind === "snapshot-rewrite") {
+    if (kind === "unscoped-write" || kind === "snapshot-rewrite" || kind === "sibling-rewrite") {
       requests.push(requests[1]!);
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
@@ -512,7 +521,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       requests.push(request, { ...request, through: undefined });
     }
     const rewritePinnedTranscript = () => {
-      const resolved = resolveSqliteTranscriptScope(scope);
+      const resolved = resolveSqliteTranscriptScope(rewriteTarget);
       runOpenClawAgentWriteTransaction((database) => {
         const { db } = database;
         const latest = executeSqliteQueryTakeFirstSync(
@@ -520,7 +529,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           getSessionKysely(db)
             .selectFrom("transcript_events")
             .select(["seq", transcriptEventJsonSql(db).as("event_json")])
-            .where("session_id", "=", scope.sessionId)
+            .where("session_id", "=", rewriteTarget.sessionId)
             .orderBy("seq", "desc")
             .limit(1),
         );
@@ -589,7 +598,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           expected.push(...requests.slice(index + 1).map(read));
         }
       },
-      kind === "snapshot-rewrite" ? rewritePinnedTranscript : undefined,
+      kind === "snapshot-rewrite" || kind === "sibling-rewrite"
+        ? rewritePinnedTranscript
+        : undefined,
     );
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
@@ -601,6 +612,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[1]!.navigationRows).toBeLessThan(20);
+      expect(actual[2]!.navigationRows).toBe(0);
+    }
+    if (kind === "sibling-rewrite") {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBe(0);
       expect(actual[2]!.navigationRows).toBe(0);
     }
     if (kind === "snapshot-rewrite") {
@@ -625,6 +641,14 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
       expect(actual[0]!.dependencyChecks).toBe(1);
+      expect(actual[2]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.json).toContain("Accepted background result");
+    }
+    if (kind === "excluded-prefix") {
+      expect(actual[0]!.dependencyChecks).toBeGreaterThan(0);
+      expect(actual[2]!.dependencyChecks).toBe(0);
+      expect(actual[3]!.dependencyChecks).toBe(0);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
@@ -1062,6 +1086,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
     const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
     let expectedUpdated: string | undefined;
+    const limits = { maxBytes: 64 * 1024, maxEvents: 32 };
     const [
       unbounded,
       cold,
@@ -1074,6 +1099,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       compacted,
       warm,
       unchanged,
+      bounded,
+      wider,
     ] = await readWorker(
       {
         scope,
@@ -1089,6 +1116,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages" },
           { mode: "messages" },
           { mode: "messages", scope: other },
+          { scope: other, limits },
+          { scope: other, limits: { ...limits, maxEvents: 128 } },
         ],
       },
       async (index) => {
@@ -1132,6 +1161,13 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(warm!.json).toBe(compacted!.json);
     expect(warm!.rows).toBeLessThan(30);
     expect(unchanged!.json).toBe(otherCold!.json);
+    const expectedModel = JSON.stringify(
+      readSessionTranscriptModelContext(other, undefined, limits),
+    );
+    expect(bounded!.json).toBe(expectedModel);
+    expect(wider!.json).toBe(expectedModel);
+    expect(bounded!.rows).toBeLessThan(30);
+    expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);
     expect(otherCold!.rows).toBeGreaterThan(80);
     expect(otherWarm!.rows).toBeLessThan(30);

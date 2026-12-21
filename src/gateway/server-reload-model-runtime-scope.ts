@@ -5,6 +5,10 @@ import { normalizeProviderMapKeys } from "../agents/models-config.merge.js";
 import { pruneRemovedProviderPluginModelCatalogs } from "../agents/plugin-model-catalog.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../config/io.js";
+import {
+  resolveAgentModelPrimaryValue,
+  resolveSelectedModelFallbacksOverride,
+} from "../config/model-input.js";
 import { compareCatalogInputs } from "../config/model-runtime-inputs.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { collectConfiguredProviderIds } from "../plugins/gateway-startup-plugin-config.js";
@@ -107,11 +111,28 @@ export function createGatewayModelRuntimeReload() {
         !selectionChanged &&
         !pluginCapabilitiesChanged &&
         isModelAliasOnlyReload(changedPaths, baseline.config, nextConfig);
+      const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
+      const agentId = agentIds?.size === 1 ? agentIds.values().next().value : undefined;
+      const before = agentId && baseline.config.agents?.entries?.[agentId]?.model;
+      const after = agentId && nextConfig.agents?.entries?.[agentId]?.model;
+      const primaryEdit =
+        agentId !== undefined &&
+        resolveAgentModelPrimaryValue(before) !== resolveAgentModelPrimaryValue(after) &&
+        isDeepStrictEqual(
+          resolveSelectedModelFallbacksOverride(before),
+          resolveSelectedModelFallbacksOverride(after),
+        ) &&
+        changedPaths.every(
+          (path) =>
+            /^agents\.entries\.[^.]+\.model(?:\.primary)?$/.test(path) ||
+            path === "meta" ||
+            path.startsWith("meta."),
+        );
       const preservePluginGenerations =
         !pluginCapabilitiesChanged &&
         (retainNativeInventory ||
-          (sameCatalogInputs && haveSamePluginInputs(changedPaths, baseline.config, nextConfig)));
-      const agentIds = pluginCapabilitiesChanged ? undefined : resolveReloadAgentIds(changedPaths);
+          ((sameCatalogInputs || primaryEdit) &&
+            haveSamePluginInputs(changedPaths, baseline.config, nextConfig)));
       return {
         required:
           pending !== undefined || doesReloadAffectProviderAuth(plan, previousConfig, nextConfig),

@@ -32,6 +32,15 @@ Use this recovery when the PR reports an older base SHA and its file list disagr
 - Product rejection, won't-implement/out-of-scope = maintainer judgment. Explicit decision/close scope → handle directly associated cluster consistently; state rationale, supported alternative, reopening evidence. Keyword ≠ neighborhood closure authority.
 - Apply [bulk limits](../SKILL.md#maintainer-authority). Stop for uncertain ownership, evidence, trust or authority.
 
+## PR farming
+
+Be wary of PR farming accounts, for example XYDT (xydigit.com). Farming accounts send a high volume of PRs for problems no user has reported.
+
+- **XYDT:** many XYDT accounts farm PRs here. They file their own issue, open the linked PR shortly after, and fix bugs found by reading code rather than reported by users. Spot them by commit emails `@xydigit.com` (check with `gh api repos/openclaw/openclaw/pulls/<pr>/commits --jq '.[].commit.author.email'`) and logins such as `*-xydt`, `xydt-*` or `xydigit*`. One person often uses several accounts.
+- **Signals from any author:** the author files an issue, then opens the linked PR minutes or hours later; the bug was found by reading code, with no version, steps or logs from a real run; the account keeps just under the open-PR limit; one fix is split into a PR per caller; several accounts share one person's or one company's commit emails or naming.
+- **Handling:** apply [Fix problems people actually hit](../../../../CONTRIBUTING.md#fix-problems-people-actually-hit). Without a real failure or a maintainer-accepted issue, don't spend review or proof time; close politely and point to the rule. A real bug class gets one root-cause fix at its owner, not the stream of per-caller PRs.
+- Closing many of one author's PRs or blocking accounts needs explicit maintainer authority ([bulk limits](../SKILL.md#maintainer-authority)).
+
 ## Administrative inactivity
 
 - One owner: `scripts/github/stale-lifecycle.mjs`; schedule, explicit issue/PR targets, dry-run and backfill share it.

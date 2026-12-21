@@ -825,6 +825,31 @@ describe("queued runtime diagnostic phases", () => {
     expect(events).toEqual([]);
   });
 
+  it("delivers trace intervals only to the OTel exporter and totals to every phase listener", async () => {
+    const trusted = collectEvents(onTrusted);
+    const sdk = collectEvents((listener) =>
+      onInternal(listener, { includeTrusted: ["diagnostic.phase.completed"] }),
+    );
+    const interval = { ...phase, details: { interval: true } };
+    phaseEmitter()!(interval);
+    await drain();
+    expect(trusted).toEqual([]);
+    const otel: unknown[] = [];
+    onTrusted(markTrustedOtelDiagnosticListener((event) => otel.push(event)));
+    const emitPhase = phaseEmitter()!;
+    emitPhase(interval);
+    emitPhase(phase);
+    await drain();
+    for (const events of [trusted, sdk]) {
+      expect(
+        events
+          .filter((event) => event.type === "diagnostic.phase.completed")
+          .map((event) => [event.durationMs, event.details?.interval]),
+      ).toEqual([[10, undefined]]);
+    }
+    expect(otel).toHaveLength(2);
+  });
+
   it("uses the bounded diagnostic queue without displacing required lifecycle terminals", async () => {
     const publicEvents = collectEvents(onPublic);
     const events = collectEvents(onTrusted);

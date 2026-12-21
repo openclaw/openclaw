@@ -28,6 +28,7 @@ struct StatusMenuDescriptor {
         case disconnected
         case connecting
         case connected
+        case dashboardOnly
         case degraded
     }
 
@@ -233,6 +234,8 @@ struct StatusMenuDescriptor {
             String(localized: "Gateway disconnected")
         case .connecting:
             String(localized: "Connecting…")
+        case .dashboardOnly:
+            GatewayConnectionPresentation(state: .connected).statusLine
         case .connected:
             String(localized: "No recent sessions")
         case .degraded:

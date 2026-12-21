@@ -312,12 +312,9 @@ export function Menu(props: BranchProps): JSX.Element {
     },
     true,
   );
-  const ownItems = () =>
-    binding
-      .items()
-      .filter(
-        (item) => !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])'),
-      );
+  const isFocusable = (item: HTMLElement) =>
+    !item.matches(':disabled, [aria-disabled="true"]:not([data-disabled-focusable])');
+  const ownItems = () => binding.items().filter(isFocusable);
   const triggerItemRef = initialIdentity.binding?.itemRef();
   const control = useOverlayControl(overlay, initialLazy, props, () => body());
   const anchor = createAnchoredOverlay(
@@ -334,15 +331,15 @@ export function Menu(props: BranchProps): JSX.Element {
     if (!(target instanceof HTMLElement) || !ownsMenuTarget(overlay, target)) {
       return;
     }
-    const search = searchInput();
-    const first = ownItems().find(
-      (item) =>
-        !search || Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
-    );
-    if (
-      (target === search && event.key === "ArrowDown") ||
-      (target === first && search && event.key === "ArrowUp")
-    ) {
+    const up = event.key === "ArrowUp";
+    const downFromInput = event.key === "ArrowDown" && target instanceof HTMLInputElement;
+    const search = up || downFromInput ? searchInput() : undefined;
+    const first =
+      search &&
+      ownItems().find((item) =>
+        Boolean(search.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    if ((downFromInput && target === search) || (up && target === first)) {
       event.preventDefault();
       event.stopPropagation();
       (target === search ? first : search)?.focus({ preventScroll: true });
@@ -402,7 +399,8 @@ export function Menu(props: BranchProps): JSX.Element {
           close: () => overlay.request(false, "return"),
           focusFirst: () => focusItem("first"),
           itemElements: ownItems,
-          itemElement: (id) => ownItems().find((item) => item.dataset.value === id),
+          // Groups can repeat a value. Keep DOM order among matches after keyed moves.
+          itemElement: (id) => binding.items(true, id).find(isFocusable),
         }),
       (open) => {
         disconnectSpacing?.();

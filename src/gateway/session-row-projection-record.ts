@@ -186,6 +186,7 @@ export type Query = {
   label?: string;
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
+  usageOwnerCandidates?: { idsOrKeys: ReadonlySet<string>; includeHistory: boolean };
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;
   sidebarChildKeys?: ReadonlySet<string>;
   sortBy?: Parameters<typeof compareSessionEntryPairs>[2] | null;

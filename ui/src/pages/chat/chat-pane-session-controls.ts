@@ -152,7 +152,7 @@ export function readChatPaneRouteMutationAccess(
 
 export function createChatPanePendingInputControls(
   access: ReturnType<typeof readChatPaneMutationAccess>,
-  session: Pick<GatewaySessionRow, "sharingRole"> | undefined,
+  session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
   options: { nativeConversation: boolean; participationBlocked: boolean },
 ) {
   const canParticipate =
@@ -161,7 +161,8 @@ export function createChatPanePendingInputControls(
     !options.participationBlocked;
   return {
     canDismissPendingInputs: canParticipate && access.pendingInputDismiss.allowed,
-    canSteerNow: canParticipate && access.pendingInputSteer.allowed,
+    canSteerNow:
+      canParticipate && !invitedSessionAccess(session) && access.pendingInputSteer.allowed,
   };
 }
 

@@ -201,7 +201,6 @@ export async function withGatewaySessionEntry<T>(
   opts:
     | (Pick<SessionEntryReadScope, "agentId" | "projection" | "env"> & {
         includeMembership?: boolean;
-        includeLifecycle?: boolean;
       })
     | undefined,
   consume: (

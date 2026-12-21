@@ -145,6 +145,7 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
+    () => owner.sessionData.sidebarContinuation?.synchronize(true),
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {
@@ -307,7 +308,6 @@ function AppSidebarContent(
       snapshotPending();
       snapshotModel();
       contextual()?.read();
-      narrationState();
       owner.attention.resolve();
       return projection.revision();
     },
@@ -364,6 +364,9 @@ function AppSidebarContent(
         if (getObserver()) {
           if (current === owner && sidebarPreferenceKeys.has(key)) {
             return Reflect.get(preferences, key);
+          }
+          if (current === owner && key === "narration") {
+            narrationState();
           }
           presentationRevision();
         }

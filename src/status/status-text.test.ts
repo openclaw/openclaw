@@ -14,6 +14,7 @@ import * as builtInProfiles from "../agents/model-profiles/built-in.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
 import * as modelsConfig from "../agents/models-config-state.js";
 import * as preparedCatalog from "../agents/prepared-model-catalog.js";
+import { bindPreparedModelRuntimeAuth } from "../agents/prepared-model-runtime-auth.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -175,6 +176,27 @@ describe("prepared status", () => {
     await state.cleanup();
   });
 
+  it("renders session status without a configured model", async () => {
+    const cfg = {};
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: { entries: [], routeVariants: [] },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    vi.spyOn(preparedCatalog, "getPreparedModelCatalogOwnerSnapshot").mockReturnValue(owner);
+
+    await expectText(
+      render({
+        cfg,
+        provider: "",
+        model: "",
+        modelAuthOverride: undefined,
+        activeModelAuthOverride: undefined,
+      }),
+      ["Session: agent:main:main"],
+      ["🔑 Auth:"],
+    );
+  });
+
   it.each([undefined, "auto"])(
     "honors named profile config and per-agent auto in status (%s)",
     async (agentProfile) => {
@@ -300,6 +322,8 @@ describe("prepared status", () => {
     ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
     ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
     ["meta", "muse-spark-1.3", "muse", "high", 1],
+    ["meta", "muse-spark-1.2", "openclaw", "high", 1],
+    ["meta", "muse-spark-1.2-preview", "openclaw", "low", 1],
   ] as const)(
     "prepares automatic reasoning only for applicable %s/%s profiles on %s",
     async (provider, model, runtime, expected, preparations) => {

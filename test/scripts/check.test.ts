@@ -59,6 +59,7 @@ it("keeps script policy guards in the aggregate preflight", () => {
   });
   expect(PREFLIGHT_CHECKS).toEqual(
     expect.arrayContaining([
+      exact("environment variable count ratchet", "check:env-var-count", true),
       exact("blanket lint disables", "check:lint-disables"),
       expect.objectContaining(exact("assertion SAFETY comment ratchet", "check:assertion-safety")),
       exact("test timeout race ratchet", "check:test-timeout-race-ratchet", true),

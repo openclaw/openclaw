@@ -18,6 +18,11 @@ import {
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
+import {
+  claimControlUiAppOpen,
+  claimControlUiSettingsOpen,
+  classifyControlUiErrorOutcome,
+} from "../../app/interaction-timing.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { invalidateUserPreferences, saveUserPreferences } from "../../app/user-prefs-cache.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
@@ -187,6 +192,9 @@ export class ProfileState {
   loadIdentity() {
     const client = this.client;
     if (!client || !this.identityReady || !this.canRead || this.identityLoading) {
+      if (this.connected && (!this.canRead || this.ownProfile !== null)) {
+        (claimControlUiSettingsOpen() ?? claimControlUiAppOpen())?.finish("ok");
+      }
       return;
     }
     this.identityRefreshPending = false;
@@ -210,6 +218,9 @@ export class ProfileState {
     displayNameDraft: string,
   ) {
     let profileLoaded = false;
+    let settingsOutcome: "ok" | "error" | "timeout" = "ok";
+    const settingsTiming = claimControlUiSettingsOpen();
+    let appOpenTiming = settingsTiming ? null : claimControlUiAppOpen();
     try {
       const profile = await this.context.gateway.loadSelfProfile();
       if (requestId !== this.identityRequestId) {
@@ -224,6 +235,8 @@ export class ProfileState {
       this.gitCoauthorEnabled = true;
       this.prAttributionEnabled = false;
       this.publish();
+      appOpenTiming?.finish("ok");
+      appOpenTiming = null;
       const { loadUserPreferences } = await import("../../app/user-prefs-request.ts");
       if (requestId !== this.identityRequestId) {
         return;
@@ -255,6 +268,7 @@ export class ProfileState {
         preferences.status === "ok" && preferences.entries[PR_ATTRIBUTION_PREFERENCE_KEY] === true;
     } catch (error) {
       if (requestId === this.identityRequestId) {
+        settingsOutcome = classifyControlUiErrorOutcome(error) ?? "error";
         const message = formatUiError(error, t("profilePage.identity.profileUnavailable"));
         if (profileLoaded) {
           this.attributionError = message;
@@ -266,6 +280,11 @@ export class ProfileState {
       if (requestId === this.identityRequestId) {
         this.identityLoading = false;
         this.publish();
+        settingsTiming?.finish(settingsOutcome);
+        appOpenTiming?.finish(settingsOutcome);
+      } else {
+        settingsTiming?.cancel();
+        appOpenTiming?.cancel();
       }
     }
   }

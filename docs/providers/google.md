@@ -137,9 +137,14 @@ models, allowance, and troubleshooting.
 
 ## Models
 
-<a id="gemini-4-argon"></a>
+Google names current models without the generation number, for example
+Gemini Carbon and Gemini Helium. Existing model ids such as
+`google/gemini-4-carbon` do not change.
 
-### Gemini 4 Carbon
+<a id="gemini-4-argon"></a>
+<a id="gemini-4-carbon"></a>
+
+### Gemini Carbon
 
 `google/gemini-4-carbon` is the default. API key setup, the `gemini` alias, and
 the `google/gemini-4` shorthand select it; on Vertex AI use
@@ -153,13 +158,14 @@ projects' Argon requests with Carbon at Carbon rates. If you pinned
 
 ### Other models
 
-| Model                                              | Notes                                                                                                                                                                          |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
-| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                          |
-| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                            |
-| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                      |
-| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                    |
+| Model                                              | Notes                                                                                                                                                                                                                                                        |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `google/gemini-helium`                             | Gemini Helium. 1,048,576-token context, 65,536 output tokens; thinking minimal/low/medium/high/xhigh; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens. `google/gemini-4-helium` selects it                                |
+| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (bundled row sends `xhigh` as high unless opting in with `thinkingLevelMap: { xhigh: "xhigh" }`); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                                                                                                        |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                                                                                                          |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                                                                                                    |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                                                                                                  |
 
 See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -175,7 +181,7 @@ See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 | Text-to-speech         | Yes                           |
 | Realtime voice         | Yes (Google Live API)         |
 | Image understanding    | Yes                           |
-| Audio transcription    | Yes                           |
+| Audio transcription    | Yes (batch and streaming)     |
 | Video understanding    | Yes                           |
 | Web search (Grounding) | Yes                           |
 | Thinking/reasoning     | Yes (Gemini 2.5+ / Gemini 3+) |
@@ -191,11 +197,30 @@ position on later requests.
 
 ## Thinking
 
-- Gemini 3 and 4 (including `gemini-*-latest` aliases) use `thinkingLevel`;
-  Gemini 2.5 uses `thinkingBudget`.
-- `/think adaptive` lets Google choose: Gemini 3 and 4 omit `thinkingLevel`;
-  Gemini 2.5 sends `thinkingBudget: -1`.
-- Gemini 4 Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
+- Gemini 3, Gemini 4, and Gemini Helium (including `gemini-*-latest` aliases)
+  use `thinkingLevel`; Gemini 2.5 uses `thinkingBudget`.
+- `/think adaptive` is supported on Gemini 2.5 (`thinkingBudget: -1`, Google's
+  dynamic thinking budget). Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use
+  discrete `thinkingLevel` values and do not offer `adaptive`; `openclaw doctor --fix`
+  and upgrade/startup migrations rewrite saved `adaptive` settings for those
+  models to the fixed level they previously ran (`high` on the official AI
+  Studio Interactions route, or Google's server default on Vertex, Gemini CLI,
+  and explicit `google-generative-ai` routes: `high` for Neon, Hydrogen,
+  Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`,
+  and Gemma 4; `minimal` for Gemini 3.1/3.5 Flash-Lite and
+  `gemini-flash-lite-latest`; `medium` for Carbon, Argon, and Gemini 3.5-3.8
+  Flash) while keeping `adaptive` intact for Gemini 2.5 and non-Google models.
+- Gemini Hydrogen and Gemini Helium default to `high` across Google providers
+  (`google`, `google-vertex`, `google-gemini-cli`); Gemini Neon and Carbon
+  default to `medium`. Use `/think medium` or `/think low` to reduce reasoning
+  effort.
+- Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
+  and `xhigh`; `off` sends `minimal`.
+- Only model rows with `thinkingLevelMap: { xhigh: "xhigh" }` (included on the
+  bundled `gemini-helium` row; add it to custom `models.providers.*.models` rows
+  such as a Vertex `gemini-4-hydrogen` row to opt in) offer `/think xhigh` and
+  send `thinkingLevel: XHIGH`; other rows send `HIGH`.
+- Gemini Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
   to `low` because thinking cannot be disabled.
 - Gemma 4 models (for example `gemma-4-26b-a4b-it`) map budgets to a supported
   `thinkingLevel`; `off` keeps thinking disabled.
@@ -219,21 +244,27 @@ With a Gemini API key, choose Gemini Decision 1 or 2 in the
 }
 ```
 
-Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration):
-Decision 2 uses the full 0–1 Boolean probability range and accounts for rating
-spread in Score confidence.
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches: Decision 2 uses the full 0–1 Boolean probability
+range and accounts for rating spread in Score confidence.
 
 Both models stay out of chat model pickers and run only on the Gemini Developer
 API, not Vertex AI.
 
-| Rule          | Value                                                                                                                 |
-| ------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                         |
-| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                                      |
-| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                                  |
-| Instructions  | Boolean questions need instructions or true/false criteria; Choice and Score default to asking which option fits best |
-| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                                       |
-| Price         | $0.10 per million input tokens; no output charge                                                                      |
+| Rule          | Value                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                |
+| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                             |
+| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                         |
+| Instructions  | Boolean needs instructions or true/false criteria; Choice and Score default to asking which option fits best |
+| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                              |
+| Price         | $0.10 per million input tokens; no output charge                                                             |
+
+Decision 2 also accepts one inline audio clip, video clip, or PDF up to 4 MiB decoded.
+Pass `contractVersion: 2` with state type `audio`, `video`, or `document`.
+Use a matching base64 data URI, such as `data:audio/wav;base64,...`,
+`data:video/mp4;base64,...`, or `data:application/pdf;base64,...`.
+[Supported audio and video formats](https://aistudio.google.com/docs/decisions-api#input)
 
 ## Web search
 
@@ -288,12 +319,22 @@ See [Image generation](/tools/image-generation).
 
 ## Video generation
 
-| Setting   | Value                                                                    |
-| --------- | ------------------------------------------------------------------------ |
-| Default   | `google/veo-3.1-fast-generate-preview`                                   |
-| Modes     | Text-to-video, image-to-video, single-video reference                    |
-| Options   | `aspectRatio` (`16:9`, `9:16`), `resolution` (`720P`, `1080P`); no audio |
-| Durations | 4, 6, or 8 seconds (other values snap to the nearest)                    |
+Select `google/gemini-omni-1.2-flash` for a single request or configure it as a primary model or fallback. A Gemini API key alone never selects Google for video.
+
+| Setting    | Value                                                                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access     | Paid Gemini API project ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash))                                                               |
+| Inputs     | Text and optionally one local image. Remote image URLs and video inputs are unsupported.                                                                          |
+| Image role | `first_frame` (default) asks Omni to start with the image, without guaranteeing a match. `reference_image` guides style and subject. `last_frame` is unsupported. |
+| Options    | `aspectRatio` (`16:9`, `9:16`), `resolution` (`360P`, `720P`, `1080P`, `4K`)                                                                                      |
+| Duration   | 3 to 15 seconds, rounded to the nearest supported value. Omni defaults to 10 seconds.                                                                             |
+| Audio      | Always generated. OpenClaw reports the `audio` option as ignored.                                                                                                 |
+
+Google stores the prompt and any reference image because URI delivery requires a stored interaction. Review [Google's retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sending private material.
+
+Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them before sending a request. If you set `models.providers.google.baseUrl`, the endpoint must support both Interactions and Files for creation, status checks, and download. Veo-only proxies cannot serve Omni.
+
+To make Omni the primary video model, use this configuration.
 
 ```json5
 {
@@ -301,7 +342,7 @@ See [Image generation](/tools/image-generation).
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
         },
       },
     },
@@ -395,6 +436,15 @@ Here is the clean reply text.
 A Google Cloud API key restricted to the Gemini API works; this is not the Cloud
 Text-to-Speech API. For low-latency conversations, use realtime voice instead.
 
+## Speech-to-text
+
+For batch transcription, add `{ provider: "google", model: "gemini-transcribe-1", capabilities: ["audio"] }`
+to `tools.media.models`. Set `tools.media.audio.language` for language hints.
+Keep the default for custom prompts.
+
+[Voice Call streaming](/plugins/voice-call/realtime-and-streaming#streaming-provider-examples)
+and Talk use `gemini-transcribe-live-1`. Only confirmed transcripts trigger replies.
+
 ## Realtime voice
 
 The Gemini Live API backs realtime voice for Voice Call, Google Meet, Talk, and
@@ -453,7 +503,8 @@ keeps Google's default.
 | `gemini-3.1-flash-live-preview`     | Default. Sequential function calling                                                                                                             |
 | `gemini-3.8-live`                   | Rejects thinking config, so none is sent                                                                                                         |
 | `gemini-3.8-live-extended-thinking` | `thinkingLevel` `low`, `medium`, or `high` (`minimal` → `low`). Stop or barge-in interrupts the current reply, but the model may resume speaking |
-| `gemini-4-live`                     | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. No `thinkingBudget`                                         |
+| `gemini-live-1`, `gemini-4-live`    | Optional proactive video; for fast replies leave `thinkingLevel` unset or `minimal`. Both ignore `thinkingBudget`                                |
+| `gemini-live-duplex-1`              | [Browser voice and camera, audio relay calls](/nodes/talk#gemini-live-duplex-1)                                                                  |
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
@@ -465,9 +516,8 @@ the Gateway. Maintainers can run the
 
 ### Gemini 4 Live: optional proactive video
 
-With a Google API key configured for [Talk](/nodes/talk), select
-`gemini-live-1` or `gemini-4-live`, then set `proactiveVideo` to let Gemini speak
-when it sees a change:
+With a Google API key configured for [Talk](/nodes/talk), set `proactiveVideo`
+to let Gemini speak when it sees a change:
 
 ```json5
 {
@@ -524,10 +574,10 @@ consent before streaming their speech or replicating their voice.
 ## Advanced configuration
 
 <AccordionGroup>
-  <Accordion title="Gemini Interactions API (stateless)">
+  <Accordion title="Gemini text interactions (stateless)">
     Gemini text models use the Interactions API by default when the `google` provider points at the official AI Studio endpoint. Gemma models and custom proxy URLs use `google-generative-ai` (GenerateContent). Vertex AI, Gemini CLI, media, speech, Live, embeddings, and web search keep their own routes. GenerateContent, music, and video clients use `v1beta` unless the base URL includes a version; Vertex uses `v1`.
 
-    Interactions is stateless (`store: false`) and relies on implicit caching, so it ignores `cachedContent` handles. To use explicit cache handles, force GenerateContent with `api`:
+    OpenClaw sends text interactions with `store: false` and relies on implicit caching, so it ignores `cachedContent` handles. To use explicit cache handles, force GenerateContent with `api`:
 
     ```json5
     {

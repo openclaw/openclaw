@@ -9,15 +9,10 @@ import {
   latest,
   Loading,
   onSettled,
-  Show,
 } from "solid-js";
-import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
-import { setDictationAudioEnabled } from "../../app/settings.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
-import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
   LearnMoreLink,
-  RetryAction,
   SettingsPage,
   SettingsPageHeader,
   SettingsRow,
@@ -35,46 +30,12 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
 import { resolveLabFeatureState, type LabFeature } from "./labs-feature-state.ts";
 import { labFeatureMergePatch, labFeatureResetPatch, LAB_FEATURES } from "./labs-registry.ts";
 
 registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
-
-function DictationAudioSetting() {
-  const { read } = projectTheme(useApplication().theme).preferences;
-  return (
-    <>
-      <Show when={read().dictationAudioSavePending}>
-        <InlineAlert
-          tone="danger"
-          action={
-            <RetryAction
-              type="button"
-              label={t("labsPage.dictationAudio.retry")}
-              onRetry={() => setDictationAudioEnabled(read().dictationAudioEnableFailed === true)}
-            />
-          }
-        >
-          {read().dictationAudioEnableFailed
-            ? read().dictationAudioSavedOn
-              ? t("labsPage.dictationAudio.savedOn")
-              : t("labsPage.dictationAudio.enableFailed")
-            : t("labsPage.dictationAudio.disableFailed")}
-        </InlineAlert>
-      </Show>
-      <SettingsToggleRow
-        setting="local.dictationAudio"
-        title={t("labsPage.dictationAudio.title")}
-        description={t("labsPage.dictationAudio.description")}
-        checked={read().dictationAudioEnabled === true}
-        onChange={(enabled) => setDictationAudioEnabled(enabled).dictationAudioEnabled === enabled}
-      />
-    </>
-  );
-}
 
 export function LabsPage() {
   const context = useApplication();
@@ -92,7 +53,6 @@ export function LabsPage() {
       setReceipt({ completion: Promise.resolve() });
     },
   });
-  const canPatch = () => config.read().canPatch === true;
   const presentation = createMemo(() => {
     const epoch = page.epoch;
     const gateway = context.gateway;
@@ -108,6 +68,7 @@ export function LabsPage() {
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
   onSettled(() => {
+    void context.runtimeConfig.ensureLoaded();
     const stopRoute = context.router.subscribe(() => {
       const route = context.router.getState();
       if ((route.pendingMatches[0] ?? route.matches[0])?.routeId !== "labs") {
@@ -140,7 +101,7 @@ export function LabsPage() {
     return Boolean(state.connected && state.configSnapshot?.hash && !state.configLoading);
   }
   function canToggle(): boolean {
-    return canPatch() && toggleAvailable() && admittedFeatureId === null;
+    return toggleAvailable() && admittedFeatureId === null;
   }
   const presentSave = action(function* (
     view: ReturnType<typeof presentation>,
@@ -277,11 +238,13 @@ export function LabsPage() {
                     ? "gateway.controlUi.experimental.composerPredictions.enabled"
                     : props.feature.id === "chatBubbles"
                       ? "gateway.controlUi.experimental.chatBubbles"
-                      : props.feature.id === "hostDesktop"
-                        ? "desktop.host.enabled"
-                        : props.feature.id === "openclawId"
-                          ? "gateway.openclawId.enabled"
-                          : "cloudWorkers.desktop"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}
@@ -327,30 +290,6 @@ export function LabsPage() {
     const complete = createMemo(() => receipt().completion.then(() => true));
     return <>{complete() && null}</>;
   }
-  function GatewayLabs() {
-    onSettled(() => {
-      void context.runtimeConfig.ensureLoaded();
-    });
-    return (
-      <>
-        <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
-        <Loading on={receipt()}>
-          <Errored
-            fallback={(error) => (
-              <SettingsRow
-                info
-                role="alert"
-                title={t("labsPage.saveErrorTitle")}
-                description={<ErrorDetails error={error()} />}
-              />
-            )}
-          >
-            <SaveOutcome />
-          </Errored>
-        </Loading>
-      </>
-    );
-  }
   return (
     <openclaw-labs-page>
       <SettingsPageHeader
@@ -364,13 +303,22 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
-            <Show when={canPatch()}>
-              <GatewayLabs />
-            </Show>
-            <Show when={gatewayPresentationScope(page.gateway ?? context.gateway).readyOnce}>
-              <DictationAudioSetting />
-            </Show>
+          <SettingsSection>
+            <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
+            <Loading on={receipt()}>
+              <Errored
+                fallback={(error) => (
+                  <SettingsRow
+                    info
+                    role="alert"
+                    title={t("labsPage.saveErrorTitle")}
+                    description={<ErrorDetails error={error()} />}
+                  />
+                )}
+              >
+                <SaveOutcome />
+              </Errored>
+            </Loading>
           </SettingsSection>
         </SettingsPage>
       </SettingsWorkspace>

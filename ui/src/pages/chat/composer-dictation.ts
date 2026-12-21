@@ -1,17 +1,17 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { dictationAudioConsent } from "../../app/settings.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
+import type { ChatAttachmentControlsProps } from "./components/chat-attachment-controls.types.ts";
+import type { createComposerAudioRecorder } from "./components/chat-audio-recorder.ts";
 import type {
   ComposerDictationRecovery,
   ComposerDictationRecoveryTarget,
 } from "./composer-dictation-recovery.ts";
 import type {
   ComposerDictationCommits,
-  DictationClip,
   ComposerDictationSession,
   placeComposerDictation,
 } from "./composer-dictation-session.ts";
@@ -19,8 +19,8 @@ import type { RealtimeTalkLevelSignal } from "./talk/level.ts";
 
 type DictationPhase = "idle" | "starting" | "connecting" | "recording" | "stopping";
 
-type ComposerDictationFailure = {
-  kind: "interrupted" | "recovering" | "start" | "busy";
+export type ComposerDictationFailure = {
+  kind: "interrupted" | "recovering" | "start" | "busy" | "capture";
   preservesText: boolean;
 };
 
@@ -42,9 +42,6 @@ type ComposerDictationOwnerOptions = {
   readDictationReady?: () => boolean | Promise<boolean | undefined>;
   realtimeTalkActive: boolean;
   recovery?: ComposerDictationRecoveryTarget;
-  idleForAudio?: boolean;
-  sessionId?: string;
-  readDraft?: () => string;
   canRestore?: () => boolean;
   onRecovered?: () => void;
   onCommit: (
@@ -62,31 +59,9 @@ export class ComposerDictationOwner extends EventTarget {
   private phase: DictationPhase = "idle";
   private cancellationListeners: AbortController | null = null;
   private captureStart: object | undefined;
+  private recordingRequested = false;
+  private audio?: ReturnType<typeof createComposerAudioRecorder>;
   private session: ComposerDictationSession | null = null;
-  private clip?: DictationClip;
-  private clipText?: string;
-
-  discardClip() {
-    this.clip?.discard();
-    this.clip = undefined;
-    this.clipText = undefined;
-  }
-
-  takeClip(draft: string) {
-    const clip = this.clip;
-    if (
-      !clip?.wavBase64Length ||
-      this.clipText !== draft ||
-      clip.consent !== dictationAudioConsent()
-    ) {
-      this.discardClip();
-      return undefined;
-    }
-    this.clip = undefined;
-    this.clipText = undefined;
-    return clip;
-  }
-
   private commits: ComposerDictationCommits | undefined;
   private recovery?: RecoveryAttempt;
   private disposed = false;
@@ -101,6 +76,10 @@ export class ComposerDictationOwner extends EventTarget {
 
   get active(): boolean {
     return this.phase === "connecting" || this.phase === "recording" || this.phase === "stopping";
+  }
+
+  get recordingAudio(): boolean {
+    return this.recordingRequested;
   }
 
   get connecting(): boolean {
@@ -126,7 +105,7 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   get inputLevel(): RealtimeTalkLevelSignal | undefined {
-    return this.session?.inputLevel;
+    return this.audio?.inputLevel ?? this.session?.inputLevel;
   }
 
   get transcript(): string {
@@ -156,9 +135,10 @@ export class ComposerDictationOwner extends EventTarget {
   async finishForSend(): Promise<boolean> {
     const { client, draftKey } = this.options;
     const generation = client?.connectionGeneration;
+    const recording = this.recordingAudio;
     const result = await this.stop({ commit: true });
     return (
-      result !== "deferred" &&
+      (recording ? result === true : result !== "deferred") &&
       !this.disposed &&
       this.options.connected &&
       this.options.draftKey === draftKey &&
@@ -168,12 +148,13 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  startDirect(): boolean {
+  startDirect(recording?: ChatAttachmentControlsProps): boolean {
     if (this.phase !== "idle" || !this.canStart()) {
       return false;
     }
+    this.recordingRequested = Boolean(recording);
     this.setPhase("starting");
-    void this.start();
+    void this.start(recording);
     return true;
   }
 
@@ -189,17 +170,10 @@ export class ComposerDictationOwner extends EventTarget {
       }
       this.cancel(true);
     }
-    if (this.options.sessionId !== options.sessionId) {
-      this.discardClip();
-    }
     const disconnected = this.options.connected && !options.connected;
     this.options = options;
-    if (this.clipText !== undefined && options.readDraft?.() !== this.clipText) {
-      this.discardClip();
-    }
     this.syncRecovery();
     if (!options.connected) {
-      this.discardClip();
       const recovering =
         this.commits?.markGatewayDisconnected() || Boolean(this.session?.recoveryRecordingId);
       if (disconnected && recovering) {
@@ -305,7 +279,6 @@ export class ComposerDictationOwner extends EventTarget {
   }
 
   cancel(preserveRecovery = false): void {
-    this.discardClip();
     this.playback.stop();
     if (this.commits?.size) {
       this.commits.retire(preserveRecovery);
@@ -332,18 +305,12 @@ export class ComposerDictationOwner extends EventTarget {
     );
   }
 
-  private async start(): Promise<void> {
+  private async start(recording?: ChatAttachmentControlsProps): Promise<void> {
     const client = this.options.client;
     if (this.phase !== "starting" || !client || !this.canStart()) {
       await this.stop({ commit: false });
       return;
     }
-    this.discardClip();
-    const sessionId = this.options.sessionId;
-    const consent =
-      this.options.idleForAudio && this.options.readDraft?.() === "" && !this.transcribing
-        ? dictationAudioConsent()
-        : undefined;
     const captureStart = {};
     this.captureStart = captureStart;
     this.setPhase("connecting");
@@ -352,10 +319,47 @@ export class ComposerDictationOwner extends EventTarget {
     }
     let describeStartError = (error: unknown): [string, ComposerDictationFailure["kind"]] => [
       formatUiError(error),
-      "start",
+      recording ? "capture" : "start",
     ];
     try {
       this.playback.prepare(client, () => this.cancel());
+      if (recording) {
+        const { createComposerAudioRecorder } = await retryControlUiImport(
+          () => import("./components/chat-audio-recorder.ts"),
+        );
+        if (
+          this.captureStart !== captureStart ||
+          this.disposed ||
+          !this.connecting ||
+          !this.canStart()
+        ) {
+          return;
+        }
+        const audio = createComposerAudioRecorder(recording, {
+          ready: () => {
+            if (this.audio === audio && this.connecting) {
+              this.setPhase("recording");
+            }
+          },
+          limit: () => {
+            if (this.audio === audio) {
+              void this.stop({ commit: true, atLimit: true });
+            }
+          },
+          cancel: (message) => {
+            if (this.audio !== audio) {
+              return;
+            }
+            if (message) {
+              this.options.onError(message, { kind: "capture", preservesText: false });
+            }
+            this.cancel();
+          },
+        });
+        this.audio = audio;
+        await audio.start();
+        return;
+      }
       const sessionKey = this.options.prepareSession
         ? await this.options.prepareSession()
         : this.options.sessionKey;
@@ -365,7 +369,6 @@ export class ComposerDictationOwner extends EventTarget {
           : await this.options.readDictationReady();
       const {
         ComposerDictationSession,
-        DictationClip,
         ComposerDictationCommits,
         describeDictationStartError,
         showDictationUnavailable,
@@ -385,14 +388,6 @@ export class ComposerDictationOwner extends EventTarget {
       }
       describeStartError = describeDictationStartError;
       const commits = (this.commits ??= new ComposerDictationCommits());
-      this.clip =
-        consent &&
-        !consent.aborted &&
-        sessionId === this.options.sessionId &&
-        this.options.idleForAudio &&
-        this.options.readDraft?.() === ""
-          ? new DictationClip(consent, client.hello?.policy?.maxPayload)
-          : undefined;
       const session = new ComposerDictationSession(
         client,
         {
@@ -420,7 +415,6 @@ export class ComposerDictationOwner extends EventTarget {
         {
           sessionKey,
           fastFirstFrame: true,
-          clip: this.clip,
           recovery: this.options.recovery,
         },
       );
@@ -439,10 +433,27 @@ export class ComposerDictationOwner extends EventTarget {
   private stop(options: {
     commit: boolean;
     preserveRecovery?: boolean;
+    atLimit?: boolean;
   }): Promise<boolean | "deferred"> {
     this.captureStart = undefined;
     if (this.phase === "idle" || this.phase === "stopping") {
       return Promise.resolve(false);
+    }
+    const audio = this.audio;
+    if (audio) {
+      if (!options.commit) {
+        audio.cancel();
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+        return Promise.resolve(false);
+      }
+      this.setPhase("stopping");
+      return audio.finish(options.atLimit === true).finally(() => {
+        this.audio = undefined;
+        this.setPhase("idle");
+        this.releasePlayback();
+      });
     }
     const wasActive = this.active;
     const session = this.session;
@@ -459,7 +470,6 @@ export class ComposerDictationOwner extends EventTarget {
       void session.cancel(options.preserveRecovery).catch(() => undefined);
       return Promise.resolve(false);
     }
-    const clip = this.clip;
     const committed = this.commits!.add(session, async (lateTranscript) => {
       if (
         !lateTranscript ||
@@ -485,21 +495,12 @@ export class ComposerDictationOwner extends EventTarget {
           return "deferred";
         }
       } else {
-        const inserted = await (this.active
+        await (this.active
           ? this.options.onCommit(lateTranscript, true, true)
           : this.options.onCommit(lateTranscript, true));
-        if (inserted === false) {
-          return false;
-        }
-      }
-      if (clip && this.clip === clip) {
-        this.clipText = lateTranscript.trim();
       }
       return true;
     }).then((result) => {
-      if (result !== true && clip === this.clip) {
-        this.discardClip();
-      }
       this.releasePlayback();
       this.pendingCommitsChanged();
       this.recovery?.controller?.resume();
@@ -523,6 +524,9 @@ export class ComposerDictationOwner extends EventTarget {
   private setPhase(phase: DictationPhase): void {
     if (this.phase === phase) {
       return;
+    }
+    if (phase === "idle") {
+      this.recordingRequested = false;
     }
     this.phase = phase;
     this.syncCancellationListeners();

@@ -165,6 +165,8 @@ it("keeps proxy order and offers each eligible chat deployment once", async () =
     reply({
       data: [
         { id: "embed", mode: "embedding" },
+        { id: "opaque", mode: "image_generation", endpoints: ["/images/generate"] },
+        { id: "other", mode: "completion", supported_endpoints: ["/v1/completions"] },
         { id: "team/whisper" },
         { id: "ambiguous", mode: "scorer" },
         { id: "disabled", enabled: false },
@@ -243,7 +245,13 @@ it.each([
       { id: "chat", mode: "chat", max_input_tokens: 8192, max_output_tokens: 4096 },
       { id: "chat", mode: "chat", max_input_tokens: peerWindow, max_output_tokens: 1024 },
       { id: "chat", mode: "chat", max_input_tokens: 128, max_output_tokens: 16, enabled: false },
-      { id: "chat", mode: "embedding", max_input_tokens: 128, max_output_tokens: 16 },
+      {
+        id: "chat",
+        mode: "embedding",
+        endpoints: ["/embeddings/generate"],
+        max_input_tokens: 128,
+        max_output_tokens: 16,
+      },
     ];
     discoveryFetch.mockImplementation(async () =>
       reply({ data: reverse ? models.toReversed() : models }),

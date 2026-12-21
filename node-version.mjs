@@ -88,7 +88,7 @@ export function formatNodeSecurityWarning(value) {
   if (isAffectedNode27Alpha(value)) {
     return (
       `Node.js ${value} is below the recommended security patch level: ${NODE_SECURITY_ADVISORIES[0].risk}. ` +
-      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+.`
+      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+. Restart all affected Node.js processes after upgrading.`
     );
   }
   const minimum = NODE_SECURITY_RELEASE_FLOORS.find((floor) => floor.major === version.major);
@@ -103,8 +103,33 @@ export function formatNodeSecurityWarning(value) {
   return (
     `Node.js ${value} is below the recommended security patch level` +
     (risks.length > 0 ? `: ${risks.join("; ")}. ` : ". ") +
-    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+.`
+    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+. Restart all affected Node.js processes after upgrading.`
   );
+}
+
+const securityWarningPrefix = "openclaw: SECURITY WARNING: ";
+
+export function readNodeSecurityWarning(output, source = "stderr") {
+  const warning =
+    source === "preflight"
+      ? output
+      : output
+          .split(/\r?\n/u)
+          .find((text) => text.startsWith(securityWarningPrefix + "Node.js "))
+          ?.slice(securityWarningPrefix.length);
+  if (!warning) {
+    return null;
+  }
+  const version = warning.split(" ", 2)[1];
+  const exact = Boolean(version) && warning === formatNodeSecurityWarning(version);
+  if (source === "preflight" && !exact) {
+    return null;
+  }
+  const major = parseNodeReleaseVersion(version)?.major;
+  const floor = NODE_SECURITY_RELEASE_FLOORS.find((release) => release.major === major);
+  return floor && isSupportedOpenClawNodeVersion(version) && exact
+    ? { version, recommended: `${floor.major}.${floor.minor}.${floor.patch}` }
+    : { version: null, recommended: null };
 }
 
 // Bundled and package-root entry points share one warning in the admitted process.
@@ -118,7 +143,7 @@ export function emitNodeSecurityWarning(
   const warning = formatNodeSecurityWarning(value);
   if (warning && !globalThis[securityWarningPrinted]) {
     globalThis[securityWarningPrinted] = true;
-    write(`openclaw: SECURITY WARNING: ${warning}`);
+    write(securityWarningPrefix + warning);
   }
 }
 

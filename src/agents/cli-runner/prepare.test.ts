@@ -207,19 +207,9 @@ vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
-vi.mock("../media-generation-task-status.js", () => ({
+vi.mock("../media-generation-task-status.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../media-generation-task-status.js")>()),
   buildMediaTaskRuntimeContext: vi.fn(() => undefined),
-  VIDEO_GENERATION_TASK_KIND: "video_generation",
-  buildVideoGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildVideoGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveVideoGenerationTaskForSession: vi.fn(() => undefined),
-  IMAGE_GENERATION_TASK_KIND: "image_generation",
-  buildImageGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildImageGenerationTaskStatusText: vi.fn(() => ""),
-  MUSIC_GENERATION_TASK_KIND: "music_generation",
-  buildMusicGenerationTaskStatusDetails: vi.fn(() => ({})),
-  buildMusicGenerationTaskStatusText: vi.fn(() => ""),
-  findActiveMusicGenerationTaskForSession: vi.fn(() => undefined),
 }));
 
 const mockGetGlobalHookRunner = vi.mocked(getGlobalHookRunner);
@@ -1263,16 +1253,14 @@ describe("prepareCliRunContext", () => {
     {
       name: "full guidance for a backend with native file tools",
       nativeToolMode: "always-on" as const,
-      transportsSystemPrompt: true,
       expectedText: "BOOTSTRAP.md below; follow before normal reply.",
     },
     {
       name: "limited guidance for a backend without native file tools",
       nativeToolMode: undefined,
-      transportsSystemPrompt: true,
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
-  ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+  ])("renders $name", async ({ nativeToolMode, expectedText }) => {
     registerTestMemoryPromptBuilder(({ availableTools }) =>
       availableTools.has("write") ? ["Native file save instructions"] : [],
     );
@@ -1288,7 +1276,7 @@ describe("prepareCliRunContext", () => {
       nativeToolMode,
       config: {
         ...createArgBackendConfig("test-cli"),
-        ...(transportsSystemPrompt ? { systemPromptArg: "--system-prompt" } : {}),
+        systemPromptArg: "--system-prompt",
         systemPromptWhen: "first",
       },
     });

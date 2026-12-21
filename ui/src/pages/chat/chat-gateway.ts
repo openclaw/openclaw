@@ -12,9 +12,11 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
-import { dictationSizeGuidance, settleDictationTurn } from "./chat-dictation.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiDefaultAgentId,
+  uiConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -48,6 +50,14 @@ import {
 } from "./terminal-message-identity.ts";
 
 export type { ChatEventPayload } from "./chat-history.ts";
+
+export function readInjectedChatMessageId(payload?: ChatEventPayload): string | null {
+  // chat.inject emits a persisted assistant message with sequence zero. It has
+  // no outgoing user input to retire, even when browser storage is unavailable.
+  return payload?.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
+    ? payload.runId.slice("inject-".length)
+    : null;
+}
 
 function isPendingLocalChatRun(state: ChatState, runId: string): boolean {
   return state.chatQueue.some((item) => item.sendRunId === runId && item.sendState === "sending");
@@ -100,13 +110,8 @@ export function handleChatGatewayEvent(
       : incoming.message;
   const displayEvent =
     displayMessage === incoming.message ? incoming : { ...incoming, message: displayMessage };
-  const recordingError =
-    displayEvent.state === "error"
-      ? dictationSizeGuidance(displayEvent.errorDetail?.providerRuntimeFailureKind)
-      : undefined;
-  const payload = recordingError
-    ? { ...displayEvent, errorMessage: recordingError }
-    : displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
+  const payload =
+    displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
       ? { ...displayEvent, errorMessage: t("chat.providerAccessRemoved") }
       : displayEvent;
   const chatgptUsageLimitCode =
@@ -138,11 +143,13 @@ export function handleChatGatewayEvent(
       errorKind,
       recoveryProvider,
     );
-  const injectedMessageId =
-    payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
-      ? payload.runId.slice("inject-".length)
-      : null;
-  const sessionMatches = visibleSessionMatches(state, payload.sessionKey, payload.agentId);
+  const injectedMessageId = readInjectedChatMessageId(payload);
+  const sessionMatches = uiConversationMatches(
+    state,
+    state.sessionKey,
+    payload.sessionKey,
+    payload.agentId,
+  );
   const incomingFinalMessage =
     payload.state === "final"
       ? sessionMatches && (!state.chatRunId || payload.runId === state.chatRunId)
@@ -181,13 +188,6 @@ export function handleChatGatewayEvent(
   const authoritativeTerminalMatches = Boolean(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
-  if (
-    (recordingError || !sessionMatches || !activeRunMatches) &&
-    payload.state !== "delta" &&
-    payload.state !== "status"
-  ) {
-    settleDictationTurn(state, payload, recordingError);
-  }
   if (!sessionMatches) {
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;

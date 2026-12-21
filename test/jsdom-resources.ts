@@ -23,7 +23,8 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
   const ownerWindow = window;
   const eventTargetPrototype = ownerWindow.EventTarget.prototype;
   const listeners: JsdomListener[] = [];
-  const observers = new Set<MutationObserver>();
+  const repoObservers = new WeakSet<MutationObserver>();
+  const activeObservers = new Set<MutationObserver>();
   const wrapped = new WeakSet<EventListenerOrEventListenerObject>();
   const forgetListener = (
     target: EventTarget,
@@ -141,8 +142,20 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
     constructor(callback: MutationCallback) {
       super(callback);
       if (isRepoOwnedRegistrationStack(new Error().stack)) {
-        observers.add(this);
+        repoObservers.add(this);
       }
+    }
+
+    override observe(...args: Parameters<MutationObserver["observe"]>) {
+      super.observe(...args);
+      if (repoObservers.has(this)) {
+        activeObservers.add(this);
+      }
+    }
+
+    override disconnect() {
+      super.disconnect();
+      activeObservers.delete(this);
     }
   }
   globalThis.MutationObserver = ownerWindow.MutationObserver = TrackedMutationObserver;
@@ -152,10 +165,10 @@ export function trackJsdomResources(): JsdomResourceTracking | undefined {
       return listeners.filter((entry) => !entry.signal?.aborted);
     },
     retire() {
-      for (const observer of observers) {
+      for (const observer of activeObservers) {
         observer.disconnect();
       }
-      observers.clear();
+      activeObservers.clear();
       for (const { target, type, registered, capture } of listeners.splice(0)) {
         if (target === ownerWindow) {
           removeWindow(type, registered, capture);

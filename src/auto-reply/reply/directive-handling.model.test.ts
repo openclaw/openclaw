@@ -1181,6 +1181,38 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     expect(loadSessionEntry({ sessionKey, storePath })).toEqual(persistedEntry);
   });
 
+  it.each(["persistent", "persist"])("sets /think %s on fallback", async (level) => {
+    const sessionEntry = createSessionEntry({
+      fallbackNotice: {
+        kind: "active",
+        selectedModel: "anthropic/claude-opus-4-6",
+        activeModel: "openai/gpt-6.3-astra",
+      },
+    });
+    const params: Partial<HandleDirectiveParams> = {
+      sessionEntry,
+      resolveThinkingCatalog: async () => [
+        {
+          provider: "openai",
+          id: "gpt-6.3-astra",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          name: "Astra",
+          reasoning: true,
+          compat: {
+            thinkingLevels: ["medium", "persistent"],
+            supportedReasoningEfforts: ["medium", "persistent"],
+          },
+        },
+      ],
+    };
+    await runHandleCommand(`/think ${level}`, params);
+    expect(sessionEntry.thinkingLevel).toBe("persistent");
+    const reply = await runHandleCommand("/think", { ...params, currentThinkLevel: "persistent" });
+    expect(reply?.text).toContain("Current thinking level: persistent.");
+    expect(reply?.text).toMatch(/Options: .*persistent/);
+  });
+
   it("reports the effective thinking level for the pinned runtime", async () => {
     setOpenAiRuntimeScopedUltraProvider();
     const sessionEntry = createSessionEntry({

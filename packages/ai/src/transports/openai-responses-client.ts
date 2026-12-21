@@ -4,7 +4,17 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
+import {
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+  resolveProviderContext,
+} from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -14,11 +24,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import {
-  modelRequestBodyState,
-  prepareModelRequestBody,
-  registerAudioInputStream,
-} from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -155,15 +161,6 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        if (
-          (websocketMode || persistent) &&
-          options &&
-          modelRequestBodyState(options).requireHttp
-        ) {
-          throw new Error(
-            "This request requires the HTTP Responses transport without persistent reasoning.",
-          );
-        }
         const encodeBody = prepareModelRequestBody(
           websocketMode ? undefined : options,
           undefined,
@@ -307,11 +304,27 @@ function createResponsesTransportExecutor(config: {
           }
           return params;
         };
-        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, requestContext = context) =>
+        let requestContext = context;
+        if (
+          responsesOptions?.[PROVIDER_CONTEXT_HANDOFF] &&
+          supportsResponsesAudioInput(model.api, responsesOptions[PROVIDER_MODEL_INPUT])
+        ) {
+          const providerContext = await resolveProviderContext(context, responsesOptions);
+          if (providerContext !== context) {
+            requestContext = {
+              ...providerContext,
+              messages: projectProviderMessages(providerContext.messages, {
+                ...model,
+                input: responsesOptions[PROVIDER_MODEL_INPUT] ?? model.input,
+              }),
+            };
+          }
+        }
+        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, source = requestContext) =>
           prepareRequest(
             config.buildRequest(
               model,
-              requestContext,
+              source,
               responsesOptions,
               turnState?.metadata,
               replayMode,
@@ -520,8 +533,8 @@ function createResponsesTransportExecutor(config: {
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {
-                    ...context,
-                    messages: [...context.messages, ...messages],
+                    ...requestContext,
+                    messages: [...requestContext.messages, ...messages],
                   }),
                 ),
             });
@@ -680,7 +693,7 @@ function createResponsesTransportExecutor(config: {
 }
 
 export function createOpenAIResponsesTransportStreamFn(): StreamFn {
-  const stream = createResponsesTransportExecutor({
+  return createResponsesTransportExecutor({
     streamRequest: true,
     httpContinuation: true,
     createClient: async (...args) => {
@@ -695,7 +708,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
-  return registerAudioInputStream(stream, "openai-responses");
 }
 
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {

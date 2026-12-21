@@ -322,6 +322,11 @@ it("shares one watcher, forwards invalidation and reconciles an atomic replaceme
   expect(listener).toHaveBeenCalledWith(path.basename(directory), "change");
   expect(watch).toHaveBeenCalledTimes(1);
   expect(resolve).not.toHaveBeenCalled();
+  const close = vi.spyOn(watch.mock.results[0]!.value, "close");
+  watch.mock.calls[0]![2]("rename", null);
+  expect(close).toHaveBeenCalledOnce();
+  expect(watch).toHaveBeenCalledTimes(2);
+  expect(watch.mock.calls[1]![0]).toBe(directory);
 });
 
 it("ignores ancestor activity while observing missing subtree creation and replacement", async () => {
