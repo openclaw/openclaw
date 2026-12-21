@@ -419,13 +419,24 @@ function streamBedrock(
             signal: options.signal,
             onPayload: () => deserializer.read(inputSchema, encoded),
           },
-          command.input,
+          undefined,
           model,
         ).catch((error: unknown) => {
           options.signal?.throwIfAborted();
           return policyGuard(() => {
             throw error;
           });
+        });
+        policyGuard(() => {
+          if (
+            typeof normalizedInput !== "object" ||
+            normalizedInput === null ||
+            Array.isArray(normalizedInput) ||
+            !("modelId" in normalizedInput) ||
+            normalizedInput.modelId !== model.id
+          ) {
+            throw new Error("Bedrock SDK normalization did not return the selected command input");
+          }
         });
         command = new ConverseStreamCommand(normalizedInput as ConverseStreamCommandInput);
       }

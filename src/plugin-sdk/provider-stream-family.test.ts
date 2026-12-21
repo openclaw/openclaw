@@ -225,6 +225,7 @@ it.for([
       ]);
       Reflect.set(event.payload, "inferenceConfig", {
         maxTokens: 128,
+        temperature: JSON.rawJSON("0.12345678901234567890123456789"),
         unknown: "stripped",
       });
       Reflect.set(event.payload, "unknownCycle", event.payload);
@@ -259,6 +260,7 @@ it.for([
     });
     expect(readNested).toHaveBeenCalledOnce();
     expect(bodies[0]).toContain('"large":9007199254740993');
+    expect(bodies[0]).toContain('"temperature":0.12345678901234567890123456789');
     expect(requests[0]).not.toHaveProperty("inferenceConfig.unknown");
     expect(requests[0]).not.toHaveProperty("unknownCycle");
     expect(requests[0]).not.toHaveProperty("modelId");
@@ -270,7 +272,7 @@ it.for([
   },
 );
 
-it.for(["failure", "abort"] as const)(
+it.for(["failure", "abort", "undefined", "null", "array", "missing model"] as const)(
   "owns Converse SDK decoding %s without sending or falling back",
   async (mode, { signal }) => {
     const controller = new AbortController();
@@ -279,6 +281,18 @@ it.for(["failure", "abort"] as const)(
     const decode = vi.fn(() => {
       if (mode === "abort") {
         controller.abort();
+      }
+      if (mode === "undefined") {
+        return undefined;
+      }
+      if (mode === "null") {
+        return null;
+      }
+      if (mode === "array") {
+        return [];
+      }
+      if (mode === "missing model") {
+        return {};
       }
       throw new Error("fixture SDK decode failure");
     });
@@ -305,13 +319,17 @@ it.for(["failure", "abort"] as const)(
       expect(result.stopReason).toBe("aborted");
       expect(result.errorCode).not.toBe("model_request_policy_denied");
     } else {
+      const expected =
+        mode === "failure"
+          ? "fixture SDK decode failure"
+          : "Bedrock SDK normalization did not return the selected command input";
       expect(result).toMatchObject({
         stopReason: "error",
         errorCode: "model_request_policy_denied",
-        errorMessage: "fixture SDK decode failure",
+        errorMessage: expected,
       });
       const fallback = vi.fn(async () => "unexpected fallback");
-      await expect(runPdfFallback(result, fallback)).rejects.toThrow("fixture SDK decode failure");
+      await expect(runPdfFallback(result, fallback)).rejects.toThrow(expected);
       expect(fallback).not.toHaveBeenCalled();
     }
   },
