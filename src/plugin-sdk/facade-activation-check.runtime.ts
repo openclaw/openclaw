@@ -17,7 +17,11 @@ import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enableme
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { getPluginRegistryState } from "../plugins/runtime-state.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import {
+  getPluginRegistryForContext,
+  getPluginRuntimeGatewayRequestScope,
+} from "../plugins/runtime/gateway-request-scope.js";
+import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { ALWAYS_ALLOWED_RUNTIME_DIR_NAMES } from "./facade-activation-contract.js";
 import {
@@ -81,6 +85,13 @@ function getFacadeBoundaryResolvedConfig() {
 function getFacadeManifestRegistry(params: {
   env?: NodeJS.ProcessEnv;
 }): readonly PluginManifestRecord[] {
+  if (params.env === undefined || params.env === process.env) {
+    const registry = getPluginRegistryForContext();
+    const retained = getPluginRuntimeLoadContext(registry ?? undefined)?.manifestRegistry;
+    if (retained) {
+      return retained.plugins;
+    }
+  }
   const envOption = params.env ? { env: params.env } : {};
   const resolved = getFacadeBoundaryResolvedConfig();
   return resolvePluginMetadataSnapshot({
