@@ -22,8 +22,33 @@ const DEFAULT_MAIN_SESSION_KEY = buildAgentMainSessionKey({
   mainKey: DEFAULT_MAIN_KEY,
 });
 
+// Pure per-key answers. Lifetime: each memo holds at most max(4,096, twice the sidebar
+// roster) keys, and the roster owner prunes them to its keys on every membership change
+// (retainUiSessionKeyMemos), so a walk over the whole roster hits instead of clearing.
 const comparisonKeys = new Map<string, string>();
+const uiComparisonKeys = new Map<string, string>();
+const subagentKeys = new Map<string, boolean>();
 const COMPARISON_KEY_CACHE_LIMIT = 4_096;
+let comparisonKeyLimit = COMPARISON_KEY_CACHE_LIMIT;
+
+function rememberKey<T>(memo: Map<string, T>, key: string, value: T): T {
+  if (memo.size >= comparisonKeyLimit) {
+    memo.clear();
+  }
+  memo.set(key, value);
+  return value;
+}
+
+export function retainUiSessionKeyMemos(keys: ReadonlySet<string>): void {
+  comparisonKeyLimit = Math.max(COMPARISON_KEY_CACHE_LIMIT, keys.size * 2);
+  for (const memo of [comparisonKeys, uiComparisonKeys, subagentKeys]) {
+    for (const key of memo.keys()) {
+      if (!keys.has(key)) {
+        memo.delete(key);
+      }
+    }
+  }
+}
 
 export type UiSessionDefaultsHost = {
   assistantAgentId?: string | null;
@@ -112,20 +137,26 @@ function normalizeStoredSessionKeyForComparison(sessionKey: string | undefined |
   if (cached !== undefined) {
     return cached;
   }
-  const normalized = normalizeSessionKeyForComparison(sessionKey);
-  if (comparisonKeys.size >= COMPARISON_KEY_CACHE_LIMIT) {
-    comparisonKeys.clear();
-  }
-  comparisonKeys.set(sessionKey, normalized);
-  return normalized;
+  return rememberKey(comparisonKeys, sessionKey, normalizeSessionKeyForComparison(sessionKey));
 }
 
 export function normalizeSessionKeyForUiComparison(sessionKey: string | undefined | null): string {
+  if (sessionKey == null) {
+    return "";
+  }
+  const cached = uiComparisonKeys.get(sessionKey);
+  if (cached !== undefined) {
+    return cached;
+  }
   const raw = normalizeOptionalString(sessionKey) ?? "";
   const eventId = matrixDmThreadEventId(raw);
-  return eventId
-    ? raw.slice(0, -eventId.length).toLowerCase() + eventId
-    : normalizeStoredSessionKeyForComparison(sessionKey);
+  return rememberKey(
+    uiComparisonKeys,
+    sessionKey,
+    eventId
+      ? raw.slice(0, -eventId.length).toLowerCase() + eventId
+      : normalizeStoredSessionKeyForComparison(sessionKey),
+  );
 }
 
 export function readSessionDefaults(
@@ -495,7 +526,13 @@ function hasSessionKeyPrefix(sessionKey: string | undefined | null, prefix: stri
 }
 
 export function isSubagentSessionKey(sessionKey: string | undefined | null): boolean {
-  return hasSessionKeyPrefix(sessionKey, "subagent:");
+  if (sessionKey == null) {
+    return false;
+  }
+  const cached = subagentKeys.get(sessionKey);
+  return (
+    cached ?? rememberKey(subagentKeys, sessionKey, hasSessionKeyPrefix(sessionKey, "subagent:"))
+  );
 }
 
 export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {

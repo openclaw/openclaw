@@ -49,7 +49,8 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  chatBootJsGzipBytes: 1_326 * KIB,
+  // Incremental sidebar row structure: +1,549 B gzip, measured on the PR head over base 3c1ef913.
+  chatBootJsGzipBytes: 1_359_346,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
