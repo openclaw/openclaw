@@ -912,6 +912,28 @@ describe("handleChatGatewayEvent", () => {
     },
   );
 
+  it.each(["", "Checking. "])(
+    "settles the previous turn while the next streams (prefix %j)",
+    (prefix) => {
+      const state = runningSession(prefix + (prefix ? "Draft" : "Hello!"), {
+        chatMessages: [userText("Ask", { idempotencyKey: "run-1:user" }, 1)],
+        chatStreamSegments: prefix
+          ? [{ text: prefix.trim(), ts: 2, runId: "run-1", toolCallId: "call" }]
+          : [],
+      });
+      finishSession(state);
+      publishChatSessionProjectionMessages(state, [
+        ...state.chatMessages,
+        userText("Next", { idempotencyKey: "run-2:user" }, 3),
+      ]);
+      receive(state, "delta", { runId: "run-2", message: replyText("Working") });
+      const final = prefix + "Hello!";
+      receive(state, "final", { message: replyText(final) });
+      expect(state).toMatchObject({ chatRunId: "run-2", chatStream: "Working" });
+      expect(renderedMessageTexts(state, "main")).toEqual(["Ask", final, "Next", "Working"]);
+    },
+  );
+
   it("keeps two tool preambles and corrects only the answer after a steer", () => {
     const runId = "run-1";
     const prefix = "Checking. Found it.";

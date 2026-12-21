@@ -607,6 +607,7 @@ it.each([
   ["tool withdrawal", "Before tool\nDraft", ""],
   ["tool prefix", "Before tool\nDraft", "Before tool"],
   ["tool correction", "Before tool\nDraft", "Before tool\nCorrected"],
+  ["tool rewrite", "Before tool\nDraft", "Revised answer"],
   ["append", "Draft", "Draft expanded"],
   ["group", "Hello!"],
   ["placement", "Hello!"],

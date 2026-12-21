@@ -654,7 +654,9 @@ function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycle
     row.activeRunIds?.length !== 1 ||
     row.activeRunIds[0] !== recent.runId
   ) {
-    host.lastLocalTerminalReconcile = null;
+    if (!recent.pendingReply) {
+      host.lastLocalTerminalReconcile = null;
+    }
     return false;
   }
   reconcileSessionRows(
@@ -756,13 +758,21 @@ export function reconcileChatRunFromSessionRow(
     return true;
   }
   const completed = runId && row.lastRunId === runId && row.status === "done";
-  const prefix = completed
+  let prefix = completed
     ? accumulatedStreamText(host.chatStreamSegments.filter((part) => part.runId === runId))
     : null;
   if (completed && hasVisibleRunStream(host)) {
+    const reply = pendingStreamReply(
+      getChatSessionProjection(host).entries,
+      runId,
+      prefix,
+      host.chatStream,
+    );
+    if (reply) {
+      prefix = reply.prefix;
+    }
     const messages = materializeVisibleStreamState(host.chatMessages, host, {
-      includeCurrent:
-        pendingStreamReply(getChatSessionProjection(host).entries, runId, prefix) !== null,
+      includeCurrent: reply !== null,
       persistCommentary: host.settings?.chatPersistCommentary !== false,
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
       isHiddenStreamText: isHiddenAssistantStreamText,

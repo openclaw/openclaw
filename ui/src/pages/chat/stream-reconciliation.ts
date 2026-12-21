@@ -22,6 +22,7 @@ import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identit
 import {
   knownStreamCausalInterval,
   lastUserMessageIndex,
+  persistedSteerTargetRunId,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
@@ -107,28 +108,38 @@ function isToolPreamble(message: unknown, runId: string) {
   return resolveMessageRole(message) === "toolResult" && !hasTerminalRunOutcome(message, runId);
 }
 
+export function isSavedStreamReply({ identity, message }: SessionProjectionEntry, runId: string) {
+  return (
+    identity?.role === "assistant" &&
+    identity.runId === runId &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    resolveAssistantReplyPhase(message) !== "commentary"
+  );
+}
+
 export function pendingStreamReply(
   entries: readonly SessionProjectionEntry[],
   runId: string,
   prefix: string | null,
+  stream?: string | null,
 ): { prefix: string | null } | null {
-  const latest = entries.findLast(
-    ({ identity, message }) =>
-      identity?.role === "assistant" &&
-      identity.runId === runId &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      resolveAssistantReplyPhase(message) !== "commentary",
-  );
+  const latest = entries.findLast((entry) => isSavedStreamReply(entry, runId));
   if (!latest) {
     return { prefix };
   }
   const saved = extractText(latest.message);
-  if (isToolPreamble(latest.message, runId)) {
+  if (
+    saved &&
+    stream?.trim() &&
+    saved !== stream &&
+    asNullableRecord(latest.message)?.stopReason === "toolUse"
+  ) {
     return { prefix: prefix ?? saved };
   }
-  return saved && prefix?.includes(saved) && !hasTerminalRunOutcome(latest.message, runId)
-    ? { prefix }
+  return isToolPreamble(latest.message, runId) ||
+    (saved && prefix?.includes(saved) && !hasTerminalRunOutcome(latest.message, runId))
+    ? { prefix: prefix ?? saved }
     : null;
 }
 
@@ -154,8 +165,7 @@ export function appendTerminalAssistantMessage(
     }
   }
   const savedPreamble = options && isToolPreamble(message, options.persistedRunId);
-  const savedAnswer =
-    options && !savedPreamble && resolveAssistantReplyPhase(message) !== "commentary";
+  const replacesCurrent = !savedPreamble && resolveAssistantReplyPhase(message) !== "commentary";
   const terminalText = extractText(projectSessionTerminalReplyMessage(message))?.trim() ?? "";
   const retained = messages.slice(0, interval.start);
   let insertion: number | undefined;
@@ -178,7 +188,7 @@ export function appendTerminalAssistantMessage(
     ) {
       const text = extractText(existing)?.trim();
       if (fallback.source === "current") {
-        if (savedAnswer) {
+        if (replacesCurrent && terminalRunId && fallback.runId === terminalRunId) {
           insertion ??= retained.length;
           continue;
         }
@@ -211,7 +221,10 @@ export function appendTerminalAssistantMessage(
   if (insertion === undefined && soleCurrent != null) {
     retained[soleCurrent] = message;
   } else {
-    retained.splice(insertion ?? retained.length, 0, message);
+    const steer = terminalRunId
+      ? retained.findLastIndex((entry) => persistedSteerTargetRunId(entry) === terminalRunId)
+      : -1;
+    retained.splice(Math.max(insertion ?? retained.length, steer + 1), 0, message);
   }
   return retained.concat(messages.slice(interval.end));
 }
@@ -489,6 +502,7 @@ export function createStreamFallback(
       replacementText: part.replacementText,
       source: part.source,
       ...(part.itemId ? { itemId: part.itemId } : {}),
+      ...(part.toolCallId ? { toolCallId: part.toolCallId } : {}),
       ...(part.runId ? { runId: part.runId } : {}),
       ...(afterSequence == null ? {} : { afterSequence }),
     },

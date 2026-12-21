@@ -48,6 +48,7 @@ import {
 import {
   appendTerminalAssistantMessage,
   createStreamFallback,
+  isSavedStreamReply,
   pendingStreamReply,
   unkeyedStreamFallback,
   terminalMessageReplacesVisibleStream,
@@ -271,6 +272,12 @@ export function handleChatGatewayEvent(
       },
     });
   };
+  if (payload.runId && state.chatRunId && state.chatRunId !== payload.runId) {
+    const previous = getChatSessionProjection(state, scope);
+    if (previous.messages.length !== state.chatMessages.length) {
+      publishChatSessionProjectionMessages(state, state.chatMessages, { scope });
+    }
+  }
   const projectedRun =
     payload.runId && payload.state !== "status"
       ? reduceSessionProjectionRunEvent(
@@ -292,29 +299,50 @@ export function handleChatGatewayEvent(
   if (awaitingFinal && payload.state === "delta" && payload.runId && !activeRunMatches) {
     const { runId, seq } = payload;
     const lastSeq = pending.seq ?? previousRun?.seq;
-    if (payload.message == null || (seq !== undefined && lastSeq !== undefined && seq < lastSeq)) {
+    if (
+      !projectedRun ||
+      payload.message == null ||
+      (seq !== undefined && lastSeq !== undefined && seq < lastSeq)
+    ) {
       return null;
     }
-    const reply = pendingStreamReply(projectedRun?.projection.entries ?? [], runId, pending.prefix);
+    const { entries } = projectedRun.projection;
+    const reply = pendingStreamReply(entries, runId, pending.prefix);
     if (!reply) {
       return null;
     }
-    let { prefix } = reply;
     const replacementText = extractText(payload.message) ?? "";
-    const text = trimAccumulatedStreamPrefix(replacementText, prefix);
+    const { prefix } = reply;
+    let text = replacementText;
+    const messages: unknown[] = [];
+    const saved = new Set(
+      entries.filter((entry) => isSavedStreamReply(entry, runId)).map((entry) => entry.message),
+    );
+    for (const message of state.chatMessages) {
+      const part = unkeyedStreamFallback(message, runId);
+      if (
+        part &&
+        (part.source === "current" ||
+          (payload.replace &&
+            typeof part.replacementText === "string" &&
+            (!replacementText.startsWith(part.replacementText) || !part.toolCallId)))
+      ) {
+        continue;
+      }
+      messages.push(message);
+      // A steer can separate a saved preamble from a provisional one. Consume
+      // each retained part in place, even if only the first part still matches.
+      if (text && prefix && (part || saved.has(message))) {
+        const opening = extractText(message);
+        if (opening && prefix.includes(opening)) {
+          text = trimAccumulatedStreamPrefix(text, opening);
+        }
+      }
+    }
     const visible = text.trim() && !isHiddenAssistantStreamText(text);
     if (!visible && !payload.replace) {
       return null;
     }
-    // A replacement can retract the whole stream or just its current tail.
-    const withdrawn = !replacementText.trim() || isHiddenAssistantStreamText(replacementText);
-    const messages = state.chatMessages.filter((message) => {
-      const fallback = unkeyedStreamFallback(message, runId);
-      if (withdrawn && fallback?.source === "segment") {
-        prefix = null;
-      }
-      return !fallback || (!withdrawn && fallback.source !== "current");
-    });
     if (visible) {
       const { end } = streamCausalInterval(messages, runId);
       messages.splice(
@@ -445,18 +473,6 @@ export function handleChatGatewayEvent(
     }
   }
 
-  if (state.chatRunId && payload.runId !== state.chatRunId) {
-    if (payload.state === "final") {
-      const finalMessage = normalizedFinalMessage;
-      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], payload.runId);
-        return null;
-      }
-      return "final";
-    }
-    return null;
-  }
-
   if (activeRunMatches && displayMessage !== incoming.message) {
     replaceChatStream(state, extractText(displayMessage) ?? null);
   }
@@ -479,6 +495,27 @@ export function handleChatGatewayEvent(
       terminalRunId,
     );
   };
+  if (state.chatRunId && payload.runId !== state.chatRunId) {
+    if (payload.state === "final") {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        const runId = payload.runId;
+        if (
+          runId &&
+          (awaitingFinal ||
+            state.chatMessages.some((message) => unkeyedStreamFallback(message, runId)))
+        ) {
+          publishTerminalStream(finalMessage, state.chatMessages);
+        } else {
+          publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], runId);
+        }
+        return null;
+      }
+      return "final";
+    }
+    return null;
+  }
+
   const publishInterruptedStream = () => {
     publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
     rememberLiveTerminalRun(
