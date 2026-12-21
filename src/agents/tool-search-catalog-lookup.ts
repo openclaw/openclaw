@@ -14,13 +14,24 @@ import type {
 import { ToolInputError } from "./tools/common.js";
 
 const MAX_DESCRIPTION_CANDIDATE_LENGTH = 256;
+const MAX_DESCRIPTION_ALIAS_LENGTH = 512;
 const MAX_DESCRIPTION_REQUEST_LENGTH = 65_536;
 const MCP_DESCRIPTION_ID = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/;
+const MCP_NAME_PREFIX = /^[A-Za-z][A-Za-z0-9_-]{0,29}__/;
 type DescriptionLookup = NonNullable<PluginHookBeforeToolCallEvent["toolDescriptionLookup"]>;
 
-function canSuggestDescription(ctx: ToolSearchToolContext, entry: ToolSearchCatalogEntry): boolean {
+export function isAvailableMcpCatalogEntry(
+  ctx: ToolSearchToolContext,
+  entry: ToolSearchCatalogEntry,
+): boolean {
+  const directOnly = ctx.catalogRef?.directOnlyToolNames;
   return (
     entry.source === "mcp" &&
+    entry.sourceName !== undefined &&
+    entry.id === `mcp:${entry.sourceName}:${entry.name}` &&
+    MCP_DESCRIPTION_ID.exec(entry.id)?.[1] === entry.sourceName &&
+    !directOnly?.has(entry.name) &&
+    !directOnly?.has(entry.id) &&
     isAgentToolExecutionAvailable(entry.tool) &&
     (!ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, entry.name))
   );
@@ -56,13 +67,17 @@ export function lookupToolDescription(
 ): PluginHookBeforeToolCallEvent["toolDescriptionLookup"] {
   if (
     !ctx.catalogRef?.current ||
-    !id.startsWith("mcp:") ||
-    ctx.catalogRef.directOnlyToolNames?.has(id)
+    (!id.startsWith("mcp:") &&
+      (id.length > MAX_DESCRIPTION_ALIAS_LENGTH || !MCP_NAME_PREFIX.test(id)))
   ) {
     return undefined;
   }
+  const needle = id.trimEnd();
+  if (ctx.catalogRef.directOnlyToolNames?.has(needle)) {
+    return undefined;
+  }
   const entries = visibleCatalogEntries(resolveCatalog(ctx));
-  const target = lookupToolSearchTarget(entries, id);
+  const target = lookupToolSearchTarget(entries, needle);
   if (target.kind !== "unknown") {
     return { id, status: target.kind };
   }
@@ -71,7 +86,7 @@ export function lookupToolDescription(
   }
   const comma = id.indexOf(",");
   if (comma < 0) {
-    return suggestDescription(ctx, entries, id);
+    return suggestDescription(ctx, entries, id, "single");
   }
   const references = descriptionReferences(id, comma);
   if (!references || references.some((ref) => ctx.catalogRef?.directOnlyToolNames?.has(ref))) {
@@ -83,8 +98,7 @@ export function lookupToolDescription(
   if (
     exact.kind !== "found" ||
     exact.entry.id !== anchor ||
-    exact.entry.sourceName !== MCP_DESCRIPTION_ID.exec(anchor)?.[1] ||
-    !canSuggestDescription(ctx, exact.entry)
+    !isAvailableMcpCatalogEntry(ctx, exact.entry)
   ) {
     return { id, status: "unknown" };
   }
@@ -92,7 +106,7 @@ export function lookupToolDescription(
     if (lookupToolSearchTarget(entries, other).kind !== "unknown") {
       return { id, status: "unknown" };
     }
-    const match = suggestDescription(ctx, entries, other);
+    const match = suggestDescription(ctx, entries, other, "paired");
     if (match.status !== "unknown" || match.candidateId !== anchor) {
       return { id, status: "unknown" };
     }
@@ -104,30 +118,40 @@ function suggestDescription(
   ctx: ToolSearchToolContext,
   entries: readonly ToolSearchCatalogEntry[],
   id: string,
+  mode: "single" | "paired",
 ): DescriptionLookup {
+  const full = id.startsWith("mcp:");
+  const allowAlias = mode === "single" && id.length <= MAX_DESCRIPTION_ALIAS_LENGTH;
   const prefix = id.slice(0, MAX_DESCRIPTION_CANDIDATE_LENGTH + 1);
-  let candidateId: string | undefined;
+  let candidate: ToolSearchCatalogEntry | undefined;
   for (const entry of entries) {
-    if (
-      id.length <= entry.id.length + 1 ||
-      !prefix.startsWith(entry.id.slice(0, prefix.length)) ||
-      !canSuggestDescription(ctx, entry)
-    ) {
+    const ref = full ? entry.id : entry.name;
+    if (!ref || id.length <= ref.length || !prefix.startsWith(ref.slice(0, prefix.length))) {
       continue;
     }
     if (entry.id.length > MAX_DESCRIPTION_CANDIDATE_LENGTH) {
       return { id, status: "unknown" };
     }
-    const server = MCP_DESCRIPTION_ID.exec(entry.id)?.[1];
-    if (!server || server !== entry.sourceName || !/[-\s]/.test(prefix.charAt(entry.id.length))) {
+    const separator = prefix.charAt(ref.length);
+    const fullSuffix = full && id.length > ref.length + 1 && /[-\s]/.test(separator);
+    if (!fullSuffix && !(allowAlias && /[\s_.]/.test(separator))) {
       continue;
     }
-    if (candidateId) {
+    if (candidate) {
       return { id, status: "ambiguous" };
     }
-    candidateId = entry.id;
+    candidate = entry;
   }
-  return { id, status: "unknown", ...(candidateId && { candidateId }) };
+  if (!candidate || !isAvailableMcpCatalogEntry(ctx, candidate)) {
+    return { id, status: "unknown" };
+  }
+  if (!full) {
+    const exact = lookupToolSearchTarget(entries, candidate.name);
+    if (exact.kind !== "found" || exact.entry !== candidate) {
+      return { id, status: "ambiguous" };
+    }
+  }
+  return { id, status: "unknown", candidateId: candidate.id };
 }
 
 export function findToolSearchCatalogEntry(

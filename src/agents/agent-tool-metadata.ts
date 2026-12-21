@@ -45,6 +45,7 @@ type ToolActionState = Readonly<{
   nodeInvocation?: { nodeId: string; command: string };
   gatewayPolicyControl?: true;
   lookupToolDescription?: (id: string) => PluginHookBeforeToolCallEvent["toolDescriptionLookup"];
+  lookupToolInputContract?: (id: string) => PluginHookBeforeToolCallEvent["toolInputContract"];
   listingScope?: string;
 }>;
 
@@ -81,11 +82,20 @@ export function getToolDescriptionLookup(tool: object, id: string) {
   return ToolActionMetadata.get(tool)?.lookupToolDescription?.(id);
 }
 
+export function getToolInputContract(tool: object, id: string) {
+  return ToolActionMetadata.get(tool)?.lookupToolInputContract?.(id);
+}
+
 export function bindGatewayToolPolicyControl<T extends AnyAgentTool>(
   tool: T,
   lookupToolDescription?: ToolActionState["lookupToolDescription"],
+  lookupToolInputContract?: ToolActionState["lookupToolInputContract"],
 ): T {
-  ToolActionMetadata.set(tool, { gatewayPolicyControl: true, lookupToolDescription });
+  ToolActionMetadata.set(tool, {
+    gatewayPolicyControl: true,
+    lookupToolDescription,
+    lookupToolInputContract,
+  });
   return tool;
 }
 

@@ -27,6 +27,7 @@ import {
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { renderToolSearchControlText } from "./tool-search-control-result.js";
 import { applyToolSchemaDirectoryCatalog } from "./tool-search-directory.js";
+import { lookupToolInputContract } from "./tool-search-input-contract.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
   MAX_TOOL_SEARCH_BATCH_QUERY_BYTES,
@@ -437,6 +438,9 @@ export function createToolSearchTools(ctx: ToolSearchToolContext): AnyAgentTool[
       tool,
       tool.name === TOOL_DESCRIBE_RAW_TOOL_NAME
         ? (id) => lookupToolDescription(ctx, id)
+        : undefined,
+      config.enabled && tool.name === TOOL_CALL_RAW_TOOL_NAME
+        ? (id) => lookupToolInputContract(ctx, id)
         : undefined,
     ),
   );

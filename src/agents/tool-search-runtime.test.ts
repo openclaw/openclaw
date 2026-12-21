@@ -147,6 +147,90 @@ describe("MCP description lookup", () => {
 
   const anchor = "mcp:notes-archive:notes-archive__lookup";
   const alias = anchor + "-archive";
+  const shortName = "notes-archive__lookup";
+
+  it.each([
+    shortName + " extra details",
+    shortName + "\nextra details",
+    shortName + "_placeholder",
+    shortName + ".placeholder",
+    anchor + "_placeholder",
+    anchor + ".placeholder",
+  ])("offers a canonical description id for %s without running the tool", async (id) => {
+    const { describeTool, hook, lookupTool } = setup();
+    const execute = vi.spyOn(lookupTool, "execute");
+    await expect(describeTool.execute("describe", { id })).resolves.toMatchObject({
+      details: { id: anchor },
+    });
+    expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({
+      id,
+      status: "unknown",
+      candidateId: anchor,
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("preserves exact short names and rejects overlapping description prefixes", async () => {
+    const { describeTool, hook, replace } = setup();
+    replace(["lookup", "lookup_archive"]);
+    const name = shortName + "_archive";
+    for (const id of [name, name + " "]) {
+      await expect(describeTool.execute("exact", { id })).resolves.toMatchObject({
+        details: { id: anchor + "_archive" },
+      });
+      expect(hook.mock.calls.at(-1)?.[0].toolDescriptionLookup).toEqual({ id, status: "found" });
+    }
+    for (const id of [name + ".placeholder", anchor + "_archive extra details"]) {
+      await expect(describeTool.execute("ambiguous", { id })).rejects.toThrow("Unknown tool id");
+      expect(hook.mock.calls.at(-1)?.[0].toolDescriptionLookup).toEqual({
+        id,
+        status: "ambiguous",
+      });
+    }
+  });
+
+  it("limits short names and new separators to one bounded reference", async () => {
+    const { describeTool, hook } = setup();
+    for (const ref of [shortName, anchor]) {
+      const bounded = (ref + ".").padEnd(512, "x");
+      await expect(describeTool.execute("limit", { id: bounded })).resolves.toMatchObject({
+        details: { id: anchor },
+      });
+      for (const id of [bounded + "x", ref + "_placeholder, " + anchor]) {
+        await expect(describeTool.execute("reject", { id })).rejects.toThrow("Unknown tool id");
+        expect(hook.mock.calls.at(-1)?.[0]).not.toHaveProperty("toolDescriptionLookup.candidateId");
+      }
+    }
+  });
+
+  it("only offers aliases for available, unambiguous catalog targets", async () => {
+    const { describeTool, hook, catalogRef, dispatch } = setup();
+    const id = shortName + ".placeholder";
+    await expect(dispatch.execute("dispatch", { id })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[0]?.[0]).not.toHaveProperty("toolDescriptionLookup");
+    const reject = async (input: string, status = "unknown") => {
+      await expect(describeTool.execute("reject", { id: input })).rejects.toThrow(
+        "Unknown tool id",
+      );
+      expect(hook.mock.calls.at(-1)?.[0].toolDescriptionLookup).toEqual({ id: input, status });
+    };
+    const entry = catalogRef.current!.entries[0]!;
+    entry.requiresExactId = true;
+    await reject(id, "ambiguous");
+    await expect(
+      describeTool.execute("qualified", { id: anchor + ".placeholder" }),
+    ).resolves.toMatchObject({
+      details: { id: anchor },
+    });
+    entry.requiresExactId = false;
+    catalogRef.directOnlyToolNames = new Set([shortName]);
+    await reject(anchor + " extra details");
+    catalogRef.directOnlyToolNames = new Set([anchor]);
+    await reject(id);
+    delete catalogRef.directOnlyToolNames;
+    markAgentToolExecutionUnavailable(entry.tool, true);
+    await reject(id);
+  });
 
   it.each([
     [alias, ", ", anchor, ". Some details"],

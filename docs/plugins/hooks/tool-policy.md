@@ -46,19 +46,28 @@ receives no conversation text.
 
 - `event.toolName`
 - `event.params`
-- optional `event.toolDescriptionLookup` for a full MCP ID passed to the built-in
-  `tool_describe`. The host checks `id` against the current visible catalog and
-  reports `status` as `found`, `ambiguous`, or `unknown`. Only an unknown ID can
-  include `candidateId`, a unique available ID on the same server. For one
-  reference, a hyphen or whitespace must separate the ID from the extra text.
-  For two comma-separated references, the host includes `references` in
-  request order only when both resolve to that candidate in the same catalog
-  and at least one is an exact match. The pair may end with a period or
-  a period followed by plain text. Exact matches take precedence at any
-  length. Suggestions are limited to 256 characters per reference and 65,536
-  per request. The host preserves the full request. Before using a suggestion,
-  check that `id` still matches `event.params.id` and that each suffix and any
-  extra text are safe to discard.
+- optional `event.toolDescriptionLookup` for the built-in `tool_describe`.
+  The host checks a full MCP ID or a short name such as `maps__directions`
+  against the visible catalog. The `status` is `found`, `ambiguous`, or
+  `unknown`. Exact matches take precedence. Only an unknown reference can
+  include a unique, available `candidateId` on the same server. Suggestions
+  are limited to 256 characters per candidate ID and 65,536 per request.
+  Before using one, check that `id` still matches `event.params.id` and that
+  you can safely discard any extra text.
+  - A full ID can have extra text after a hyphen or whitespace. For a single
+    request up to 512 characters, short names also accept whitespace, and
+    both forms accept an underscore or period.
+  - For two comma-separated full IDs, the host includes `references` in
+    request order only when both resolve to the same candidate and at least
+    one matches exactly. The pair may end with a period or a period followed
+    by plain text.
+- optional `event.toolInputContract` for `dispatch_action` with the exact ID
+  of one visible, available MCP tool. It includes `id`, a `required` list of
+  field names, and a `fields` map of top-level names to types such as
+  `integer`, `string[]`, or `unknown`. The host omits the contract for
+  unsupported schemas, including conditional schemas and objects with more
+  than 64 fields. Use it to check arguments before dispatch. OpenClaw still
+  validates the final arguments against the tool's full schema.
 - optional `event.toolKind` and `event.toolInputKind`, host-authoritative
   discriminators for tools that intentionally share names; for example, outer
   code-mode `exec` calls use `toolKind: "code_mode_exec"` and include

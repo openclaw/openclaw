@@ -1,0 +1,152 @@
+import { afterEach, expect, it, vi } from "vitest";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
+import { finalizeAgentTools } from "./agent-tools.finalize.js";
+import { mcpTool } from "./code-mode.test-support.js";
+import {
+  clearToolSearchCatalog,
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+  TOOL_DESCRIBE_RAW_TOOL_NAME,
+} from "./tool-search.js";
+
+afterEach(resetGlobalHookRunner);
+
+const name = "notes__lookup";
+const id = "mcp:notes:" + name;
+const schema = {
+  type: "object",
+  required: ["query"],
+  properties: {
+    query: { type: "string", description: "omitted", enum: ["example"], default: "example" },
+    limit: { type: "integer", minimum: 1 },
+    weight: { type: "number" },
+    details: { type: "boolean" },
+    tags: { type: "array", items: { type: "string", examples: ["omitted"] } },
+    counts: { type: "array", items: { type: "integer" } },
+    filters: { type: "object", properties: { nested: { type: "string" } } },
+    option: { type: ["string", "null"] },
+  },
+};
+
+function setup(options: { enabled?: boolean; toolExecutionAllow?: string[] } = {}) {
+  const target = mcpTool({ name, serverName: "notes", toolName: "lookup", parameters: schema });
+  target.parameters = {
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  };
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({
+    catalogRef,
+    tools: [target],
+    hookContext: { sessionId: "dispatch" },
+  });
+  const hook = vi.fn((_event: PluginHookBeforeToolCallEvent) => undefined);
+  const registry = createMockPluginRegistry([]);
+  addTestHook({ registry, pluginId: "test-plugin", hookName: "before_tool_call", handler: hook });
+  initializeGlobalHookRunner(registry);
+  const controls = finalizeAgentTools({
+    tools: createToolSearchTools({
+      catalogRef,
+      config: { tools: { toolSearch: { enabled: options.enabled ?? true, mode: "tools" } } },
+      toolExecutionAllow: options.toolExecutionAllow,
+    }),
+    hookContext: { sessionId: "dispatch" },
+  });
+  const dispatch = controls.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME)!;
+  const observe = async (selector = id, sourceTool = dispatch) => {
+    hook.mockClear();
+    await runBeforeToolCallHook({
+      toolName: sourceTool.name,
+      sourceTool,
+      params: { id: selector, args: {} },
+    });
+    expect(hook).toHaveBeenCalledOnce();
+    return hook.mock.calls[0]![0];
+  };
+  return {
+    dispatch,
+    target,
+    catalogRef,
+    hook,
+    observe,
+    describe: controls.find((tool) => tool.name === TOOL_DESCRIBE_RAW_TOOL_NAME)!,
+    entry: catalogRef.current!.entries[0]!,
+  };
+}
+
+it("reports only the current MCP field types and required names without bypassing validation", async () => {
+  const { dispatch, target, hook } = setup();
+  await expect(dispatch.execute("invalid", { id, args: { query: 42 } })).rejects.toThrow(
+    "Invalid arguments for tool",
+  );
+  expect(hook.mock.calls[0]?.[0].toolInputContract).toStrictEqual({
+    id,
+    required: ["query"],
+    fields: {
+      query: "string",
+      limit: "integer",
+      weight: "number",
+      details: "boolean",
+      tags: "string[]",
+      counts: "array",
+      filters: "object",
+      option: "unknown",
+    },
+  });
+  expect(target.execute).not.toHaveBeenCalled();
+});
+
+it("requires the built-in dispatcher and one exact current ID", async () => {
+  const { catalogRef, describe, dispatch, entry, observe } = setup();
+  expect(await observe(id, describe)).not.toHaveProperty("toolInputContract");
+  expect(await observe(id, { ...dispatch })).not.toHaveProperty("toolInputContract");
+  expect(await observe(name)).not.toHaveProperty("toolInputContract");
+  expect(await observe(id + " ")).not.toHaveProperty("toolInputContract");
+  catalogRef.current!.entries.push({ ...entry });
+  expect(await observe()).not.toHaveProperty("toolInputContract");
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [] });
+  expect(await observe()).not.toHaveProperty("toolInputContract");
+  clearToolSearchCatalog({ catalogRef });
+  expect(await observe()).not.toHaveProperty("toolInputContract");
+});
+
+it.each([{ enabled: false }, { toolExecutionAllow: [] }])(
+  "omits input metadata when search or execution is disabled %j",
+  async (options) => {
+    expect(await setup(options).observe()).not.toHaveProperty("toolInputContract");
+  },
+);
+
+it("omits input metadata for direct-only or unavailable entries", async () => {
+  const { catalogRef, entry, observe } = setup();
+  catalogRef.directOnlyToolNames = new Set([name]);
+  expect(await observe()).not.toHaveProperty("toolInputContract");
+  catalogRef.directOnlyToolNames = undefined;
+  markAgentToolExecutionUnavailable(entry.tool);
+  expect(await observe()).not.toHaveProperty("toolInputContract");
+});
+
+it("withholds partial contracts for unavailable, complex, oversized or malformed schemas", async () => {
+  const { entry, observe } = setup();
+  const properties = Object.fromEntries(Array.from({ length: 65 }, (_, i) => ["p" + i, {}]));
+  for (const unsupported of [
+    null,
+    { ...schema, oneOf: [{}] },
+    { ...schema, required: ["missing"] },
+    { type: "object", properties: { "bad-name": {} } },
+    { type: "object", properties },
+  ]) {
+    entry.listedMcpInputSchema = unsupported;
+    expect(await observe()).not.toHaveProperty("toolInputContract");
+  }
+});
