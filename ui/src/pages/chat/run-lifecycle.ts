@@ -637,7 +637,9 @@ function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycle
     row.activeRunIds?.length !== 1 ||
     row.activeRunIds[0] !== recent.runId
   ) {
-    host.lastLocalTerminalReconcile = null;
+    if (recent.replyPrefix === undefined) {
+      host.lastLocalTerminalReconcile = null;
+    }
     return false;
   }
   reconcileSessionRows(

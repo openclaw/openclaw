@@ -423,6 +423,7 @@ it.each([
   "segmented saved only",
   "segmented pause",
   "late first delta",
+  "next run announced",
   "commentary",
 ] as const)("recovers the saved first reply after a terminal row %s", async (delivery) => {
   const runId = "run-missed-terminal";
@@ -536,6 +537,14 @@ it.each([
     if (withdraw) {
       update("", true);
       expect(visible()).toEqual(segmented ? ["Say hello"] : prior);
+    }
+    if (delivery === "next run announced") {
+      host.sessions.reconcile({
+        ...active,
+        updatedAt: 30,
+        activeRunIds: ["next"],
+        lastRunId: runId,
+      });
     }
     update(complete);
   }
