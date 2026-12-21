@@ -125,19 +125,27 @@ export async function publishServiceFile(params: {
   await hooks?.fileWritten(params.filePath, params.contents);
 }
 
-export async function removeReconcileBackups(files: readonly string[]): Promise<void> {
-  for (const file of files) {
-    const names = await fs
-      .readdir(path.dirname(file))
-      .catch((error: unknown) => ignoreMissingPath(error) ?? []);
-    for (const name of names) {
-      const suffix = name.startsWith(`${path.basename(file)}.`)
-        ? name.slice(path.basename(file).length)
-        : "";
-      if (
-        /^\.reconcile-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\.receipt)?\.bak$/u.test(suffix)
-      ) {
-        await fs.unlink(path.join(path.dirname(file), name)).catch(ignoreMissingPath);
+export async function removeReconcileBackups(
+  primary: string,
+  related: readonly string[],
+): Promise<void> {
+  const base = path.basename(primary);
+  const ids = new Set<string>();
+  for (const name of await fs
+    .readdir(path.dirname(primary))
+    .catch((error: unknown) => ignoreMissingPath(error) ?? [])) {
+    const id =
+      /^\.reconcile-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\.receipt)?\.bak$/u.exec(
+        name.startsWith(`${base}.`) ? name.slice(base.length) : "",
+      )?.[1];
+    if (id) {
+      ids.add(id);
+    }
+  }
+  for (const id of ids) {
+    for (const file of [primary, ...related]) {
+      for (const suffix of [".bak", ".receipt.bak"]) {
+        await fs.unlink(`${file}.reconcile-${id}${suffix}`).catch(ignoreMissingPath);
       }
     }
   }

@@ -1860,8 +1860,10 @@ describe("systemd service install and uninstall", () => {
     const { env, stateDir, unitPath, envFilePath } = await fixture("user");
     await fs.mkdir(stateDir, { recursive: true });
     const id = "0b5c1a52-7f3e-4d2a-9c41-6e8f2d7b3a10";
+    const other = "7d2e9f04-1b6a-4c3e-8f5d-2a9b0c7e4d61";
     const kept = [
-      path.join(path.dirname(unitPath), `other.service.reconcile-${id}.bak`),
+      path.join(path.dirname(unitPath), `other.service.reconcile-${other}.bak`),
+      `${envFilePath}.reconcile-${other}.bak`,
       `${unitPath}.reconcile-manual.bak`,
     ];
     const backups = [

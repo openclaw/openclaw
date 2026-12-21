@@ -56,6 +56,10 @@ export async function uninstallLaunchAgent(
   if (environmentFiles) {
     await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
   }
+  await removeReconcileBackups(
+    resolveLaunchAgentPlistPath(env),
+    environmentFiles ? [environmentFiles.envFile, environmentFiles.wrapper] : [],
+  );
   if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
     await waitForLaunchAgentUnloaded(
@@ -65,10 +69,6 @@ export async function uninstallLaunchAgent(
   }
 
   await removeLaunchAgentPlist(args, label);
-  await removeReconcileBackups([
-    resolveLaunchAgentPlistPath(env),
-    ...(environmentFiles ? [environmentFiles.envFile, environmentFiles.wrapper] : []),
-  ]);
   if (environmentFiles) {
     const contents = await fs.readFile(environmentFiles.envFile, "utf8");
     if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {

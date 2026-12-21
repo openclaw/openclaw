@@ -594,7 +594,7 @@ export async function uninstallScheduledTask({
   ])) {
     await fs.unlink(backupPath).catch(ignoreMissingPath);
   }
-  await removeReconcileBackups(uniqueStrings([scriptPath, `${scriptPath}.task.xml`, launcherPath]));
+  await removeReconcileBackups(scriptPath, [`${scriptPath}.task.xml`, launcherPath]);
   try {
     await fs.unlink(scriptPath);
     stdout.write(`${formatLine("Removed task script", scriptPath)}\n`);

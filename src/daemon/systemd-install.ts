@@ -727,6 +727,9 @@ export async function uninstallSystemdService({
         (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
+  await removeReconcileBackups(unitPath, [
+    resolveSystemdEnvironmentFilePath({ stateDir: resolveStateDir(env), environment: env }),
+  ]);
   let removed = false;
   try {
     await fs.unlink(unitPath);
@@ -737,10 +740,6 @@ export async function uninstallSystemdService({
     }
   }
   await fs.unlink(`${unitPath}.bak`).catch(ignoreMissingPath);
-  await removeReconcileBackups([
-    unitPath,
-    resolveSystemdEnvironmentFilePath({ stateDir: resolveStateDir(env), environment: env }),
-  ]);
   await removeNodeSystemdManagedEnvironmentKeys(env);
   if (removed) {
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
