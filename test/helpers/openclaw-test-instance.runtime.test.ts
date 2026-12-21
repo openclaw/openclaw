@@ -1,8 +1,10 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { readLinuxProcessStat } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createOpenClawTestInstance, type OpenClawTestInstance } from "./openclaw-test-instance.js";
+import { isProcessAlive } from "./process-wait.js";
 
 const instances = new Set<OpenClawTestInstance>();
 
@@ -70,3 +72,26 @@ it.each([
     expect(JSON.parse(result.stdout)).toEqual(expected);
   }
 });
+
+it.runIf(process.platform === "linux")(
+  "proves Gateway extinction even when the native anchor stops responding",
+  async () => {
+    const instance = await createOpenClawTestInstance({ name: "stalled-anchor", entrypoint });
+    instances.add(instance);
+    await instance.startGateway();
+    const { pid: command, memoryRootPid } = instance.child!;
+    const anchor = readLinuxProcessStat(command!)!.parentPid;
+    const identity = readLinuxProcessStat(anchor)!;
+    expect([anchor, identity.parentPid]).toContain(memoryRootPid);
+    try {
+      process.kill(anchor, "SIGSTOP");
+      await instance.stopGateway();
+      expect(isProcessAlive(command!)).toBe(false);
+      expect(isProcessAlive(anchor)).toBe(false);
+    } finally {
+      if (readLinuxProcessStat(anchor)?.startedAt === identity.startedAt) {
+        process.kill(anchor, "SIGCONT");
+      }
+    }
+  },
+);

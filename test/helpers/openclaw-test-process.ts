@@ -53,6 +53,8 @@ export async function createOpenClawTestProcess(params: {
     env: params.env,
     exactEnv: true,
     ownProcessTree: true,
+    // Keep an outer Linux subreaper able to prove extinction even if the anchor stalls.
+    retainNativeCustody: true,
     stdinMode: "pipe-closed",
     abortSignal: startupSignal,
     onSpawnCleanup: (cleanup) => {
