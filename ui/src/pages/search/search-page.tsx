@@ -108,7 +108,7 @@ export function SearchPage() {
   let disposed = false;
   const active = () => !disposed;
   const [result, setResult] = createSignal<
-    (WebSearchStatusResult & { defaultModelRef?: string }) | null
+    (WebSearchStatusResult & { requestedModel: string }) | null
   >(null);
   const [loadRequest, setLoadRequest] = createSignal<{ promise: Promise<void> } | null>(null);
   const loadCompletion = createMemo(() => loadRequest()?.promise.then(() => null) ?? null);
@@ -275,9 +275,7 @@ export function SearchPage() {
           }
           setResult({
             ...status,
-            defaultModelRef: selected.modelId
-              ? undefined
-              : `${status.model.provider}/${status.model.id}`,
+            requestedModel: modelValue,
           });
           setSelectedProvider((provider) => provider ?? providerToOpen(status));
         }
@@ -351,7 +349,7 @@ export function SearchPage() {
       !canEdit() ||
       !queryText ||
       isSearchQueryTooLong(draft) ||
-      !(result()?.testProvider || result()?.route.testable) ||
+      !canTestHere() ||
       activeTest ||
       !isSearchConfigSettled(runtime.state) ||
       loadingActive
@@ -477,16 +475,55 @@ export function SearchPage() {
       </Loading>
     );
   }
-  const canTestHere = () => Boolean(result()?.testProvider || result()?.route.testable);
+  const modelStatus = createMemo(() => (result()?.requestedModel === model() ? result() : null));
+  const canTestHere = () => Boolean(modelStatus()?.testProvider || modelStatus()?.route.testable);
   const canTestInChat = () =>
-    result()?.route.kind === "native" || result()?.route.kind === "external";
+    modelStatus()?.route.kind === "native" || modelStatus()?.route.kind === "external";
   const providerInUse = (id: string) =>
-    id === configuredProvider() || id === result()?.route.provider;
+    id === configuredProvider() || id === modelStatus()?.route.provider;
   const agentOptions = () =>
     (agents.read().agentsList?.agents ?? [])
       .filter((agent) => agent.kind !== "system")
       .map((agent) => ({ value: agent.id, label: agent.name || agent.id }));
   const disabled = () => !canEdit() || busy() || !configState().configSnapshot;
+
+  function StatusFeedback() {
+    return (
+      <Show when={loadRequest()} keyed>
+        {(request) => (
+          <Errored
+            fallback={(error) =>
+              gateway.connected ? (
+                <InlineAlert
+                  tone="danger"
+                  role="alert"
+                  title={t("searchPage.statusFailedTitle")}
+                  action={<RetryAction onRetry={() => void load()} />}
+                >
+                  {error() instanceof UserFacingError
+                    ? formatUiError(error())
+                    : t("searchPage.statusFailedDescription")}
+                </InlineAlert>
+              ) : undefined
+            }
+          >
+            <Loading
+              on={request}
+              fallback={
+                !result() ? (
+                  <SettingsLoadingSkeleton rows={4} />
+                ) : !modelStatus() ? (
+                  <SettingsRow info title={t("searchPage.loading")} />
+                ) : undefined
+              }
+            >
+              {loadCompletion()}
+            </Loading>
+          </Errored>
+        )}
+      </Show>
+    );
+  }
 
   return (
     <openclaw-search-page>
@@ -494,32 +531,8 @@ export function SearchPage() {
       <SettingsWorkspace>
         <SettingsPage>
           {!gateway.connected ? <SettingsEmpty message={t("searchPage.offline")} /> : undefined}
-          <Show when={loadRequest()} keyed>
-            {(request) => (
-              <Errored
-                fallback={(error) =>
-                  gateway.connected ? (
-                    <InlineAlert
-                      tone="danger"
-                      role="alert"
-                      title={t("searchPage.statusFailedTitle")}
-                      action={<RetryAction onRetry={() => void load()} />}
-                    >
-                      {error() instanceof UserFacingError
-                        ? formatUiError(error())
-                        : t("searchPage.statusFailedDescription")}
-                    </InlineAlert>
-                  ) : undefined
-                }
-              >
-                <Loading
-                  on={request}
-                  fallback={!result() ? <SettingsLoadingSkeleton rows={4} /> : undefined}
-                >
-                  {loadCompletion()}
-                </Loading>
-              </Errored>
-            )}
+          <Show when={!result() || modelStatus()}>
+            <StatusFeedback />
           </Show>
           <Show when={configFailure()}>
             {(failure) => (
@@ -596,7 +609,7 @@ export function SearchPage() {
                       <SettingsRow
                         setting="search.model"
                         title={t("searchPage.model")}
-                        description={current().model.runtimeLabel}
+                        description={modelStatus()?.model.runtimeLabel}
                         control={
                           <ModelPicker
                             windowed={models().length >= minWindowedModels}
@@ -604,7 +617,9 @@ export function SearchPage() {
                             value={model()}
                             options={searchModelOptions(
                               models(),
-                              current().defaultModelRef,
+                              current().requestedModel
+                                ? undefined
+                                : `${current().model.provider}/${current().model.id}`,
                               t("searchPage.agentDefault"),
                             )}
                             disabled={!gateway.connected}
@@ -615,21 +630,23 @@ export function SearchPage() {
                           />
                         }
                       />
-                      <SettingsRow
-                        info
-                        title={current().route.label}
-                        description={current().route.reason}
-                        control={
-                          <SettingsStatus
-                            kind={routeStatusKind(current())}
-                            label={
-                              loading()
-                                ? t("searchPage.loading")
-                                : t(`searchPage.routeKinds.${current().route.kind}`)
-                            }
-                          />
-                        }
-                      />
+                      <Show when={modelStatus()} fallback={<StatusFeedback />}>
+                        <SettingsRow
+                          info
+                          title={current().route.label}
+                          description={current().route.reason}
+                          control={
+                            <SettingsStatus
+                              kind={routeStatusKind(current())}
+                              label={
+                                loading()
+                                  ? t("searchPage.loading")
+                                  : t(`searchPage.routeKinds.${current().route.kind}`)
+                              }
+                            />
+                          }
+                        />
+                      </Show>
                     </SettingsSection>
                     <Show when={canTestHere() || canTestInChat()}>
                       <SettingsSection
@@ -713,7 +730,12 @@ export function SearchPage() {
                             title={t("searchPage.testInChat")}
                             description={t("searchPage.testInChatHint")}
                             onClick={() => {
-                              if (renderScope && gateway.isCurrent(renderScope) && !loading()) {
+                              if (
+                                renderScope &&
+                                gateway.isCurrent(renderScope) &&
+                                canTestInChat() &&
+                                !loading()
+                              ) {
                                 context.navigate("new-session", {
                                   search: newSessionModelSearch(
                                     current().agentId,

@@ -435,6 +435,46 @@ describe("Search settings", () => {
     expect(page.calls("models.list")).toHaveLength(1);
   });
 
+  it("keeps the previous model's search actions out of a failed model switch", async () => {
+    const next = { provider: "example", id: "orion", name: "Orion" };
+    const status = {
+      ...ready,
+      route: { kind: "external", label: "External search", testable: false },
+      testProvider: { id: "searxng", label: "SearXNG" },
+    } satisfies WebSearchStatusResult;
+    const page = await mount({
+      result: status,
+      modelsResponse: Promise.resolve({ models: [next] }),
+    });
+    page.expectText("Test in chat", "Test SearXNG");
+    page.edit("Search query", "Saved draft");
+    const request = createDeferred<WebSearchStatusResult>();
+    page.setStatusResponse(request.promise);
+    page.element.querySelector<HTMLButtonElement>(".model-picker .picker-select__trigger")!.click();
+    await waitForSolid(() =>
+      expect(page.element.querySelector('[data-value="example/orion"]')).not.toBeNull(),
+    );
+    page.element.querySelector<HTMLElement>('[data-value="example/orion"]')!.click();
+    request.reject(new Error("Status unavailable"));
+    await page.settle();
+    page.expectText("Orion", "Search status unavailable");
+    page.expectNoText("Test in chat", "Test SearXNG", "External search");
+
+    page.setStatusResponse(Promise.resolve({ ...status, model: { ...status.model, id: next.id } }));
+    page.click("Retry");
+    await page.settle();
+    expect(page.calls("webSearch.status").at(-1)?.[1]).toEqual({
+      agentId: "main",
+      modelProvider: "example",
+      modelId: "orion",
+    });
+    expect(page.input("Search query").value).toBe("Saved draft");
+    page.click("Test in chat");
+    expect(page.navigate).toHaveBeenCalledExactlyOnceWith("new-session", {
+      search: "?agent=main&model=example%2Forion",
+    });
+  });
+
   it("offers no test when the route has nothing to test", async () => {
     const page = await mount({
       result: {
