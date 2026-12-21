@@ -1,7 +1,11 @@
 /* @vitest-environment jsdom */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { within } from "@solidjs/testing-library";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import {
+  createTestGatewayClient,
+  type GatewayRequestHandler,
+} from "../../test-helpers/gateway-client.ts";
 import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -21,7 +25,7 @@ function status(accountSignIn: "popup" | "device" | null, state = "on") {
   };
 }
 
-function mount(request: GatewayBrowserClient["request"], enabled = true) {
+function mount(request: GatewayRequestHandler, enabled = true) {
   const harness = createConnectedContext(request);
   const { context } = harness;
   context.config.current.openclawIdEnabled = enabled;
@@ -33,16 +37,16 @@ function mount(request: GatewayBrowserClient["request"], enabled = true) {
 
 it("shows the linked account with its claw role and unlinks it", async () => {
   let linked: Array<{ email: string; owner: boolean }> = [{ email: "josh@id.test", owner: true }];
-  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+  const request = vi.fn(async (method: string, params?: unknown) => {
     if (method === "openclawId.status") {
       return status("device");
     }
-    if (params?.action === "unlink") {
+    if (asOptionalRecord(params)?.action === "unlink") {
       linked = [];
       return { unlinked: true };
     }
     return { linked };
-  }) as unknown as GatewayBrowserClient["request"];
+  });
   const view = mount(request);
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("josh@id.test · Owner of studio"),
@@ -58,7 +62,7 @@ it("shows an existing link without offering mutations over the tunnel", async ()
     method === "openclawId.status"
       ? { ...status(null), channel: "tunnel" }
       : { linked: [{ email: "josh@id.test", owner: true }] },
-  ) as unknown as GatewayBrowserClient["request"];
+  );
   const view = mount(request);
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("josh@id.test · Owner of studio"),
@@ -74,7 +78,7 @@ it.each([
 ])("says where linking works on %s, without a Link action", async (_name, current) => {
   const request = vi.fn(async (method: string) =>
     method === "openclawId.status" ? current : { linked: [] },
-  ) as unknown as GatewayBrowserClient["request"];
+  );
   const view = mount(request);
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("Link over a personal sign-in"),
@@ -91,7 +95,7 @@ it("keeps personal-sign-in guidance when the Gateway refuses a shared connection
     throw gatewayRequestError("INVALID_REQUEST", "Personal connection required", {
       details: { code: "not_personal_connection" },
     });
-  }) as unknown as GatewayBrowserClient["request"];
+  });
   const view = mount(request);
   await waitForSolid(() =>
     expect(view.container.textContent).toContain("Link over a personal sign-in"),
@@ -103,13 +107,13 @@ it("keeps personal-sign-in guidance when the Gateway refuses a shared connection
 it("is absent while the Labs switch is off", async () => {
   const request = vi.fn(async (method: string) =>
     method === "openclawId.status" ? status("device", "off") : { linked: [] },
-  ) as unknown as GatewayBrowserClient["request"];
+  );
   const view = mount(request);
   await waitForSolid(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
   await waitForSolid(() => expect(view.container.textContent).not.toContain("OpenClaw ID"));
   expect(request).not.toHaveBeenCalledWith("openclawId.account", expect.anything());
 
-  const offline = vi.fn<GatewayBrowserClient["request"]>();
+  const offline = vi.fn<GatewayRequestHandler>();
   const hidden = mount(offline, false);
   await Promise.resolve();
   expect(hidden.container.textContent).not.toContain("OpenClaw ID");
@@ -118,7 +122,7 @@ it("is absent while the Labs switch is off", async () => {
 
 it("does not request account details after leaving Profile during a status read", async () => {
   const pending = Promise.withResolvers<ReturnType<typeof status>>();
-  const request = vi.fn<GatewayBrowserClient["request"]>().mockReturnValue(pending.promise);
+  const request = vi.fn<GatewayRequestHandler>().mockReturnValue(pending.promise);
   const view = mount(request);
   await waitForSolid(() => expect(request).toHaveBeenCalledWith("openclawId.status", {}));
   view.unmount();
@@ -130,7 +134,7 @@ it("does not request account details after leaving Profile during a status read"
 
 it("reads the replacement connection while the previous status is still pending", async () => {
   const pending = Promise.withResolvers<ReturnType<typeof status>>();
-  const previous = vi.fn<GatewayBrowserClient["request"]>().mockReturnValue(pending.promise);
+  const previous = vi.fn<GatewayRequestHandler>().mockReturnValue(pending.promise);
   const view = mount(previous);
   await waitForSolid(() => expect(previous).toHaveBeenCalledWith("openclawId.status", {}));
   view.harness.emitSnapshot({
@@ -162,7 +166,7 @@ it("holds the row's place while loading and retries a failed load", async () => 
       return status("device");
     }
     return { linked: [] };
-  }) as unknown as GatewayBrowserClient["request"];
+  });
   const view = mount(request);
   expect(view.container.textContent).toContain("OpenClaw ID");
   expect(view.container.textContent).toContain("Loading");
@@ -174,6 +178,52 @@ it("holds the row's place while loading and retries a failed load", async () => 
   view.getByText("Retry").click();
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
   expect(view.getByText("Link")).toBeDefined();
+});
+
+it("opens Link without sidebar notifications and closes it on Cancel or unmount", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const request = vi.fn(async (method: string, params?: unknown) => {
+    if (method === "openclawId.status") {
+      return status("device");
+    }
+    if (asOptionalRecord(params)?.action === "device_begin") {
+      return {
+        state: "fixture",
+        userCode: "DEMO-ONLY",
+        verificationUri: "https://id.example.test/device",
+        verificationUriComplete: null,
+        expiresAt: Date.now() + 600_000,
+        interval: 5,
+      };
+    }
+    return { linked: [] };
+  });
+  const view = mount(request);
+  const link = () => view.getByRole("button", { name: "Link OpenClaw ID" });
+  const open = async () => {
+    await waitForSolid(() => expect(link().hasAttribute("disabled")).toBe(false));
+    link().click();
+    await waitForSolid(() => expect(document.body.textContent).toContain("DEMO-ONLY"));
+  };
+  const expectPollingStopped = async () => {
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(request).not.toHaveBeenCalledWith(
+      "openclawId.account",
+      expect.objectContaining({ action: "device_poll" }),
+    );
+  };
+  await open();
+  expect(request).toHaveBeenCalledWith("openclawId.account", { action: "device_begin" });
+  within(document.body).getByRole("button", { name: "Cancel" }).click();
+  await waitForSolid(() => expect(document.body.textContent).not.toContain("DEMO-ONLY"));
+  await expectPollingStopped();
+  await open();
+  view.unmount();
+  expect(document.body.textContent).not.toContain("DEMO-ONLY");
+  await expectPollingStopped();
 });
 
 function holdSignIn() {
@@ -193,7 +243,7 @@ function holdSignIn() {
 it("offers supported conflict recovery without merging profiles and clears the error after a later link", async () => {
   holdSignIn();
   const request = vi
-    .fn<GatewayBrowserClient["request"]>()
+    .fn<GatewayRequestHandler>()
     .mockResolvedValueOnce(status("device"))
     .mockResolvedValueOnce({ linked: [] })
     .mockResolvedValueOnce({ link: "linked_elsewhere" })
@@ -202,8 +252,7 @@ it("offers supported conflict recovery without merging profiles and clears the e
     .mockResolvedValueOnce({ link: "linked" })
     .mockResolvedValueOnce(status("device"))
     .mockResolvedValueOnce({ linked: [{ email: "person@example.test", owner: false }] });
-  const client = createTestGatewayClient(request);
-  const view = mount(client.request.bind(client));
+  const view = mount(request);
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
   view.getByText("Link").click();
   await waitForSolid(() => expect(view.container.querySelector('[role="alert"]')).not.toBeNull());
@@ -225,14 +274,13 @@ it("offers supported conflict recovery without merging profiles and clears the e
 it("explains when self-linking requires a Claw owner's approval", async () => {
   holdSignIn();
   const request = vi
-    .fn<GatewayBrowserClient["request"]>()
+    .fn<GatewayRequestHandler>()
     .mockResolvedValueOnce(status("device"))
     .mockResolvedValueOnce({ linked: [] })
     .mockResolvedValueOnce({ link: "link_approval_required" })
     .mockResolvedValueOnce(status("device"))
     .mockResolvedValueOnce({ linked: [] });
-  const client = createTestGatewayClient(request);
-  const view = mount(client.request.bind(client));
+  const view = mount(request);
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
   expect(view.getByRole("button", { name: "Link OpenClaw ID" })).toBeDefined();
   expect(view.container.textContent).toContain("same verified email as this sign-in");

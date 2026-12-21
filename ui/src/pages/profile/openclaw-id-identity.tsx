@@ -41,14 +41,14 @@ function OpenClawIdIdentityRow(props: { client: GatewayBrowserClient }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const client = () => context.gateway.snapshot.client;
-  let active = true;
+  const lifetime = new AbortController();
   const load = async () => {
-    if (!active) {
+    if (lifetime.signal.aborted) {
       return;
     }
     const current = props.client;
     const status = await current.request<OpenClawIdStatusResult>("openclawId.status", {});
-    if (!active || current !== client()) {
+    if (lifetime.signal.aborted || current !== client()) {
       return;
     }
     if (status.status.state === "off") {
@@ -59,7 +59,7 @@ function OpenClawIdIdentityRow(props: { client: GatewayBrowserClient }) {
     const { linked } = await current.request<{ linked: Link[] }>("openclawId.account", {
       action: "link_status",
     });
-    if (!active || current !== client()) {
+    if (lifetime.signal.aborted || current !== client()) {
       return;
     }
     if (!canLink && linked.length === 0) {
@@ -105,7 +105,7 @@ function OpenClawIdIdentityRow(props: { client: GatewayBrowserClient }) {
       if (!current) {
         return;
       }
-      const outcome = await linkOpenClawIdToProfile(current);
+      const outcome = await linkOpenClawIdToProfile(current, lifetime.signal);
       if (outcome === "linked_elsewhere") {
         setError(t("profilePage.openclawId.linkedElsewhere"));
       } else if (outcome === "link_approval_required") {
@@ -131,7 +131,7 @@ function OpenClawIdIdentityRow(props: { client: GatewayBrowserClient }) {
   onSettled(() => {
     reload();
     return () => {
-      active = false;
+      lifetime.abort();
     };
   });
   const linkButton = (disabled: boolean) => (
