@@ -11,6 +11,7 @@ import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { withSqliteNativeOpen } from "../infra/sqlite-error-diagnostics.js";
 import { isSqliteWalWorkerMaintained } from "../infra/sqlite-wal-write-admission.js";
+import { setSqliteSynchronous } from "../infra/sqlite-wal.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -34,6 +35,8 @@ type StateDatabaseOpenOptions = {
   readOnly?: boolean;
   timeout?: number;
   enableForeignKeyConstraints?: false;
+  // Omitted keeps SQLite's default (FULL), which rare ledger-style writers rely on.
+  synchronous?: "NORMAL";
 };
 
 export function openTrackedStateDatabase(
@@ -67,6 +70,9 @@ export function openTrackedStateDatabaseResult(
     const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location, nativeOptions));
     try {
       assertStateDatabaseAccessAllowed(pathname);
+      if (!options?.readOnly && options?.synchronous) {
+        setSqliteSynchronous(database, options.synchronous);
+      }
       if (openingIdentity.key.startsWith("file:")) {
         assertExistingDatabaseIdentity(pathname, openingIdentity.key, openingIdentity.birthtime);
       }

@@ -114,6 +114,9 @@ async function startHeartbeat(
     const database = openTrackedStateDatabase(params.path, {
       existingOnly: true,
       expectedIdentity: params.expectedIdentity,
+      // FULL fsynced every renew COMMIT while it held the state write lock. A renewal lost on
+      // power loss only leaves the previous, still-future expiry; the next tick renews again.
+      synchronous: "NORMAL",
     });
     return { database, close: () => closeTrackedStateDatabase(database) };
   }
