@@ -20,6 +20,20 @@ export function normalizeConfig(params: { provider: string; providerConfig: Mode
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
 }
 
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
+  return (
+    ctx.provider === "google" &&
+    isOfficialGoogleAiStudioBaseUrl(ctx.baseUrl) &&
+    ctx.api === "google-interactions" &&
+    isGoogleGeminiTextModelId(ctx.modelId)
+  );
+}
+
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {

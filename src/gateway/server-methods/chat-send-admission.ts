@@ -211,6 +211,7 @@ export async function admitChatSend(
   let replyTargets: ReturnType<typeof captureChatSendReplyTargets> | undefined;
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localInputAdmission = false;
+  let remotePlacement = false;
   let commitInitialInput = false;
   let initialSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionEntry: InternalSessionEntry | undefined;
@@ -410,6 +411,7 @@ export async function admitChatSend(
           return;
         }
         const placement = preparedPlacement?.facts.current();
+        remotePlacement = Boolean(placement && placement.state !== "local");
         const acpMeta = acp?.meta ?? null;
         if (
           request.goalStart &&
@@ -731,6 +733,7 @@ export async function admitChatSend(
     ok: true as const,
     value: {
       activeRunAbort: admittedRunAbort,
+      remotePlacement,
       operatorAuthority: capturedOperator.authority,
       armOperatorRunCancellation: capturedOperator.armCancellation,
       retireOperatorRunCancellation: capturedOperator.retireCancellation,
