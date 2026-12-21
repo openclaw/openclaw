@@ -188,7 +188,7 @@ struct ChatProTab: View {
             guard self.isCurrentRoute, let intent else { return }
             self.appModel.pendingDesktopCommand = nil
             guard self.canPresentQuestionDesktop, let model = self.viewModel,
-                  model.matchesCurrentSessionKey(incoming: intent.sessionKey, current: model.sessionKey),
+                  intent.matches(model),
                   intent.authorityGeneration == self.appModel.operatorAuthorityGeneration
             else { return }
             guard intent.open else {
@@ -227,7 +227,7 @@ struct ChatProTab: View {
             return self.desktopOwnerID == self.appModel.chatPresentation.presentationID &&
                 self.appModel.chatPresentation.isCurrent(appModel: self.appModel) &&
                 desktopCommand.authorityGeneration == self.appModel.operatorAuthorityGeneration &&
-                model.matchesCurrentSessionKey(incoming: desktopCommand.sessionKey, current: model.sessionKey)
+                desktopCommand.matches(model)
         }
         guard let desktopHandoff else { return false }
         // Do not rebind a retained viewer to replacement Gateway credentials before reconciliation renders.
@@ -284,12 +284,18 @@ struct ChatProTab: View {
     private func hideQuestionDesktop() {
         guard self.showsQuestionDesktop else { return }
         self.showsQuestionDesktop = false
+        // Commands have no pending card to reopen. Release their authenticated viewer now.
+        self.desktopCommand = nil
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private var desktopViewerID: String? {
+        self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id
     }
 
     @ViewBuilder
     private var questionDesktop: some View {
-        if self.hasCurrentQuestionDesktop,
+        if self.hasCurrentQuestionDesktop, let viewerID = self.desktopViewerID,
            let sourceID = self.desktopCommand?.sourceID ?? self.desktopHandoff?.sourceID,
            let sessionKey = self.desktopCommand?.sessionKey ?? self.desktopHandoff?.sessionKey
         {
@@ -326,11 +332,21 @@ struct ChatProTab: View {
                     .frame(width: compact ? 52 : nil)
                     .frame(maxHeight: compact ? .infinity : nil, alignment: .top)
                     .background { OpenClawProBackground() }
-                    ControlUIHubScreen(page: page)
+                    ControlUIHubScreen(page: page, isPresented: self.isQuestionDesktopVisible, onReturnToChat: {
+                        guard self.desktopViewerID == viewerID else { return }
+                        self.hideQuestionDesktop()
+                    })
                 }
             }
             // A new request for the same environment must still start a new, view-only viewer.
-            .id(self.desktopCommand?.id.uuidString ?? self.desktopHandoff?.id)
+            .id(viewerID)
+            .task(id: self.showsQuestionDesktop) {
+                // Match the web panel's grace period for reopening a pending question.
+                guard !self.showsQuestionDesktop, let handoff = self.desktopHandoff else { return }
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, !self.showsQuestionDesktop, self.desktopHandoff == handoff else { return }
+                self.desktopHandoff = nil
+            }
             .ignoresSafeArea(.container, edges: .bottom)
             .opacity(self.isQuestionDesktopVisible ? 1 : 0)
             .allowsHitTesting(self.isQuestionDesktopVisible)

@@ -1011,7 +1011,13 @@ final class NodeAppModel {
         let sourceID: String?
         let open: Bool
         let sessionKey: String
+        let agentID: String
         let authorityGeneration: UInt64
+
+        @MainActor
+        func matches(_ model: OpenClawChatViewModel) -> Bool {
+            model.matchesCurrentSessionKey(incoming: self.sessionKey, agentId: self.agentID, current: model.sessionKey)
+        }
     }
 
     var pendingDesktopCommand: DesktopCommandPresentation?
@@ -2375,7 +2381,8 @@ final class NodeAppModel {
         }
         struct Payload: Decodable {
             let command: Command
-            let sessionKey: String?
+            let sessionKey: String
+            let agentId: String
         }
         guard UIApplication.shared.applicationState == .active,
               self.chatPresentation.isCurrent(appModel: self),
@@ -2384,23 +2391,25 @@ final class NodeAppModel {
               decoded.command.kind == "panel", decoded.command.panel == "desktop",
               !decoded.command.open ||
               decoded.command.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
-              let sessionKey = decoded.sessionKey,
-              model.matchesCurrentSessionKey(incoming: sessionKey, current: model.sessionKey)
+              !decoded.agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return }
+        let intent = DesktopCommandPresentation(
+            sourceID: decoded.command.environmentId,
+            open: decoded.command.open,
+            sessionKey: decoded.sessionKey,
+            agentID: decoded.agentId,
+            authorityGeneration: self.operatorAuthorityGeneration)
+        guard intent.matches(model) else { return }
         let presentationID = self.chatPresentation.presentationID
         if let expectedOperatorRoute {
             guard await self.operatorGateway.currentRoute() == expectedOperatorRoute,
                   shouldContinue() else { return }
         }
         guard self.chatPresentation.presentationID == presentationID,
-              model.matchesCurrentSessionKey(incoming: sessionKey, current: model.sessionKey),
-              UIApplication.shared.applicationState == .active
+              intent.authorityGeneration == self.operatorAuthorityGeneration,
+              intent.matches(model), UIApplication.shared.applicationState == .active
         else { return }
-        self.pendingDesktopCommand = DesktopCommandPresentation(
-            sourceID: decoded.command.environmentId,
-            open: decoded.command.open,
-            sessionKey: sessionKey,
-            authorityGeneration: self.operatorAuthorityGeneration)
+        self.pendingDesktopCommand = intent
     }
 
     func handleOperatorGatewayServerEvent(
