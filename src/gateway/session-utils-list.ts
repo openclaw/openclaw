@@ -502,6 +502,13 @@ function buildSessionsListResult(
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 
+// Retained selections outlive the request that creates them. A getter made inside
+// prepareSessionRowSelection would share that call's closure context, and with it the request's
+// prepared options, page and rows.
+function readResidentRowContext(projection: SessionRowProjection) {
+  return () => projection.state.rowContext;
+}
+
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -583,7 +590,7 @@ export function prepareSessionRowSelection(
       cfg,
       selectedScope,
       activeOnly,
-      () => projection.state.rowContext,
+      readResidentRowContext(projection),
     );
     for (const row of rows!) {
       selection.add(selectionRow(row)!);
