@@ -24,8 +24,8 @@ import {
   progressSendMark,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
-  deliveredThreadIdKey,
   readDeliveredMessageText,
+  readDeliveredThreadId,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
 import { isMessagingToolTargetEvidenceAction } from "./embedded-agent-messaging.js";
@@ -346,9 +346,7 @@ export function extractMessagingToolSendResult(
   // A reply tag can change the root after the tool call starts. A message
   // root identifies placement, whereas an address may identify a new peer.
   const root =
-    plugin?.threading?.threadAddressing === "message"
-      ? delivery?.[deliveredThreadIdKey]
-      : undefined;
+    plugin?.threading?.threadAddressing === "message" ? readDeliveredThreadId(delivery) : undefined;
   const confirmed = {
     ...pending,
     ...(root ? { threadId: root, threadImplicit: undefined, threadSuppressed: undefined } : {}),

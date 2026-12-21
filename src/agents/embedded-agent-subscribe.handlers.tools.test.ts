@@ -1768,7 +1768,7 @@ describe("messaging tool media URL tracking", () => {
         result: { channel: "tlon", messageId, receipt },
       },
     });
-    ctx.consumeToolSendReceipt = () => ({ details: { messageDelivery } });
+    ctx.consumeToolSendReceipt = () => ({ details: { messageDelivery: { ...messageDelivery } } });
     await executeTool(ctx, {
       toolName: "message",
       toolCallId: "inline-quote",

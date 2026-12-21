@@ -92,9 +92,19 @@ it.each(quotedTlonTargets)(
         result: { channel: "tlon", messageId, receipt },
       },
     });
-    const sent = extractMessagingToolSendResult(pending, { details: { messageDelivery } });
+    const extract = (fact: unknown) =>
+      extractMessagingToolSendResult(pending, { details: { messageDelivery: fact } });
+    const sent = extract({ ...messageDelivery });
     expect(sent.threadId).toBe(root);
     expect(sent.threadImplicit).toBeUndefined();
+    for (const fact of [
+      structuredClone(messageDelivery),
+      JSON.parse(JSON.stringify(messageDelivery)) as unknown,
+      { ...messageDelivery, partialDelivery: true },
+    ]) {
+      expect(fact).toMatchObject({ createdThreadIds: [root] });
+      expect(extract(fact).threadId).toBeUndefined();
+    }
     const other = target.startsWith("chat/") ? "2345" : "~bus/2345";
     for (const quote of [replyTo, other, undefined]) {
       await expectRemaining(

@@ -104,9 +104,14 @@ function confirmedMessagePost(
 
 // Only a single core send can confirm placement. Creation and broadcast
 // facts also carry thread IDs, but those can belong to another recipient.
-export const deliveredThreadIdKey = Symbol.for("openclaw.messageDelivery.deliveredThreadId");
+const deliveredThreadIdKey = Symbol.for("openclaw.messageDelivery.deliveredThreadId");
+
+export function readDeliveredThreadId(fact?: object): string | undefined {
+  const id = fact && deliveredThreadIdKey in fact ? fact[deliveredThreadIdKey] : undefined;
+  return typeof id === "string" ? id : undefined;
+}
+
 export type EmbeddedMessageDeliveryFact = {
-  [deliveredThreadIdKey]?: string;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -615,14 +620,11 @@ export function readEmbeddedMessageDeliveryFact(
     return undefined;
   }
   const post = getProgressPost(fact);
+  const threadId =
+    fact.status === "settled" && !fact.partialDelivery ? readDeliveredThreadId(fact) : undefined;
   return {
     status: fact.status,
-    ...(fact.status === "settled" &&
-    !fact.partialDelivery &&
-    deliveredThreadIdKey in fact &&
-    typeof fact[deliveredThreadIdKey] === "string"
-      ? { [deliveredThreadIdKey]: fact[deliveredThreadIdKey] }
-      : {}),
+    ...(threadId !== undefined ? { [deliveredThreadIdKey]: threadId } : {}),
     ...(post ? { [progressPostKey]: post } : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
