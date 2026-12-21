@@ -2933,18 +2933,12 @@ describe("subagent registry lifecycle hardening", () => {
       });
       await completeRun(controller, entry, {
         triggerCleanup: true,
-        ...(scenario === "missing output"
-          ? {}
-          : {
-              outcome: {
-                status: "error",
-                error:
-                  scenario === "tool-only success"
-                    ? "completed"
-                    : "provider failed after tool output",
-              },
+        ...(scenario === "provider failure"
+          ? {
+              outcome: { status: "error", error: "provider failed after tool output" },
               reason: SUBAGENT_ENDED_REASON_ERROR,
-            }),
+            }
+          : {}),
       });
       await waitForLifecycleState(() =>
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
