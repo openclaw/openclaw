@@ -174,10 +174,25 @@ class SettingsScreensTest {
     assertEquals("Not available", gatewayAccessLabel(isConnected = false, operatorAdminScopeAvailable = false))
     assertEquals("Limited", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = false))
     assertEquals("Full", gatewayAccessLabel(isConnected = true, operatorAdminScopeAvailable = true))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("full-access setup code"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("wss://"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("Tailscale Serve"))
-    assertTrue(gatewayLimitedAccessUpgradeText().contains("settings and upgrades"))
+    val deviceLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true)
+    assertTrue(deviceLimited.contains("full-access setup code"))
+    assertTrue(deviceLimited.contains("wss://"))
+    assertTrue(deviceLimited.contains("Tailscale Serve"))
+    assertTrue(deviceLimited.contains("settings and upgrades"))
+  }
+
+  @Test
+  fun gatewayLimitedAccessGuidanceFollowsTheRoleCeiling() {
+    val roleLimited = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = false)
+    assertTrue(roleLimited.contains("Ask a Gateway admin"))
+    assertTrue(roleLimited.contains("pairing again will not change it"))
+    assertFalse(roleLimited.contains("setup code"))
+
+    val unknown = gatewayLimitedAccessUpgradeText(roleAllowsAdmin = null)
+    assertTrue(unknown.contains("full-access setup code"))
+    assertTrue(unknown.contains("ask a Gateway admin"))
+
+    assertFalse(gatewayLimitedAccessUpgradeText(roleAllowsAdmin = true).contains("Ask a Gateway admin"))
   }
 
   @Test
