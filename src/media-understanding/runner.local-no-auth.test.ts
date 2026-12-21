@@ -7,7 +7,8 @@ import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
 import { runMediaFixture } from "./runner-case.test-support.js";
-import { buildProviderRegistry } from "./runner.js";
+import { buildProviderRegistry, runCapability } from "./runner.js";
+import { withMediaFixture } from "./runner.test-utils.js";
 import type { AudioTranscriptionRequest } from "./types.js";
 
 vi.mock("../plugins/capability-provider-runtime.js", async () => {
@@ -307,16 +308,30 @@ it("keeps autoSelect.audio: false providers out of automatic audio routing while
         { provider: "openai", model: "gpt-4o-mini-transcribe", text: "openai-transcript" },
       ]);
 
-      const imageResult = await runMediaFixture("image", "openclaw-media-autoselect-image", {
-        agentDir,
-        cfg: legacyCfg,
-        providerRegistry: registry,
-      });
-      expect(imageResult.decision.outcome).toBe("success");
-      expect(vertexDescribeImage).toHaveBeenCalledOnce();
-      expect(imageResult.outputs).toMatchObject([
-        { provider: "google-vertex", model: "gemini-2.5-flash", text: "vertex-image" },
-      ]);
+      await withMediaFixture(
+        {
+          filePrefix: "openclaw-media-autoselect-image",
+          extension: "png",
+          mediaType: "image/png",
+          fileContents: Buffer.from("png"),
+        },
+        async ({ ctx, media, cache }) => {
+          const imageResult = await runCapability({
+            capability: "image",
+            agentDir,
+            cfg: legacyCfg,
+            ctx,
+            media,
+            attachments: cache,
+            providerRegistry: registry,
+          });
+          expect(imageResult.decision.outcome).toBe("success");
+          expect(vertexDescribeImage).toHaveBeenCalledOnce();
+          expect(imageResult.outputs).toMatchObject([
+            { provider: "google-vertex", model: "gemini-2.5-flash", text: "vertex-image" },
+          ]);
+        },
+      );
     });
   });
 });
