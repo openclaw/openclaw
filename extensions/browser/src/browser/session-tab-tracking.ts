@@ -251,7 +251,11 @@ export async function latestSessionBrowserTab(
       candidates.push({
         targetId: tab.targetId,
         lastUsedAt: tab.lastUsedAt,
-        stableTabId: readStableTabId(volatileAliasTargetKey({ sessionKey, tabKey }), tab.profile),
+        stableTabId: readStableTabId(
+          volatileAliasTargetKey({ sessionKey, tabKey }),
+          tab.route,
+          tab.profile,
+        ),
       });
     }
   }
@@ -265,7 +269,7 @@ export async function latestSessionBrowserTab(
         candidates.push({
           targetId: record.nativeTargetId,
           lastUsedAt: Math.max(record.lastUsedAt, coldActivity ?? 0),
-          stableTabId: readStableTabId(record.storageKey, record.profile),
+          stableTabId: readStableTabId(record.storageKey, route, record.profile),
         });
       }
     }
@@ -392,6 +396,7 @@ function upsertVolatile(
   rememberStableTabId(
     volatileAliasTargetKey({ sessionKey: identity.sessionKey, tabKey: key }),
     stableTabId,
+    identity.route,
     identity.profile,
   );
 }
@@ -549,7 +554,7 @@ export async function trackSessionBrowserTab(
             storageKey,
             record.profileAliases,
           );
-          rememberStableTabId(storageKey, params.stableTabId, identity.profile);
+          rememberStableTabId(storageKey, params.stableTabId, identity.route, identity.profile);
           activeDurableStorageKeys().add(storageKey);
           deleteVolatileSessionTab(identity.sessionKey, volatileSessionTabTargetKey(identity));
         },

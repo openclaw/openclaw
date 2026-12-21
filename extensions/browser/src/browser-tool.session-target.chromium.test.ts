@@ -21,22 +21,44 @@ const PROFILE = "session-target-fixture";
 
 let restoreHome: (() => Promise<void>) | undefined;
 
-async function configureFixtureBrowser(): Promise<number> {
-  restoreHome = (await createTempHomeEnv("openclaw-browser-session-target-")).restore;
-  const cdpPort = await getFreePort();
+const OTHER_PROFILE = "session-target-other";
+
+function setFixtureProfiles(profiles: Record<string, number>, defaultProfile: string): void {
   setRuntimeConfigSnapshot({
     browser: {
       enabled: true,
-      defaultProfile: PROFILE,
+      defaultProfile,
       headless: true,
       noSandbox: true,
       executablePath:
         process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ??
         getPlaywrightCore().chromium.executablePath(),
-      profiles: { [PROFILE]: { cdpPort, color: "#FF4500" } },
+      profiles: Object.fromEntries(
+        Object.entries(profiles).map(([name, cdpPort]) => [name, { cdpPort, color: "#FF4500" }]),
+      ),
     },
   });
+}
+
+async function configureFixtureBrowser(): Promise<number> {
+  restoreHome = (await createTempHomeEnv("openclaw-browser-session-target-")).restore;
+  const cdpPort = await getFreePort();
+  setFixtureProfiles({ [PROFILE]: cdpPort }, PROFILE);
   return cdpPort;
+}
+
+async function waitForCdpDown(cdpPort: number): Promise<void> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const up = await fetch(`http://127.0.0.1:${cdpPort}/json/version`).then(
+      () => true,
+      () => false,
+    );
+    if (!up) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error("profile browser still listening after the profile was removed");
 }
 
 async function listPageTargetIds(cdpPort: number): Promise<string[]> {
@@ -416,6 +438,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
             profile: PROFILE,
           }),
         ).rejects.toThrow("action=tabs");
+        await expect(
+          sessionA.execute("close-a", { action: "close", profile: PROFILE }),
+        ).rejects.toThrow("action=tabs");
 
         const targets = await listPageTargets(cdpPort);
         expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
@@ -423,6 +448,59 @@ describe.runIf(process.env.OPENCLAW_BROWSER_SESSION_TARGET_E2E === "1")(
         server.close();
       }
     }, 90_000);
+
+    it("refuses to follow A's stale tab id into B's tab after the profile was deleted and recreated with the control service and tab store retained", async () => {
+      const cdpPort = await configureFixtureBrowser();
+      const otherPort = await getFreePort();
+      const { server, origin } = await startFixtureServer();
+      try {
+        const sessionA = createTracedTool("session-a", cdpPort);
+        const sessionB = createTracedTool("session-b", cdpPort);
+        await sessionA.execute("start", { action: "start", profile: PROFILE });
+        const openedA = await sessionA.execute("open-a", {
+          action: "open",
+          url: `${origin}/a`,
+          profile: PROFILE,
+        });
+        const { targetId: tabA, tabId: stableTabIdA } = openedA.details as {
+          targetId: string;
+          tabId: string;
+        };
+
+        setFixtureProfiles({ [OTHER_PROFILE]: otherPort }, OTHER_PROFILE);
+        await sessionB.execute("status-other", { action: "status", profile: OTHER_PROFILE });
+        await waitForCdpDown(cdpPort);
+        setFixtureProfiles({ [PROFILE]: cdpPort, [OTHER_PROFILE]: otherPort }, PROFILE);
+        await sessionB.execute("start", { action: "start", profile: PROFILE });
+        expect(await listPageTargetIds(cdpPort)).not.toContain(tabA);
+        const openedB = await sessionB.execute("open-b", {
+          action: "open",
+          url: `${origin}/b`,
+          profile: PROFILE,
+        });
+        const { targetId: tabB, tabId: stableTabIdB } = openedB.details as {
+          targetId: string;
+          tabId: string;
+        };
+        expect(stableTabIdB).toBe(stableTabIdA);
+
+        await expect(
+          sessionA.execute("nav-a", {
+            action: "navigate",
+            url: `${origin}/a-next`,
+            profile: PROFILE,
+          }),
+        ).rejects.toThrow("action=tabs");
+        await expect(
+          sessionA.execute("close-a", { action: "close", profile: PROFILE }),
+        ).rejects.toThrow("action=tabs");
+
+        const targets = await listPageTargets(cdpPort);
+        expect(targets.find((target) => target.id === tabB)?.url).toBe(`${origin}/b`);
+      } finally {
+        server.close();
+      }
+    }, 120_000);
 
     it("keeps A's older tab reachable after A's newest tab, replaced by a new tab, is closed", async () => {
       const cdpPort = await configureFixtureBrowser();

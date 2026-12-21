@@ -23,10 +23,16 @@ import {
 import { durableOwnership } from "./session-tab-registry.sqlite.test-helpers.js";
 
 const route = { kind: "browser-control" as const, baseUrl: "http://127.0.0.1:19001" };
+const hostRoute = { kind: "browser-control" as const };
 const sessionA = "agent:main:latest-a";
 const sessionB = "agent:main:latest-b";
 const profile = "dark-templar";
-const tracked: Array<{ sessionKey: string; targetId: string; profile: string }> = [];
+const tracked: Array<{
+  sessionKey: string;
+  targetId: string;
+  profile: string;
+  route?: Parameters<typeof untrackSessionBrowserTab>[0]["route"];
+}> = [];
 
 async function track(sessionKey: string, targetId: string, now: number, tabProfile = profile) {
   tracked.push({ sessionKey, targetId, profile: tabProfile });
@@ -46,7 +52,7 @@ describe("latestSessionBrowserTab", () => {
 
   afterEach(async () => {
     for (const tab of tracked.splice(0)) {
-      await untrackSessionBrowserTab({ ...tab, route });
+      await untrackSessionBrowserTab({ route, ...tab });
     }
   });
 
@@ -182,24 +188,35 @@ describe("latestSessionBrowserTab", () => {
   });
 
   it("drops the registered stable tab id once the Browser runtime restarted", async () => {
-    await track(sessionA, "A-TAB", 1_000);
+    tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile, route: hostRoute });
     await trackSessionBrowserTab({
       sessionKey: sessionA,
       targetId: "A-TAB",
-      route,
+      route: hostRoute,
+      ownership: durableOwnership("A-TAB", profile, "browser-a"),
       profile,
       stableTabId: "t1",
       now: 1_000,
     });
     const original = getBrowserStateRuntime();
     await expect(
-      latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+      latestSessionBrowserTab({
+        sessionKey: sessionA,
+        route: hostRoute,
+        profile,
+        includeDurable: true,
+      }),
     ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
 
     setBrowserStateRuntime({ ...original });
     try {
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB" });
     } finally {
       setBrowserStateRuntime(original);
@@ -207,6 +224,7 @@ describe("latestSessionBrowserTab", () => {
   });
 
   it("drops the registered stable tab id once the browser-control service restarted with the tab store retained", async () => {
+    tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile, route: hostRoute });
     const startControl = () =>
       withBrowserControlStart(() =>
         ensureBrowserControlRuntime({
@@ -219,18 +237,23 @@ describe("latestSessionBrowserTab", () => {
       stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
     await startControl();
     try {
-      await track(sessionA, "A-TAB", 1_000);
       await trackSessionBrowserTab({
         sessionKey: sessionA,
         targetId: "A-TAB",
-        route,
+        route: hostRoute,
+        ownership: durableOwnership("A-TAB", profile, "browser-a"),
         profile,
         stableTabId: "t1",
         now: 1_000,
       });
       const retained = getBrowserStateRuntime();
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
 
       await stopControl();
@@ -238,15 +261,23 @@ describe("latestSessionBrowserTab", () => {
 
       expect(getBrowserStateRuntime()).toBe(retained);
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB" });
-      await expect(latest(sessionB)).resolves.toBeUndefined();
+      await expect(
+        latestTargetId({ sessionKey: sessionB, route: hostRoute, profile, includeDurable: true }),
+      ).resolves.toBeUndefined();
     } finally {
       await stopControl();
     }
   });
 
   it("drops the registered stable tab id once its profile was deleted and recreated, and keeps it for a retained profile runtime", async () => {
+    tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile, route: hostRoute });
     const state = await withBrowserControlStart(() =>
       ensureBrowserControlRuntime({
         server: null,
@@ -256,33 +287,99 @@ describe("latestSessionBrowserTab", () => {
     );
     try {
       state.profiles.set(profile, { profile: { name: profile } } as never);
-      await track(sessionA, "A-TAB", 1_000);
       await trackSessionBrowserTab({
         sessionKey: sessionA,
         targetId: "A-TAB",
-        route,
+        route: hostRoute,
+        ownership: durableOwnership("A-TAB", profile, "browser-a"),
         profile,
         stableTabId: "t1",
         now: 1_000,
       });
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
 
       state.profiles.set(profile, state.profiles.get(profile) as never);
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
 
       state.profiles.delete(profile);
       state.profiles.set(profile, { profile: { name: profile } } as never);
       await expect(
-        latestSessionBrowserTab({ sessionKey: sessionA, route, profile }),
+        latestSessionBrowserTab({
+          sessionKey: sessionA,
+          route: hostRoute,
+          profile,
+          includeDurable: true,
+        }),
       ).resolves.toEqual({ targetId: "A-TAB" });
     } finally {
       await stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
     }
   });
+
+  it.each([
+    ["sandbox bridge", { kind: "browser-control" as const, baseUrl: "http://127.0.0.1:19002" }],
+    [
+      "node proxy",
+      {
+        kind: "node-proxy" as const,
+        nodeId: "node-1",
+        closeTarget: async () => ({ status: "closed" as const }),
+      },
+    ],
+  ])(
+    "keeps the stable tab id of a %s tab when a same-named host profile is created or recreated and the control service restarts",
+    async (_name, bridgeRoute) => {
+      const startControl = () =>
+        withBrowserControlStart(() =>
+          ensureBrowserControlRuntime({
+            server: null,
+            port: 18_791,
+            resolved: { profiles: {}, controlPort: 18_791 } as never,
+          }),
+        );
+      const state = await startControl();
+      try {
+        tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile, route: bridgeRoute });
+        await trackSessionBrowserTab({
+          sessionKey: sessionA,
+          targetId: "A-TAB",
+          route: bridgeRoute,
+          profile,
+          stableTabId: "t1",
+          now: 1_000,
+        });
+        const read = () =>
+          latestSessionBrowserTab({ sessionKey: sessionA, route: bridgeRoute, profile });
+
+        state.profiles.set(profile, { profile: { name: profile } } as never);
+        await expect(read()).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+        state.profiles.delete(profile);
+        state.profiles.set(profile, { profile: { name: profile } } as never);
+        await expect(read()).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+
+        await stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
+        await startControl();
+        await expect(read()).resolves.toEqual({ targetId: "A-TAB", stableTabId: "t1" });
+      } finally {
+        await stopBrowserControlRuntime({ requestedBy: "service", onWarn: () => {} });
+      }
+    },
+  );
 
   it("keeps the registered tab id apart from a label that spells a sibling's tab id", async () => {
     tracked.push({ sessionKey: sessionA, targetId: "A-TAB", profile });
@@ -335,7 +432,7 @@ describe("adoptSessionBrowserTabReplacement", () => {
 
   afterEach(async () => {
     for (const tab of tracked.splice(0)) {
-      await untrackSessionBrowserTab({ ...tab, route });
+      await untrackSessionBrowserTab({ route, ...tab });
     }
   });
 
@@ -433,7 +530,7 @@ describe("session tab selection", () => {
 
   afterEach(async () => {
     for (const tab of tracked.splice(0)) {
-      await untrackSessionBrowserTab({ ...tab, route });
+      await untrackSessionBrowserTab({ route, ...tab });
     }
     clearSessionBrowserTabSelection({ sessionKey: sessionA, route, profile });
     clearSessionBrowserTabSelection({ sessionKey: sessionB, route, profile });

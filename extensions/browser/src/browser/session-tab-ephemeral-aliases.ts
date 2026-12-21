@@ -108,18 +108,28 @@ const stableTabIds = () =>
     Symbol.for("openclaw.browser.session-tabs.stable-tab-ids"),
   );
 
+function isHostRoute(route: BrowserSessionTabRoute): boolean {
+  return route.kind === "browser-control" && !route.baseUrl;
+}
+
+function stableTabIdOwners(route: BrowserSessionTabRoute, profile: string | undefined) {
+  return isHostRoute(route)
+    ? {
+        runtime: getOptionalBrowserStateRuntime(),
+        controlOwner: getBrowserControlOwner(),
+        profileOwner: getBrowserProfileOwner(profile),
+      }
+    : { runtime: null, controlOwner: null, profileOwner: null };
+}
+
 export function rememberStableTabId(
   targetKey: string,
   tabId: string | undefined,
+  route: BrowserSessionTabRoute,
   profile: string | undefined,
 ): void {
   if (tabId) {
-    stableTabIds().set(targetKey, {
-      tabId,
-      runtime: getOptionalBrowserStateRuntime(),
-      controlOwner: getBrowserControlOwner(),
-      profileOwner: getBrowserProfileOwner(profile),
-    });
+    stableTabIds().set(targetKey, { tabId, ...stableTabIdOwners(route, profile) });
   } else {
     stableTabIds().delete(targetKey);
   }
@@ -127,13 +137,17 @@ export function rememberStableTabId(
 
 export function readStableTabId(
   targetKey: string,
+  route: BrowserSessionTabRoute,
   profile: string | undefined,
 ): string | undefined {
   const record = stableTabIds().get(targetKey);
-  return record &&
-    record.runtime === getOptionalBrowserStateRuntime() &&
-    record.controlOwner === getBrowserControlOwner() &&
-    record.profileOwner === getBrowserProfileOwner(profile)
+  if (!record) {
+    return undefined;
+  }
+  const owners = stableTabIdOwners(route, profile);
+  return record.runtime === owners.runtime &&
+    record.controlOwner === owners.controlOwner &&
+    record.profileOwner === owners.profileOwner
     ? record.tabId
     : undefined;
 }
