@@ -826,8 +826,8 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   await seedOrigin(sessionKey);
   const exec = backgroundExec(sessionKey, { agentId: "main" });
   const wakes = vi.mocked(sessionEvents.enqueueSessionEventForHost);
-  const wake = async (script: string) => {
-    await exec("silent-waiter", script);
+  const wake = async (script: string, run = exec) => {
+    await run("silent-waiter", script);
     await withinTest(waitForExecScope(sessionKey), signal);
     await completion(signal);
     return String(wakes.mock.calls.at(-1)?.[0]);
@@ -845,6 +845,12 @@ test("wakes a dashboard conversation on silent success, with exit, duration, a b
   expect(await fs.readFile(expectDefined(shortPath, "path"), "utf8")).toBe(
     `${"x".repeat(3000)}TAIL_END`,
   );
+  const padded = await wake('process.stdout.write("Invoice 1 missing" + "\\n".repeat(2500))');
+  expect(padded).toContain("Invoice 1 missing");
+  expect(padded).toContain("Full output:");
+  const quiet = backgroundExec(sessionKey, { agentId: "main", notifyOnExitEmptySuccess: false });
+  const spilled = await wake('process.stdout.write("FIRST" + "\\n".repeat(250000))', quiet);
+  expect(spilled).toMatch(/Full output: \S+ \(250005 bytes\)/);
   const long = await wake('process.stdout.write("FIRST\\n" + "y".repeat(500000) + "LAST")');
   const [, longPath] = expectDefined(
     /\nFull output: (\S+) \(500010 bytes\)$/.exec(long),
