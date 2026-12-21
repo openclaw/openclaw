@@ -271,9 +271,6 @@ export async function repairModelSelectionRuntimePlugins(
   params: RuntimePluginRepairParams,
 ): Promise<string[]> {
   const warnings: string[] = [];
-  // The repair install can spend a minute or more in npm on an unreachable registry. Running the
-  // install inside a command process scope lets a Ctrl-C/SIGTERM abort the child instead of
-  // leaving the signal-exit barrier waiting on it forever.
   const finished = createDeferredCore();
   let stopInstall: (() => void) | undefined;
   const releaseExitGate = registerSignalExitGate(finished.promise, () => stopInstall?.());

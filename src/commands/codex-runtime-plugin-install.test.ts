@@ -224,8 +224,6 @@ describe("Codex runtime plugin install repair", () => {
     }).catch((error: unknown) => error);
     try {
       await entered.promise;
-      // Without the fix the install runs outside a command process scope: no signal reaches it and
-      // the barrier waits on the install forever. With it, the drain aborts the install and settles.
       expect(observedSignal).toBeDefined();
       await waitForSignalExitBarriers("SIGTERM");
       expect(observedSignal?.aborted).toBe(true);
