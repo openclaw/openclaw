@@ -275,7 +275,7 @@ function resolveSearchSqlFunctions(db: DatabaseSync): SearchSqlFunctionState {
     if (typeof value !== "string") {
       return 0;
     }
-    const text = value.normalize("NFC");
+    const text = value.normalize("NFC").toLowerCase();
     return state.wholeWords.reduce((count, word) => count + Number(word.test(text)), 0);
   });
   db.function(NORMALIZED_CONTAINS_SQL_FUNCTION, { deterministic: true }, (value, query) =>
