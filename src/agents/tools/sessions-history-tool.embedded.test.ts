@@ -302,13 +302,12 @@ it("returns the last fitting stored window before an overflowing patch and charg
     ).toBe(true);
     const ref = await seek();
     expect(ref).toMatchObject({
-      messages: [{ messageId: oversized, timestamp: 3 }],
       contentTruncated: true,
       droppedMessages: true,
       olderCursor: expect.any(String),
       scan: { pages: 2, requested: 33, stopReason: "budget" },
     });
-    expect(ref.messages).toEqual([{ messageId: oversized, timestamp: 3 }]);
+    expect(ref.messages).toStrictEqual([{ messageId: oversized, timestamp: 3 }]);
   });
 });
 
