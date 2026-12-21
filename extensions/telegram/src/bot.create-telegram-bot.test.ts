@@ -1282,6 +1282,58 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("preserves a bot mention split across long-paste fragments before a forward", async () => {
+    loadConfig.mockReturnValue(
+      makeTelegramConfig({ groupPolicy: "open", groups: { "*": { requireMention: true } } }),
+    );
+    const timerSpy = vi.spyOn(globalThis, "setTimeout");
+    const work: Promise<unknown>[] = [];
+    let flush: (() => void) | undefined;
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const handler = getMessageHandler();
+      const fragments = ["A".repeat(4090) + " @open", "claw_bot help"];
+      const groupChat = { id: -1008400, type: "supergroup", title: "Long paste before forward" };
+      for (const [index, text] of fragments.entries()) {
+        const replay = await dispatchSpooledPrivateText(handler, {
+          updateId: 8400 + index,
+          messageId: 8400 + index,
+          text,
+          replayUpdate: "full",
+          message: { chat: groupChat },
+        });
+        work.push(requireValue(replay.deferredWork, "long-paste participant").task);
+        flush = takeLatestTimerCallback(1_500);
+      }
+      const forward = await dispatchSpooledPrivateText(handler, {
+        updateId: 8402,
+        messageId: 8402,
+        text: "forwarded post body",
+        replayUpdate: "full",
+        message: {
+          chat: groupChat,
+          forward_origin: {
+            type: "hidden_user",
+            date: 500,
+            sender_user_name: "Original A",
+          },
+        },
+      });
+      work.push(requireValue(forward.deferredWork, "forwarded post participant").task);
+      flush = takeLatestTimerCallback(1_000);
+      requireValue(flush, "mixed-batch flush")();
+      await Promise.all(work);
+      expect(replySpy).toHaveBeenCalledOnce();
+      expect(replySpy.mock.calls[0]?.[0].RawBody).toBe(
+        `${fragments.join("")}\nforwarded post body`,
+      );
+    } finally {
+      flush?.();
+      await Promise.allSettled(work);
+      timerSpy.mockRestore();
+    }
+  });
+
   it.each([false, true])(
     "keeps forwarded contact mentions separate from text (contactFirst=%s)",
     async (contactFirst) => {

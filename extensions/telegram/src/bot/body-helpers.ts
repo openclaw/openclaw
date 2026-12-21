@@ -305,9 +305,12 @@ export function projectTelegramCommandText(parts: ReturnType<typeof getTelegramT
   );
 }
 
+/** Telegram splits a message at this length, so a fragment this long continues the next one. */
+const TELEGRAM_TEXT_FRAGMENT_CONTINUATION_CHARS = 4000;
+
 export function joinTelegramTextParts(
   messages: readonly Message[],
-  separator: string | ((previous: Message) => string),
+  separator: string | ((previous: Message, next: Message) => string),
 ): { text: string; entities: TelegramTextEntity[]; commandSource?: ChannelCommandSource } {
   const ranges: CommandSourceRange[] = [];
   const textParts: string[] = [];
@@ -321,7 +324,7 @@ export function joinTelegramTextParts(
       continue;
     }
     if (previous) {
-      const gap = typeof separator === "string" ? separator : separator(previous);
+      const gap = typeof separator === "string" ? separator : separator(previous, message);
       textParts.push(gap);
       offset += gap.length;
     }
@@ -342,6 +345,24 @@ export function joinTelegramTextParts(
     entities,
     ...(ranges.length ? { commandSource: createChannelCommandSource(text, ranges) } : {}),
   };
+}
+
+/**
+ * Joins consecutive inbound text fragments: a fragment the platform cut at its
+ * length limit continues the previous text without a gap, and a forwarded
+ * message stays its own paragraph.
+ */
+export function joinTelegramTextFragments(
+  messages: readonly Message[],
+  continuesPrevious: (previous: Message) => boolean = (previous) =>
+    (previous.text?.length ?? 0) >= TELEGRAM_TEXT_FRAGMENT_CONTINUATION_CHARS,
+): { text: string; entities: TelegramTextEntity[]; commandSource?: ChannelCommandSource } {
+  return joinTelegramTextParts(messages, (previous, next) => {
+    if (previous.forward_origin || next.forward_origin) {
+      return "\n";
+    }
+    return continuesPrevious(previous) ? "" : "\n";
+  });
 }
 
 function isTelegramMentionWordChar(char: string | undefined): boolean {

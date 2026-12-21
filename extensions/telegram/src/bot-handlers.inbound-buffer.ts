@@ -36,7 +36,7 @@ import {
   buildTelegramThreadParams,
   buildTelegramGroupPeerId,
   getTelegramTextParts,
-  joinTelegramTextParts,
+  joinTelegramTextFragments,
   resolveTelegramPrimaryMedia,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
@@ -161,7 +161,11 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      // A forward burst, and typed text with a forward appended to it, wait
+      // while more of that forwarded backlog is still durably queued.
+      const holdsForBacklog =
+        first?.debounceLane === "forward" || entries.at(-1)?.debounceLane === "forward";
+      if (!first || !holdsForBacklog) {
         return false;
       }
       const participant = entries.findLast(
@@ -206,17 +210,12 @@ export function createTelegramInboundBuffers({
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
             const assembleText = (messages: readonly Message[]) =>
-              joinTelegramTextParts(
-                messages,
-                bufferedEntries.at(-1)?.debounceLane === "forward"
-                  ? "\n"
-                  : (previous) => {
-                      const previousEntry = bufferedEntries.find(
-                        (entry) => entry.msg.message_id === previous.message_id,
-                      );
-                      return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
-                    },
-              );
+              joinTelegramTextFragments(messages, (previous) => {
+                const previousEntry = bufferedEntries.find(
+                  (entry: TelegramDebounceEntry) => entry.msg.message_id === previous.message_id,
+                );
+                return previousEntry ? isNearLimit(previousEntry) : false;
+              });
             const refreshed = await refreshBufferedMessages(
               bufferedEntries,
               bufferedEntries[0]?.commandContext,

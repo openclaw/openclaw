@@ -1,3 +1,4 @@
+import type { Message } from "grammy/types";
 import { isSenderIdAllowed } from "openclaw/plugin-sdk/allow-from";
 import {
   projectChannelCommandText,
@@ -29,6 +30,7 @@ import {
   buildTelegramParentPeer,
   describeReplyTarget,
   getTelegramTextParts,
+  joinTelegramTextFragments,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
   type TelegramReplyTarget,
@@ -86,6 +88,31 @@ function replyTargetToChainEntry(
     ...(forwardedFrom?.fromUsername ? { forwardedFromUsername: forwardedFrom.fromUsername } : {}),
     ...(forwardedFrom?.date ? { forwardedDate: forwardedFrom.date * 1000 } : {}),
   };
+}
+
+/**
+ * Typed fragments of one long paste stay in one group so a mention or link
+ * split across them survives in the visible body; a forwarded message keeps
+ * its own group and paragraph.
+ */
+function groupBufferedTypedFragments(messages: readonly Message[]): Message[][] {
+  const groups: Message[][] = [];
+  let run: Message[] = [];
+  for (const message of messages) {
+    if (!message.forward_origin && getTelegramTextParts(message).text) {
+      run.push(message);
+      continue;
+    }
+    if (run.length > 0) {
+      groups.push(run);
+      run = [];
+    }
+    groups.push([message]);
+  }
+  if (run.length > 0) {
+    groups.push(run);
+  }
+  return groups;
 }
 
 function formatTelegramForwardedMessageBody(params: {
@@ -312,9 +339,13 @@ export async function buildTelegramInboundContextPayload(
     return [visibleEntry];
   });
   const bufferedBodySegments = shouldRenderBufferedBody
-    ? bufferedMessages.flatMap((bufferedMessage) => {
-        const bufferedMedia = resolveTelegramPrimaryMedia(bufferedMessage);
-        const textParts = getTelegramTextParts(bufferedMessage);
+    ? groupBufferedTypedFragments(bufferedMessages).flatMap((group) => {
+        const first = group[0];
+        if (!first) {
+          return [];
+        }
+        const textParts = joinTelegramTextFragments(group);
+        const bufferedMedia = resolveTelegramPrimaryMedia(first);
         const segmentBody =
           renderTelegramTextEntities(textParts.text, textParts.entities) ||
           formatMediaPlaceholderText(bufferedMedia ? [{ kind: bufferedMedia.kind }] : []);
@@ -322,7 +353,7 @@ export async function buildTelegramInboundContextPayload(
           return [];
         }
         const visibleBufferedForwardOrigin = resolveVisibleForwardOrigin(
-          normalizeForwardedContext(bufferedMessage),
+          normalizeForwardedContext(first),
         );
         return [
           formatTelegramForwardedMessageBody({

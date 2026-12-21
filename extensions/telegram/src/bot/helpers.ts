@@ -33,6 +33,7 @@ import {
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
+  joinTelegramTextFragments,
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
   resolveTelegramPrimaryMedia,
@@ -60,6 +61,7 @@ export {
   hasBotMention,
   isBinaryContent,
   joinTelegramTextParts,
+  joinTelegramTextFragments,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
 };
