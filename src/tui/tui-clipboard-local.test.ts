@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import {
   hasLocalClipboardDisplay,
@@ -102,6 +103,43 @@ describe("tui-clipboard-local", () => {
     });
     await expect(
       readLocalClipboardImage({ platform: "win32", env: {}, execFile }),
+    ).resolves.toEqual({
+      ok: true,
+      bytes: TINY_PNG,
+      mimeType: "image/png",
+    });
+  });
+
+  it("enforces maxBytes with bounded reads in the macOS osascript fallback", async () => {
+    const execFile = vi.fn<ExecClipboardFile>(async (file, args) => {
+      if (file === "pngpaste") {
+        throw Object.assign(new Error("missing"), { code: "ENOENT" });
+      }
+      if (file === "osascript") {
+        const tempPath = args.at(-1);
+        expect(tempPath).toBeTruthy();
+        await writeFile(tempPath!, TINY_PNG);
+        return { stdout: Buffer.from("OK\n") };
+      }
+      throw new Error(`unexpected: ${file}`);
+    });
+
+    await expect(
+      readLocalClipboardImage({
+        platform: "darwin",
+        env: {},
+        execFile,
+        maxBytes: TINY_PNG.byteLength - 1,
+      }),
+    ).resolves.toEqual({ ok: false, reason: "too-large" });
+
+    await expect(
+      readLocalClipboardImage({
+        platform: "darwin",
+        env: {},
+        execFile,
+        maxBytes: TINY_PNG.byteLength,
+      }),
     ).resolves.toEqual({
       ok: true,
       bytes: TINY_PNG,

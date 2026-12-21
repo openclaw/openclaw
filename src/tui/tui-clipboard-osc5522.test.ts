@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { createOsc5522ClipboardController } from "./tui-clipboard-osc5522.js";
+import {
+  createOsc5522ClipboardController,
+  sanitizeBracketedPasteText,
+} from "./tui-clipboard-osc5522.js";
 
 const TINY_PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -212,5 +215,150 @@ describe("createOsc5522ClipboardController", () => {
 
     expect(onPasteText).toHaveBeenCalledWith("overlay query", { id: "session-b" });
     controller.dispose();
+  });
+
+  it("ignores stale timed-out read ids instead of treating them as unsolicited pastes", async () => {
+    vi.useFakeTimers();
+    try {
+      const writes: string[] = [];
+      const onPasteImage = vi.fn();
+      const onPasteText = vi.fn();
+      const controller = createOsc5522ClipboardController({
+        write: (data) => writes.push(data),
+        onPasteImage,
+        onPasteText,
+      });
+
+      const timedOutRead = controller.readClipboardImage({ okTimeoutMs: 50, dataTimeoutMs: 50 });
+      const staleId = extractReadRequestId(writes[0] ?? "");
+      expect(staleId).toBeTruthy();
+
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(timedOutRead).resolves.toEqual({ ok: false, reason: "timeout" });
+
+      expect(
+        controller.handleInput(`\u001b]5522;type=read:status=OK:id=${staleId}\u001b\\`),
+      ).toEqual({ consume: true });
+      expect(
+        controller.handleInput(
+          `\u001b]5522;type=read:status=DATA:id=${staleId}:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+        ),
+      ).toEqual({ consume: true });
+      expect(
+        controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${staleId}\u001b\\`),
+      ).toEqual({ consume: true });
+
+      await Promise.resolve();
+      expect(writes).toHaveLength(1);
+      expect(onPasteImage).not.toHaveBeenCalled();
+      expect(onPasteText).not.toHaveBeenCalled();
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps concurrent active reads isolated from unsolicited pastes omitting pw on DATA/DONE", async () => {
+    const writes: string[] = [];
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage,
+      onPasteText,
+    });
+
+    const activePromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
+    const listId = extractReadRequestId(writes[0] ?? "");
+    expect(listId).toBeTruthy();
+
+    const pw = b64("concurrent-pw");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")};${b64("text/plain")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE\u001b\\`);
+
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${listId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${listId}:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${listId}\u001b\\`);
+
+    await Promise.resolve();
+    expect(writes).toHaveLength(2);
+    const imgId = extractReadRequestId(writes[1] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${imgId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${imgId}:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${imgId}\u001b\\`);
+
+    await expect(activePromise).resolves.toEqual({
+      ok: true,
+      bytes: TINY_PNG,
+      mimeType: "image/png",
+    });
+    expect(onPasteText).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("clears unsolicited paste state on error status and rejects oversized base64 payloads before decoding", async () => {
+    const writes: string[] = [];
+    const onPasteImage = vi.fn();
+    const onPasteText = vi.fn();
+    const controller = createOsc5522ClipboardController({
+      write: (data) => writes.push(data),
+      onPasteImage,
+      onPasteText,
+      maxBytes: 16,
+    });
+
+    const pw = b64("err-pw");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=EPERM:pw=${pw}\u001b\\`);
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+    await Promise.resolve();
+    expect(writes).toHaveLength(0);
+
+    const readPromise = controller.readClipboardImage({ okTimeoutMs: 500, dataTimeoutMs: 500 });
+    const listId = extractReadRequestId(writes[0] ?? "");
+    controller.handleInput(`\u001b]5522;type=read:status=OK:id=${listId}\u001b\\`);
+    controller.handleInput(
+      `\u001b]5522;type=read:status=DATA:id=${listId}:mime=${b64(".")};${b64("image/png")}\u001b\\`,
+    );
+    controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${listId}\u001b\\`);
+
+    await Promise.resolve();
+    const imgId = extractReadRequestId(writes[1] ?? "");
+    const fromSpy = vi.spyOn(Buffer, "from");
+    try {
+      const oversizedPayload = "A".repeat(64);
+      controller.handleInput(`\u001b]5522;type=read:status=OK:id=${imgId}\u001b\\`);
+      controller.handleInput(
+        `\u001b]5522;type=read:status=DATA:id=${imgId}:mime=${b64("image/png")};${oversizedPayload}\u001b\\`,
+      );
+      expect(
+        fromSpy.mock.calls.some((call) => {
+          const args: readonly unknown[] = call;
+          return args[0] === oversizedPayload && args[1] === "base64";
+        }),
+      ).toBe(false);
+      controller.handleInput(`\u001b]5522;type=read:status=DONE:id=${imgId}\u001b\\`);
+      await expect(readPromise).resolves.toEqual({ ok: false, reason: "too-large" });
+    } finally {
+      fromSpy.mockRestore();
+      controller.dispose();
+    }
+  });
+
+  it("strips bracketed paste delimiters from OSC 5522 pasted text", () => {
+    expect(sanitizeBracketedPasteText("hello\u001b[201~/exit\r\u001b[200~world")).toBe(
+      "hello/exit\rworld",
+    );
+    expect(sanitizeBracketedPasteText("\u001b[200~\u001b[201~")).toBe("");
   });
 });

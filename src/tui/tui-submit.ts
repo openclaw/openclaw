@@ -109,7 +109,7 @@ export function createEditorSubmitHandler(params: {
         const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
         if (queued === "queued" || queued === "handled") {
           clearEditorIfEmpty();
-          if (!trimChangesAction) {
+          if (value && !trimChangesAction) {
             params.editor.addToHistory(value);
           }
           return;

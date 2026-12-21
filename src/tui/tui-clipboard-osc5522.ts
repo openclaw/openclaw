@@ -69,6 +69,18 @@ function decodeBase64Utf8(raw: string): string | undefined {
   }
 }
 
+export function sanitizeBracketedPasteText(text: string): string {
+  return text.replaceAll("\u001b[200~", "").replaceAll("\u001b[201~", "");
+}
+
+function estimateDecodedBase64Bytes(raw: string): number {
+  if (!raw) {
+    return 0;
+  }
+  const padding = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((raw.length * 3) / 4) - padding);
+}
+
 function decodeBase64Bytes(raw: string): Buffer | undefined {
   if (!raw) {
     return Buffer.alloc(0);
@@ -339,7 +351,16 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       return;
     }
     if (status === "DATA") {
+      if (current.exceededLimit) {
+        return;
+      }
       const mimeKey = packet.mime ?? "";
+      const estimatedBytes = estimateDecodedBase64Bytes(packet.payload);
+      if (current.totalBytes + estimatedBytes > current.maxBytes) {
+        current.exceededLimit = true;
+        current.chunksByMime.clear();
+        return;
+      }
       const decoded = decodeBase64Bytes(packet.payload);
       if (!decoded) {
         return;
@@ -373,6 +394,10 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
     if (!status) {
       return;
     }
+    if (mapStatusError(status)) {
+      unsolicitedPaste = null;
+      return;
+    }
     if (status === "OK") {
       unsolicitedPaste = {
         loc: packet.loc,
@@ -400,10 +425,13 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
         unsolicitedPaste.loc = packet.loc;
       }
       if (packet.mime === "." || packet.mimeRaw === MIME_LIST_PAYLOAD_B64) {
-        const decoded = decodeBase64Bytes(packet.payload);
-        if (decoded && unsolicitedPaste.totalBytes + decoded.byteLength <= 64 * 1024) {
-          unsolicitedPaste.chunks.push(decoded);
-          unsolicitedPaste.totalBytes += decoded.byteLength;
+        const estimatedBytes = estimateDecodedBase64Bytes(packet.payload);
+        if (unsolicitedPaste.totalBytes + estimatedBytes <= 64 * 1024) {
+          const decoded = decodeBase64Bytes(packet.payload);
+          if (decoded && unsolicitedPaste.totalBytes + decoded.byteLength <= 64 * 1024) {
+            unsolicitedPaste.chunks.push(decoded);
+            unsolicitedPaste.totalBytes += decoded.byteLength;
+          }
         }
       }
       return;
@@ -453,9 +481,15 @@ export function createOsc5522ClipboardController<TPasteTarget = undefined>(param
       if (packet.type !== "read") {
         return { consume: true };
       }
-      const matchesActive =
-        activeRead !== null && (packet.id === activeRead.id || packet.id === undefined);
-      if (matchesActive && activeRead && !(packet.id === undefined && packet.pw !== undefined)) {
+      if (packet.id !== undefined) {
+        if (activeRead !== null && packet.id === activeRead.id) {
+          handlePacketForActiveRead(activeRead, packet);
+        }
+        return { consume: true };
+      }
+      if (unsolicitedPaste !== null || packet.pw !== undefined) {
+        handlePacketForUnsolicitedPaste(packet);
+      } else if (activeRead !== null) {
         handlePacketForActiveRead(activeRead, packet);
       } else {
         handlePacketForUnsolicitedPaste(packet);

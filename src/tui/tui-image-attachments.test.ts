@@ -8,6 +8,7 @@ import {
   formatPendingImagesBar,
   loadPendingImageFromFile,
   parsePastedImageFilePaths,
+  readBoundedRegularFile,
   resolveExistingPastedImagePaths,
   selectPreferredImageMimeType,
   toTuiChatAttachment,
@@ -152,5 +153,19 @@ describe("tui-image-attachments", () => {
       expect(loaded.attachment.width).toBe(1);
       expect(loaded.attachment.height).toBe(1);
     }
+
+    const tooLarge = await loadPendingImageFromFile(pngPath, {
+      maxBytes: TINY_PNG.byteLength - 1,
+    });
+    expect(tooLarge.ok).toBe(false);
+    if (!tooLarge.ok) {
+      expect(tooLarge.error).toContain("exceeds");
+    }
+
+    const dirResult = await readBoundedRegularFile(dir, 1024);
+    expect(dirResult).toMatchObject({ ok: false, reason: "not-regular-file" });
+
+    const exactResult = await readBoundedRegularFile(pngPath, TINY_PNG.byteLength);
+    expect(exactResult).toEqual({ ok: true, bytes: TINY_PNG });
   });
 });

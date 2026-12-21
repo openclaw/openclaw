@@ -301,3 +301,85 @@ it("keeps unsolicited OSC 5522 image transfers bound to their originating sessio
   await fixture.write("/session main\r");
   await fixture.row((row) => row.includes("[Image #1: pasted-image-1.png"));
 }, 30_000);
+
+it("strips bracketed-paste delimiters from OSC 5522 text pastes so payloads cannot inject Enter", async (context) => {
+  const fixture = await imageFixture(context);
+  const pw = b64("inject-pw");
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 injection text read request"),
+  });
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("text/plain")};${b64("hello\u001b[201~\rworld")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  await fixture.row((row) => row.includes("hello"));
+  await fixture.write("!\r");
+
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as { message?: unknown };
+  expect(payload.message).toBe("hello\nworld!");
+}, 30_000);
+
+it("cancels in-flight OSC 5522 image paste on Ctrl+C and isolates cross-session clipboard errors", async (context) => {
+  const fixture = await imageFixture(context, {
+    env: {
+      OPENCLAW_TUI_PTY_PICKER_FIXTURE: "1",
+    },
+  });
+
+  const pw = b64("cancel-pw");
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw};${b64("image/png")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for OSC 5522 cancelable read request"),
+  });
+
+  await fixture.write("draft\u0003");
+  await fixture.row((row) => row.includes("cleared input"));
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("image/png")};${b64(TINY_PNG)}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  await fixture.write("after cancel\r");
+  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  const payload = entry.payload as { message?: unknown; attachments?: unknown };
+  expect(payload.message).toBe("after cancel");
+  expect(payload.attachments).toBeUndefined();
+
+  await fixture.write("\u0016");
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () => (fixture.run.output().includes("\u001b]5522;type=read:id=oc-2:") ? true : null),
+    onTimeout: () => new Error("timed out waiting for active OSC 5522 clipboard read request"),
+  });
+
+  await fixture.write("/session picker-target\r");
+  await fixture.row((row) => row.includes("picker-target"));
+  await fixture.write("\u001b]5522;type=read:status=EPERM:id=oc-2\u001b\\");
+  await fixture.write("still clean");
+  const rows = await fixture.row((row) => row.includes("still clean"));
+  expect(rows.join("\n")).not.toContain("clipboard read denied by terminal");
+}, 30_000);

@@ -59,7 +59,10 @@ import { createTuiAuthChildOwner } from "./tui-auth-child.js";
 import { createTuiAutocompleteProvider } from "./tui-autocomplete.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { hasLocalClipboardDisplay, readLocalClipboardImage } from "./tui-clipboard-local.js";
-import { createOsc5522ClipboardController } from "./tui-clipboard-osc5522.js";
+import {
+  createOsc5522ClipboardController,
+  sanitizeBracketedPasteText,
+} from "./tui-clipboard-osc5522.js";
 import { createCommandHandlers, loadTuiCommandsModule } from "./tui-command-handlers.js";
 import {
   getBootstrapSlashCommands,
@@ -1665,6 +1668,7 @@ async function runTuiUnlocked(
   type Osc5522PasteTarget = {
     editor: CustomEditor;
     focused: Component | null;
+    clearGeneration: number;
   };
 
   const osc5522Clipboard = createOsc5522ClipboardController<Osc5522PasteTarget>({
@@ -1672,29 +1676,43 @@ async function runTuiUnlocked(
     capturePasteTarget: () => ({
       editor,
       focused: tui.getFocusedComponent(),
+      clearGeneration: getEditorClearGeneration(editor),
     }),
     onPasteImage: ({ bytes, mimeType, target }) => {
-      if (exitRequested) {
+      const targetEditor = target?.editor ?? editor;
+      if (
+        exitRequested ||
+        (target && getEditorClearGeneration(targetEditor) !== target.clearGeneration)
+      ) {
         return;
       }
-      attachImageBytes(target?.editor ?? editor, bytes, mimeType, "paste");
+      attachImageBytes(targetEditor, bytes, mimeType, "paste");
     },
     onPasteText: (text, target) => {
       if (exitRequested || !text) {
         return;
       }
+      const safeText = sanitizeBracketedPasteText(text);
+      if (!safeText) {
+        return;
+      }
       const focused = tui.getFocusedComponent();
-      if (target?.focused && focused !== target.focused) {
+      if (target && focused !== target.focused) {
         return;
       }
       const recipient = focused ?? (!tui.hasOverlay() ? editor : null);
       if (recipient?.handleInput) {
-        recipient.handleInput(`\u001b[200~${text}\u001b[201~`);
+        recipient.handleInput(`\u001b[200~${safeText}\u001b[201~`);
         tui.requestRender();
       }
     },
     onPasteError: (message, target) => {
-      if (exitRequested || (target && target.editor !== editor)) {
+      if (
+        exitRequested ||
+        (target &&
+          (target.editor !== editor ||
+            getEditorClearGeneration(target.editor) !== target.clearGeneration))
+      ) {
         return;
       }
       chatLog.addSystem(message);
@@ -1708,11 +1726,19 @@ async function runTuiUnlocked(
     }
     clipboardPasteInFlight = true;
     const target = editor;
+    const clearGeneration = getEditorClearGeneration(target);
+    const isCancelled = () => exitRequested || getEditorClearGeneration(target) !== clearGeneration;
+    const reportClipboardNotice = (message: string) => {
+      if (target === editor && !isCancelled()) {
+        chatLog.addSystem(message);
+        tui.requestRender();
+      }
+    };
     try {
       const preferOsc5522 = osc5522Clipboard.isSupported() || !hasLocalClipboardDisplay();
       if (preferOsc5522) {
         const oscResult = await osc5522Clipboard.readClipboardImage();
-        if (exitRequested) {
+        if (isCancelled()) {
           return;
         }
         if (oscResult.ok) {
@@ -1720,23 +1746,20 @@ async function runTuiUnlocked(
           return;
         }
         if (oscResult.reason === "too-large") {
-          chatLog.addSystem("clipboard image exceeds size limit");
-          tui.requestRender();
+          reportClipboardNotice("clipboard image exceeds size limit");
           return;
         }
         if (oscResult.reason === "denied") {
-          chatLog.addSystem("clipboard read denied by terminal");
-          tui.requestRender();
+          reportClipboardNotice("clipboard read denied by terminal");
           return;
         }
         if (oscResult.reason === "no-image") {
-          chatLog.addSystem("no image found in clipboard");
-          tui.requestRender();
+          reportClipboardNotice("no image found in clipboard");
           return;
         }
         if (hasLocalClipboardDisplay()) {
           const localResult = await readLocalClipboardImage();
-          if (exitRequested) {
+          if (isCancelled()) {
             return;
           }
           if (localResult.ok) {
@@ -1744,20 +1767,18 @@ async function runTuiUnlocked(
             return;
           }
           if (localResult.reason === "too-large") {
-            chatLog.addSystem("clipboard image exceeds size limit");
-            tui.requestRender();
+            reportClipboardNotice("clipboard image exceeds size limit");
             return;
           }
         }
-        chatLog.addSystem(
+        reportClipboardNotice(
           "no clipboard image available (paste an image file path or use /attach <path>)",
         );
-        tui.requestRender();
         return;
       }
 
       const localResult = await readLocalClipboardImage();
-      if (exitRequested) {
+      if (isCancelled()) {
         return;
       }
       if (localResult.ok) {
@@ -1765,12 +1786,11 @@ async function runTuiUnlocked(
         return;
       }
       if (localResult.reason === "too-large") {
-        chatLog.addSystem("clipboard image exceeds size limit");
-        tui.requestRender();
+        reportClipboardNotice("clipboard image exceeds size limit");
         return;
       }
       const oscFallback = await osc5522Clipboard.readClipboardImage({ okTimeoutMs: 400 });
-      if (exitRequested) {
+      if (isCancelled()) {
         return;
       }
       if (oscFallback.ok) {
@@ -1778,21 +1798,18 @@ async function runTuiUnlocked(
         return;
       }
       if (oscFallback.reason === "too-large") {
-        chatLog.addSystem("clipboard image exceeds size limit");
-        tui.requestRender();
+        reportClipboardNotice("clipboard image exceeds size limit");
         return;
       }
       if (oscFallback.reason === "denied") {
-        chatLog.addSystem("clipboard read denied by terminal");
-        tui.requestRender();
+        reportClipboardNotice("clipboard read denied by terminal");
         return;
       }
-      chatLog.addSystem(
+      reportClipboardNotice(
         localResult.reason === "unavailable"
           ? "no clipboard image tool available (paste an image file path or use /attach <path>)"
           : "no image found in clipboard",
       );
-      tui.requestRender();
     } finally {
       clipboardPasteInFlight = false;
     }
@@ -2025,7 +2042,8 @@ async function runTuiUnlocked(
       hasInput:
         editor.getText().length > 0 ||
         getPendingImages(editor).length > 0 ||
-        pendingFileIngestionsByEditor.has(editor),
+        pendingFileIngestionsByEditor.has(editor) ||
+        clipboardPasteInFlight,
       now,
       lastCtrlCAt: state.lastCtrlCAt,
       exitRequested,
@@ -2078,9 +2096,15 @@ async function runTuiUnlocked(
       return true;
     };
 
-    editor.onEscape = () => {
+    boundEditor.onEscape = () => {
       if (chatLog.hasVisibleBtw()) {
         chatLog.dismissBtw();
+        tui.requestRender();
+        return;
+      }
+      if (pendingFileIngestionsByEditor.has(boundEditor)) {
+        bumpEditorClearGeneration(boundEditor);
+        chatLog.addSystem("canceled pending image attachment");
         tui.requestRender();
         return;
       }

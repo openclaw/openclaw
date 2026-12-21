@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { statSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { constants as fsConstants, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -347,39 +347,102 @@ export function resolveExistingPastedImagePaths(
   return candidates.every((candidate) => isRegularFile(candidate)) ? candidates : null;
 }
 
+export type BoundedFileReadResult =
+  | { ok: true; bytes: Buffer }
+  | {
+      ok: false;
+      reason: "not-found" | "not-regular-file" | "too-large" | "read-error";
+      sizeBytes?: number;
+      error?: string;
+    };
+
+export async function readBoundedRegularFile(
+  filePath: string,
+  maxBytes: number,
+): Promise<BoundedFileReadResult> {
+  const flags = fsConstants.O_RDONLY | (process.platform !== "win32" ? fsConstants.O_NONBLOCK : 0);
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    handle = await open(filePath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === "ENOENT") {
+      return { ok: false, reason: "not-found" };
+    }
+    return {
+      ok: false,
+      reason: "read-error",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      return { ok: false, reason: "not-regular-file" };
+    }
+    if (info.size > maxBytes) {
+      return { ok: false, reason: "too-large", sizeBytes: info.size };
+    }
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const limit = maxBytes + 1;
+    while (totalBytes < limit) {
+      const chunkSize = Math.min(64 * 1024, limit - totalBytes);
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const { bytesRead } = await handle.read(buf, 0, chunkSize, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      chunks.push(bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead));
+      totalBytes += bytesRead;
+      if (totalBytes > maxBytes) {
+        return { ok: false, reason: "too-large", sizeBytes: totalBytes };
+      }
+    }
+    return { ok: true, bytes: Buffer.concat(chunks, totalBytes) };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: "read-error",
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
 export async function loadPendingImageFromFile(
   filePath: string,
   options?: { maxBytes?: number; index?: number },
 ): Promise<TuiImageAttachResult> {
   const maxBytes = options?.maxBytes ?? TUI_IMAGE_ATTACH_MAX_BYTES;
-  let info;
-  try {
-    info = await stat(filePath);
-  } catch {
-    return { ok: false, error: `file not found: ${filePath}` };
-  }
-  if (!info.isFile()) {
-    return { ok: false, error: `not a regular file: ${filePath}` };
-  }
-  if (info.size > maxBytes) {
+  const read = await readBoundedRegularFile(filePath, maxBytes);
+  if (!read.ok) {
+    if (read.reason === "not-found") {
+      return { ok: false, error: `file not found: ${filePath}` };
+    }
+    if (read.reason === "not-regular-file") {
+      return { ok: false, error: `not a regular file: ${filePath}` };
+    }
+    if (read.reason === "too-large") {
+      const observedSize = read.sizeBytes ?? maxBytes + 1;
+      return {
+        ok: false,
+        error: `${path.basename(filePath)} exceeds ${formatByteSize(maxBytes)} limit (${formatByteSize(observedSize)})`,
+      };
+    }
     return {
       ok: false,
-      error: `${path.basename(filePath)} exceeds ${formatByteSize(maxBytes)} limit (${formatByteSize(info.size)})`,
+      error: `could not read ${path.basename(filePath)}: ${read.error ?? "read failed"}`,
     };
   }
-  try {
-    const bytes = await readFile(filePath);
-    return createPendingImageAttachmentFromBytes({
-      bytes,
-      fileName: path.basename(filePath),
-      origin: "file",
-      maxBytes,
-      index: options?.index,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, error: `could not read ${path.basename(filePath)}: ${message}` };
-  }
+  return createPendingImageAttachmentFromBytes({
+    bytes: read.bytes,
+    fileName: path.basename(filePath),
+    origin: "file",
+    maxBytes,
+    index: options?.index,
+  });
 }
 
 export function toTuiChatAttachment(attachment: TuiPendingImageAttachment): TuiChatAttachment {

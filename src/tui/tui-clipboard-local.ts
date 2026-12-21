@@ -1,11 +1,12 @@
 import { execFile as execFileCallback } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
   detectImageMimeFromMagicBytes,
   normalizeTuiImageMimeType,
+  readBoundedRegularFile,
   selectPreferredImageMimeType,
   TUI_IMAGE_ATTACH_MAX_BYTES,
   type SupportedTuiImageMimeType,
@@ -229,12 +230,16 @@ async function readMacosClipboard(params: {
     if (result !== "OK") {
       return { ok: false, reason: "no-image" };
     }
-    const bytes = await readFile(tempPath);
-    if (bytes.byteLength === 0) {
+    const read = await readBoundedRegularFile(tempPath, params.maxBytes);
+    if (!read.ok) {
+      if (read.reason === "too-large") {
+        return { ok: false, reason: "too-large" };
+      }
       return { ok: false, reason: "no-image" };
     }
-    if (bytes.byteLength > params.maxBytes) {
-      return { ok: false, reason: "too-large" };
+    const bytes = read.bytes;
+    if (bytes.byteLength === 0) {
+      return { ok: false, reason: "no-image" };
     }
     const mimeType = detectImageMimeFromMagicBytes(bytes);
     if (!mimeType) {

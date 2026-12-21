@@ -111,4 +111,31 @@ describe("createEditorSubmitHandler startup queue integration", () => {
     expect(history).toEqual(["first prompt"]);
     expect(onBlockedMessageSubmit).not.toHaveBeenCalled();
   });
+
+  it("does not add empty strings to history for startup-queued image-only submits", () => {
+    let text = "";
+    const history: string[] = [];
+    const submit = createEditorSubmitHandler({
+      editor: {
+        getText: () => text,
+        getExpandedText: () => text,
+        setText: (value: string) => {
+          text = value;
+        },
+        addToHistory: (value: string) => {
+          history.push(value);
+        },
+      },
+      handleCommand: vi.fn(),
+      sendMessage: vi.fn(),
+      handleBangLine: vi.fn(),
+      onSubmitError: vi.fn(),
+      hasPendingAttachments: () => true,
+      admitMessage: () => ({ status: "blocked", reason: "disconnected" }),
+      onStartupQueueSubmit: () => "queued",
+    });
+
+    submit("");
+    expect(history).toEqual([]);
+  });
 });
