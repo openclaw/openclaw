@@ -46,6 +46,7 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
     ).join("\n");
     for (const cmd of [
       "cat src/index.ts",
+      "cat src/index.ts;",
       "/bin/cat src/index.ts",
       "cd src && cat index.ts",
       "sed -n '1,200p' foo.ts",
@@ -114,10 +115,13 @@ describe("bash-tools exec output trim (0 ms condensation + head/tail + spill)", 
     const plan = planExecOutputTrim(tenLongLines, { command: "pnpm build" });
     expect(plan?.middleFolded).toBe(true);
     expect(plan?.foldedRange).toBeUndefined();
-    const rendered = renderExecOutputTrim(plan!, { path: "/tmp/openclaw-exec-longlines.log" });
+    const rendered = renderExecOutputTrim(plan!, {
+      path: "/tmp/dir-$&/openclaw-exec-longlines.log",
+    });
     expect(rendered).toContain(
-      "middle output folded — Full output: /tmp/openclaw-exec-longlines.log",
+      "middle output folded — Full output: /tmp/dir-$&/openclaw-exec-longlines.log",
     );
+    expect(rendered).not.toContain("__EXEC_FOLD__");
     expect(rendered).not.toMatch(/lines \d+-\d+ folded/);
   });
 

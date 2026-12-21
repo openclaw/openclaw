@@ -16,8 +16,12 @@ const EXEC_TRIM_MIN_TAIL_LINES = 8;
 const EXEC_TRIM_ESTIMATED_MARKER_OVERHEAD = 200;
 
 // Matches ANSI CSI sequences, OSC sequences, and standalone carriage returns.
-// eslint-disable-next-line no-control-regex
-const ANSI_NOISE_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))|\r/g;
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const ANSI_NOISE_RE = new RegExp(
+  `${ESC}(?:\\[[0-9;?]*[ -/]*[@-~]|\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\))|\\r`,
+  "g",
+);
 const NUM_OR_HEX_RE = /(?:\b0x[0-9a-f]+\b|\b[0-9a-f]{7,}\b|[0-9]+(?:\.[0-9]+)?)/gi;
 const ERROR_LINE_RE =
   /(?:^|\s)(?:error|err|fail(?:ed|ure)?|exception|traceback|panic|fatal|assert(?:ion)?|killed|sigkill|oom|exit code [1-9]|denied|timeout|not found|command not found)\b/i;
@@ -26,7 +30,7 @@ const ERROR_LINE_RE =
 // intentionally asked to view a file directly without piping into another command).
 const EXPLICIT_FILE_READ_RE =
   /^\s*(?:(?:env\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*)?(?:(?:\/[^\s/]+)+\/)?(?:cat|head|tail|nl|bat|less|more|sed\s+-n|git\s+show)\b/i;
-const SHELL_PIPE_OR_SUBSHELL_RE = /[|`]|&&\s*$|;\s*$|\$\(/;
+const SHELL_PIPE_OR_SUBSHELL_RE = /[|`]|&&\s*$|\$\(/;
 
 export type ExecOutputTrimOptions = {
   command?: string;
@@ -53,7 +57,7 @@ function isExplicitFileReadCommand(command?: string): boolean {
   if (!command) {
     return false;
   }
-  const trimmed = command.trim();
+  const trimmed = command.trim().replace(/;+\s*$/, "");
   if (!trimmed || SHELL_PIPE_OR_SUBSHELL_RE.test(trimmed)) {
     return false;
   }
@@ -302,11 +306,11 @@ export function renderExecOutputTrim(plan: ExecOutputTrimPlan, spill: { path: st
   if (plan.middleFolded) {
     if (plan.retentionCapDropped || !plan.foldedRange) {
       const marker = `… [middle output folded — ${footer}; inspect it if needed, do not rerun]`;
-      return plan.templateText.replace(FOLD_PLACEHOLDER, marker);
+      return plan.templateText.replace(FOLD_PLACEHOLDER, () => marker);
     }
     const { startLine, endLine } = plan.foldedRange;
     const marker = `… [lines ${startLine}-${endLine} folded — ${footer}; read lines ${startLine}-${endLine} if needed, do not rerun]`;
-    return plan.templateText.replace(FOLD_PLACEHOLDER, marker);
+    return plan.templateText.replace(FOLD_PLACEHOLDER, () => marker);
   }
   return `${plan.templateText}\n\n[Condensed repetitive output. ${footer}]`;
 }

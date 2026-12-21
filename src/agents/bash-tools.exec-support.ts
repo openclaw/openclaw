@@ -3,7 +3,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { isExecExitWakeQueueFull } from "./bash-process-control.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
-import { planExecOutputTrim, renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
+import { renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import {
   buildBackgroundExecFollowUp,
   type ExecDroppedOutputFacts,
@@ -15,6 +15,7 @@ import type { ExecToolApprovalReview, ExecToolDetails } from "./bash-tools.exec-
 import type { ExecProcessHandle } from "./bash-tools.exec-runtime.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import { textResult } from "./tools/tool-results.js";
 
 export function attachExecApprovalReview(
@@ -122,17 +123,10 @@ export function buildExecForegroundResult(params: {
     const message = `${retentionCapNote}${warningText}${params.outcome.message}${linuxOomGuidance}`;
     return textResult(outputText, { ...details, status: "failed", message });
   }
-  const rawCompletedOutput = params.session?.aggregated ?? params.outcome.aggregated;
-  const retentionCapDropped =
-    params.session !== undefined && params.session.totalOutputChars > params.session.output.length;
-  // Never trim when the spill file hit its size limit (it holds the initial chunk, not the tail).
+  // Settlement owns foreground trim eligibility; Code Mode value calls keep the full value.
   const trimPlan =
-    spillPath && !spillTruncated
-      ? (params.session?.foregroundTrimPlan ??
-        planExecOutputTrim(rawCompletedOutput, {
-          command: params.session?.command,
-          retentionCapDropped,
-        }))
+    spillPath && !spillTruncated && !isToolResultValueDelivery()
+      ? params.session?.foregroundTrimPlan
       : undefined;
   const exitSuffix =
     outcome.exitCode !== 0 && params.session?.aggregated !== undefined
