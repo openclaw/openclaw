@@ -221,6 +221,21 @@ it("resumes the first publication using a fresh sign-in and the saved digest", a
     ],
   ]);
 });
+it("keeps the modal open on dismissal during a name check and settles once ready", async () => {
+  const { request, result } = open(first);
+  await click("Continue");
+  await click("Sign in with OpenClaw ID");
+  const check = Promise.withResolvers<{ hostname: string; available: boolean }>();
+  request.mockReturnValueOnce(check.promise);
+  await click("Check name");
+  const dialog = document.querySelector("openclaw-modal-dialog")!;
+  const dismiss = () => dialog.dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+  expect(dismiss()).toBe(false);
+  check.resolve({ hostname, available: true });
+  await shows(hostname);
+  expect(dismiss()).toBe(false);
+  expect(await result).toBe(false);
+});
 it("checks the name and cancels the prepared attempt", async () => {
   vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
     kit: "private",

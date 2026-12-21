@@ -665,7 +665,10 @@ export function showRemoteSetupDialog(options: Options) {
         <openclaw-modal-dialog
           class="openclaw-id-owner-dialog remote-setup"
           label={title()}
-          onModal-cancel={close}
+          onModal-cancel={(event) => {
+            event.preventDefault();
+            close();
+          }}
         >
           <div class="exec-approval-card openclaw-id-devices id-reset" data-remote-step={step()}>
             <Show when={(upgrade() || step() === "people") && stage()}>
