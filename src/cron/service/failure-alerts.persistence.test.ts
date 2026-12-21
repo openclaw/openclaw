@@ -174,6 +174,44 @@ it.each([
   },
 );
 
+it("keeps a recovered skip alert in cooldown after a healthy trigger check", async () => {
+  let now = Date.parse("2026-08-01T14:49:00Z");
+  const { state, job, send, outcome, quiet } = alertFixture(() => now);
+  job.delivery = structuredClone(alertDelivery);
+  job.failureAlert = { after: 1, cooldownMs: 60_000, includeSkipped: true };
+  await outcome({
+    status: "error",
+    error: "check failed",
+    ...cronScriptFailureMetadata("trigger", "internal_error"),
+  });
+  expect(job.state.failureAlertIncident?.scope).toBe("trigger");
+  expect(send).toHaveBeenCalledOnce();
+  now += 65_000;
+  const notifications: DeferredCronNotifications = [];
+  restoreFinalizedStartupRun({
+    state,
+    job,
+    runningAtMs: now - 10,
+    deferredNotifications: notifications,
+    entry: {
+      ts: now,
+      jobId: job.id,
+      action: "finished",
+      runAtMs: now - 10,
+      status: "skipped",
+      completionStatus: "failed",
+      failureNotificationDelivery: { status: "unknown" },
+    },
+  });
+  expect(notifications).toEqual([]);
+  expect(job.state.lastFailureAlertAtMs).toBe(now);
+  now += 1_000;
+  await quiet();
+  now += 1_000;
+  await outcome({ status: "skipped" });
+  expect(send).toHaveBeenCalledOnce();
+});
+
 it("resumes skipped alerts after a clock rollback only after durable persistence", async () => {
   const dueAt = Date.parse("2026-08-01T14:52:00.000Z");
   let now = dueAt;
