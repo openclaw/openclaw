@@ -292,6 +292,23 @@ function shouldBypassModelScopedCooldown(
   );
 }
 
+export function isProfileRateLimitedForModel(
+  store: AuthProfileStore,
+  profileId: string,
+  model: string,
+  now: number,
+): boolean {
+  const usage = readAuthProfileUsageStats(store, profileId);
+  const stats = usage && selectModelCooldown(usage, model);
+  return (
+    stats?.cooldownReason === "rate_limit" &&
+    !isCooldownScopedToDifferentModel(stats, model) &&
+    isActiveUnusableWindow(stats.cooldownUntil, now) &&
+    !isBlockedWindowActiveForModel(stats, now, model) &&
+    !isActiveUnusableWindow(stats.disabledUntil, now)
+  );
+}
+
 export function isProfileInCooldown(
   store: AuthProfileStore,
   profileId: string,

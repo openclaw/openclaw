@@ -125,7 +125,7 @@ Administrators can create shared profiles (`openclaw models auth login --provide
 - The default is captured when the session is created and has the same strength as a `/model ...@profile` pin. It is **session-sticky**: other people steering that session use it, forks inherit it, and it survives `/new`, `/reset`, and daily or idle resets.
 - An explicit `/model ...@profile -s` pin outranks the default. You can select only your own personal accounts.
 - `sessions_spawn` children do not inherit it; see [Defaults](/tools/subagents/tool-reference#tool-sessions_spawn). `sessions_create` inherits the requesting run's model and permissions instead of your default.
-- If the pinned account fails, shared profiles for the same provider remain failover candidates on runtimes that use OpenClaw's auth fallback. Claude CLI requires its selected account and never substitutes another.
+- If the pinned account fails, shared profiles for the same provider remain failover candidates on runtimes that use OpenClaw's auth fallback. Claude CLI never substitutes another account for a pin.
 - **Use Gateway defaults for new chats**, CLI `clear-default`, and `users.unlinkAuthProfile` affect future sessions only. They neither delete the saved credential nor revoke a provider token. Revoke it with the provider if existing sessions must stop using it.
 - Adopting or forking a chat, or changing its provider, does not apply your personal account. Choose it under **Account** in the model menu.
 - Links and session credentials follow verified profile merges.

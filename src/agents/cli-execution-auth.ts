@@ -1,9 +1,11 @@
 import type { CliSessionBinding } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
 import type { loadAuthProfileStoreForRuntimeAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileCredential, AuthProfileStore } from "./auth-profiles/types.js";
+import { isProfileInCooldown, isProfileRateLimitedForModel } from "./auth-profiles/usage-state.js";
 import { resolveCliBackendConfig, resolveCliRuntimeCanonicalProvider } from "./cli-backends.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-runner/cli-backend-auth-policy.js";
 
@@ -36,6 +38,7 @@ export function selectCliExecutionAuthProfile(params: {
     authProfileIdSource?: "auto" | "user";
   };
   sessionBinding?: CliSessionBinding;
+  forModel?: string;
   readinessMode?: "execution" | "read-only";
   metadataSnapshot?: PluginMetadataSnapshot;
 }):
@@ -77,6 +80,8 @@ export function selectCliExecutionAuthProfile(params: {
         ? explicitSelection || credential.type !== "api_key"
         : params.cliExecutionProvider === GOOGLE_GEMINI_CLI_PROVIDER_ID &&
           credential.type === "api_key"));
+  const now = Date.now();
+  let retained: { kind: "stored"; profileId: string; provider: string } | undefined;
   if (retainedProfileId) {
     const credential = store.profiles[retainedProfileId];
     if (!credential) {
@@ -84,12 +89,24 @@ export function selectCliExecutionAuthProfile(params: {
         `No credentials found for profile "${retainedProfileId}".`,
       );
     }
-    if (acceptsCredential(credential, true)) {
-      return { kind: "stored", profileId: retainedProfileId, provider: credential.provider };
+    if (!acceptsCredential(credential, true)) {
+      throw new CliExecutionAuthProfileError(
+        `CLI backend "${params.cliExecutionProvider}" cannot use auth profile "${retainedProfileId}" owned by "${credential.provider}".`,
+      );
     }
-    throw new CliExecutionAuthProfileError(
-      `CLI backend "${params.cliExecutionProvider}" cannot use auth profile "${retainedProfileId}" owned by "${credential.provider}".`,
-    );
+    retained = { kind: "stored", profileId: retainedProfileId, provider: credential.provider };
+    if (
+      hasExplicitSelection ||
+      params.cliExecutionProvider !== CLAUDE_CLI_PROVIDER_ID ||
+      !params.forModel ||
+      params.sessionBinding?.forceReuse ||
+      params.sessionBinding?.forkNextResume ||
+      credential.type === "api_key" ||
+      isUserModelAuthProfileId(retainedProfileId) ||
+      !isProfileRateLimitedForModel(store, retainedProfileId, params.forModel, now)
+    ) {
+      return retained;
+    }
   }
 
   const providers = [params.cliExecutionProvider];
@@ -106,7 +123,8 @@ export function selectCliExecutionAuthProfile(params: {
       cfg: params.config,
       store,
       provider,
-      preferredProfile: selectedAuthProfileId,
+      preferredProfile: retained ? undefined : selectedAuthProfileId,
+      forModel: retained ? params.forModel : undefined,
       readinessMode: params.readinessMode,
       authAliasLookupParams: { metadataSnapshot: params.metadataSnapshot },
     });
@@ -115,16 +133,20 @@ export function selectCliExecutionAuthProfile(params: {
       if (
         credential &&
         acceptsCredential(credential, false) &&
-        !nativeAuthProfileIds?.includes(profileId)
+        !nativeAuthProfileIds?.includes(profileId) &&
+        (!retained ||
+          (credential.type !== "api_key" &&
+            !isUserModelAuthProfileId(profileId) &&
+            !isProfileInCooldown(store, profileId, now, params.forModel)))
       ) {
         return { kind: "stored", profileId, provider: credential.provider };
       }
     }
     if (order.hasExplicitOrder) {
-      return undefined;
+      break;
     }
   }
-  return undefined;
+  return retained;
 }
 
 export async function readCliExecutionAuthSelection(

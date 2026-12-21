@@ -344,6 +344,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           ? await resolveCliExecutionAuthProfileId({
               ...buildCliAuthContext(),
               sessionBinding: cliSessionBinding,
+              forModel: params.modelOverride,
             })
           : authProfileId;
         const diagnosticOwner = params.deferredLifecycle?.handoffToCli();

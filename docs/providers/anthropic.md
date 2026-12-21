@@ -100,7 +100,7 @@ the direct API.
 
     - Claude owns the login. OpenClaw never reads, stores, refreshes, or forwards its tokens.
     - The model list comes from Claude Code, so it reflects your account's restrictions and shows new models without an OpenClaw upgrade.
-    - New sessions can also use saved subscription credentials, including tokens saved with `openclaw models auth paste-token --provider anthropic`, without `claude auth login`. A saved `anthropic` API key needs explicit account selection. Existing sessions keep their account.
+    - New sessions can also use saved subscription credentials, including tokens saved with `openclaw models auth paste-token --provider anthropic`, without `claude auth login`. A saved `anthropic` API key needs explicit account selection. Pinned sessions keep their account.
     - Native tool calls pass through OpenClaw's `before_tool_call` policy, but OpenClaw exec approvals do not gate Claude's own tools.
 
     See [CLI Backends](/gateway/cli-backends) for setup and runtime details.

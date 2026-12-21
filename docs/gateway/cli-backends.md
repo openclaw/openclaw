@@ -213,7 +213,7 @@ Claude Code can drive Chrome through the [Claude in Chrome extension](https://co
 | Saved subscription token | `openclaw models auth paste-token --provider anthropic`                                                                                                  |
 
 - Native login does not supply an Anthropic HTTP API key. HTTP callers must use the `claude-cli` runtime or an API credential.
-- New sessions use saved subscription credentials in the configured account order. Existing sessions keep their account until you select another or remove its profile. If it was removed, select a connected account or sign in again under **Models**, then retry.
+- Claude CLI follows your saved subscription order. If an automatic selection is rate-limited for the requested model, the next turn can start a fresh session on another eligible subscription without replaying history. Explicit pins never rotate. Replace removed profiles under **Models**.
 - API keys saved for the `anthropic` provider require an explicit selection.
 - An invalid `@profile` pin on the primary model stays unavailable even when the native login is ready.
 - In Docker, Claude Code and its credentials must be inside the persisted container home. See [Claude CLI backend in Docker](/install/docker#claude-cli-backend-in-docker).

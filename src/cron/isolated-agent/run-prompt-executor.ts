@@ -467,6 +467,7 @@ export function createCronPromptExecutor(
                   ? await resolveCliExecutionAuthProfileId({
                       cliExecutionProvider: executionProvider,
                       authProfileProvider: providerOverride,
+                      forModel: modelOverride,
                       config: params.cfgWithAgentDefaults,
                       agentDir: params.agentDir,
                       sessionBinding: cliSessionBinding,
