@@ -46,6 +46,7 @@ import {
   getOpenClawStatePredecessorSchema,
   withLegacySessionInbox,
   withLegacySubagentMaintenanceProtected,
+  withLegacyWebPushOpenClawIdGrants,
   withLegacyWorkshopActivity,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -66,8 +67,11 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
+  const beforeWebPushOpenClawIdGrants =
+    withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
   const beforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
-    getOpenClawStatePredecessorSchema(42),
+    beforeWebPushOpenClawIdGrants,
   );
   add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
   const beforeSessionInbox = withLegacySessionInbox(beforeSubagentMaintenanceProtected);
@@ -169,6 +173,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
         ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
         ["before-session-inbox", beforeSessionInbox],
         ["before-workshop-activity", beforeWorkshopActivity],

@@ -15,6 +15,7 @@ import { boundWebPushSubscriptionsAdmission } from "./push-web-store.cache.js";
 import {
   WEB_PUSH_VAPID_STATE_KEY,
   WebPushSubscriptionBindingError,
+  sameWebPushSubscriptionOwner,
   type BoundWebPushSubscription,
   type VapidKeyPair,
   type WebPushMutationGuard,
@@ -278,8 +279,7 @@ export async function upsertWebPushSubscription(
       if (!owner || !stored.subscription || (!previous && !complete)) {
         return undefined;
       }
-      const sameOwner =
-        owner.deviceId === previous?.deviceId && owner.userProfileId === previous.userProfileId;
+      const sameOwner = previous !== undefined && sameWebPushSubscriptionOwner(owner, previous);
       return {
         ...stored.subscription,
         ...owner,
