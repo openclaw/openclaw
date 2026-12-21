@@ -8,6 +8,7 @@ import { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/config.js";
 import * as programArgs from "../daemon/program-args.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectCallCount, expectNoCalls, mockCall } from "../test-utils/mock-call-assertions.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
@@ -859,6 +860,66 @@ describe("finalizeSetupWizard", () => {
       expectNoteContains(prompter, "openclaw gateway install --force", "Gateway");
       expectNoteNotContains(prompter, "openclaw gateway run");
       expectNoteNotContains(prompter, "openclaw gateway restart");
+    },
+  );
+
+  it("waits for the installed Gateway without a health check or a second probe", async () => {
+    const prompter = createLaterPrompter();
+    await finalize("quickstart", { opts: { installDaemon: true, skipHealth: true }, prompter });
+
+    expect(runTui).toHaveBeenCalledWith(
+      expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
+    );
+    expect(healthCommand).not.toHaveBeenCalled();
+    expect(probeGatewayReachable).not.toHaveBeenCalled();
+  });
+
+  it("bounds skipped-health startup on Windows and recovers without probing again", async () => {
+    await withMockedPlatform("win32", async () => {
+      waitForGatewayReachable.mockResolvedValueOnce({ ok: false, detail: "offline" });
+      const prompter = createLaterPrompter();
+      await finalize("advanced", { opts: { installDaemon: true, skipHealth: true }, prompter });
+
+      expect(waitForGatewayReachable).toHaveBeenCalledWith(
+        expect.objectContaining({ deadlineMs: 45_000 }),
+      );
+      expect(probeGatewayReachable).not.toHaveBeenCalled();
+      expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("gateway status --deep"));
+    });
+  });
+
+  it.each([true, false])(
+    "cancels the installed Gateway wait before recovery or handoff (skipHealth=%s)",
+    async (skipHealth) => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      waitForGatewayReachable.mockImplementationOnce(async ({ signal }) => {
+        scope.beginClose(cancelled);
+        signal?.throwIfAborted();
+        return { ok: false };
+      });
+      await expect(
+        scope.run(() => finalize("quickstart", { opts: { installDaemon: true, skipHealth } })),
+      ).rejects.toBe(cancelled);
+      expect(probeGatewayReachable).not.toHaveBeenCalled();
+      expect(runTui).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "does not hand off to a local TUI after a cancelled one-shot probe (skipHealth=%s)",
+    async (skipHealth) => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      probeGatewayReachable.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        return { ok: false, detail: "aborted" };
+      });
+      await expect(
+        scope.run(() => finalize("quickstart", { opts: { installDaemon: false, skipHealth } })),
+      ).rejects.toBe(cancelled);
+      expect(probeGatewayReachable).toHaveBeenCalledOnce();
+      expect(runTui).not.toHaveBeenCalled();
     },
   );
 

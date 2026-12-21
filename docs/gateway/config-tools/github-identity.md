@@ -19,6 +19,9 @@ their own conversation in a public project without a worktree, a PR, or GitHub
 credentials in the sandbox. Success returns the issue URL. If the result is
 unconfirmed, check the project’s issues before trying again.
 
+If needed, ask an administrator to [register the repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository).
+Open a conversation in that project or unarchive an existing one.
+
 To leave a top-level comment in that project's repository, call `github_publish`
 with `action: "create_comment"`, `issueNumber`, and a Markdown `body`. Eligible sessions,
 including guest sessions, post directly to any issue or PR in the registered
