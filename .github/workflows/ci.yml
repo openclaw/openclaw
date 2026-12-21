@@ -2535,6 +2535,7 @@ jobs:
         env:
           OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
           FROZEN_TARGET: *frozen_target
+          INTERACTION_BUDGET_RUN: ${{ steps.interaction_budget_support.outputs.run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -2546,7 +2547,7 @@ jobs:
             prepare_ui_distributions
             OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
           elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
-            if node -e 'process.exit(require("./package.json").scripts?.["ui:check-interaction-budgets"] ? 0 : 1)'; then
+            if [[ "${INTERACTION_BUDGET_RUN:-}" == "true" ]]; then
               rm -rf .artifacts/control-ui-base-dist
               pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA" --export-base-dist .artifacts/control-ui-base-dist
             else
@@ -2572,8 +2573,18 @@ jobs:
           set -euo pipefail
           if [[ -f ".artifacts/control-ui-base-dist/index.html" ]]; then
             pnpm ui:check-interaction-budgets --dist dist/control-ui --base-dist .artifacts/control-ui-base-dist
-          else
+          elif [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
             pnpm ui:check-interaction-budgets --dist dist/control-ui
+          elif [[ -f ".artifacts/control-ui-base-dist/.export-status.json" ]]; then
+            base_status="$(node -e 'const s = JSON.parse(require("node:fs").readFileSync(".artifacts/control-ui-base-dist/.export-status.json", "utf8")); process.stdout.write(String(s.status || ""));')"
+            if [[ "$base_status" == "identical" ]]; then
+              pnpm ui:check-interaction-budgets --dist dist/control-ui
+            else
+              base_reason="$(node -e 'const s = JSON.parse(require("node:fs").readFileSync(".artifacts/control-ui-base-dist/.export-status.json", "utf8")); process.stdout.write(String(s.reason || "Baseline UI export unavailable"));')"
+              pnpm ui:check-interaction-budgets --dist dist/control-ui --base-unavailable "$base_reason"
+            fi
+          else
+            pnpm ui:check-interaction-budgets --dist dist/control-ui --base-unavailable "Baseline UI export status missing"
           fi
 
       - name: Clean Control UI comparison artifacts

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+  collectInteractionPassSamples,
   evaluateControlUiInteractionBudgets,
   parseControlUiInteractionBudgetConfig,
   type InteractionSampleMap,
@@ -103,5 +104,84 @@ describe("control-ui interaction budgets", () => {
     expect(
       hasControlUiPerformanceAffectingChange(["ui/src/pages/activity/activity-page.test.ts"]),
     ).toBe(false);
+  });
+
+  it("isolates baseline measurement failures while still failing on candidate errors", async () => {
+    let baseCalls = 0;
+    let candCalls = 0;
+    const recovered = await collectInteractionPassSamples(
+      3,
+      async (samples) => {
+        candCalls += 1;
+        samples["CORE-PALETTE-OPEN"].push(20 + candCalls);
+      },
+      async () => {
+        baseCalls += 1;
+        throw new Error("Interaction timeout: palette");
+      },
+    );
+    expect(baseCalls).toBe(1);
+    expect(candCalls).toBe(3);
+    expect(recovered.base).toBeNull();
+    expect(recovered.baseFailureReason).toBe("Interaction timeout: palette");
+    expect(recovered.candidate["CORE-PALETTE-OPEN"]).toEqual([21, 22, 23]);
+
+    await expect(
+      collectInteractionPassSamples(2, async () => {
+        throw new Error("Candidate timeout: palette");
+      }),
+    ).rejects.toThrow("Candidate timeout: palette");
+
+    let baseAborted = false;
+    let candAfterHang = 0;
+    const hungBase = await collectInteractionPassSamples(
+      2,
+      async (samples) => {
+        candAfterHang += 1;
+        samples["CORE-PALETTE-OPEN"].push(15 + candAfterHang);
+      },
+      async (_samples, signal) => {
+        await new Promise<void>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              baseAborted = true;
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      },
+      25,
+    );
+    expect(baseAborted).toBe(true);
+    expect(candAfterHang).toBe(2);
+    expect(hungBase.base).toBeNull();
+    expect(hungBase.baseFailureReason).toContain("Baseline arm timed out");
+
+    await expect(
+      collectInteractionPassSamples(
+        1,
+        async (_samples, signal) => {
+          await new Promise<void>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+          });
+        },
+        undefined,
+        25,
+      ),
+    ).rejects.toThrow("Candidate arm timed out");
+
+    const config = parseControlUiInteractionBudgetConfig(
+      JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8")) as unknown,
+    );
+    const unconfirmed = await evaluateControlUiInteractionBudgets(config, async (pass) => ({
+      base: pass === 1 ? makeSamples() : null,
+      candidate: makeSamples({ "CORE-SETTINGS-OPEN": [50, 52, 54, 56, 58] }),
+    }));
+    expect(unconfirmed.passed).toBe(true);
+    expect(unconfirmed.confirmedRegressions).toEqual([]);
+    expect(unconfirmed.transientRegressions).toEqual([]);
+    expect(unconfirmed.unconfirmedRegressions).toEqual(["CORE-SETTINGS-OPEN"]);
   });
 });

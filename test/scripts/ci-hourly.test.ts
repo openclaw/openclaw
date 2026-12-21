@@ -194,7 +194,12 @@ describe("hourly main CI admission", () => {
       ],
     ] as const) {
       const result = runWorkflowShellScript(command, {
-        env: { ...process.env, GITHUB_EVENT_NAME: event, CHECKOUT_BASE_SHA: baseSha },
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: event,
+          CHECKOUT_BASE_SHA: baseSha,
+          INTERACTION_BUDGET_RUN: event === "pull_request" ? "true" : "false",
+        },
       });
       expect(result.stdout.trim().split("\n"), event).toEqual(calls);
       expect(result.status, event).toBe(status);

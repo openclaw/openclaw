@@ -38,6 +38,7 @@ type BudgetConfig = {
 };
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_ARM_TIMEOUT_MS = 60_000;
 const SESSION_A = "agent:main:budget-a";
 const SESSION_B = "agent:main:budget-b";
 const MARKER_A = "Budget Session A seeded transcript";
@@ -149,6 +150,7 @@ export async function evaluateControlUiInteractionBudgets(
   const first = await runPass(1);
   const passes = [evalPass(1, first.candidate, first.base)];
   let remaining = new Set<InteractionId>(passes[0]!.regressed);
+  const unconfirmedSet = new Set<InteractionId>();
   const transientRegressions: InteractionId[] = [];
   const ceilingSet = new Set<InteractionId>(passes[0]!.ceilingExceeded);
 
@@ -158,6 +160,13 @@ export async function evaluateControlUiInteractionBudgets(
     passes.push(evaluated);
     for (const id of evaluated.ceilingExceeded) {
       ceilingSet.add(id);
+    }
+    if (!next.base) {
+      for (const id of remaining) {
+        unconfirmedSet.add(id);
+      }
+      remaining = new Set();
+      break;
     }
     const nextReg = new Set(evaluated.regressed);
     const still = new Set<InteractionId>();
@@ -172,6 +181,7 @@ export async function evaluateControlUiInteractionBudgets(
   }
 
   const confirmedRegressions = [...remaining];
+  const unconfirmedRegressions = [...unconfirmedSet];
   const ceilingViolations = [...ceilingSet];
   return {
     passed:
@@ -179,6 +189,7 @@ export async function evaluateControlUiInteractionBudgets(
       (!config.absoluteCeilingBlocking || ceilingViolations.length === 0),
     passes,
     confirmedRegressions,
+    unconfirmedRegressions,
     transientRegressions,
     ceilingViolations,
   };
@@ -214,6 +225,7 @@ async function armTimer(
         if (settled || pendingResolve || startedAt === null || !ready(val)) return;
         const start = startedAt;
         pendingResolve = true;
+        if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (settled) return;
           if (!ready(val)) { pendingResolve = false; rafId = requestAnimationFrame(poll); return; }
@@ -221,7 +233,7 @@ async function armTimer(
           resolve(Math.max(0, performance.now() - start));
         }));
       }
-      function poll() { check(); if (!settled && startedAt !== null) rafId = requestAnimationFrame(poll); }
+      function poll() { rafId = null; check(); if (!settled && !pendingResolve && startedAt !== null) rafId = requestAnimationFrame(poll); }
       function onTrigger(e) {
         if (settled || startedAt !== null) return;
         if (key !== null && String(e.key || "").toLowerCase() !== key) return;
@@ -326,11 +338,25 @@ async function measureArm(
   scenario: ControlUiMockGatewayScenario,
   config: BudgetConfig,
   samples: InteractionSampleMap,
+  signal?: AbortSignal,
 ) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  context.setDefaultTimeout(15_000);
+  let closing: Promise<void> | null = null;
+  const closeContext = () => {
+    closing ??= context.close().catch(() => undefined);
+    return closing;
+  };
+  const onAbort = () => {
+    void closeContext();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   const page = await context.newPage();
   const gateway = await installMockGateway(page, scenario);
   try {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error ? signal.reason : new Error("Measurement aborted");
+    }
     const res = await page.goto(controlUiSessionUrl(baseUrl, SESSION_A));
     if (!res || res.status() !== 200) {
       throw new Error(`Expected 200 for ${baseUrl}`);
@@ -411,8 +437,93 @@ async function measureArm(
       await waitFrame(page);
     }
   } finally {
-    await context.close();
+    signal?.removeEventListener("abort", onAbort);
+    await closeContext();
   }
+}
+
+async function runArmWithDeadline(
+  timeoutMs: number,
+  label: string,
+  run: (signal: AbortSignal) => Promise<void>,
+): Promise<void> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timedOut = false;
+  const timeoutError = new Error(`${label} timed out after ${timeoutMs}ms`);
+  const work = run(controller.signal);
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(timeoutError);
+      reject(timeoutError);
+    }, timeoutMs);
+  });
+  try {
+    await Promise.race([work, deadline]);
+  } catch (err) {
+    if (timedOut) {
+      let joinTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          work.catch(() => undefined),
+          new Promise<void>((resolve) => {
+            joinTimer = setTimeout(resolve, 5_000);
+          }),
+        ]);
+      } finally {
+        if (joinTimer !== null) {
+          clearTimeout(joinTimer);
+        }
+      }
+    }
+    throw err;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export function createEmptyInteractionSamples(): InteractionSampleMap {
+  return {
+    "CORE-SESSION-SWITCH": [],
+    "CORE-SEND": [],
+    "CORE-PALETTE-OPEN": [],
+    "CORE-SETTINGS-OPEN": [],
+  };
+}
+
+export async function collectInteractionPassSamples(
+  pairs: number,
+  measureCandidate: (samples: InteractionSampleMap, signal: AbortSignal) => Promise<void>,
+  measureBase?: (samples: InteractionSampleMap, signal: AbortSignal) => Promise<void>,
+  armTimeoutMs = DEFAULT_ARM_TIMEOUT_MS,
+): Promise<{
+  candidate: InteractionSampleMap;
+  base: InteractionSampleMap | null;
+  baseFailureReason: string | null;
+}> {
+  const candidate = createEmptyInteractionSamples();
+  let base: InteractionSampleMap | null = measureBase ? createEmptyInteractionSamples() : null;
+  let baseFailureReason: string | null = null;
+  for (let p = 0; p < pairs; p += 1) {
+    if (measureBase && base) {
+      const currentBase = base;
+      try {
+        await runArmWithDeadline(armTimeoutMs, "Baseline arm", (signal) =>
+          measureBase(currentBase, signal),
+        );
+      } catch (err: unknown) {
+        base = null;
+        baseFailureReason = err instanceof Error ? err.message : String(err);
+      }
+    }
+    await runArmWithDeadline(armTimeoutMs, "Candidate arm", (signal) =>
+      measureCandidate(candidate, signal),
+    );
+  }
+  return { candidate, base, baseFailureReason };
 }
 
 async function main() {
@@ -420,6 +531,7 @@ async function main() {
     options: {
       dist: { type: "string", default: path.join(REPO_ROOT, "dist/control-ui") },
       "base-dist": { type: "string" },
+      "base-unavailable": { type: "string" },
       config: {
         type: "string",
         default: path.join(REPO_ROOT, "config/control-ui-interaction-budgets.json"),
@@ -444,9 +556,6 @@ async function main() {
     throw new Error(`Missing index.html at ${candDist}`);
   }
   const baseDist = values["base-dist"] !== undefined ? path.resolve(values["base-dist"]) : null;
-  if (baseDist && !fs.existsSync(path.join(baseDist, "index.html"))) {
-    throw new Error(`Missing index.html at ${baseDist}`);
-  }
   const executablePath = resolvePlaywrightChromiumExecutablePath(chromium.executablePath());
   if (!executablePath) {
     throw new Error("Playwright Chromium is unavailable.");
@@ -454,7 +563,9 @@ async function main() {
 
   const now = Date.now();
   const candScenario = createScenario(candDist, now);
-  const baseScenario = baseDist ? createScenario(baseDist, now) : null;
+  let baseScenario: ControlUiMockGatewayScenario | null = null;
+  let baseFailureReason: string | null =
+    !baseDist && values["base-unavailable"] ? values["base-unavailable"] : null;
   let candServer: Awaited<ReturnType<typeof startBuiltControlUiE2eServer>> | null = null;
   let baseServer: Awaited<ReturnType<typeof startBuiltControlUiE2eServer>> | null = null;
   let browser: Browser | null = null;
@@ -463,34 +574,58 @@ async function main() {
       candDist,
       createControlUiMockBootstrapConfig(candScenario),
     );
-    if (baseDist && baseScenario) {
-      baseServer = await startBuiltControlUiE2eServer(
-        baseDist,
-        createControlUiMockBootstrapConfig(baseScenario),
-      );
+    if (baseDist) {
+      try {
+        if (!fs.existsSync(path.join(baseDist, "index.html"))) {
+          throw new Error(`Missing index.html at ${baseDist}`);
+        }
+        baseScenario = createScenario(baseDist, now);
+        baseServer = await startBuiltControlUiE2eServer(
+          baseDist,
+          createControlUiMockBootstrapConfig(baseScenario),
+        );
+      } catch (err: unknown) {
+        baseScenario = null;
+        baseServer = null;
+        baseFailureReason = err instanceof Error ? err.message : String(err);
+      }
     }
     browser = await chromium.launch({ executablePath, headless: true });
     const activeBrowser = browser;
     const activeCandServer = candServer;
     const activeBaseServer = baseServer;
-    const empty = (): InteractionSampleMap => ({
-      "CORE-SESSION-SWITCH": [],
-      "CORE-SEND": [],
-      "CORE-PALETTE-OPEN": [],
-      "CORE-SETTINGS-OPEN": [],
-    });
+    const activeBaseScenario = baseScenario;
     const result = await evaluateControlUiInteractionBudgets(config, async () => {
-      const candidate = empty();
-      const base = activeBaseServer ? empty() : null;
-      for (let p = 0; p < config.pairs; p += 1) {
-        if (activeBaseServer && base && baseScenario) {
-          await measureArm(activeBrowser, activeBaseServer.baseUrl, baseScenario, config, base);
-        }
-        await measureArm(activeBrowser, activeCandServer.baseUrl, candScenario, config, candidate);
+      const passResult = await collectInteractionPassSamples(
+        config.pairs,
+        (samples, signal) =>
+          measureArm(
+            activeBrowser,
+            activeCandServer.baseUrl,
+            candScenario,
+            config,
+            samples,
+            signal,
+          ),
+        activeBaseServer && activeBaseScenario && baseFailureReason === null
+          ? (samples, signal) =>
+              measureArm(
+                activeBrowser,
+                activeBaseServer.baseUrl,
+                activeBaseScenario,
+                config,
+                samples,
+                signal,
+              )
+          : undefined,
+      );
+      if (passResult.baseFailureReason && baseFailureReason === null) {
+        baseFailureReason = passResult.baseFailureReason;
       }
-      return { candidate, base };
+      return { candidate: passResult.candidate, base: passResult.base };
     });
     const confirmedSet = new Set(result.confirmedRegressions);
+    const unconfirmedSet = new Set(result.unconfirmedRegressions);
     const ceilingSet = new Set(result.ceilingViolations);
     const summaryLines: string[] = [
       `### Control UI interaction budgets (${result.passed ? "PASS" : "FAIL"})`,
@@ -507,11 +642,21 @@ async function main() {
             : `${r.deltaMs >= 0 ? "+" : ""}${r.deltaMs.toFixed(1)}ms (${((r.rel ?? 0) * 100).toFixed(1)}%)`;
         const ceilingLabel = config.absoluteCeilingBlocking ? "CEILING" : "CEILING(advisory)";
         const passSt =
-          [r.regressed ? "REGRESSED" : "", r.ceilingExceeded ? ceilingLabel : ""]
+          [
+            r.regressed
+              ? "REGRESSED"
+              : r.ref === null && baseFailureReason
+                ? "BASE_UNAVAILABLE"
+                : "",
+            r.ceilingExceeded ? ceilingLabel : "",
+          ]
             .filter(Boolean)
             .join("+") || "OK";
         const finalSt =
-          [confirmedSet.has(r.id) ? "REGRESSED" : "", ceilingSet.has(r.id) ? ceilingLabel : ""]
+          [
+            confirmedSet.has(r.id) ? "REGRESSED" : unconfirmedSet.has(r.id) ? "UNCONFIRMED" : "",
+            ceilingSet.has(r.id) ? ceilingLabel : "",
+          ]
             .filter(Boolean)
             .join("+") || "OK";
         const baseP50 = r.ref ? `${r.ref.median.toFixed(1)}ms` : "-";
@@ -523,6 +668,16 @@ async function main() {
           `| ${p.pass} | \`${r.id}\` | ${baseP50} | ${r.cand.median.toFixed(1)}ms | ${d} | ${baseP95} | ${r.cand.p95.toFixed(1)}ms | ${r.maxP95Ms}ms | ${passSt} | ${finalSt} |`,
         );
       }
+    }
+    if (baseFailureReason) {
+      const msg = `WARN [baseline unavailable]: ${baseFailureReason}; continuing candidate-only validation.`;
+      console.warn(msg);
+      summaryLines.push("", `> ${msg}`);
+    }
+    if (result.unconfirmedRegressions.length) {
+      const msg = `WARN [rule-a unconfirmed, baseline unavailable]: ${result.unconfirmedRegressions.join(", ")}`;
+      console.warn(msg);
+      summaryLines.push("", `> ${msg}`);
     }
     if (result.ceilingViolations.length && !config.absoluteCeilingBlocking) {
       const msg = `ADVISORY [rule-b p95 ceiling]: ${result.ceilingViolations.join(", ")}`;
