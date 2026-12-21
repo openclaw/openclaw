@@ -1,3 +1,4 @@
+export { resolveUserPath } from "../infra/home-dir.js";
 export {
   canAccess,
   canAccessSync,

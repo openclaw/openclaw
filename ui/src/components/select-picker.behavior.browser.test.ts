@@ -397,10 +397,12 @@ describe("Picker", () => {
     };
     await expectActive("model-750", 751);
     expect(viewport.scrollTop).toBeGreaterThan(0);
+    using beyondTarget = vi.spyOn(choices[900]!, "disabled", "get");
     await p.key("ArrowDown");
     await expectActive("model-752", 753);
     await p.key("ArrowUp");
     await expectActive("model-750", 751);
+    expect(beyondTarget).not.toHaveBeenCalled();
     expect((await p.key("Home")).defaultPrevented).toBe(false);
     const listKey = async (key: string) => {
       viewport.dispatchEvent(
@@ -429,6 +431,10 @@ describe("Picker", () => {
     await listKey("End");
     await expectActive("model-999", 1001, 1002);
     await listKey("Home");
+    await expectActive("model-0", 2, 1002);
+    await p.key("ArrowUp");
+    await expectActive("model-999", 1001, 1002);
+    await p.key("ArrowDown");
     await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
@@ -597,6 +603,31 @@ describe("Picker", () => {
       expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith(reference);
     },
   );
+
+  it("commits a windowed keyboard choice without checking unrelated disabled states", async () => {
+    const choices = Array.from({ length: 256 }, (_, index) => ({
+      value: `model-${index}`,
+      label: `Model ${index}`,
+      get disabled() {
+        return index === 201;
+      },
+    }));
+    const p = await mount({ options: choices, value: "model-200", windowed: () => "" });
+    await p.open();
+    const input = p.picker.querySelector("input")!;
+    await p.key("ArrowDown");
+    await waitForSolid(() => {
+      const active = document.getElementById(input.getAttribute("aria-activedescendant")!);
+      expect(active?.dataset.value).toBe("model-202");
+    });
+    using offscreen = vi.spyOn(choices[100]!, "disabled", "get");
+    await p.key("Enter");
+    await waitForSolid(() =>
+      expect(p.params.onChange).toHaveBeenCalledExactlyOnceWith("model-202"),
+    );
+    expect(p.trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(offscreen).not.toHaveBeenCalled();
+  });
 
   it("commits an enabled visible choice once and skips disabled keyboard rows", async () => {
     const p = await mount();
