@@ -119,7 +119,7 @@ it("reuses the fresh post-compaction measurement without forgetting missing cach
   const { agent } = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
   const request = async (content: string, promptTokens: number) => {
     const context = { messages: [{ role: "user" as const, content, timestamp: 1 }] };
-    const { previousRequest } = await guards.onModelRequest(model, context);
+    const previousRequest = await guards.onModelRequest(model, context);
     const stream = await agent.streamFn(model, context, { signal: fixture.controller.signal });
     await stream.result();
     guards.onModelUsage({
@@ -194,7 +194,7 @@ it.each([
       const observed = await next.streamGuards.onModelRequest(testModel, {
         messages: [...messages, { ...user, content: "next" }],
       });
-      expect(observed.previousRequest?.contextTokens).toBe(fresh ? 1101 : undefined);
+      expect(observed?.contextTokens).toBe(fresh ? 1101 : undefined);
     } finally {
       clearPromptCacheObservations(attempt.sessionId);
     }
