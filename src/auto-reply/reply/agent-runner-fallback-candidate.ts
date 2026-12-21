@@ -1,6 +1,6 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -86,13 +86,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  const runLane = turn.followupRun.run.scheduledAutomation
+  const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const runLane = queuedRun.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
-      : CommandLane.Main;
+    : eventExecution && queuedRun.inputProvenance?.sourceTool === "restart"
+      ? CommandLane.RestartRecovery
+      : (eventExecution?.handoffLane ?? CommandLane.Main);
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
@@ -125,8 +129,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const queuedRun = turn.followupRun.run;
-  const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
@@ -142,10 +144,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     });
   const explicitCli =
     trigger === "user" &&
-    (effectiveRun.modelOverrideSource === "user" ||
-      speedEntry?.agentRuntimeOverrideSource === "user" ||
-      params.liveModelSwitchRuntimeEntry !== undefined) &&
-    resolveRunEntryCliRuntime({
+    isExplicitCliSelection({
+      modelOverrideSource: effectiveRun.modelOverrideSource,
+      runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
+        ? "user"
+        : speedEntry?.agentRuntimeOverrideSource,
       config: runtimeConfig,
       provider: effectiveRun.provider,
       model: effectiveRun.model,
@@ -153,7 +156,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       authProfileId: effectiveRun.authProfileId,
       sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
       pinnedHarnessId,
-    }).useCliExecution;
+    });
   const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       goalUsage: params.state.goalUsage,

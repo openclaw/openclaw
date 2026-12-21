@@ -3,10 +3,12 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
@@ -100,8 +102,14 @@ export function applyHistoryRun(
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
     );
-  const inFlightRunId = run?.runId?.trim();
-  if (!inFlightRunId || !run) {
+  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
+    ? sessionInfo.activeRunIds
+    : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
+  const inFlightRunId =
+    run?.runId?.trim() ??
+    (state.chatRunId && soleActiveRunId !== state.chatRunId ? soleActiveRunId : undefined);
+  if (!inFlightRunId) {
     if (
       !sessionInfo ||
       !runProjectionsUnchanged(previousRunProjections, runProjectionsBeforeApply)
@@ -139,6 +147,13 @@ export function applyHistoryRun(
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
+      retainReconnectReply(
+        state,
+        terminalRunId,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+        state.sessionKey,
+        sessionInfo.sessionId,
+      );
       const failureNotice = getChatSessionProjection(state).entries.findLast(
         (entry) =>
           entry.identity?.runId === terminalRunId &&
@@ -193,9 +208,6 @@ export function applyHistoryRun(
     return;
   }
   const projectedInFlightRun = currentRunProjections[inFlightRunId];
-  const activeRunIds = Array.isArray(sessionInfo?.activeRunIds)
-    ? sessionInfo.activeRunIds
-    : undefined;
   if (
     !isSessionRunStateActive(sessionInfo ?? {}) ||
     (activeRunIds && !activeRunIds.includes(inFlightRunId)) ||
@@ -223,7 +235,7 @@ export function applyHistoryRun(
   ) {
     adoptStartedChatRun(state, inFlightRunId, Date.now());
   }
-  if (state.chatRunId !== inFlightRunId) {
+  if (!run || state.chatRunId !== inFlightRunId) {
     return;
   }
   const live = runProjectionsBeforeApply[inFlightRunId];

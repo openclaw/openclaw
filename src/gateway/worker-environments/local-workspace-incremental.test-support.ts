@@ -417,6 +417,47 @@ export async function proveWorkerOwnedArchive(owner: LocalWorkspaceOwner) {
   await expect(service.remove({ id: owner.worktree.id, reason: "idle-gc" })).rejects.toThrow(
     "Workspace integration is pending",
   );
+  const blocked = await service.gc({ readOwnerState: () => "idle" });
+  expect(blocked).toMatchObject({
+    outcome: "deferred",
+    removed: [],
+    failedCount: 0,
+    protectedCount: 1,
+    protectionReasons: { "pending-merge": 1 },
+    issues: [
+      {
+        id: owner.worktree.id,
+        stage: "idle",
+        outcome: "deferred",
+        reason: expect.stringContaining("Workspace integration is pending"),
+      },
+    ],
+  });
+  const git = await import("../../agents/worktrees/git.js");
+  const runGit = git.runGit;
+  const fault = vi.spyOn(git, "runGit").mockImplementation(async (cwd, args, options) => {
+    const result = await runGit(cwd, args, options);
+    return cwd === owner.worktree.path && args.join(" ") === "rev-parse --verify --quiet MERGE_HEAD"
+      ? { ...result, code: 128, stdout: "", stderr: "cannot read merge state" }
+      : result;
+  });
+  try {
+    expect(await service.gc({ readOwnerState: () => "idle" })).toMatchObject({
+      outcome: "partial",
+      removed: [],
+      failedCount: 1,
+      protectedCount: 0,
+      issues: [
+        {
+          stage: "idle",
+          outcome: "failed",
+          reason: expect.stringContaining("cannot read merge state"),
+        },
+      ],
+    });
+  } finally {
+    fault.mockRestore();
+  }
   observeManifest.mockRestore();
   expect(manifestActions).toEqual([]);
   expect(

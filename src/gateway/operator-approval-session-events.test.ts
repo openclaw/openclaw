@@ -23,6 +23,7 @@ import * as stateWorkerStore from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { ExecApprovalManager, type ExecApprovalRecord } from "./exec-approval-manager.js";
 import { installTestApprovalClock } from "./exec-approval-manager.test-support.js";
+import { deviceDecision } from "./operator-approval-resolution.test-support.js";
 import { createOperatorApprovalSessionEventRuntime } from "./operator-approval-session-events.js";
 import {
   createClient,
@@ -288,13 +289,9 @@ describe("operator approval session events", () => {
         );
       } else {
         expect(
-          await resolveOperatorApproval({
-            id: "already-resolved",
-            decision: "deny",
-            resolver: { kind: "device", id: "reviewer-device" },
-            nowMs: 2_000,
-            databaseOptions,
-          }),
+          await resolveOperatorApproval(
+            deviceDecision("already-resolved", "deny", "reviewer-device", 2_000, databaseOptions),
+          ),
         ).toMatchObject({ outcome: "resolved" });
       }
       const reviewerClient = createReviewer();
@@ -500,13 +497,9 @@ describe("operator approval session events", () => {
       retainedReplay.release();
       retainedReplay.release();
       expect(retainedReplay.isCurrent()).toBe(false);
-      const decision = resolveOperatorApproval({
-        id: "shared-replay",
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
+      const decision = resolveOperatorApproval(
+        deviceDecision("shared-replay", "deny", "reviewer-device", 5_001, databaseOptions),
+      );
       expect(secondReplay.isCurrent()).toBe(false);
       const reconnect = runtime.replay(SOURCE_SESSION_KEY, clients[0]!);
       const [terminal, refreshed] = await Promise.all([decision, reconnect]);
@@ -539,13 +532,9 @@ describe("operator approval session events", () => {
     const preparation = runtime.replay(SOURCE_SESSION_KEY, reviewerClient);
     try {
       await selected.promise;
-      const terminal = await resolveOperatorApproval({
-        id: pending.id,
-        decision: "deny",
-        resolver: { kind: "device", id: "reviewer-device" },
-        nowMs: 5_001,
-        databaseOptions,
-      });
+      const terminal = await resolveOperatorApproval(
+        deviceDecision(pending.id, "deny", "reviewer-device", 5_001, databaseOptions),
+      );
       if (terminal.outcome !== "resolved") {
         throw new Error("Expected terminal approval decision");
       }

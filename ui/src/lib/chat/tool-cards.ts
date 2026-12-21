@@ -202,11 +202,14 @@ export function resolveToolCardOutcome(
 
 export function isRoutineWidgetReceipt(card: ToolCard): boolean {
   const call = unwrapToolCallForDisplay(card);
+  const name = call.name.trim().toLowerCase();
+  const args = asNullableRecord(call.args);
   return (
-    call.name.trim().toLowerCase() === "show_widget" &&
-    (card.preview?.surface === "assistant_message" ||
-      (card.outputText === undefined &&
-        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    ((name === "browser" && args?.action === "requestLogin") ||
+      (name === "show_widget" &&
+        (card.preview?.surface === "assistant_message" ||
+          (card.outputText === undefined &&
+            asNullableRecord(args?.presentation)?.target !== "node_panel")))) &&
     !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
     !isToolCardError(card) &&
     card.activity?.status !== "failed" &&

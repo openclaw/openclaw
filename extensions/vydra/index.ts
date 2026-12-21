@@ -132,6 +132,7 @@ export default definePluginEntry({
       },
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "vydra", ...ctx }),
       capabilities: {
+        supportsDuration: false,
         generate: {
           maxVideos: 1,
         },

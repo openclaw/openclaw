@@ -1528,7 +1528,9 @@ describe("handleFeishuMessage command authorization", () => {
     expect(enqueueSystemEvent).not.toHaveBeenCalled();
     expect(dispatchReply.mock.calls[0]![0]).toMatchObject({
       ctx: {
-        RawBody: "supplied transcript",
+        RawBody: "",
+        CommandBody: "supplied transcript",
+        Transcript: "supplied transcript",
         media: [{ path, kind: "audio", transcribed: true }],
       },
     });
@@ -2020,7 +2022,7 @@ describe("handleFeishuMessage command authorization", () => {
         const context = inboundContext();
         expect(context).toMatchObject({
           BodyForAgent: `[message_id: ${messageId}]\nou-audio-dedup: voice transcript`,
-          RawBody: "voice transcript",
+          RawBody: "",
           CommandBody: "voice transcript",
           Transcript: "voice transcript",
           MediaPaths: ["/tmp/inbound-voice.ogg"],

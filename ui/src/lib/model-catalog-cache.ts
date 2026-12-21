@@ -79,7 +79,7 @@ export type ModelCatalogRead = {
   matches: (params: ModelsListParams, key: string) => boolean;
   release?: () => void;
 };
-export type ModelCatalogEntry = {
+type ModelCatalogEntry = {
   scope: ModelCatalogReadScope;
   result: ModelCatalogResult;
   invalidated?: boolean;

@@ -43,6 +43,7 @@ type ChatHistoryDeltaParams = {
   maxChars?: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  omitSessionSnapshot?: boolean;
   scope: SessionTranscriptReadScope;
   sessionKey: string;
   sessionSnapshot: Record<string, unknown>;
@@ -155,7 +156,7 @@ async function projectChatHistoryDelta(
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
   let messagesBytes = 2;
   const envelopeBytes =
-    result.events.length > 1
+    result.events.length > 1 && !params.omitSessionSnapshot
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
       : undefined;
   for (const [index, row] of result.events.entries()) {
@@ -180,6 +181,7 @@ async function projectChatHistoryDelta(
     const projected = projectSessionMessagePayload({
       agentId: params.agentId,
       historyDelta: true,
+      omitSessionSnapshot: params.omitSessionSnapshot,
       includePluginSteering: params.includePluginSteering,
       maxChars: params.maxChars,
       toolResultMaxChars: params.toolResultMaxChars,

@@ -43,10 +43,21 @@ export async function stageUserTurnPendingInput(
   phase.mark("persist.stage.custody");
   const replay = readQueuedChatInputAdmission(options.runId);
   try {
+    const media = options.message["__openclaw"]?.media;
+    const sourceMedia =
+      options.reclaimCancelledSourceTurn &&
+      !options.requestFingerprint &&
+      Array.isArray(media) &&
+      media.length
+        ? await (
+            await import("../media/inbound-media-identity.js")
+          ).identifyInboundMedia(media, target.cwd)
+        : undefined;
     return await stageSessionPendingInput(
       { ...target, ...runtimeTarget },
       {
         ...stageOptions,
+        sourceMedia,
         reattachInputId: replay?.target.inputId ?? options.reattachInputId,
         assertFreshInputCurrent: recorder.assertOriginalInputCommit,
         config,

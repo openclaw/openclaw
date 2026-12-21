@@ -301,6 +301,7 @@ async function loadLegacyTriggerRecallCandidates(params: TriggerLookupParams) {
         sources: ["memory"],
         signal: params.signal,
         lexicalOnly: true,
+        purpose: "trigger-recall",
         activeProjectKeys: [...activeProjectKeys],
       })
       .catch(() => []),

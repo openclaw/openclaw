@@ -8,7 +8,12 @@ import { backup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { readDatabase } from "./observations.mjs";
 import { runReaderCommand } from "./reader-fixture.mjs";
-import { mapRegistryHosts, prepareRegistryTls, startRegistryTlsRelay } from "./registry-tls.mjs";
+import {
+  mapRegistryHosts,
+  prepareRegistryTls,
+  releaseAiRegistryArgs,
+  startRegistryTlsRelay,
+} from "./registry-tls.mjs";
 import { startNodeFixture } from "./release-process.mjs";
 
 assert(
@@ -331,6 +336,10 @@ try {
       "openclaw",
       fixture.next.version,
       fixture.next.tarball,
+      ...releaseAiRegistryArgs(
+        process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR,
+        fixture.previous.version,
+      ),
     ],
     "registry.log",
     {
