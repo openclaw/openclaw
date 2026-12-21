@@ -114,7 +114,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           const body = await finalJson(await request.clone().text());
           request.signal.throwIfAborted();
           const headers = new Headers(request.headers);
-          headers.delete("content-length");
+          if (headers.has("content-length")) {
+            headers.set("content-length", String(body.byteLength));
+          }
           return new Request(request, { method: request.method, body, headers });
         });
       }
