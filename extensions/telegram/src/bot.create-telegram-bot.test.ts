@@ -1479,6 +1479,55 @@ describe("createTelegramBot", () => {
     },
   );
 
+  it("merges a forward with the typed comment before it into one turn", async () => {
+    configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS, userTimezone: "UTC" });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const sourceWork: Promise<unknown>[] = [];
+    let flush: (() => void) | undefined;
+
+    try {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const messageHandler = getMessageHandler();
+      const comment = await dispatchSpooledPrivateText(messageHandler, {
+        updateId: 8711,
+        text: "what is this about?",
+        messageId: 8711,
+        date: 1736380800 + 8711,
+        replayUpdate: "full",
+      });
+      sourceWork.push(requireValue(comment.deferredWork, "typed comment participant").task);
+      const forward = await dispatchSpooledPrivateText(messageHandler, {
+        updateId: 8712,
+        text: "forwarded post body",
+        messageId: 8712,
+        date: 1736380800 + 8712,
+        replayUpdate: "full",
+        message: {
+          forward_origin: {
+            type: "hidden_user",
+            date: 500,
+            sender_user_name: "Original A",
+          },
+        },
+      });
+      sourceWork.push(requireValue(forward.deferredWork, "forwarded post participant").task);
+
+      flush = takeLatestTimerCallback(1_000);
+      flush();
+      await Promise.all(sourceWork);
+
+      expect(replySpy).toHaveBeenCalledOnce();
+      const payload = requireValue(replySpy.mock.calls[0]?.[0], "merged comment payload");
+      expect(payload.BodyForAgent).toMatch(
+        /what is this about\?\n\[Forwarded from Original A[^\]]*\]\nforwarded post body/,
+      );
+    } finally {
+      flush?.();
+      await Promise.allSettled(sourceWork);
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);
     const chatId = nextForumCacheChatId();

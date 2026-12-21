@@ -180,13 +180,26 @@ export function createTelegramInboundBuffers({
         );
       });
     },
-    canAppend: (entry, pending) =>
-      entry.debounceLane === pending[0]?.debounceLane &&
-      (entry.debounceLane === "forward" ||
-        (pending.length < 12 &&
-          pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-            getTelegramTextParts(entry.msg).text.length <=
-            50_000)),
+    canAppend: (entry: TelegramDebounceEntry, pending: readonly TelegramDebounceEntry[]) => {
+      const last = pending.at(-1);
+      if (!last) {
+        return false;
+      }
+      if (entry.debounceLane === "forward") {
+        // A forward joins pending typed text (Telegram's "forward with a
+        // comment"), and stays in its burst when more forwards follow.
+        return true;
+      }
+      // Typed text only joins typed text: a forward ends the text run so a
+      // later comment is not swallowed into the forwarded batch.
+      return (
+        last.debounceLane === "default" &&
+        pending.length < 12 &&
+        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+          getTelegramTextParts(entry.msg).text.length <=
+          50_000
+      );
+    },
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {
