@@ -250,8 +250,14 @@ export function mergeCronFailureAlert(
   if ("channel" in patch) {
     next.channel = normalizeOptionalString(patch.channel);
   }
+  if ("mode" in patch) {
+    const mode = normalizeOptionalString(patch.mode);
+    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
+  }
   if ("to" in patch) {
     next.to = normalizeOptionalString(patch.to);
+  } else if (base.mode && next.mode && base.mode !== next.mode) {
+    delete next.to;
   }
   if ("threadId" in patch) {
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
@@ -268,10 +274,6 @@ export function mergeCronFailureAlert(
   if ("includeSkipped" in patch) {
     next.includeSkipped =
       typeof patch.includeSkipped === "boolean" ? patch.includeSkipped : undefined;
-  }
-  if ("mode" in patch) {
-    const mode = normalizeOptionalString(patch.mode);
-    next.mode = mode === "announce" || mode === "webhook" ? mode : undefined;
   }
   if ("accountId" in patch) {
     next.accountId = normalizeOptionalString(patch.accountId);
