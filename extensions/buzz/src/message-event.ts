@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import type { Event } from "nostr-tools";
+import { isHex32 } from "nostr-tools/utils";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { BUZZ_MENTION_MAX_COUNT } from "./mentions.js";
 
@@ -53,9 +54,32 @@ export interface BuzzInboundMessage {
   diff?: BuzzDiffMetadata;
 }
 
-function markerTagValue(event: Event, marker: string): string | undefined {
-  const value = event.tags.find((tag) => tag[0] === "e" && tag[3] === marker)?.[1]?.trim();
-  return value ? value : undefined;
+function markerTagValue(event: Event, marker: string): string | undefined | null {
+  let id: string | undefined;
+  for (const tag of event.tags) {
+    if (tag[0] !== "e" || tag[3] !== marker) {
+      continue;
+    }
+    if (!tag[1] || !isHex32(tag[1]) || (id && id !== tag[1])) {
+      return null;
+    }
+    id = tag[1];
+  }
+  return id;
+}
+
+export function requireBuzzEventId(value: unknown): string {
+  if (typeof value !== "string" || !isHex32(value)) {
+    throw new Error("Use 64 lowercase hex characters for each Buzz event ID.");
+  }
+  return value;
+}
+
+export function resolveBuzzEventIds(threadId?: unknown, replyToId?: unknown) {
+  return {
+    threadId: threadId == null ? undefined : requireBuzzEventId(threadId),
+    replyToId: replyToId == null ? undefined : requireBuzzEventId(replyToId),
+  };
 }
 
 function isCommitSha(value: string): boolean {
@@ -222,6 +246,9 @@ export function parseBuzzMessageEvent(event: Event): BuzzInboundMessage | null {
   }
   const rootId = markerTagValue(event, "root");
   const replyToId = markerTagValue(event, "reply");
+  if (rootId === null || replyToId === null) {
+    return null;
+  }
   const kind = event.kind as BuzzInboundMessageKind;
   const diff = kind === BUZZ_DIFF_MESSAGE_KIND ? parseBuzzDiffMetadata(event) : undefined;
   if (kind === BUZZ_DIFF_MESSAGE_KIND && !diff) {
@@ -255,10 +282,11 @@ export function buildBuzzMessageTags(params: {
   replyToId?: string;
   mentionedPubkeys?: readonly string[];
 }): string[][] {
+  const { threadId, replyToId } = resolveBuzzEventIds(params.threadId, params.replyToId);
   const tags: string[][] = [["h", params.channelId]];
-  const parentId = params.replyToId ?? params.threadId;
-  if (params.threadId && parentId !== params.threadId) {
-    tags.push(["e", params.threadId, "", "root"]);
+  const parentId = replyToId ?? threadId;
+  if (threadId && parentId !== threadId) {
+    tags.push(["e", threadId, "", "root"]);
   }
   if (parentId) {
     tags.push(["e", parentId, "", "reply"]);

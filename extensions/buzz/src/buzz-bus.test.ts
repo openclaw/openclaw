@@ -83,6 +83,27 @@ describe("Buzz message events", () => {
 });
 
 describe("Buzz mention delivery", () => {
+  it("does not post or flatten malformed thread references", async () => {
+    const valid = "a".repeat(64);
+    for (const markers of [
+      [["e", "invalid", "", "root"]],
+      [
+        ["e", valid, "", "root"],
+        ["e", "b".repeat(64), "", "root"],
+      ],
+      [
+        ["e", valid, "", "root"],
+        ["e", "", "", "reply"],
+      ],
+    ]) {
+      expect(
+        parseBuzzMessageEvent(senderMessage("Reply", { tags: [["h", CHANNEL_ID], ...markers] })),
+      ).toBeNull();
+    }
+    await expect(sendTestTextOneShot({ threadId: "invalid" })).rejects.toThrow(/Buzz event ID/);
+    expect(relayMocks.publish).not.toHaveBeenCalled();
+  });
+
   it.each(["plain", "native", "explicit"] as const)("sends standalone %s text", async (mode) => {
     const native = mode === "native";
     if (native) {
@@ -102,8 +123,8 @@ describe("Buzz mention delivery", () => {
     }[mode];
     const messageId = await sendTestTextOneShot({
       text,
-      threadId: mode === "explicit" ? undefined : "root-id",
-      replyToId: mode === "plain" ? "parent-id" : undefined,
+      threadId: mode === "explicit" ? undefined : "a".repeat(64),
+      replyToId: mode === "plain" ? "b".repeat(64) : undefined,
     });
     expect(relayMocks.publish.mock.calls[0]?.[0]).toMatchObject({
       id: messageId,
@@ -113,11 +134,11 @@ describe("Buzz mention delivery", () => {
         ["h", CHANNEL_ID],
         ...(mode === "plain"
           ? [
-              ["e", "root-id", "", "root"],
-              ["e", "parent-id", "", "reply"],
+              ["e", "a".repeat(64), "", "root"],
+              ["e", "b".repeat(64), "", "reply"],
             ]
           : native
-            ? [["e", "root-id", "", "reply"]]
+            ? [["e", "a".repeat(64), "", "reply"]]
             : []),
         ...(mode === "plain" ? [] : [["p", SENDER_PUBLIC_KEY]]),
       ],

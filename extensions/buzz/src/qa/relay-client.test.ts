@@ -56,8 +56,8 @@ it("authenticates, verifies membership, and publishes a native mentioned thread 
   const sent = await driver.sendMessage({
     text: "@openclaw hello",
     mentionSut: true,
-    threadId: "root-event",
-    replyToId: "parent-event",
+    threadId: "a".repeat(64),
+    replyToId: "b".repeat(64),
   });
   expect(sent.eventId).toMatch(/^[a-f0-9]{64}$/u);
   expect(relayMocks.publish.mock.calls[0]?.[0]).toMatchObject({
@@ -66,8 +66,8 @@ it("authenticates, verifies membership, and publishes a native mentioned thread 
     content: "@openclaw hello",
     tags: [
       ["h", credentials.roomId],
-      ["e", "root-event", "", "root"],
-      ["e", "parent-event", "", "reply"],
+      ["e", "a".repeat(64), "", "root"],
+      ["e", "b".repeat(64), "", "reply"],
       ["p", credentials.sutPublicKey],
     ],
   });

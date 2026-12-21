@@ -21,6 +21,7 @@ import {
   BUZZ_TYPING_INDICATOR_KIND,
   buildBuzzMessageTags,
   parseBuzzMessageEvent,
+  resolveBuzzEventIds,
   type BuzzInboundMessage,
 } from "./message-event.js";
 import {
@@ -139,6 +140,7 @@ export async function sendBuzzTextOneShot(params: {
   threadId?: string;
   replyToId?: string;
 }): Promise<string> {
+  resolveBuzzEventIds(params.threadId, params.replyToId);
   const effect = captureEffectAuthority();
   const secretKey = decodeBuzzPrivateKey(params.privateKey);
   const mentionSyntax = inspectBuzzMentionSyntax(params.text);
