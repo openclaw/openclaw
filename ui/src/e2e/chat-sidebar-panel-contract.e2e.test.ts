@@ -428,11 +428,15 @@ suite.define(() => {
   it("refreshes retained Browser state when its sidebar tab becomes active", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await mediaRoute(page);
+      const browserControl = {
+        match: { method: "GET", path: "/control" },
+        response: { available: true, controlled: false, byYou: false, login: null },
+      };
       const gateway = await installMockGateway(page, {
         featureMethods: ["browser.request", "chat.metadata", "chat.startup"],
         methodResponses: {
           "browser.request": {
-            cases: [browserTabs(true)],
+            cases: [browserTabs(true), browserControl],
           },
         },
       });
@@ -450,13 +454,21 @@ suite.define(() => {
           path: "/tabs",
           tabScope: { sessionKey: "agent:main:main", referencedTabs: [] },
         },
+        {
+          method: "GET",
+          path: "/control",
+          tabScope: { sessionKey: "agent:main:main" },
+        },
       ]);
 
       await openChatSidePanelType(page, "Files");
       expect(await browser.evaluate((element) => element.isConnected)).toBe(true);
       const hiddenRequestCount = (await gateway.getRequests("browser.request")).length;
       await gateway.setMethodResponse("browser.request", {
-        cases: populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+        cases: [
+          ...populatedBrowser("blacksmith", "Blacksmith", "https://blacksmith.sh/"),
+          browserControl,
+        ],
       });
       await nextPaint(page);
       expect((await gateway.getRequests("browser.request")).length).toBe(hiddenRequestCount);
