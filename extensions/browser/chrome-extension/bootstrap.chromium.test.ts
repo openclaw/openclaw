@@ -259,7 +259,8 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           res.writeHead(426);
           res.end();
         });
-        const rpc = new WebSocketServer({ noServer: true });
+        const maxPayloadBytes = 1_000_000;
+        const rpc = new WebSocketServer({ noServer: true, maxPayload: maxPayloadBytes });
         rpc.on("connection", (client) => {
           client.send(
             JSON.stringify({
@@ -287,7 +288,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
                 features: { methods: ["status", "browser.request"], events: [] },
                 snapshot: {},
                 policy: {
-                  maxPayload: 1_000_000,
+                  maxPayload: maxPayloadBytes,
                   maxBufferedBytes: 1_000_000,
                   tickIntervalMs: 30000,
                 },
