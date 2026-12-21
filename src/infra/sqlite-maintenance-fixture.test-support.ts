@@ -1,11 +1,14 @@
 import path from "node:path";
 import type { DatabaseSync, DatabaseSyncOptions } from "node:sqlite";
+import { setEnvironmentData } from "node:worker_threads";
 import { afterEach, expect, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createGatewaySchedulerClock } from "../test-utils/gateway-scheduler-clock.js";
 import { GatewayScheduler } from "./gateway-scheduler.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
+import { serveSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
+import { SQLITE_WAL_CHECKPOINTER_SLOT } from "./sqlite-wal-checkpointer.js";
 import { configureSqliteWalMaintenance } from "./sqlite-wal.js";
 
 export function sqliteMaintenanceFixture() {
@@ -125,4 +128,15 @@ export function readEntryIds(db: DatabaseSync) {
 export function expectSettledEntries(db: DatabaseSync, ids: string[]) {
   expect(db.isTransaction).toBe(false);
   expect(readEntryIds(db)).toEqual(ids);
+}
+
+/** Serves the process checkpointer on this thread with the worker's own loop. Start before opening writers. */
+export function serveSqliteWalCheckpointerInProcess(): () => void {
+  const slot = new SharedArrayBuffer(4);
+  setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot);
+  const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot), 1);
+  return () => {
+    stopServing();
+    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+  };
 }

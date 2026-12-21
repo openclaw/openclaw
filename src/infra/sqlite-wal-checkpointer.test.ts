@@ -1,24 +1,16 @@
 import fs from "node:fs";
-import { setEnvironmentData } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import {
+  serveSqliteWalCheckpointerInProcess,
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
-import { serveSqliteWalCheckpointer } from "./sqlite-wal-checkpointer-server.js";
-import { SQLITE_WAL_CHECKPOINTER_SLOT } from "./sqlite-wal-checkpointer.js";
 import { registerDeferredSqliteWalWriteAdmission } from "./sqlite-wal-write-admission.js";
 
 const resources = sqliteMaintenanceFixture();
 
 function writerWithCheckpointer(options: Parameters<typeof resources.maintain>[1] = {}) {
-  const slot = new SharedArrayBuffer(4);
-  setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot);
-  const stopServing = serveSqliteWalCheckpointer(new Int32Array(slot), 1);
-  resources.retain(() => {
-    stopServing();
-    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
-  });
+  resources.retain(serveSqliteWalCheckpointerInProcess());
   const databasePath = resources.file();
   const writer = resources.open(databasePath, {}, true);
   const maintenance = resources.maintain(writer, {

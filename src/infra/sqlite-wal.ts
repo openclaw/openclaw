@@ -728,6 +728,14 @@ function configureSqliteWalMaintenanceInternal(
         return undefined;
       }
       missed = false;
+      if (result.checkpoint) {
+        checkpointOwner.adopt(result.checkpoint);
+        if (result.checkpoint.health.state === "error") {
+          options.onCheckpointError?.(
+            new Error(result.checkpoint.health.error ?? "SQLite WAL checkpoint failed"),
+          );
+        }
+      }
       if (
         state &&
         revision !== undefined &&

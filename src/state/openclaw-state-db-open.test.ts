@@ -11,7 +11,10 @@ import * as kyselyCache from "../infra/kysely-sync-cache-state.js";
 import * as kyselySync from "../infra/kysely-sync.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import * as busyTimeout from "../infra/sqlite-busy-timeout.js";
-import { sqliteSchedulerClock } from "../infra/sqlite-maintenance-fixture.test-support.js";
+import {
+  serveSqliteWalCheckpointerInProcess,
+  sqliteSchedulerClock,
+} from "../infra/sqlite-maintenance-fixture.test-support.js";
 import * as sqliteWal from "../infra/sqlite-wal.js";
 import * as schemaMaintenance from "../infra/state-database-maintenance.js";
 import { setConsoleSubsystemFilter } from "../logging/console.js";
@@ -104,6 +107,7 @@ async function withCheckpointLogging(
 }
 
 const databases = new Set<DatabaseSync>();
+let stopCheckpointer: (() => void) | undefined;
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -122,6 +126,8 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     vi.runOnlyPendingTimers();
     vi.clearAllTimers();
     vi.useRealTimers();
+    stopCheckpointer?.();
+    stopCheckpointer = undefined;
     cleanup();
   });
 });
@@ -135,6 +141,7 @@ function observeMaintenanceOwners() {
 
 function acquisitionFixture() {
   vi.useFakeTimers();
+  stopCheckpointer ??= serveSqliteWalCheckpointerInProcess();
   const maintenanceOwnerCount = observeMaintenanceOwners();
   const pathname = path.join(tempDirs.make("openclaw-state-acquisition-"), "state.sqlite");
   const params = {
@@ -176,8 +183,10 @@ async function expectSuccessfulReopen(params: Parameters<typeof acquire>[0]) {
     expectRows(reopened.db, "SELECT value FROM payload", [{ value: "committed" }]);
     expect(reopened.db.isOpen).toBe(true);
     expect(maintenanceOwnerCount()).toBe(1);
+    reopened.db.exec("INSERT INTO payload VALUES ('reopened');");
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(prepare).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
+    await vi.waitFor(() => expect(reopened.walMaintenance.health?.state).toBe("complete"));
+    expect(prepare).not.toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
   } finally {
     closeAcquisition(reopened);
   }
@@ -360,14 +369,18 @@ it("records and reports SQLite errors from scheduled shared-state checkpoints", 
     const { params, open } = acquisitionFixture();
     const database = acquire(params);
     open.mockClear();
-    const sqlite = nativeDatabase(database.db);
-    const prepare = sqlite.prepare.bind(sqlite);
+    // The checkpointer thread's connection runs the scheduled checkpoint.
+    const { prototype } = nodeSqlite.requireNodeSqlite().DatabaseSync;
+    const prepare = prototype.prepare;
     const checkpointFailure = new Error("checkpoint storage unavailable");
-    const intercepted = vi.spyOn(sqlite, "prepare").mockImplementation((sql) => {
+    const intercepted = vi.spyOn(prototype, "prepare").mockImplementation(function (
+      this: DatabaseSync,
+      sql: string,
+    ) {
       if (sql === "PRAGMA wal_checkpoint(PASSIVE);") {
         throw checkpointFailure;
       }
-      return prepare(sql);
+      return prepare.call(this, sql);
     });
     warn.mockClear();
     await clock.advanceBy(30 * 60 * 1000);
@@ -421,8 +434,10 @@ it.each([
       expect(warn).not.toHaveBeenCalled();
       fs.rmSync(ownerPath);
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(prepare).toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
-      expect(database.walMaintenance.health).toMatchObject({ state: "complete" });
+      await vi.waitFor(() =>
+        expect(database.walMaintenance.health).toMatchObject({ state: "complete" }),
+      );
+      expect(prepare).not.toHaveBeenCalledWith("PRAGMA wal_checkpoint(PASSIVE);");
     } finally {
       fs.rmSync(ownerPath, { force: true });
       closeAcquisition(database);
