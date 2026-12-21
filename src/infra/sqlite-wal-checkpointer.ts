@@ -94,6 +94,8 @@ function send(
 }
 
 export type SqliteWalCheckpointerClient = {
+  /** False while no checkpointer will serve until a retry; the writer keeps SQLite's bound meanwhile. */
+  available: () => boolean;
   /** Resolves undefined when no checkpointer ran the request (a missed tick). */
   checkpoint: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   release: () => Promise<void>;
@@ -103,7 +105,7 @@ export function connectSqliteWalCheckpointer(
   databasePath: string,
 ): SqliteWalCheckpointerClient | undefined {
   const slot = readSqliteWalCheckpointerSlot();
-  if (!slot || Atomics.load(slot, 0) === SQLITE_WAL_CHECKPOINTER_UNAVAILABLE) {
+  if (!slot) {
     return undefined;
   }
   // Read when the writer connects, right after it opened the file, so a later
@@ -112,6 +114,7 @@ export function connectSqliteWalCheckpointer(
   let submitted = false;
   let released: Promise<void> | undefined;
   return {
+    available: () => Atomics.load(slot, 0) !== SQLITE_WAL_CHECKPOINTER_UNAVAILABLE,
     checkpoint: (request) => {
       if (released) {
         return Promise.resolve(undefined);

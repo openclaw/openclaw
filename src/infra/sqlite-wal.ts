@@ -372,16 +372,15 @@ function configureSqliteWalMaintenanceInternal(
       : undefined;
   // Agent writers turn autocheckpoint off (#172009) so commits never run an inline
   // checkpoint; on btrfs a 64 MB one is a multi-second stall. That holds only while
-  // the checkpointer owns their WAL. Where none runs (startup failure, runtimes that
-  // cannot prove native close), SQLite's default bound applies, chosen once at open.
-  setSqliteWalAutoCheckpoint(
-    db,
-    isSqliteWalWorkerMaintained(db)
-      ? 0
-      : offThreadCheckpoint && !checkpointer
-        ? DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES
-        : autoCheckpointPages,
-  );
+  // the checkpointer owns their WAL. Where none serves (no checkpointer in this process,
+  // or one unavailable until its retry), SQLite's default bound applies; the writer's
+  // tick re-reads availability, so a recovered checkpointer restores the intended policy.
+  const autoCheckpointPolicy = (): number =>
+    offThreadCheckpoint && !checkpointer?.available()
+      ? DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES
+      : autoCheckpointPages;
+  let appliedAutoCheckpointPages = isSqliteWalWorkerMaintained(db) ? 0 : autoCheckpointPolicy();
+  setSqliteWalAutoCheckpoint(db, appliedAutoCheckpointPages);
   db.exec(`PRAGMA journal_size_limit = ${DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES};`);
   const tripwireDatabasePath =
     process.platform === "linux" && options.databasePath && fs.existsSync(options.databasePath)
@@ -717,6 +716,15 @@ function configureSqliteWalMaintenanceInternal(
   if (checkpointer) {
     let missed = false;
     registerSqliteWalCheckpointDelegate(db, async (request) => {
+      const pages = autoCheckpointPolicy();
+      if (pages !== appliedAutoCheckpointPages) {
+        setSqliteWalAutoCheckpoint(db, pages);
+        appliedAutoCheckpointPages = pages;
+      }
+      if (!checkpointer.available()) {
+        // The server already warned about the failed start; SQLite bounds the WAL meanwhile.
+        return undefined;
+      }
       const revision = readSqliteDatabaseWriteRevision(db);
       const state = revision === undefined ? undefined : sharedCheckpointState(db, revision);
       if (state && Number(Atomics.load(state, COMPLETED_REVISION)) === revision) {

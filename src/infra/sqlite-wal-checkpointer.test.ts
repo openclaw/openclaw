@@ -120,7 +120,7 @@ describe("SQLite WAL checkpointer thread", () => {
     }
   });
 
-  it("serves a writer opened during a failed startup once the retry serves", async () => {
+  it("serves writers opened before and during a failed startup once the retry serves", async () => {
     // Fresh module state: the retry owner keeps its pending retry at module level.
     vi.resetModules();
     const freshWorkerCpu = await import("./worker-cpu.js");
@@ -140,8 +140,7 @@ describe("SQLite WAL checkpointer thread", () => {
         );
         return Object.assign(new EventEmitter(), { unref: () => {} }) as unknown as Worker;
       });
-    try {
-      server.ensureSqliteWalCheckpointer();
+    const openWriter = () => {
       const databasePath = resources.file();
       const writer = resources.open(databasePath, {}, true);
       const maintenance = resources.maintain(writer, {
@@ -150,21 +149,42 @@ describe("SQLite WAL checkpointer thread", () => {
         autoCheckpointPages: 0,
       });
       writer.exec("CREATE TABLE events(value TEXT)");
-      const writerCheckpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
-      expect(writer.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint).toBe(0);
+      const checkpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
+      const autoCheckpoint = () =>
+        writer.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint;
+      return { writer, maintenance, checkpoints, autoCheckpoint };
+    };
+    try {
+      server.ensureSqliteWalCheckpointer();
+      const starting = openWriter();
+      expect(starting.autoCheckpoint()).toBe(0);
 
       failedStart.emit("exit", 1);
-      writer.exec("INSERT INTO events VALUES ('during outage')");
+      const unavailable = openWriter();
+      expect(unavailable.autoCheckpoint()).toBe(DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES);
+      for (const { writer } of [starting, unavailable]) {
+        writer.exec("INSERT INTO events VALUES ('during outage')");
+      }
       await clock.advanceBy(10_000);
-      expect(maintenance.health).toBeUndefined();
+      // During the outage both writers keep SQLite's bound.
+      expect(starting.autoCheckpoint()).toBe(DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES);
+      expect(starting.maintenance.health).toBeUndefined();
+      expect(unavailable.maintenance.health).toBeUndefined();
 
       vi.advanceTimersByTime(60_000);
       expect(launch).toHaveBeenCalledTimes(2);
-      writer.exec("INSERT INTO events VALUES ('after retry')");
+      for (const { writer } of [starting, unavailable]) {
+        writer.exec("INSERT INTO events VALUES ('after retry')");
+      }
       await clock.advanceBy(10_000);
-      await vi.waitFor(() => expect(maintenance.health?.state).toBe("complete"));
-      expect(maintenance.health?.checkpointedFrames).toBe(maintenance.health?.logFrames);
-      expect(writerCheckpoints.counts.checkpoint).toBe(0);
+      for (const served of [starting, unavailable]) {
+        await vi.waitFor(() => expect(served.maintenance.health?.state).toBe("complete"));
+        expect(served.maintenance.health?.checkpointedFrames).toBe(
+          served.maintenance.health?.logFrames,
+        );
+        expect(served.autoCheckpoint()).toBe(0);
+        expect(served.checkpoints.counts.checkpoint).toBe(0);
+      }
     } finally {
       stopServing?.();
       launch.mockRestore();
