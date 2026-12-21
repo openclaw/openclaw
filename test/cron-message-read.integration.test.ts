@@ -657,7 +657,17 @@ describe("scheduled message actions", () => {
           configPath,
           token: gatewayToken,
           scopes: ["operator.admin"],
-          beforeConnect: () => mark("Gateway connect"),
+          beforeConnect: async (server) => {
+            // Cold snapshot preparation can block the event loop past the client's tick deadline.
+            mark("startup settled wait");
+            await server.startupSettled;
+            mark("model snapshots");
+            await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+              gatewayLifecycle: true,
+              catalogMode: "static",
+            });
+            mark("Gateway connect");
+          },
           onEvent: (event) => {
             if (
               event.event === "cron" &&
@@ -677,13 +687,6 @@ describe("scheduled message actions", () => {
               gateway.server.close({ reason: "scheduled read fixture complete" }),
             ),
           );
-        });
-        mark("startup settled wait");
-        await gateway.server.startupSettled;
-        mark("model snapshots");
-        await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
-          gatewayLifecycle: true,
-          catalogMode: "static",
         });
         const runtimeConfig = getRuntimeConfig();
         const params = {
