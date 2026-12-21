@@ -1231,6 +1231,8 @@ export const zh_TW = {
       rerunInstallDaemon: "或重新執行：{command}",
       restart: "重新啟動",
       containerRuntimeTitle: "容器執行環境",
+      containerInstallDaemonNote:
+        "如果 distrobox 或 Toolbx 容器與主機共用 systemd 使用者管理員，未使用 wrapper 的全新安裝會被拒絕。詳見 {url}",
       containerSystemdUnavailable:
         "此容器內沒有 systemd 使用者服務。OpenClaw 只會略過背景服務安裝；請以前景方式執行 Gateway，或使用你的容器 supervisor。",
       securityReminder:

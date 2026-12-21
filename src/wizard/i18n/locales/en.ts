@@ -1277,6 +1277,8 @@ export const en = {
       rerunInstallDaemon: "Or rerun with: {command}",
       restart: "Restart",
       containerRuntimeTitle: "Container runtime",
+      containerInstallDaemonNote:
+        "In a distrobox or Toolbx container that shares the host's systemd user manager, a fresh install without a wrapper is refused. See {url}",
       containerSystemdUnavailable:
         "Systemd user services are not available inside this container. OpenClaw is skipping only the background service install; run the Gateway in the foreground or use your container supervisor.",
       securityReminder:

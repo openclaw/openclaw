@@ -31,7 +31,7 @@ import {
 import type { OnboardOptions } from "../commands/onboard-types.js";
 import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { detectServiceContainer } from "../daemon/container-host.js";
+import { CONTAINER_SERVICE_DOCS_URL, detectServiceContainer } from "../daemon/container-host.js";
 import { hasOrphanedGatewayStartupEntry } from "../daemon/schtasks-layout.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
@@ -185,13 +185,12 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
+      t("wizard.finalize.rerunInstallDaemon", {
+        command: formatCliCommand("openclaw onboard --install-daemon"),
+      }),
       ...(detectServiceContainer(process.env)
-        ? []
-        : [
-            t("wizard.finalize.rerunInstallDaemon", {
-              command: formatCliCommand("openclaw onboard --install-daemon"),
-            }),
-          ]),
+        ? [t("wizard.finalize.containerInstallDaemonNote", { url: CONTAINER_SERVICE_DOCS_URL })]
+        : []),
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),

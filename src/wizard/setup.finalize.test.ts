@@ -1046,7 +1046,18 @@ describe("finalizeSetupWizard", () => {
           }
           expectNoteContains(prompter, "Start now: openclaw gateway run", "Gateway");
           expectNoteNotContains(prompter, "openclaw gateway install --force");
-          expectNoteNotContains(prompter, "openclaw onboard --install-daemon");
+          if (installDaemon === false) {
+            expectNoteContains(
+              prompter,
+              "Or rerun with: openclaw onboard --install-daemon\n" +
+                "In a distrobox or Toolbx container that shares the host's systemd user manager, " +
+                "a fresh install without a wrapper is refused. " +
+                "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+              "Gateway",
+            );
+          } else {
+            expectNoteNotContains(prompter, "openclaw onboard --install-daemon");
+          }
           const outro = String(vi.mocked(prompter.outro).mock.calls.at(-1)?.[0]);
           expect(outro).toContain("Start now: openclaw gateway run");
           expect(outro).not.toMatch(/install --force|--install-daemon/);
