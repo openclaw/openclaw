@@ -235,15 +235,9 @@ export function buildEmbeddedRunPayloads(params: {
     const rawErrorMessage = lastAssistantNeedsErrorSurface
       ? normalizeOptionalString(assistantForPayload?.errorMessage)
       : undefined;
-    const useTerminalErrorCopy =
-      assistantForPayload?.errorCode === TOOL_REPEAT_LIMIT_CODE ||
-      assistantForPayload?.diagnostics?.some(
-        (diagnostic) => diagnostic.type === "model_request_policy_denied",
-      );
+    const repeatedToolError = assistantForPayload?.errorCode === TOOL_REPEAT_LIMIT_CODE;
     const oauthRefreshFailure =
-      rawErrorMessage && !useTerminalErrorCopy
-        ? classifyOAuthRefreshFailure(rawErrorMessage)
-        : null;
+      rawErrorMessage && !repeatedToolError ? classifyOAuthRefreshFailure(rawErrorMessage) : null;
     const providerLoginRecovery = buildProviderLoginRecovery({
       provider: oauthRefreshFailure?.provider ?? params.provider,
       oauthReason: oauthRefreshFailure?.reason,
@@ -263,7 +257,7 @@ export function buildEmbeddedRunPayloads(params: {
         ? suppressFailureArtifacts
           ? undefined
           : lastAssistantErrored || rawErrorMessage
-            ? useTerminalErrorCopy
+            ? repeatedToolError
               ? formatUserFacingAssistantErrorText(assistantForPayload, errorContext)
               : (providerLoginRecovery?.hint ??
                 renderRateLimitRetryExhaustion(rateLimitRetriesExhausted) ??

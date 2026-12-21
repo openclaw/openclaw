@@ -13,7 +13,6 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatBillingErrorMessage } from "../../failover/user-copy.js";
-import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../../harness/errors.js";
 import { resolvePreparedSandboxRuntimeStatus } from "../../sandbox/runtime-status.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
@@ -24,7 +23,6 @@ import {
   expectSinglePayloadText,
   expectSingleToolErrorPayload,
 } from "./payloads.test-helpers.js";
-import { resolveEmbeddedRunAttemptTerminalOutcome } from "./terminal-outcome.js";
 
 describe("buildEmbeddedRunPayloads tool-error silence", () => {
   it.each([false, true, undefined])(
@@ -101,46 +99,6 @@ describe("buildEmbeddedRunPayloads tool-error silence", () => {
 });
 
 describe("buildEmbeddedRunPayloads", () => {
-  it.each([false, true])(
-    "keeps policy notices separate from upstream recovery (local denial %s)",
-    (localDenial) => {
-      const lastAssistant = makeAssistant({
-        content: [],
-        errorMessage: "403: OAuth token refresh failed for openai: invalid_grant",
-        errorCode: "model_request_policy_denied",
-        ...(localDenial
-          ? { diagnostics: [{ type: "model_request_policy_denied", timestamp: 0 }] }
-          : {}),
-      });
-      const payloads = buildPayloads({
-        lastAssistant,
-        provider: "openai",
-        rateLimitRetriesExhausted: 2,
-      });
-      const rateLimitMessage = "403: 429 rate limit exceeded; Retry-After: 120 seconds";
-      const outcome = resolveEmbeddedRunAttemptTerminalOutcome({
-        attempt: { terminal: { kind: "ok" } },
-        assistant: { ...lastAssistant, errorMessage: rateLimitMessage },
-      });
-      if (localDenial) {
-        expect({ payloads, terminalError: outcome.error }).toEqual({
-          payloads: [{ text: MODEL_REQUEST_POLICY_DENIED_TEXT, isError: true }],
-          terminalError: MODEL_REQUEST_POLICY_DENIED_TEXT,
-        });
-      } else {
-        expect(outcome.error).toBe(rateLimitMessage);
-        expect(payloads).toHaveLength(1);
-        expect(payloads[0]).toMatchObject({
-          text: expect.stringContaining("Your model provider needs a new login."),
-          isError: true,
-        });
-        expect(payloads[0]?.presentation).toMatchObject({
-          blocks: [{ type: "buttons", buttons: [{ label: "Sign in" }] }],
-        });
-      }
-    },
-  );
-
   it.each([
     { message: "429 Too Many Requests", retryAfterMs: 30_000, reason: "rate_limit", wait: 30_000 },
     { message: "429 Too Many Requests", reason: "rate_limit" },

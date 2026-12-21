@@ -25,11 +25,6 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
 import {
-  formatAssistantErrorText,
-  formatUserFacingAssistantErrorText,
-} from "./embedded-agent-helpers/error-text.js";
-import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "./harness/errors.js";
-import {
   completionChunk,
   completionContext,
   completionModel,
@@ -182,10 +177,6 @@ it.each([false, true])(
             errorMessage: expect.stringContaining("Blocked by screening policy"),
           });
           expect(classifyAssistantFailoverReason(rejected)).toBeNull();
-          expect(formatAssistantErrorText(rejected)).toBe(MODEL_REQUEST_POLICY_DENIED_TEXT);
-          expect(formatUserFacingAssistantErrorText(rejected)).toBe(
-            MODEL_REQUEST_POLICY_DENIED_TEXT,
-          );
           expect(requests).toHaveLength(1);
           expect(getProviderRateLimitState(model, { apiKey: auth.apiKey })).toBeUndefined();
           const entered = createDeferredCore();

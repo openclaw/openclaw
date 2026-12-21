@@ -22,11 +22,7 @@ export function resolveEmbeddedRunAttemptTerminalOutcome(params: {
     terminal: params.attempt.terminal,
     promptTimeoutOutcome: params.attempt.promptTimeoutOutcome,
     assistant:
-      params.assistant &&
-      (isProviderRefusalAssistantError(params.assistant) ||
-        params.assistant.diagnostics?.some(
-          (diagnostic) => diagnostic.type === "model_request_policy_denied",
-        ))
+      params.assistant && isProviderRefusalAssistantError(params.assistant)
         ? {
             ...params.assistant,
             errorMessage: formatUserFacingAssistantErrorText(params.assistant),

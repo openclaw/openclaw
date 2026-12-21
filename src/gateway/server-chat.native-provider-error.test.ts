@@ -5,30 +5,15 @@ import { ChatEventSchema } from "../../packages/gateway-protocol/src/schema/logs
 import { buildEmbeddedRunPayloads } from "../agents/embedded-agent-runner/run/payloads.js";
 import { handleAgentEnd } from "../agents/embedded-agent-subscribe.handlers.lifecycle.js";
 import { createContext } from "../agents/embedded-agent-subscribe.handlers.lifecycle.test-helpers.js";
-import { FailoverError } from "../agents/failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { makeAssistantMessageFixture } from "../agents/test-helpers/assistant-message-fixtures.js";
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import {
-  clearRuntimeConfigSnapshot as clearFixtureRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot as setFixtureRuntimeConfigSnapshot,
-} from "../config/runtime-snapshot.js";
-import {
   createAgentHarnessAttemptLifecycle,
   createAgentHarnessAssistantMessage,
 } from "../plugin-sdk/agent-harness-attempt-runtime.js";
-import { readProviderRunFailurePresentation } from "../shared/provider-run-failure-presentation.js";
-import { readRunFailureNotice, requestedFailureRecoveries } from "../shared/run-failure-notice.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
-import {
-  runId as fixtureRunId,
-  seed,
-  target,
-} from "./session-lifecycle-run-failure.test-support.js";
-import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
-import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -277,150 +262,79 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  { mode: "pre-start", raw: "Synthetic scanner rejected this request", localDenial: true },
-  {
-    mode: "immediate",
-    raw: "403: OAuth token refresh failed for openai: invalid_grant",
-    localDenial: true,
-  },
-  {
-    mode: "deferred",
-    raw: "429 rate limit exceeded; Retry-After: 120 seconds",
-    localDenial: true,
-  },
-  ...(["pre-start", "immediate", "deferred"] as const).map((mode) => ({
-    mode,
-    raw: "401 unauthorized",
-    localDenial: false,
-  })),
-])(
-  "preserves a deployment denial through $mode publication and reload (local=$localDenial)",
-  async ({ mode, raw, localDenial }) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
-      setFixtureRuntimeConfigSnapshot({});
-      onTestFinished(clearFixtureRuntimeConfigSnapshot);
-      await seed();
-      const expected =
-        "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
-      const error = localDenial
-        ? new AgentHarnessModelRequestPolicyError(raw)
-        : new FailoverError(raw, {
-            provider: "openai",
-            model: "fixture-model",
-            reason: "auth",
-            status: 401,
-            code: "model_request_policy_denied",
-            rawError: raw,
-          });
-      let persistence: Promise<void> | undefined;
-      const h = createAgentEventTestHarness({
-        lifecycleErrorRetryGraceMs: 0,
-        persistGatewaySessionLifecycleEventForEvent: (params) =>
-          persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-        trackTrackedRunTerminalPersistence: (params) => {
-          persistence = params.persistence;
-        },
-      });
-      onTestFinished(() => h.handler.dispose());
-      h.register(fixtureRunId, target.sessionKey, fixtureRunId, { agentId: target.agentId });
-      const deliveries: Promise<void>[] = [];
-      let seq = 0;
-      const terminal = createAgentLifecycleTerminalBackstop({
-        runId: fixtureRunId,
-        getLifecycleGeneration: () => "test-generation",
-        resolveTerminationFields: () => ({}),
-        onTerminalEvent: (event) => {
-          deliveries.push(
-            Promise.resolve(
-              h.emit(fixtureRunId, event.stream, event.data, { ...target, seq: ++seq }),
-            ),
-          );
-        },
-      });
-      const lifecycle = createAgentHarnessAttemptLifecycle({
-        attempt: {
-          provider: "openai",
-          modelId: "fixture-model",
-          deferTerminalLifecycle: mode === "deferred",
-        },
-        backend: "codex-app-server",
-        startedAtMs: 1_000,
-        state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
-        emitEvent: (event) => {
-          terminal.note(event);
-          const delivery = Promise.resolve(
-            h.emit(fixtureRunId, event.stream, event.data, { ...target, seq: ++seq }),
-          );
-          deliveries.push(delivery);
-          return delivery;
-        },
-      });
-      if (mode !== "pre-start") {
-        lifecycle.emitLifecycleStart({ provider: "openai", model: "fixture-model" });
-        lifecycle.emitLifecycleTerminal({ phase: "error", error });
-      }
-      if (mode !== "immediate") {
-        terminal.capture("error", error);
-        terminal.emit("error", error);
-        terminal.emit("error", error);
-      }
-      await Promise.all(deliveries);
-      expect(persistence).toBeDefined();
-      await persistence;
-      const errors = h.chat().filter(([, event]) => event.state === "error");
-      expect(errors).toHaveLength(1);
-      const payload = errors[0]?.[1];
-      expect(Value.Check(ChatEventSchema, payload)).toBe(true);
-      const history = projectChatDisplayMessages(
-        await readSessionMessagesAsync(target, { mode: "full", reason: "model policy denial" }),
-      );
-      const notice = readRunFailureNotice(history.at(-1));
-      expect(notice).toBeDefined();
-      if (localDenial) {
-        expect(payload).toMatchObject({
-          errorMessage: expected,
-          errorDetail: { providerErrorCode: "model_request_policy_denied", httpStatus: 403 },
-        });
-        expect(payload?.errorDetail?.failoverReason).toBeUndefined();
-        if (mode !== "pre-start") {
-          expect(payload?.errorDetail).toMatchObject({
-            provider: "openai",
-            model: "fixture-model",
-          });
-        }
-        expect(notice).toMatchObject({
-          runId: fixtureRunId,
-          summary: expected,
-          summaryAsTitle: true,
-          presentation: { title: expected },
-        });
-        expect(requestedFailureRecoveries(notice?.presentation)).toEqual([]);
-        expect(JSON.stringify([payload, history])).not.toContain(raw);
-      } else {
-        expect(notice?.summaryAsTitle).toBeUndefined();
-        expect(notice?.cause).toMatchObject({ provider: "openai", failoverReason: "auth" });
-        expect(
-          readProviderRunFailurePresentation(notice?.cause, { openModelsAvailable: () => true }),
-        ).toMatchObject({ title: "Sign-in failed", recoveries: ["open_models"] });
-        expect(JSON.stringify([payload, history])).not.toContain(expected);
-      }
-      if (mode !== "immediate" || !localDenial) {
-        return;
-      }
-      const assistant = createAgentHarnessAssistantMessage(
-        { api: "openai-responses", provider: "openai", modelId: "fixture-model" },
-        "Partial reply",
-        { aborted: false, promptError: error },
-      );
-      expect(assistant).toMatchObject({
-        errorCode: "model_request_policy_denied",
-        errorMessage: expected,
-      });
-      const assistantHistory = projectChatDisplayMessages([assistant]);
-      expect(JSON.stringify(assistantHistory)).toContain(expected);
-      expect(JSON.stringify(assistantHistory)).not.toContain("sign in");
-      expect(JSON.stringify(assistantHistory)).not.toContain(raw);
+it.each(["pre-start", "immediate", "deferred"] as const)(
+  "preserves a deployment denial through %s terminal publication",
+  async (mode) => {
+    vi.useFakeTimers();
+    const expected =
+      "The deployment rejected this model request. Ask the administrator to check the model access policy and request settings.";
+    const error = new AgentHarnessModelRequestPolicyError();
+    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+    onTestFinished(() => h.handler.dispose());
+    const runId = "run-model-policy-denial";
+    h.register(runId, "session-model-policy-denial", runId);
+    const deliveries: Promise<void>[] = [];
+    let seq = 0;
+    const terminal = createAgentLifecycleTerminalBackstop({
+      runId,
+      getLifecycleGeneration: () => "test-generation",
+      resolveTerminationFields: () => ({}),
+      onTerminalEvent: (event) => {
+        deliveries.push(Promise.resolve(h.emit(runId, event.stream, event.data, { seq: ++seq })));
+      },
     });
+    const lifecycle = createAgentHarnessAttemptLifecycle({
+      attempt: {
+        provider: "openai",
+        modelId: "fixture-model",
+        deferTerminalLifecycle: mode === "deferred",
+      },
+      backend: "codex-app-server",
+      startedAtMs: Date.now(),
+      state: { lifecycleStarted: false, lifecycleTerminalEmitted: false },
+      emitEvent: (event) => {
+        terminal.note(event);
+        const delivery = Promise.resolve(h.emit(runId, event.stream, event.data, { seq: ++seq }));
+        deliveries.push(delivery);
+        return delivery;
+      },
+    });
+    if (mode !== "pre-start") {
+      lifecycle.emitLifecycleStart({ provider: "openai", model: "fixture-model" });
+      lifecycle.emitLifecycleTerminal({ phase: "error", error });
+    }
+    if (mode !== "immediate") {
+      terminal.capture("error", error);
+      terminal.emit("error", error);
+      terminal.emit("error", error);
+    }
+    await Promise.all(deliveries);
+    const errors = h.chat().filter(([, event]) => event.state === "error");
+    expect(errors).toHaveLength(1);
+    const payload = errors[0]?.[1];
+    expect(Value.Check(ChatEventSchema, payload)).toBe(true);
+    expect(payload).toMatchObject({
+      errorMessage: expected,
+      errorDetail: { providerErrorCode: "model_request_policy_denied", httpStatus: 403 },
+    });
+    expect(payload?.errorDetail?.failoverReason).toBeUndefined();
+    if (mode !== "pre-start") {
+      expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
+    }
+    if (mode !== "immediate") {
+      return;
+    }
+    const assistant = createAgentHarnessAssistantMessage(
+      { api: "openai-responses", provider: "openai", modelId: "fixture-model" },
+      "Partial reply",
+      { aborted: false, promptError: error },
+    );
+    expect(assistant).toMatchObject({
+      errorCode: "model_request_policy_denied",
+      errorMessage: expected,
+    });
+    const history = projectChatDisplayMessages([assistant]);
+    expect(JSON.stringify(history)).toContain(expected);
+    expect(JSON.stringify(history)).not.toContain("sign in");
   },
 );

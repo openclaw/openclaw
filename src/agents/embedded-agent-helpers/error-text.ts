@@ -150,9 +150,6 @@ export function formatAssistantErrorText(
   if (msg.stopReason !== "error" && !raw) {
     return undefined;
   }
-  if (msg.diagnostics?.some((diagnostic) => diagnostic.type === "model_request_policy_denied")) {
-    return MODEL_REQUEST_POLICY_DENIED_TEXT;
-  }
   if (msg.errorCode === "OPENAI_ACCESS_PROGRAM_UNAVAILABLE") {
     return ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT;
   }
@@ -352,9 +349,6 @@ export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
 ): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
-  if (msg.diagnostics?.some((diagnostic) => diagnostic.type === "model_request_policy_denied")) {
-    return { text: MODEL_REQUEST_POLICY_DENIED_TEXT };
-  }
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     return { text: localFailure.error.message };
