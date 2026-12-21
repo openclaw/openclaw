@@ -116,7 +116,7 @@ suite.define(() => {
           }
           terminal.resize(20, 6);
           (window as RuntimeWindow).liveTerminal!.host.style.width =
-            `${renderer.getCanvas().style.width}`;
+            renderer.getCanvas().style.width;
           terminal.scrollToTop();
         });
         const resized = await page.evaluate(() => {
@@ -394,8 +394,13 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
+        controller.terminal.focus();
+        const inputTarget = document.activeElement;
+        if (!(inputTarget instanceof HTMLElement)) {
+          throw new Error("Public terminal focus did not focus the input host");
+        }
         const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
-          host.dispatchEvent(
+          inputTarget.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
               code:
@@ -414,7 +419,7 @@ suite.define(() => {
             }),
           );
         const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
-          (controller.terminal.textarea ?? host).dispatchEvent(
+          inputTarget.dispatchEvent(
             new InputEvent("beforeinput", {
               data,
               inputType,
@@ -426,6 +431,9 @@ suite.define(() => {
         const committedText = (data: string) => {
           beforeInput(data);
         };
+        key("Unidentified", false, 229);
+        committedText("g");
+        const gboardAfterFocus = input.splice(0);
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
         key("`", true);
@@ -463,6 +471,10 @@ suite.define(() => {
         controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.terminal.paste(multiline);
         const bracketedPaste = input.splice(0);
+        const clipboardHistory = "echo CLIP_A\necho CLIP_B";
+        key("Unidentified", false, 229);
+        committedText(clipboardHistory);
+        const bracketedClipboardHistory = input.splice(0);
         committedText(multiline);
         beforeInput(multiline);
         const bracketedCommit = input.splice(0);
@@ -483,6 +495,8 @@ suite.define(() => {
         committedText(multiline);
         host.remove();
         return {
+          focusedHost: inputTarget === host,
+          gboardAfterFocus,
           handled,
           controls,
           unhandled,
@@ -490,6 +504,7 @@ suite.define(() => {
           committed,
           compositionAndPaste,
           bracketedPaste,
+          bracketedClipboardHistory,
           bracketedCommit,
           bracketedTyping,
           unbracketedCommit,
@@ -497,6 +512,8 @@ suite.define(() => {
           disposed: input,
         };
       });
+      expect(result.focusedHost).toBe(true);
+      expect(result.gboardAfterFocus).toEqual(["g"]);
       expect(result.handled).toEqual(["x"]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
@@ -504,11 +521,14 @@ suite.define(() => {
       expect(result.committed.join("")).toBe("ls abc123\r");
       expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
       expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
+      expect(result.bracketedClipboardHistory).toEqual([
+        "\x1b[200~echo CLIP_A\necho CLIP_B\x1b[201~",
+      ]);
       expect(result.unbracketedCommit).toEqual(["first\rsecond\r\rthird\r"]);
       expect(result.bracketedTyping).toEqual(["z", "\r"]);
       expect(result.bracketedCommit).toEqual([
-        "first\rsecond\r\rthird\r",
-        "first\rsecond\r\rthird\r",
+        "\x1b[200~first\nsecond\r\nthird\r\x1b[201~",
+        "\x1b[200~first\nsecond\r\nthird\r\x1b[201~",
       ]);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
