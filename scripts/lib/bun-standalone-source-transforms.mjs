@@ -48,8 +48,10 @@ export async function classifyStandaloneSourcePlugins(config) {
         continue;
       }
       if (
-        ["outputOptions", "renderStart", "renderChunk", "generateBundle"].includes(key) &&
-        deferredOutputPlugins.has(plugin.name)
+        (plugin.name === "openclaw:runtime-facades" &&
+          (key === "augmentChunkHash" || key === "generateBundle")) ||
+        (["outputOptions", "renderStart", "renderChunk", "generateBundle"].includes(key) &&
+          deferredOutputPlugins.has(plugin.name))
       ) {
         deferredHooks.push({ plugin: plugin.name, hook: key, config });
         continue;
