@@ -62,6 +62,7 @@ import {
 import {
   pruneExpiredCacheTtlToolResults,
   resolveCacheTtlPruningSettings,
+  resolveCacheWriteToReadRatio,
 } from "../tool-result-truncation.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "../utils.js";
 import { publishEmbeddedRequestContext } from "./attempt-context-accounting.js";
@@ -306,6 +307,7 @@ export function installEmbeddedAttemptContextGuards(input: {
       const sourceMessages = previousCacheTtlTransform
         ? await previousCacheTtlTransform.call(activeSession.agent, messages, signal)
         : messages;
+      const retention = input.getPromptCacheRetention();
       return pruneExpiredCacheTtlToolResults({
         messages: sourceMessages,
         settings: cacheTtlSettings,
@@ -315,6 +317,10 @@ export function installEmbeddedAttemptContextGuards(input: {
         now: Date.now(),
         projectionState: input.toolResultPromptProjectionState,
         pruneNewRounds: !input.getServerToolClearingEnabled(),
+        cacheWriteToReadRatio: resolveCacheWriteToReadRatio({
+          cost: attempt.model.cost,
+          retention,
+        }),
         onPruned: () => {
           declarePromptHistoryRewrite({ ...attempt, reason: "pruning" });
           cacheTouch.recordCacheTouch(Date.now());

@@ -1,0 +1,958 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { stripVTControlCharacters } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import type { TuiAgentsList, TuiBackend } from "./tui-backend.js";
+import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
+import * as tuiLastSession from "./tui-last-session.js";
+import { resolveTuiChatSubmitAdmission } from "./tui-submit-state.js";
+
+const { FakeTerminal, terminalRef } = vi.hoisted(() => {
+  class HoistedFakeTerminal {
+    columns = 120;
+    rows = 36;
+    started = false;
+    stopped = false;
+    writes: string[] = [];
+    private onInput?: (data: string) => void;
+
+    start(onInput: (data: string) => void): void {
+      this.started = true;
+      this.onInput = onInput;
+    }
+
+    stop(): void {
+      this.stopped = true;
+    }
+
+    async drainInput(): Promise<void> {}
+
+    write(data: string): void {
+      this.writes.push(data);
+    }
+
+    moveBy(): void {}
+    hideCursor(): void {}
+    showCursor(): void {}
+    clearLine(): void {}
+    clearFromCursor(): void {}
+    clearScreen(): void {}
+    setTitle(): void {}
+
+    emitInput(data: string): void {
+      this.onInput?.(data);
+    }
+
+    renderedText(): string {
+      return stripVTControlCharacters(this.writes.join(""));
+    }
+  }
+
+  return {
+    FakeTerminal: HoistedFakeTerminal,
+    terminalRef: { current: null as HoistedFakeTerminal | null },
+  };
+});
+
+vi.mock("./tui-process-terminal.js", () => ({
+  TuiProcessTerminal: class MockTuiProcessTerminal extends FakeTerminal {
+    constructor() {
+      super();
+      terminalRef.current = this;
+    }
+  },
+}));
+
+import { runTui } from "./tui.js";
+
+function createControlledBackend(overrides: Partial<TuiBackend> = {}) {
+  const agentsGate = createDeferredCore<TuiAgentsList>();
+  const historyGate = createDeferredCore<unknown>();
+  const questionsGate = createDeferredCore<{ questions: [] }>();
+  const approvalsGate = createDeferredCore<unknown[]>();
+  const suggestionsGate = createDeferredCore<[]>();
+  const commandsGate = createDeferredCore<[]>();
+  const sendChat = vi.fn(async ({ runId }: { runId?: string }) => ({
+    runId: runId ?? "run-1",
+    status: "ok",
+  }));
+
+  const backend: TuiBackend = {
+    connection: { url: "ws://127.0.0.1:18789" },
+    start: vi.fn(),
+    stop: vi.fn(),
+    subscribeSessionEvents: vi.fn(async () => ({ ok: true })),
+    sendChat,
+    abortChat: vi.fn(async () => ({ ok: true, aborted: false })),
+    loadHistory: vi.fn(() => historyGate.promise),
+    listSessions: vi.fn(async () => ({ ts: 0, path: "", count: 0, sessions: [] })),
+    describeSession: vi.fn(async () => ({ session: null })),
+    listAgents: vi.fn(() => agentsGate.promise),
+    patchSession: vi.fn(async () => ({
+      ok: true as const,
+      path: "",
+      key: "agent:main:main",
+      entry: { sessionId: "sess-1", updatedAt: 1 },
+    })),
+    createSession: vi.fn(async () => ({ ok: true })),
+    resetSession: vi.fn(async () => ({ ok: true })),
+    getGatewayStatus: vi.fn(async () => ({})),
+    listModels: vi.fn(async () => []),
+    listCommands: vi.fn(() => commandsGate.promise),
+    listPluginApprovals: vi.fn(() => approvalsGate.promise),
+    listQuestions: vi.fn(() => questionsGate.promise),
+    listTaskSuggestions: vi.fn(() => suggestionsGate.promise),
+    ...overrides,
+  };
+
+  return {
+    backend,
+    agentsGate,
+    historyGate,
+    questionsGate,
+    approvalsGate,
+    suggestionsGate,
+    commandsGate,
+    sendChat,
+  };
+}
+
+afterEach(() => {
+  terminalRef.current = null;
+  vi.restoreAllMocks();
+});
+
+describe("runTui progressive non-blocking startup", () => {
+  it("renders immediately, accepts typing, and reaches ready without waiting on slow background metadata RPCs", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+      expect(ctrl.backend.start).toHaveBeenCalledOnce();
+      expect(terminalRef.current?.renderedText()).toContain("openclaw tui");
+    });
+
+    const term = terminalRef.current!;
+
+    term.emitInput("draft typed before connect");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("draft typed before connect");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.historyGate.resolve({
+      messages: [{ role: "assistant", content: [{ type: "text", text: "previous reply" }] }],
+      sessionId: "sess-1",
+      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+    });
+
+    await vi.waitFor(() => {
+      const rendered = term.renderedText();
+      expect(rendered).toContain("previous reply");
+      expect(rendered).toContain("local ready");
+    });
+
+    expect(ctrl.backend.listQuestions).toHaveBeenCalledOnce();
+    expect(ctrl.backend.listPluginApprovals).toHaveBeenCalledOnce();
+    expect(ctrl.backend.listTaskSuggestions).toHaveBeenCalledOnce();
+
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(ctrl.sendChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionKey: "agent:main:main",
+          message: "draft typed before connect",
+        }),
+      );
+    });
+
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(term.stopped).toBe(true);
+  });
+
+  it("queues a prompt submitted while connecting/hydrating and sends it once after history loads", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("early startup prompt");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected (Esc to cancel)");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    ctrl.backend.onConnected?.();
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-1",
+      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+    });
+
+    await vi.waitFor(() => {
+      expect(ctrl.sendChat).toHaveBeenCalledTimes(1);
+    });
+    expect(ctrl.sendChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionKey: "agent:main:main",
+        message: "early startup prompt",
+      }),
+    );
+
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+  });
+
+  it("cancels a queued startup prompt on Escape and restores it to the editor without sending", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("cancel before connect");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    term.emitInput("\x1b");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("canceled queued message");
+    });
+
+    ctrl.backend.onConnected?.();
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-1",
+      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+  });
+
+  it("exits cleanly on Ctrl+C during pending background hydration with zero unhandled rejections", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const ctrl = createControlledBackend();
+      const runPromise = runTui({
+        backend: ctrl.backend,
+        config: {},
+        session: "agent:main:main",
+      });
+
+      await vi.waitFor(() => {
+        expect(terminalRef.current?.started).toBe(true);
+      });
+      const term = terminalRef.current!;
+
+      ctrl.backend.onConnected?.();
+      await vi.waitFor(() => {
+        expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+      });
+      ctrl.agentsGate.resolve({
+        defaultId: "main",
+        mainKey: "main",
+        scope: "per-sender",
+        agents: [{ id: "main" }],
+      });
+      await vi.waitFor(() => {
+        expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+        expect(ctrl.backend.listQuestions).toHaveBeenCalledOnce();
+        expect(ctrl.backend.listPluginApprovals).toHaveBeenCalledOnce();
+        expect(ctrl.backend.listTaskSuggestions).toHaveBeenCalledOnce();
+      });
+      term.emitInput("\u0003");
+      term.emitInput("\u0003");
+
+      await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+      ctrl.historyGate.reject(new Error("late history error"));
+      ctrl.questionsGate.reject(new Error("late questions error"));
+      ctrl.approvalsGate.reject(new Error("late approvals error"));
+      ctrl.suggestionsGate.reject(new Error("late suggestions error"));
+      await delay(20);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  it("stays responsive and sends messages when background metadata RPCs fail", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listQuestions).toHaveBeenCalledOnce();
+      expect(ctrl.backend.listPluginApprovals).toHaveBeenCalledOnce();
+      expect(ctrl.backend.listTaskSuggestions).toHaveBeenCalledOnce();
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.questionsGate.reject(new Error("questions timeout"));
+    ctrl.approvalsGate.reject(new Error("approvals timeout"));
+    ctrl.suggestionsGate.reject(new Error("suggestions timeout"));
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-1",
+      sessionInfo: { key: "agent:main:main", sessionId: "sess-1" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listCommands).toHaveBeenCalledOnce();
+    });
+    ctrl.commandsGate.reject(new Error("commands timeout"));
+
+    term.emitInput("still works after metadata errors");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(ctrl.sendChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionKey: "agent:main:main",
+          message: "still works after metadata errors",
+        }),
+      );
+    });
+
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+  });
+
+  it("declines startup queueing for global-scope sessions and preserves the draft in the editor", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: { session: { scope: "global" } },
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("global scope draft");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local runtime not ready — message not sent");
+    });
+    expect(term.renderedText()).not.toContain("queued — will send once connected");
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("restores queued startup prompt to its original conversation editor after /session switch", async () => {
+    const workHistoryGate = createDeferredCore<unknown>();
+    let historyCalls = 0;
+    const ctrl = createControlledBackend({
+      loadHistory: vi.fn((params) => {
+        historyCalls += 1;
+        if (params.sessionKey === "agent:main:work") {
+          return workHistoryGate.promise;
+        }
+        return ctrl.historyGate.promise;
+      }),
+    });
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:work",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("work prompt");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    term.emitInput("/session agent:main:other");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("session other");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(historyCalls).toBeGreaterThanOrEqual(1);
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-other",
+      sessionInfo: { key: "agent:main:other", sessionId: "sess-other" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\r");
+    await delay(20);
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    const writesBeforeWorkReturn = term.writes.length;
+    term.emitInput("/session agent:main:work");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionKey: "agent:main:work" }),
+      );
+    });
+    workHistoryGate.resolve({
+      messages: [],
+      sessionId: "sess-work",
+      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
+    });
+    await vi.waitFor(() => {
+      const renderedAfterReturn = stripVTControlCharacters(
+        term.writes.slice(writesBeforeWorkReturn).join(""),
+      );
+      expect(renderedAfterReturn).toContain("session work");
+      expect(renderedAfterReturn).toContain("work prompt");
+    });
+
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(ctrl.sendChat).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionKey: "agent:main:work",
+          message: "work prompt",
+        }),
+      );
+    });
+
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+  });
+
+  it("discards a late remembered-session preview after explicit selection", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => "scope:main",
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      const previewPromise = restore.preview();
+      state.currentSessionKey = "agent:main:other";
+      state.sessionGeneration += 1;
+      restore.supersede();
+      readGate.resolve("agent:main:saved");
+      await previewPromise;
+
+      expect(restore.pending).toBe(false);
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("discards a late remembered-session preview even on same-session explicit selection", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => "scope:main",
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      const previewPromise = restore.preview();
+      restore.supersede();
+      readGate.resolve("agent:main:saved");
+      await previewPromise;
+
+      expect(restore.pending).toBe(false);
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(false);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("cancels a startup-queued prompt on /stop and restores it without sending when history loads", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:work",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("hello");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    const writesBeforeStop = term.writes.length;
+    term.emitInput("/stop");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      const renderedAfterStop = stripVTControlCharacters(
+        term.writes.slice(writesBeforeStop).join(""),
+      );
+      expect(renderedAfterStop).toContain("canceled queued message");
+      expect(renderedAfterStop).toContain("hello");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-work",
+      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("cancels a startup-queued prompt on multiline /stop and restores it without sending", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:work",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    term.emitInput("queued before multiline stop");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("queued — will send once connected");
+    });
+
+    const writesBeforeStop = term.writes.length;
+    term.emitInput("\u001b[200~/stop\nplease stop\u001b[201~");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      const renderedAfterStop = stripVTControlCharacters(
+        term.writes.slice(writesBeforeStop).join(""),
+      );
+      expect(renderedAfterStop).toContain("canceled queued message");
+      expect(renderedAfterStop).toContain("queued before multiline stop");
+    });
+
+    ctrl.backend.onConnected?.();
+    await vi.waitFor(() => {
+      expect(ctrl.backend.listAgents).toHaveBeenCalledOnce();
+    });
+    ctrl.agentsGate.resolve({
+      defaultId: "main",
+      mainKey: "main",
+      scope: "per-sender",
+      agents: [{ id: "main" }],
+    });
+    await vi.waitFor(() => {
+      expect(ctrl.backend.loadHistory).toHaveBeenCalledOnce();
+    });
+    ctrl.historyGate.resolve({
+      messages: [],
+      sessionId: "sess-work",
+      sessionInfo: { key: "agent:main:work", sessionId: "sess-work" },
+    });
+
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local ready");
+    });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates concurrent preview and restore remembered-session reads", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      const describeSession = vi.fn(async () => ({
+        session: { key: "agent:main:saved", sessionId: "sess-saved" },
+      }));
+      const applySelection = vi.fn();
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => "scope:main",
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession,
+        ownsConnection: () => true,
+      });
+
+      const previewPromise = restore.preview();
+      const restorePromise = restore.restore(1, applySelection);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+
+      readGate.resolve("agent:main:saved");
+      await Promise.all([previewPromise, restorePromise]);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(describeSession).toHaveBeenCalledOnce();
+      expect(state.currentSessionKey).toBe("agent:main:saved");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("warms remembered-session lookup without setting provisional label until preview runs", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:initial";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      restore.warm();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      readGate.resolve("agent:main:saved");
+      await delay(0);
+
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(true);
+
+      scopeKey = "scope:resolved-different";
+      expect(restore.hasRememberedCandidate).toBe(false);
+
+      scopeKey = "scope:initial";
+      await restore.preview();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("treats returning Home remembered key as non-candidate while preserving global alias guard", async () => {
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockImplementation(async ({ scopeKey }) =>
+        scopeKey === "scope:home" ? "agent:main:main" : "global",
+      );
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:home";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({
+          key: raw === "global" ? "agent:main:main" : raw,
+          agentId,
+        }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      await restore.preview();
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(false);
+
+      scopeKey = "scope:global";
+      await restore.preview();
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("prevents a slower stale-scope warm read from clobbering a newer resolved scope", async () => {
+    const gateA = createDeferredCore<string | null>();
+    const gateB = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockImplementation(({ scopeKey }) =>
+        scopeKey === "scope:a" ? gateA.promise : gateB.promise,
+      );
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:a";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      restore.warm();
+      scopeKey = "scope:b";
+      const previewB = restore.preview();
+      gateB.resolve("agent:main:saved-b");
+      await previewB;
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved-b");
+      expect(restore.hasRememberedCandidate).toBe(true);
+
+      gateA.resolve("agent:main:saved-a");
+      await delay(0);
+
+      expect(restore.hasRememberedCandidate).toBe(true);
+      await restore.preview();
+      expect(readSpy).toHaveBeenCalledTimes(2);
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved-b");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("follows env.vars.OPENCLAW_CONFIG_PATH redirect in fallback config loading", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-tui-redirect-"));
+    const pointerPath = path.join(dir, "openclaw.json");
+    const targetPath = path.join(dir, "target.json");
+    await fs.writeFile(
+      pointerPath,
+      JSON.stringify({
+        env: { vars: { OPENCLAW_CONFIG_PATH: targetPath } },
+        agents: { defaults: { verboseDefault: "off" } },
+      }),
+    );
+    await fs.writeFile(
+      targetPath,
+      JSON.stringify({
+        agents: { defaults: { verboseDefault: "full" } },
+      }),
+    );
+    const ctrl = createControlledBackend();
+    clearRuntimeConfigSnapshot();
+    try {
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_STATE_DIR: dir }, async () => {
+        const runPromise = runTui({
+          backend: ctrl.backend,
+          session: "agent:main:main",
+        });
+
+        await vi.waitFor(() => {
+          expect(terminalRef.current?.started).toBe(true);
+        });
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(targetPath);
+        expect(getRuntimeConfigSnapshot()?.agents?.defaults?.verboseDefault).toBe("full");
+
+        terminalRef.current!.emitInput("\u0004");
+        await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+      });
+    } finally {
+      clearRuntimeConfigSnapshot();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops startup queueing after an initial connect error before first connection", async () => {
+    const ctrl = createControlledBackend();
+    const runPromise = runTui({
+      backend: ctrl.backend,
+      config: {},
+      session: "agent:main:main",
+    });
+
+    await vi.waitFor(() => {
+      expect(terminalRef.current?.started).toBe(true);
+    });
+    const term = terminalRef.current!;
+
+    ctrl.backend.onConnectError?.(new Error("connect ECONNREFUSED 127.0.0.1:18789"));
+    term.emitInput("offline draft");
+    term.emitInput("\r");
+    await vi.waitFor(() => {
+      expect(term.renderedText()).toContain("local runtime not ready — message not sent");
+    });
+    expect(term.renderedText()).not.toContain("queued — will send once connected");
+
+    term.emitInput("\u0003");
+    term.emitInput("\u0004");
+    await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+    expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("preserves canonical multiline /stop admission while a send is pending", () => {
+    expect(isAbortRequestText("/stop\nplease stop")).toBe(true);
+    expect(
+      resolveTuiChatSubmitAdmission({
+        isConnected: true,
+        historyLoaded: true,
+        activeChatRunId: null,
+        pendingSubmit: { phase: "accepted", runId: "run-1", draftText: null },
+        message: "/stop\nplease stop",
+        transition: { active: null, boundary: null, epoch: 0 },
+        allowDuringPending: false,
+      }),
+    ).toEqual({ status: "allowed" });
+  });
+});

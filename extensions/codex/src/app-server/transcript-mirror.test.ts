@@ -350,6 +350,72 @@ describe("mirrorTranscript", () => {
     expect(await readTranscriptMessages(target)).toEqual(published);
   });
 
+  it("publishes nested tool rows with the anchors of their committed history order", async () => {
+    const target = await createTarget("openclaw-codex-mirror-nested-order-");
+    const now = Date.now();
+    const toolCall = (id: string, parentToolCallId: string | undefined, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id,
+              name: "exec",
+              arguments: {},
+              ...(parentToolCallId ? { parentToolCallId } : {}),
+            },
+          ],
+          stopReason: "toolUse",
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:call`,
+      );
+    const toolResult = (id: string, offset: number) =>
+      attachCodexMirrorIdentity(
+        castAgentMessage({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "exec",
+          content: [{ type: "text", text: `${id} done` }],
+          timestamp: now + offset,
+        }),
+        `turn-1:tool:${id}:result`,
+      );
+    const nestedId = "exec-2f0c5c4e-6f0b-4f0e-9c1d-1a2b3c4d5e6f";
+    const messages = [
+      mirroredUser("run the script", "turn-1:prompt", now),
+      toolCall("cell-1", undefined, 1),
+      toolCall(nestedId, "cell-1", 2),
+      toolResult(nestedId, 3),
+      toolResult("cell-1", 4),
+      mirroredAssistant("script finished", "turn-1:assistant", now + 5),
+    ];
+
+    await mirrorMessages(target, messages);
+
+    const history = (await readSessionTranscriptEvents(target)).flatMap((event) => {
+      const entry = asOptionalRecord(event);
+      return entry?.type === "message" && typeof entry.id === "string" ? [entry.id] : [];
+    });
+    const updates = publishTranscript.mock.calls.map(
+      ([params]) =>
+        params.update as {
+          messageId: string;
+          anchor?: { entryId: string; rawSeq: number; activeMessagePosition: number };
+        },
+    );
+    expect(updates.map((update) => update.messageId)).toEqual(history);
+    expect(updates.map((update) => update.anchor?.entryId)).toEqual(history);
+    const anchors = updates.map((update) => update.anchor!);
+    for (const [index, anchor] of anchors.entries()) {
+      expect(anchor.activeMessagePosition).toBe(index);
+      if (index > 0) {
+        expect(anchor.rawSeq).toBeGreaterThan(anchors[index - 1]!.rawSeq);
+      }
+    }
+  });
+
   it("keeps assistant ownership when live update publication fails", async () => {
     publishTranscript.mockRejectedValueOnce(new Error("publish failed"));
     const target = await createTarget("openclaw-codex-mirror-publish-failure-");

@@ -140,7 +140,7 @@ function readMessageDelivery(value: unknown): MessageDelivery | undefined {
   };
 }
 
-function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
+export function resolveAgentOpeningSender(message: Record<string, unknown>): SenderIdentity | null {
   const provenance = asOptionalRecord(message.provenance);
   const sourceTool = provenance?.sourceTool;
   if (
