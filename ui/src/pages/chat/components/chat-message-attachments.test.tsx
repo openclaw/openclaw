@@ -72,13 +72,41 @@ function AttachmentContent(props: AttachmentTestProps) {
   );
 }
 
+it("retains only the footprint of a local preview while checking the saved video", async () => {
+  stubAttachmentIntersection();
+  const metadata = Promise.withResolvers<Response>();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => metadata.promise),
+  );
+  const [url, setUrl] = createSignal("blob:survey");
+  const view = mountSolid(() => (
+    <MessageAttachment
+      item={makeAttachment(url(), "local.mp4", "video/mp4", { kind: "video" })}
+      options={{ localSubmission: url().startsWith("blob:") }}
+      presentation="preview"
+      onOpenSidebar={vi.fn()}
+    />
+  ));
+  const play = () => view.container.querySelector(".chat-message-image-button");
+  expect(play()).not.toBeNull();
+  setUrl("media://inbound/local.mp4");
+  flush();
+  expect(view.container.querySelector(".chat-video-preview__content--poster")).not.toBeNull();
+  expect(play()).toBeNull();
+  metadata.resolve(Response.json({ ...mediaTicketPayload("local"), playback: "native" }));
+  await waitForSolid(() => expect(play()).not.toBeNull());
+});
+
 it.each([
-  ["survey.mp4", "video/mp4", undefined, "native"],
+  ["survey.mp4", "video/mp4", "native", "native"],
+  ["unknown.mp4", "video/mp4", undefined, "transcode"],
   ["capture.mov", "video/quicktime", undefined, "transcode"],
   ["converted.mp4", "video/mp4", "transcode", "transcode"],
 ] as const)(
   "keeps the presentation of %s through delayed metadata",
   async (label, mimeType, hint, playback) => {
+    stubAttachmentIntersection();
     const metadata = Promise.withResolvers<Response>();
     vi.stubGlobal(
       "fetch",

@@ -428,17 +428,6 @@ function AttachmentContent(
   let localPoster: { scope: string; key: string; savedUrl?: string } | undefined;
   const videoScope = () =>
     scope(props.options.messageSendId, attachment().label, attachment().mimeType, props.gallery);
-  const previewable = () => {
-    const playback = model().media?.playback ?? attachment().playback;
-    return (
-      props.gallery ||
-      playback === "native" ||
-      quickTimeSize() ||
-      (playback === undefined &&
-        isCanonicalInboundMediaSource(attachment().url) &&
-        (attachment().mimeType === "video/mp4" || attachment().mimeType === "video/x-m4v"))
-    );
-  };
   const preview = createMemo(() => {
     if (props.presentation !== "preview" || attachment().kind !== "video" || !ready()) {
       localPoster = undefined;
@@ -465,7 +454,9 @@ function AttachmentContent(
       }
     }
     const key =
-      src && model().openAttachmentSidebar && previewable()
+      src &&
+      model().openAttachmentSidebar &&
+      (props.gallery || model().media?.playback === "native" || quickTimeSize())
         ? JSON.stringify([identity, url, attachment().artifactId, src, quickTimeSize()])
         : undefined;
     if (localPoster?.key !== key) {
@@ -473,9 +464,35 @@ function AttachmentContent(
     }
     return key;
   });
+  const tile = createMemo<{ identity: string; key?: string } | undefined>((previous) => {
+    const key = preview();
+    if (
+      !key &&
+      (props.presentation !== "preview" ||
+        attachment().kind !== "video" ||
+        props.options.mediaReadAllowed === false ||
+        model().resolved?.status !== "checking" ||
+        !model().openAttachmentSidebar)
+    ) {
+      return undefined;
+    }
+    const identity = scope(attachment().label, attachment().mimeType, props.gallery);
+    const playback = attachment().playback;
+    if (
+      key ||
+      props.gallery ||
+      playback === "native" ||
+      (playback === undefined &&
+        previous?.identity === identity &&
+        isCanonicalInboundMediaSource(attachment().url))
+    ) {
+      return { identity, key };
+    }
+    return undefined;
+  });
   return (
     <Switch fallback={card()}>
-      <Match when={preview()}>
+      <Match when={tile()?.key}>
         {(key) => (
           <MessageVideoPreview
             key={key()}
@@ -500,16 +517,7 @@ function AttachmentContent(
           />
         )}
       </Match>
-      <Match
-        when={
-          props.presentation === "preview" &&
-          attachment().kind === "video" &&
-          props.options.mediaReadAllowed !== false &&
-          model().resolved?.status === "checking" &&
-          model().openAttachmentSidebar &&
-          previewable()
-        }
-      >
+      <Match when={tile()}>
         <div
           class="chat-video-preview__content chat-video-preview__content--poster"
           role="img"
