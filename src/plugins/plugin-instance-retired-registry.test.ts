@@ -122,6 +122,49 @@ it("keeps a retained consumer's exact registry and frame after retirement", () =
   }
 });
 
+it("keeps an admitted call's registry and frame when it re-enters after retirement", async () => {
+  const { active, successor, instance } = setup("retired-reentry");
+  const snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "retired-reentry" }],
+  });
+  let resumeAfterRetirement: () => void = () => {};
+  const paused = new Promise<void>((resolve) => {
+    resumeAfterRetirement = resolve;
+  });
+  const outer = withPluginRuntimeGenerationScope(
+    { metadataSnapshot: snapshot, pluginRegistry: active },
+    () =>
+      instance.run(async () => {
+        await paused;
+        return instance.run(observe);
+      }),
+  );
+  adoptPluginRegistryRecords(successor);
+  markPluginRegistryRetired(active);
+  resumeAfterRetirement();
+
+  expect(await outer).toEqual({ registry: active, generation: active, snapshot });
+});
+
+it("keeps an unpinned retained consumer's registry and frame after retirement", () => {
+  const { active, successor, instance } = setup("retired-registry-unpinned-consumer");
+  const snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "retired-registry-unpinned-consumer" }],
+  });
+  const consumer = instance.retainConsumer();
+  try {
+    adoptPluginRegistryRecords(successor);
+    markPluginRegistryRetired(active);
+    const observed = withPluginRuntimeGenerationScope(
+      { metadataSnapshot: snapshot, pluginRegistry: active },
+      () => consumer.run(observe),
+    );
+    expect(observed).toEqual({ registry: active, generation: active, snapshot });
+  } finally {
+    consumer.release();
+  }
+});
+
 it("keeps a consumer cleanup call on its retired registry and frame", async () => {
   const { active, successor, instance } = setup("retired-registry-consumer-cleanup");
   const snapshot = createPluginMetadataSnapshotFixture({

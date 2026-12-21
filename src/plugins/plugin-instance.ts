@@ -470,9 +470,14 @@ export class PluginInstance {
     const lease = this.calls.get(token);
     const prepared =
       lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
+    const freshOrdinaryAdmission =
+      lease !== undefined &&
+      lease.cleanup !== true &&
+      !this.consumers.has(token) &&
+      this.activeCall(current) === undefined;
     const registry =
       this.consumers.get(token)?.registry ??
-      (prepared && (lease?.cleanup === true || !isPluginRegistryRetired(prepared))
+      (prepared && (!freshOrdinaryAdmission || !isPluginRegistryRetired(prepared))
         ? prepared
         : this.owner.registry);
     if (!registry) {
@@ -481,12 +486,7 @@ export class PluginInstance {
     if (held) {
       held.registry = registry;
     }
-    if (
-      generation &&
-      lease?.cleanup !== true &&
-      !this.consumers.has(token) &&
-      isPluginRegistryRetired(generation)
-    ) {
+    if (freshOrdinaryAdmission && generation && isPluginRegistryRetired(generation)) {
       return runOutsidePluginRuntimeGenerationScope(() =>
         withPluginRuntimePluginScope(this.runtimeScope, run, registry, call),
       );
