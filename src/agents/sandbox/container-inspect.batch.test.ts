@@ -18,7 +18,9 @@ const inspected = (id: string) =>
   });
 const success = (stdout: string) => ({ stdout, stderr: "", code: 0 });
 
-beforeEach(() => vi.mocked(execContainer).mockReset());
+beforeEach(() => {
+  vi.mocked(execContainer).mockReset();
+});
 
 it("reconciles a container that disappears during a batch", async () => {
   vi.mocked(execContainer)

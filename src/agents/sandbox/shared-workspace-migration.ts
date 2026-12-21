@@ -615,13 +615,8 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     }
     params.assertCurrent();
-    for (const { id, name, cutover } of listed) {
-      if (
-        !cutover &&
-        !inventory.isRetired(engine, id) &&
-        !reconciledOwners.has(id) &&
-        !(name && owners.has(name))
-      ) {
+    for (const { id, cutover } of listed) {
+      if (!cutover && !inventory.isRetired(engine, id) && !reconciledOwners.has(id)) {
         await reconcileRetirement({ id });
       }
     }

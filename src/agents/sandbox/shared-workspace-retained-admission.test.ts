@@ -201,7 +201,7 @@ function admit(
   );
 }
 
-it.each(["retained", "renamed", "replacement", "unrelated"])(
+it.each(["retained", "retained-original-name", "renamed", "replacement", "unrelated"])(
   "reconciles a %s runtime published after the admission snapshot",
   async (phase) => {
     using owner = acquireSandboxGatewayOwner(state.root);
@@ -248,6 +248,7 @@ it.each(["retained", "renamed", "replacement", "unrelated"])(
           endpoint: target.globalArgs[1]!,
           mountSources: [rootDir],
           sessionKey: "shared",
+          unavailable: phase === "retained-original-name",
         });
         if (phase !== "renamed" && phase !== "unrelated") {
           await writeSharedWorkspaceMigration(runtime, {
@@ -262,7 +263,7 @@ it.each(["retained", "renamed", "replacement", "unrelated"])(
         }
         return {
           stdout:
-            `${id}\t${retainedName}` +
+            `${id}\t${phase === "retained-original-name" ? runtime.entry.containerName : retainedName}` +
             (phase === "replacement" ? `\n${"e".repeat(64)}\t${replacement.containerName}\t1` : ""),
           stderr: "",
           code: 0,
@@ -294,6 +295,13 @@ it.each(["retained", "renamed", "replacement", "unrelated"])(
       phase === "replacement" ? [expect.objectContaining(replacement)] : [],
     );
     expect(runtimes.get(id)?.name).toBe(retainedName);
+    if (phase === "retained-original-name") {
+      expect(
+        vi
+          .mocked(execContainer)
+          .mock.calls.some(([, args]) => args[0] === "inspect" && args.includes(id)),
+      ).toBe(false);
+    }
     expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
   },
 );
