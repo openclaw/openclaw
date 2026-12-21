@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import type { SkillSnapshot } from "../../skills/types.js";
 import {
   resetDiagnosticEventsForTest,
   setDiagnosticsEnabledForProcess,
@@ -8,6 +7,7 @@ import {
 } from "../../infra/diagnostic-events.js";
 import { registerSkillUsageTracking } from "../../skills/runtime/skill-usage.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
+import type { SkillSnapshot } from "../../skills/types.js";
 import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
@@ -16,6 +16,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
+import { createReadTool } from "../sessions/tools/read.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 
 const skillName = "daily-brief";
@@ -129,3 +131,20 @@ it("does not record after the host capabilities are closed", async () => {
   await expectUsage(0);
 });
 
+it("counts a skill selected for the turn once when it is also read", async () => {
+  recordNativeSkillUse({ path: skillFile, activation: "command", toolCallId: "turn-1" });
+  recordNativeSkillUse({ path: skillFile, toolCallId: "cmd-1" });
+  await expectUsage(1);
+});
+
+it("counts a read through the read tool after a selection in the same run once", async () => {
+  recordNativeSkillUse({ path: skillFile, activation: "command", toolCallId: "turn-1" });
+  const read = wrapToolWithBeforeToolCallHook(createReadTool(state.workspaceDir), {
+    agentId: "main",
+    runId: "native-skill-usage-run",
+    workspaceDir: state.workspaceDir,
+    skillsSnapshot,
+  });
+  await read.execute("read-1", { path: skillFile });
+  await expectUsage(1);
+});

@@ -39,7 +39,7 @@ import {
   resolveSkillTelemetrySource,
   resolveSkillTelemetrySourceValue,
 } from "../skills/loading/source.js";
-import { recordRunSkillUsage } from "../skills/runtime/run-usage.js";
+import { hasRunSkillUsage, recordRunSkillUsage } from "../skills/runtime/run-usage.js";
 import { resolveSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import type { SkillSnapshot, SkillTelemetrySource } from "../skills/types.js";
 import { isWorkspaceSkillReadPath } from "../skills/workspace-skill-read-path.js";
@@ -418,6 +418,17 @@ export function recordSkillUsed(params: {
   result?: unknown;
 }): void {
   if (params.toolName === "read" && readToolResultStatus(params.result) === "not_found") {
+    return;
+  }
+  if (
+    params.match.activation === "read" &&
+    hasRunSkillUsage({
+      runId: params.ctx?.runId,
+      source: params.match.skillSource,
+      name: params.match.skillName,
+      activation: "command",
+    })
+  ) {
     return;
   }
   const skillFingerprint = getSkillInstructionFingerprint(params.result);
