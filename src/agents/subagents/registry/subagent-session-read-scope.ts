@@ -293,6 +293,10 @@ export class SubagentSessionReadLookup {
     }
   }
 
+  compareRunOrder(left: string, right: string): number {
+    return (this.#memberships.get(left)?.order ?? 0) - (this.#memberships.get(right)?.order ?? 0);
+  }
+
   selectRunIds(ids: ReadonlySet<string>, additionalCacheKeys: readonly string[] = []): string[] {
     const direct = [...ids].filter((id) => id && this.#memberships.get(id)?.runId === id);
     return this.#select(this.#byAlias, ids, [...direct, ...additionalCacheKeys]);
