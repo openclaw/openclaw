@@ -406,18 +406,23 @@ export function resolveSettledToolBatchEvidence(
       !allToolsProvenSettled ||
       !failedToolNames.has(attempt.lastToolError.toolName)),
   );
-  const intentionalTermination =
+  const terminated = ({ id, name }: (typeof requestedToolCalls)[number]) => {
+    const metadata = attempt.toolMetas.findLast(
+      (entry) => entry.toolCallId === id && entry.toolName === name,
+    );
+    return metadata?.terminate === true && metadata.isError !== true;
+  };
+  const settledTurn =
     allToolsProvenSettled &&
     assistant?.stopReason === "toolUse" &&
-    failedToolNames.size === 0 &&
-    !hasUnsettledToolError &&
-    !hasAsyncActivity(attempt.toolMetas) &&
-    requestedToolCalls.every(({ id, name }) => {
-      const metadata = attempt.toolMetas.findLast(
-        (entry) => entry.toolCallId === id && entry.toolName === name,
-      );
-      return metadata?.terminate === true && metadata.isError !== true;
-    });
+    !hasAsyncActivity(attempt.toolMetas);
+  // A recorded structured_output is the collector's answer and ends its turn beside any sibling call.
+  const intentionalTermination =
+    settledTurn &&
+    ((failedToolNames.size === 0 &&
+      !hasUnsettledToolError &&
+      requestedToolCalls.every(terminated)) ||
+      requestedToolCalls.some((call) => call.name === "structured_output" && terminated(call)));
   return {
     assistant,
     allToolCallsRecorded,

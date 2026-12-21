@@ -381,6 +381,39 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     expect(attempt.lastToolError).toBe(lastToolError);
   });
 
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "treats a %s structured_output beside a non-terminal read as terminal=%s",
+    (_label, recorded) => {
+      const toolUseAssistant = toolAssistant(["tool_1", "read"], ["tool_2", "structured_output"]);
+      const attempt = makeAttempt({
+        assistantTexts: [],
+        toolMetas: [
+          { toolName: "read", toolCallId: "tool_1", isError: false },
+          {
+            toolName: "structured_output",
+            toolCallId: "tool_2",
+            isError: false,
+            ...(recorded ? { terminate: true } : {}),
+          },
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        messagesSnapshot: [
+          { role: "user", content: "Collect the answer.", timestamp: 0 },
+          toolUseAssistant,
+          makeTextToolResult("tool_1", "read", "file text", false, 1),
+          makeTextToolResult("tool_2", "structured_output", "recorded", false, 2),
+        ],
+        lastAssistant: toolUseAssistant,
+        currentAttemptAssistant: toolUseAssistant,
+      });
+
+      expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(recorded);
+    },
+  );
+
   it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
     ["async tool", { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] }],
     [
