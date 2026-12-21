@@ -1,511 +1,3 @@
-diff --git a/packages/sdk/src/run-recovery-lineage.test.ts b/packages/sdk/src/run-recovery-lineage.test.ts
-new file mode 100644
-index 0000000000000000000000000000000000000000..5184c37a130188768ffc977844a5ff416f5800f3
---- /dev/null
-+++ b/packages/sdk/src/run-recovery-lineage.test.ts
-@@ -0,0 +1,502 @@
-+import { createHash, randomUUID } from "node:crypto";
-+import { link, realpath, rename, unlink, writeFile } from "node:fs/promises";
-+import { dirname, isAbsolute, relative, sep } from "node:path";
-+import { DatabaseSync } from "node:sqlite";
-+import { Worker } from "node:worker_threads";
-+import { setImmediate as checkpoint } from "node:timers/promises";
-+import { isDeepStrictEqual as equal } from "node:util";
-+import { expect, it, vi } from "vitest";
-+import { prepareCommandTranscriptReply } from "../../../src/config/sessions/command-transcript.js";
-+import { appendExpectedSessionTranscriptTurn } from "../../../src/config/sessions/session-accessor.sqlite-transcript-turn.js";
-+import { createMemorySessionActorOwner } from "../../../src/config/sessions/session-actor-memory.js";
-+import { runWithSessionActorStorage } from "../../../src/config/sessions/session-actor-storage-binding.js";
-+import { loadSessionTranscriptEvents } from "../../../src/config/sessions/session-transcript-events.js";
-+import { getAgentEventLifecycleGeneration } from "../../../src/infra/agent-events.js";
-+import { setGatewayDedupeEntry, captureAgentJobSession } from "../../../src/gateway/agent-turn/agent-job.js";
-+import { prepareExactAgentTurnWait } from "../../../src/gateway/agent-turn/agent-wait.js";
-+import { resolveEffectiveChatHistoryMaxChars } from "../../../src/gateway/chat-display-projection.js";
-+import { createChannelMentionProjector } from "../../../src/gateway/chat-display-projection.channel-mentions.js";
-+import { getMaxChatHistoryMessagesBytes } from "../../../src/gateway/chat-history-budget.js";
-+import { broadcastChatTerminal } from "../../../src/gateway/server-methods/chat-broadcast.js";
-+import { projectChatCommandDisplay } from "../../../src/gateway/server-methods/chat-command-display.js";
-+import { readChatHistoryRequestPage } from "../../../src/gateway/server-methods/chat-history-session-read.js";
-+import { retainCommittedChatReplyMedia } from "../../../src/gateway/server-methods/chat-send-reply-finalization.js";
-+import { appendInjectedAssistantMessageToTranscript } from "../../../src/gateway/server-methods/chat-transcript-inject.js";
-+import { buildRunUserTurnIdempotencyKey } from "../../../src/sessions/user-turn-transcript.metadata.js";
-+import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../src/state/openclaw-agent-db.paths.js";
-+import { OpenClaw } from "./client.js";
-+import { GatewayClientTransport } from "./transport.js";
-+import type { GatewayEvent, OpenClawEvent } from "./types.js";
-+
-+type Hooks = { role?: string; caps?: string[]; onHelloOk: (hello: unknown) => void; onEvent: (frame: GatewayEvent) => void;
-+  onClose: (code: number, reason: string) => void };
-+type Peer = { hooks?: Hooks; start(): void; stop(): Promise<void>;
-+  request(method: string, params: unknown, options?: { signal?: AbortSignal }): Promise<unknown> };
-+const driver = vi.hoisted(() => ({ current: undefined as Peer | undefined }));
-+vi.mock("@openclaw/gateway-client", async (original) => ({
-+  ...await original<typeof import("@openclaw/gateway-client")>(),
-+  GatewayClient: class {
-+    readonly peer: Peer;
-+    constructor(hooks: Hooks) {
-+      if (!driver.current || driver.current.hooks || hooks.role !== "operator" ||
-+          !equal(hooks.caps, ["chat-only-assistant-text"])) { throw new Error("peer_owner"); }
-+      this.peer = driver.current;
-+      this.peer.hooks = hooks;
-+    }
-+    start() { this.peer.start(); }
-+    stopAndWait() { return this.peer.stop(); }
-+    request(method: string, params: unknown, options?: { signal?: AbortSignal }) {
-+      return this.peer.request(method, params, options);
-+    }
-+  },
-+}));
-+
-+const io = await vi.hoisted(() => import("../../../src/test-utils/memory-session-io-guard.test-support.js"));
-+vi.mock("node:sqlite", io.sqlite("disk_guard"));
-+vi.mock("node:worker_threads", io.worker("worker_guard"));
-+
-+const agentId = "main";
-+const command = "/whoami";
-+const directText = "🧭 Identity\nChannel: webchat\nUser id: sample\nAllowFrom: sample";
-+function freshScope() {
-+  const sessionKey = "agent:main:dashboard:incognito-sdk-study-" + randomUUID();
-+  const sessionId = randomUUID(), runId = randomUUID();
-+  const env = { OPENCLAW_STATE_DIR: "/synthetic/sdk-memory/" + randomUUID() };
-+  const storePath = resolveIncognitoOpenClawAgentSqlitePath({ agentId, env });
-+  return { sessionKey, sessionId, runId, env, storePath,
-+    sendParams: { sessionKey, message: command, idempotencyKey: runId }, ack: { runId, status: "started" } };
-+}
-+type Scope = ReturnType<typeof freshScope>;
-+const rec = (v: unknown): Record<string, unknown> =>
-+  v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
-+function requireFact(value: unknown, stage: string): asserts value {
-+  if (!value) { throw new Error(stage); }
-+}
-+const wire = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
-+const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
-+const seal = (v: unknown) => hash(JSON.stringify(v));
-+function contentText(m: unknown) {
-+  const c = rec(m).content;
-+  if (typeof c === "string") { return c; }
-+  if (Array.isArray(c) && c.length === 1 && rec(c[0]).type === "text" && typeof rec(c[0]).text === "string") {
-+    return rec(c[0]).text as string;
-+  }
-+  return undefined;
-+}
-+
-+type Identities = { fork: string; store: string | null; actor: string | null; logical: string | null;
-+  physical: string | null; run: string | null; input: string | null; occurrence: string | null };
-+type Stage = "start" | "actor" | "input_commit" | "assistant_commit" | "raw_read" | "frame" | "history" | "wait" |
-+  "construct" | "connect" | "admission" | "attach" | "final" | "reconnect" | "wait_slot" |
-+  "history_slot" | "eff" | "healthy" | "eot" | "cleanup" | "finished";
-+type Failure = "exception" | "watchdog" | "guard" | "scope" | "protocol" | "unexpected_repeat" |
-+  "reader" | "bound" | "retirement" | "cleanup" | "schedule";
-+type Harness = { stage: Stage; firstStage: Stage | null; failure: Failure | null; actorReleased: boolean;
-+  ownerClosed: boolean; clientClosed: boolean; readerAttached: boolean; eotReached: boolean;
-+  forcedAborts: number; sqlite: number; workers: number };
-+const fail = (h: Harness, reason: Failure) => {
-+  if (h.failure === null) { h.firstStage = h.stage; h.failure = reason; }
-+};
-+const exception = (err: unknown): Failure => err instanceof Error && err.message === "watchdog" ? "watchdog" : "exception";
-+const fork = seal(["sdk-census-process-v1", process.pid, performance.timeOrigin]);
-+async function producer(scopeKeys: Scope, ids: Identities, h: Harness, stage: (s: Stage) => Promise<void>, signal: AbortSignal) {
-+  const { sessionKey, sessionId, runId, storePath, env, ack } = scopeKeys;
-+  await stage("actor");
-+  const scope = { agentId, sessionKey, sessionId, env, storePath };
-+  const owner = createMemorySessionActorOwner({ agentId, path: storePath });
-+  try {
-+    ids.store = hash(owner.identity.handle);
-+    const actor = await owner.acquire({ database: owner.identity, sessionKey },
-+      { assertCurrent() { signal.throwIfAborted(); }, assertReadable() { signal.throwIfAborted(); } });
-+    try {
-+      const target = actor.target;
-+      requireFact(target.sessionKey === sessionKey && target.database.kind === "memory" &&
-+        equal(target.database, owner.identity), "actor");
-+      ids.actor = seal([target.database.handle, target.database.incarnation, target.sessionKey]);
-+      ids.logical = hash(target.sessionKey);
-+      const storage = actor.storage;
-+      requireFact(storage, "actor");
-+      const authority = { assertCurrent() { signal.throwIfAborted(); }, authorize() { signal.throwIfAborted(); } };
-+      const entry = { sessionId, updatedAt: 1, incognito: true };
-+      const init = await storage.mutate({ type: "session.metadata.initialize", input: { scope, entry } }, authority);
-+      requireFact(init.kind === "committed", "actor");
-+      const physical = actor.snapshotEntry(authority)?.entry?.sessionId;
-+      requireFact(physical === sessionId, "actor");
-+      ids.physical = hash(physical);
-+      return await runWithSessionActorStorage({ actor, agentId, path: storePath, authority }, async () => {
-+        await stage("input_commit");
-+        const key = buildRunUserTurnIdempotencyKey(runId);
-+        const input = await appendExpectedSessionTranscriptTurn(scope, {
-+          expectedSessionId: sessionId, sessionFile: "synthetic-session.jsonl", config: {},
-+          messages: [{ message: { role: "user", content: [{ type: "text", text: command }],
-+            timestamp: 1, idempotencyKey: key } }],
-+        });
-+        const user = input.appendedMessages[0];
-+        requireFact(user?.appended && user.messageId, "input_commit");
-+        await stage("assistant_commit");
-+        const written = await appendInjectedAssistantMessageToTranscript({
-+          sessionKey, sessionId, storePath, agentId, message: prepareCommandTranscriptReply(command, directText),
-+          idempotencyKey: runId, stopReason: "stop", config: {}, onMessageCommitted: retainCommittedChatReplyMedia,
-+        });
-+        requireFact(written.ok && written.messageId && written.message && !written.skipped && !written.replayed, "assistant_commit");
-+        await stage("raw_read");
-+        const events = (await loadSessionTranscriptEvents(scope)).map(rec);
-+        const rows = events.filter((e) => e.type === "message");
-+        const [u, a] = rows;
-+        requireFact(rows.length === 2 && u && a && u.id === user.messageId && a.id === written.messageId &&
-+          a.id !== u.id && a.parentId === u.id && rec(u.message).role === "user" && rec(u.message).idempotencyKey === key &&
-+          contentText(u.message) === command && rec(a.message).role === "assistant" && rec(a.message).idempotencyKey === runId, "raw_read");
-+        const answer = contentText(a.message);
-+        requireFact(answer && answer === directText && contentText(written.message) === answer, "raw_bytes");
-+        ids.input = hash(user.messageId);
-+        ids.occurrence = hash(written.messageId);
-+        await stage("frame");
-+        const frames: GatewayEvent[] = [];
-+        let nodeFrames = 0;
-+        const display = projectChatCommandDisplay({
-+          ...written.message, __openclaw: { ...rec(written.message.__openclaw), id: written.messageId },
-+        }, command, undefined);
-+        requireFact(!display.privateDisplay, "frame");
-+        broadcastChatTerminal({ context: { agentRunSeq: new Map(),
-+          broadcast: (event, payload) => { frames.push(wire({ event, payload })); },
-+          nodeSendToSession: () => { nodeFrames++; } }, ...display, terminalEntry: undefined,
-+          runId, sessionKey, agentId, state: "final" });
-+        const frame = frames[0], fp = rec(frame?.payload);
-+        requireFact(frames.length === 1 && frame?.event === "chat" && fp.state === "final" &&
-+          fp.runId === runId && fp.sessionKey === sessionKey && fp.seq === 1 &&
-+          (rec(rec(fp.message).__openclaw).id === undefined || rec(rec(fp.message).__openclaw).id === a.id) && contentText(fp.message) === answer && nodeFrames === 1, "frame");
-+        await stage("history");
-+        const maxHistoryBytes = getMaxChatHistoryMessagesBytes();
-+        const page = await readChatHistoryRequestPage({ entry, provider: undefined, sessionId, storePath,
-+          sessionAgentId: agentId, canonicalKey: sessionKey, max: 200, maxHistoryBytes,
-+          responseHistoryBytes: Math.min(512 * 1024, maxHistoryBytes), effectiveMaxChars: resolveEffectiveChatHistoryMaxChars(undefined),
-+          messageId: undefined, offset: undefined, encodeResponse: true },
-+          { cfg: {}, method: "chat.history", signal, respond: () => { throw new Error("history"); },
-+            projectMentions: createChannelMentionProjector({}, null, sessionKey) });
-+        requireFact(page, "history");
-+        const { messagesBytes: _bytes, responseHistoryBytes: _budget, omission, ...pageFields } = page.responsePage;
-+        requireFact(!omission, "history_omitted");
-+        const history = wire({ sessionKey, sessionId, ...pageFields });
-+        const messages: unknown = history.messages;
-+        requireFact(Array.isArray(messages) && messages.length === 2 && history.hasMore !== true, "history_count");
-+        const hu = rec(messages[0]), ha = rec(messages[1]), um = rec(hu.__openclaw), am = rec(ha.__openclaw);
-+        requireFact(hu.role === "user" && um.id === u.id && um.idempotencyKey === key && ha.role === "assistant" &&
-+          am.id === a.id && am.idempotencyKey === runId && am.truncated !== true && contentText(ha) === answer &&
-+          (ha.text === undefined || ha.text === answer), "history_identity");
-+        await stage("wait");
-+        const ctx = { dedupe: new Map() };
-+        const session = captureAgentJobSession({ sessionId, sessionKey, agentId, lifecycleGeneration: getAgentEventLifecycleGeneration() });
-+        requireFact(session, "wait_owner");
-+        setGatewayDedupeEntry({ ...ctx, key: "chat:" + runId, session,
-+          entry: { ts: Date.now(), ok: true, payload: { runId, status: "ok" } } });
-+        const observed = await prepareExactAgentTurnWait(ctx, { runId, timeoutMs: 0 }).wait();
-+        requireFact(equal(observed.session, session), "wait_owner");
-+        const wait = wire(observed.result);
-+        requireFact(wait.status === "ok" && wait.runId === runId, "wait");
-+        ids.run = hash(wait.runId);
-+        const receipt = rec(rec(wait).terminalReceipt);
-+        const rawMeta = rec(rec(a.message).__openclaw);
-+        requireFact((!Object.hasOwn(rawMeta, "runId") || rawMeta.runId === runId) &&
-+          am.runId === rawMeta.runId && (!Object.hasOwn(receipt, "runId") || receipt.runId === runId) &&
-+          (!Object.hasOwn(receipt, "sessionId") || receipt.sessionId === sessionId), "source_parity");
-+        const out = { userAnchor: hash(user.messageId), answerAnchor: hash(written.messageId), linked: true,
-+          answerBytes: Buffer.byteLength(answer), answerDigest: hash(answer), rows: rows.length,
-+          rawRunPresent: Object.hasOwn(rec(rec(a.message).__openclaw), "runId"),
-+          historyRunPresent: Object.hasOwn(am, "runId"), historyRunMatches: am.runId === runId,
-+          waitReceiptPresent: Object.hasOwn(wait, "terminalReceipt"), waitReceiptKeyMatches: receipt.assistantTranscriptIdempotencyKey === runId,
-+          waitReplyPresent: Object.hasOwn(wait, "terminalReply"), publicFrames: frames.length,
-+          frameIdPresent: Object.hasOwn(rec(rec(fp.message).__openclaw), "id"), nodeFrames, frameDigest: seal(frame), historyDigest: seal(history), waitDigest: seal(wait), ackDigest: seal(ack) };
-+        return { answer, frame, wait, history, out };
-+      });
-+    } finally { await actor.release(); h.actorReleased = true; }
-+  } finally { owner.close(); h.ownerClosed = true; }
-+}
-+type Ledger = Awaited<ReturnType<typeof producer>>;
-+
-+const slots = ["final", "wait", "history"] as const;
-+type Slot = typeof slots[number];
-+const bits = (slot: Slot) => 1 << slots.indexOf(slot);
-+const omitted = (mask: number) => slots.filter((s) => Boolean(mask & bits(s)));
-+type Mark = { tick: number; epoch: number; slot: string; action: string; digest: string };
-+type Output = { tick: number; epoch: number; kind: string; origin: string; present: boolean;
-+  size: number; digest: string; match: boolean; recovery: string; reason: string; markCount: number };
-+async function bounded<T>(job: Promise<T>, limit = 4_000) {
-+  let timer: NodeJS.Timeout | undefined;
-+  try {
-+    return await Promise.race([job, new Promise<never>((_, reject) => {
-+      timer = setTimeout(() => reject(new Error("watchdog")), limit); timer.unref();
-+    })]);
-+  } finally { clearTimeout(timer); }
-+}
-+type Journal = { marks: Mark[]; outputs: Output[]; missed: Slot[]; ended: boolean; stopped: number; pending: number };
-+async function observe(l: Ledger, mask: number, scope: Scope, h: Harness, j: Journal) {
-+  const { runId, sessionKey, sendParams, ack } = scope;
-+  let tick = 0, epoch = 0, sent = 0, committed = false;
-+  const { marks, outputs, missed } = j;
-+  const mark = (slot: string, action: string, digest = "") => {
-+    if (marks.length < 128) { marks.push({ tick, epoch, slot, action, digest }); }
-+    else { fail(h, "bound"); }
-+  };
-+  const pending = new Map<Slot, { deliver(): void; abort(): void }>();
-+  const requestSeen = new Set<string>();
-+  const omit = (slot: Slot) => { missed.push(slot); mark(slot, "omit"); };
-+  const peer: Peer = {
-+    start() { this.hooks!.onHelloOk({}); mark("hello", "delivered"); },
-+    async stop() { j.stopped++; },
-+    async request(method, params, opts) {
-+      if (method === "chat.send") {
-+        sent++;
-+        if (tick !== 0 || epoch !== 0 || sent !== 1 || !equal(params, sendParams)) {
-+          fail(h, "scope"); throw new Error("send_contract");
-+        }
-+        mark("send", "validated", seal(params)); mark("ack", "delivered", l.out.ackDigest);
-+        return wire(ack);
-+      }
-+      const slot = method === "agent.wait" ? "wait" : method === "chat.history" ? "history" : undefined;
-+      const sig = opts?.signal;
-+      const tag = epoch + ":" + slot;
-+      const repeat = requestSeen.has(tag);
-+      if (!slot || !committed || epoch === 0 || !sig || sig.aborted || (repeat && epoch !== 2) ||
-+          !equal(params, slot === "wait" ? { runId, timeoutMs: 0 } : { sessionKey, limit: 200 })) {
-+        fail(h, "protocol"); mark("protocol", "invalid"); throw new Error("recovery_contract");
-+      }
-+      if (repeat) { fail(h, "unexpected_repeat"); mark(slot, "unexpected_repeat"); }
-+      requestSeen.add(tag);
-+      mark(slot, "requested", seal(params));
-+      const response = slot === "wait" ? l.wait : l.history;
-+      if (epoch === 2) {
-+        mark(slot, "delivered", seal(response)); return wire(response);
-+      }
-+      return new Promise((resolve, reject) => {
-+        const clear = () => { pending.delete(slot); sig.removeEventListener("abort", abort); };
-+        const abort = () => { clear(); mark(slot, "aborted"); reject(new Error("retired")); };
-+        pending.set(slot, { abort, deliver: () => {
-+          clear(); mark(slot, "delivered", seal(response)); resolve(wire(response));
-+        } });
-+        sig.addEventListener("abort", abort, { once: true });
-+      });
-+    },
-+  };
-+  const turn = async (at: number) => { tick = at; await checkpoint(); };
-+  const serve = (slot: "wait" | "history") => {
-+    const p = pending.get(slot);
-+    if (!p) { mark(slot, "not_requested"); return; }
-+    if (mask & bits(slot)) { omit(slot); } else { p.deliver(); }
-+  };
-+  let oc: OpenClaw | undefined;
-+  let iterator: AsyncIterator<OpenClawEvent> | undefined, reader: Promise<void> | undefined;
-+  const consume = async (it: AsyncIterator<OpenClawEvent>) => {
-+    for (;;) {
-+      const e = await it.next();
-+      if (e.done) { j.ended = true; return; }
-+      const event = e.value;
-+      if (outputs.length >= 64) { fail(h, "bound"); return; }
-+      if (event.runId !== runId) { fail(h, "scope"); }
-+      const data = rec(event.data), out = data.outputText, recovery = rec(data.recovery);
-+      const present = typeof out === "string";
-+      outputs.push({ tick, epoch, kind: event.type === "run.completed" ? "completed" : event.type === "run.failed" ? "failed" :
-+          event.type === "run.cancelled" ? "cancelled" : event.type === "run.timed_out" ? "timed_out" : "other",
-+        origin: event.raw?.event === "chat" ? "chat" : !event.raw ? "recovery" : "other",
-+        present, size: present ? Buffer.byteLength(out) : 0, digest: present ? hash(out) : "",
-+        match: present && Buffer.from(out).equals(Buffer.from(l.answer)),
-+        recovery: recovery.status === "unavailable" ? "unavailable" : recovery.status === "recovered" ? "recovered" : "none",
-+        reason: recovery.reason === "reply-not-found" ? "reply_not_found" : recovery.reason ? "other" : "none",
-+        markCount: marks.length });
-+    }
-+  };
-+  try {
-+    h.stage = "construct";
-+    requireFact(!driver.current, "peer_owner");
-+    driver.current = peer;
-+    oc = new OpenClaw({ transport: new GatewayClientTransport({ role: "operator", caps: ["chat-only-assistant-text"] }) });
-+    h.stage = "connect";
-+    await bounded(oc.connect());
-+    h.stage = "admission";
-+    const accepted = await bounded(oc.request("chat.send", { ...sendParams }));
-+    requireFact(equal(accepted, ack) && sent === 1, "admission");
-+    h.stage = "attach";
-+    iterator = oc.runEvents(runId)[Symbol.asyncIterator]();
-+    reader = consume(iterator).catch(() => { fail(h, "reader"); });
-+    await turn(1); h.readerAttached = true; mark("reader", "attached");
-+    committed = true; mark("commit", "exposed", l.out.answerAnchor);
-+    h.stage = "final"; tick = 2;
-+    if (mask & bits("final")) { omit("final"); }
-+    else { peer.hooks!.onEvent(wire(l.frame)); mark("final", "delivered", l.out.frameDigest); }
-+    await checkpoint();
-+    h.stage = "reconnect"; tick = 3; peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
-+    epoch = 1; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
-+    h.stage = "wait_slot"; tick = 4; serve("wait"); await checkpoint();
-+    h.stage = "history_slot"; tick = 5; serve("history"); await checkpoint();
-+    h.stage = "eff"; tick = 6; mark("eff", "boundary"); peer.hooks!.onClose(1006, "epoch"); mark("epoch", "retired");
-+    await checkpoint();
-+    if (pending.size) { fail(h, "retirement"); }
-+    h.stage = "healthy"; tick = 7; epoch = 2; peer.hooks!.onHelloOk({}); mark("hello", "delivered"); await checkpoint();
-+    await turn(8); await turn(9); await turn(10);
-+    h.stage = "eot"; h.eotReached = true; mark("eot", "boundary");
-+    if (j.ended || pending.size) { fail(h, "retirement"); }
-+  } catch (error) { fail(h, exception(error)); }
-+  finally {
-+    h.stage = "cleanup"; tick = 11;
-+    try {
-+      const closing = iterator?.return?.();
-+      const closed = await bounded(Promise.allSettled([closing, oc?.close(), reader]));
-+      h.clientClosed = oc !== undefined && closed[1].status === "fulfilled";
-+      if (!closed.every((r) => r.status === "fulfilled")) { fail(h, "cleanup"); }
-+    } catch (error) { fail(h, exception(error)); }
-+    finally {
-+      if (driver.current === peer) { driver.current = undefined; }
-+      if (pending.size) {
-+        h.forcedAborts = pending.size; fail(h, "retirement");
-+        for (const p of [...pending.values()]) { p.abort(); }
-+      }
-+      j.pending = pending.size;
-+    }
-+  }
-+}
-+
-+function finish(mask: number, j: Journal, h: Harness, source: Ledger["out"] | null) {
-+  const { marks } = j;
-+  const outputs = j.outputs.filter((e) => e.tick <= 10);
-+  const lateOutputs = j.outputs.filter((e) => e.tick > 10);
-+  const actual = [...j.missed].sort();
-+  const requests = omitted(mask);
-+  const unavailable = requests.filter((s) => marks.some((m) =>
-+    m.epoch === 1 && m.slot === s && m.action === "not_requested"));
-+  const tickFor = { final: 2, wait: 4, history: 5 };
-+  const slotMark = (s: Slot) => marks.filter((m) => m.slot === s && m.tick === tickFor[s] &&
-+    m.epoch === (s === "final" ? 0 : 1) && ["delivered", "omit", "not_requested"].includes(m.action));
-+  const allServed = slots.every((s) => slotMark(s).length === 1);
-+  const allRequested = allServed && equal(actual, [...requests].sort());
-+  const balanced = (s: "wait" | "history") => {
-+    const calls = marks.filter((m) => m.slot === s && m.epoch === 2 && m.action === "requested");
-+    const returns = marks.filter((m) => m.slot === s && m.epoch === 2 && m.action === "delivered");
-+    return calls.length === returns.length && calls.every((m, i) => {
-+      const r = returns[i];
-+      return r && marks.indexOf(r) > marks.indexOf(m) && m.tick >= 7 && r.tick <= 10 &&
-+        r.digest === (s === "wait" ? source?.waitDigest : source?.historyDigest);
-+    });
-+  };
-+  const activation = slots.every((s) => {
-+    const row = slotMark(s)[0];
-+    if (!row) { return false; }
-+    const asked = s === "final" || marks.some((m) => m.slot === s && m.epoch === 1 &&
-+      m.action === "requested" && marks.indexOf(m) < marks.indexOf(row));
-+    const digest = s === "final" ? source?.frameDigest : s === "wait" ? source?.waitDigest : source?.historyDigest;
-+    return row.action === (!asked ? "not_requested" : requests.includes(s) ? "omit" : "delivered") &&
-+      row.digest === (row.action === "delivered" ? digest : "");
-+  });
-+  const aborts = marks.filter((m) => m.action === "aborted");
-+  const eff = marks.findIndex((m) => m.slot === "eff" && m.action === "boundary" && m.tick === 6);
-+  const expectedAborts = actual.filter((s) => s !== "final");
-+  const fixed = marks.filter((m) => !slots.some((s) => s === m.slot))
-+    .map((m) => [m.tick, m.epoch, m.slot, m.action]);
-+  const startupAndBoundaries = equal(fixed, [
-+    [0, 0, "hello", "delivered"], [0, 0, "send", "validated"], [0, 0, "ack", "delivered"],
-+    [1, 0, "reader", "attached"], [1, 0, "commit", "exposed"], [3, 0, "epoch", "retired"],
-+    [3, 1, "hello", "delivered"], [6, 1, "eff", "boundary"], [6, 1, "epoch", "retired"],
-+    [7, 2, "hello", "delivered"], [10, 2, "eot", "boundary"],
-+  ]) && marks.every((m, i) => i === 0 || m.tick >= (marks[i - 1]?.tick ?? 0));
-+  const schedule = startupAndBoundaries && h.eotReached && eff >= 0 && allServed && activation && actual.length <= 2 &&
-+    actual.every((s) => requests.includes(s)) && new Set(actual).size === actual.length &&
-+    equal(actual, marks.filter((m) => m.action === "omit").map((m) => m.slot).sort()) &&
-+    marks.filter((m) => m.action === "omit").every((m) => m.tick < 6) &&
-+    equal(aborts.map((m) => m.slot).sort(), expectedAborts) &&
-+    aborts.every((m) => m.tick === 6 && m.epoch === 1 && marks.indexOf(m) > eff) &&
-+    balanced("wait") && balanced("history");
-+  if (source && !schedule) { fail(h, "schedule"); }
-+  if (h.sqlite || h.workers) { fail(h, "guard"); }
-+  if (!h.actorReleased || !h.ownerClosed || !h.clientClosed || !j.ended || j.stopped !== 1 ||
-+      h.forcedAborts || j.pending || lateOutputs.length) { fail(h, "cleanup"); }
-+  const clean = h.failure === null && source !== null && h.readerAttached && schedule;
-+  if (clean) { h.stage = "finished"; }
-+  const terminals = outputs.filter((e) => e.kind !== "other");
-+  const completed = outputs.filter((e) => e.kind === "completed");
-+  const end = terminals.length === 1 ? completed[0] : undefined;
-+  const delivered = (ep: number, s: Slot) => end !== undefined && marks.slice(0, end.markCount).some((m) =>
-+    m.epoch === ep && m.slot === s && m.action === "delivered" && m.tick <= end.tick);
-+  const carrier = end?.origin === "chat" && end.epoch === 0 && end.tick === 2 && delivered(0, "final") ? ["final"] :
-+    end?.origin === "recovery" && (end.epoch === 1 || end.epoch === 2) &&
-+      delivered(end.epoch, "wait") && delivered(end.epoch, "history") ?
-+      (end.epoch === 1 ? ["wait", "history"] : ["healthy_epoch"]) : [];
-+  const outcome = !clean ? "incomplete" : terminals.length === 0 ? "no-terminal" :
-+    terminals.length > 1 ? "duplicate-terminal" : !end ? "unexpected-terminal" :
-+    carrier.length === 0 ? "unattributed" : end.match ? "exact" : "mismatch";
-+  const exact = outcome === "exact";
-+  const witness = exact ? carrier : [];
-+  const trace = { mask, marks, outputs, actual, allRequested, clean, exact, witness, outcome,
-+    completed: completed.length, returned: j.ended, peerStops: j.stopped, pending: j.pending,
-+    unavailable, lateOutputs, harness: h };
-+  return { ...trace, receipt: seal(trace) };
-+}
-+
-+async function trial(mask: number) {
-+  const ids: Identities = { fork, store: null, actor: null, logical: null, physical: null,
-+    run: null, input: null, occurrence: null };
-+  const h: Harness = { stage: "start", firstStage: null, failure: null, actorReleased: false,
-+    ownerClosed: false, clientClosed: false, readerAttached: false, eotReached: false,
-+    forcedAborts: 0, sqlite: 0, workers: 0 };
-+  const j: Journal = { marks: [], outputs: [], missed: [], ended: false, stopped: 0, pending: 0 };
-+  const disk = () => vi.mocked(DatabaseSync).mock.calls.length;
-+  const workers = () => vi.mocked(Worker).mock.calls.length;
-+  const initial = [disk(), workers()] as const;
-+  let source: Ledger["out"] | null = null;
-+  try {
-+    const scope = freshScope();
-+    const lifetime = new AbortController();
-+    let ledger: Ledger;
-+    const work = producer(scope, ids, h, async (s) => { lifetime.signal.throwIfAborted(); h.stage = s; }, lifetime.signal);
-+    try { ledger = await bounded(work, 20_000); }
-+    catch (err) {
-+      fail(h, exception(err));
-+      lifetime.abort();
-+      await bounded(work, 4_000).catch(() => undefined);
-+      throw err;
-+    } finally { lifetime.abort(); }
-+    source = ledger.out;
-+    if (disk() !== initial[0] || workers() !== initial[1]) { fail(h, "guard"); }
-+    else { await observe(ledger, mask, scope, h, j); }
-+  } catch (err) { fail(h, exception(err)); }
-+  h.sqlite = disk() - initial[0]; h.workers = workers() - initial[1];
-+  const trace = finish(mask, j, h, source);
-+  const binding = seal([ids.fork, ids.store, ids.actor, ids.logical, ids.physical, ids.run, ids.input, ids.occurrence,
-+    source?.ackDigest ?? null, source?.frameDigest ?? null, source?.waitDigest ?? null, source?.historyDigest ?? null,
-+    trace.receipt, source]);
-+  return wire({ identities: { ...ids, binding }, source, trace });
-+}
-+
-+it("measures every bounded SDK recovery request on a fresh ledger", { timeout: 300_000, retry: 0 }, async () => {
-+  const target = process.env.CC_SDK_REPORT;
-+  requireFact(target && isAbsolute(target), "absolute_report_required");
-+  const parent = await realpath(dirname(target));
-+  requireFact(parent === dirname(target) && relative(await realpath(process.cwd()), parent).startsWith(".." + sep),
-+    "private_report_required");
-+  const trials: Awaited<ReturnType<typeof trial>>[] = [];
-+  const save = async () => {
-+    const bytes = Buffer.from(JSON.stringify({ version: 1, trials }) + "\n");
-+    requireFact(bytes.length <= 500_000, "report_bound");
-+    const tmp = target + "." + randomUUID() + ".next";
-+    await writeFile(tmp, bytes, { flag: "wx", mode: 0o600 });
-+    try {
-+      if (trials.length === 0) { await link(tmp, target); }
-+      else { await rename(tmp, target); return; }
-+    } finally {
-+      await unlink(tmp).catch((err: NodeJS.ErrnoException) => { if (err.code !== "ENOENT") { throw err; } });
-+    }
-+  };
-+  await save();
-+  for (const mask of [0, 1, 2, 3, 4, 5, 6]) {
-+    trials.push(await trial(mask));
-+    await save();
-+  }
-+  const ids = trials.flatMap((t) => [t.identities.store, t.identities.actor, t.identities.logical,
-+    t.identities.physical, t.identities.run, t.identities.input, t.identities.occurrence]);
-+  expect(trials.every((t) => t.trace.clean && t.source !== null &&
-+    t.identities.input === t.source.userAnchor && t.identities.occurrence === t.source.answerAnchor),
-+    "incomplete measurement or failed teardown").toBe(true);
-+  expect(vi.mocked(DatabaseSync).mock.calls.length === 0 && vi.mocked(Worker).mock.calls.length === 0,
-+    "memory-only guard was reached").toBe(true);
-+  expect(ids.every((v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v)) &&
-+    new Set([fork, ...ids]).size === 50, "incomplete physical separation").toBe(true);
-+  expect(trials[0]?.trace.exact && equal(trials[0].trace.witness, ["final"]),
-+    "healthy live control did not deliver the committed bytes").toBe(true);
-+});
 diff --git a/scripts/qa/chaos-claw/lineage-planner.ts b/scripts/qa/chaos-claw/lineage-planner.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a47967358c
@@ -645,3 +137,405 @@ index 0000000000000000000000000000000000000000..2c6e33a5dd434df85539a2b1628c87a4
 +  });
 +  return isDeepStrictEqual(live, actualLive) && isDeepStrictEqual(baseline, actualWithout);
 +}
+diff --git a/src/gateway/session-restart-resume.visible-chat.product.test.ts b/src/gateway/session-restart-resume.visible-chat.product.test.ts
+index c10d60f7316a2e219a7417e23fae7fc813d896d0..a1487a8599f8018b7d2ac887df22dc6037df5d07 100644
+--- a/src/gateway/session-restart-resume.visible-chat.product.test.ts
++++ b/src/gateway/session-restart-resume.visible-chat.product.test.ts
+@@ -274,3 +274,397 @@ it(
+       );
+     }),
+ );
++
++it("follows observed addresses of completed ordinary replies", { timeout: 240_000, retry: 0 }, async ({ signal }) => {
++  const { createHash } = await import("node:crypto");
++  const { link, realpath, rename, unlink, writeFile } = await import("node:fs/promises");
++  const { dirname, isAbsolute, relative, sep } = await import("node:path");
++  const { OpenClaw } = await import("../../packages/sdk/src/index.js");
++  const { EventHub, isGatewayEvent } = await import("../../packages/sdk/src/event-hub.js");
++  type GatewayEvent = import("../../packages/sdk/src/types.js").GatewayEvent;
++  type GatewayRequestOptions = import("../../packages/sdk/src/types.js").GatewayRequestOptions;
++  const { recoverTerminalReply } = await import("../../packages/gateway-client/src/run-recovery-text.js");
++  const { rankForward } = await import("../../scripts/qa/chaos-claw/lineage-planner.ts");
++  type DecisionInput = Parameters<typeof rankForward>[0];
++  const { readTranscriptEventRowsDigest } = await import("../config/sessions/session-accessor.sqlite-read.js");
++  const { withFreshOpenClawAgentDatabaseReadOnly } = await import("../state/openclaw-agent-db-readonly-open.js");
++  const { loadSessionEntryAsync } = await import("./session-entry-load.test-support.js");
++  const { withTestTimeout } = await import("../../test/helpers/promise.js");
++  const seed = "ordinary-address-frontier-v1";
++  const reportPath = process.env.CC_DISCOVERY_A_REPORT;
++  if (!reportPath || !isAbsolute(reportPath) ||
++      !(relative(await realpath(process.cwd()), await realpath(dirname(reportPath))).startsWith(".." + sep))) {
++    throw new Error("fresh scratch report required");
++  }
++  const hash = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
++  const tag = (v: unknown) => typeof v === "string" ? hash(v) : null;
++  const rec = (x: unknown): Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x)
++    ? x as Record<string, unknown> : {};
++  const bytes = (x: unknown) => typeof x === "string" ? { size: Buffer.byteLength(x), digest: hash(x) } : null;
++  const textOf = (m: Record<string, unknown>) => {
++    if (typeof m.content === "string") { return m.content; }
++    if (!Array.isArray(m.content)) { return undefined; }
++    const parts = m.content.map(rec).filter((b) => b.type === "text" && typeof b.text === "string");
++    return parts.length ? parts.map((b) => b.text).join("") : undefined;
++  };
++  const image = (x: unknown, raw = false, seq: number | null = null) => {
++    const obj = rec(x), m = raw ? rec(obj.message) : obj, meta = rec(m.__openclaw);
++    return { id: tag(raw ? obj.id : meta.id), parent: raw ? tag(obj.parentId) : null,
++      role: m.role === "user" ? "user" : m.role === "assistant" ? "assistant" : "other",
++      run: tag(meta.runId), key: tag(raw ? m.idempotencyKey : meta.idempotencyKey),
++      seq: seq ?? (Number.isSafeInteger(meta.seq) ? Number(meta.seq) : null),
++      clipped: meta.truncated === true, body: bytes(textOf(m)) };
++  };
++  const providerCarries = (body: string | undefined, prompt: string): boolean | null => {
++    if (body === undefined) { return null; }
++    try {
++      const input=rec(JSON.parse(body)).input;
++      if (typeof input==="string") { return input.includes(prompt); }
++      if (!Array.isArray(input)) { return null; }
++      return input.some((item:unknown)=>{
++        const m=rec(item);
++        if (m.role!=="user") { return false; }
++        return typeof m.content==="string" ? m.content.includes(prompt) :
++          Array.isArray(m.content) && m.content.some((part:unknown)=>{
++            const v=rec(part);
++            return v.type==="input_text" && typeof v.text==="string" && v.text.includes(prompt);
++          });
++      });
++    } catch { return null; }
++  };
++  type Row = ReturnType<typeof image>;
++  type Step = Record<string, unknown>;
++  const turns: Step[] = [], reads: Step[] = [], decisions: Step[] = [];
++  const doc = { version: 2, seed, stage: "open", status: "partial", turns, reads, decisions,
++    controls: { healthy: false, recomputed: 0, heldOutExposed: false, selectedNewAddress: false, selectedMiddle: false, changedChoice: false,
++      sources: { checked: 0, futureRejected: 0, alternateRejected: 0 },
++      providerExit: null as { calls: number; errors: number; outsideTurn: number } | null },
++    follow: null as Step | null, lastRows: null as Row[] | null,
++    cleanup: { sdk: false, gateway: false, state: false } };
++  let noSurvivor = false;
++  const save = async (first = false) => {
++    const data = JSON.stringify(doc) + "\n";
++    if (Buffer.byteLength(data) > 400_000) { throw new Error("report bound"); }
++    const tmp = reportPath + "." + randomUUID() + ".next";
++    await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
++    try {
++      if (first) { await link(tmp, reportPath); }
++      else { await rename(tmp, reportPath); return; }
++    } finally {
++      await unlink(tmp).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") { throw e; } });
++    }
++  };
++  function gate(ok: unknown): asserts ok { if (!ok) { throw new Error("premise not witnessed"); } }
++  await save(true);
++  try {
++    await withOpenClawTestState(kernelGatewayTestStateOptions("ordinary-reply-questions"), async () => {
++      const events = new EventHub<GatewayEvent>();
++      const finals = new Map<string, Step[]>();
++      const words = ["Copper lamp.", "Quartz — blue.", "Green pencil.\nWooden case."] as const;
++      let offerText: string | undefined;
++      let outsideTurn = 0;
++      const fixture = createChatFixture("reply-questions", {
++        configure: (cfg) => ({ ...cfg, agents: { defaults: { ...cfg.agents?.defaults, utilityModel: "" } },
++          plugins: { slots: { memory: "none" } }, tools: { profile: "minimal" } }),
++        respond: async () => { if (offerText === undefined) { outsideTurn++; } return offerText ?? "Ready."; },
++        onEvent: (e) => {
++          if (!isGatewayEvent(e)) { return; }
++          if (e.event === "chat") {
++            const payload=rec(e.payload);
++            const bucket=typeof payload.runId==="string" ? finals.get(payload.runId) : undefined;
++            if (payload.state==="final" && bucket && bucket.length<16) {
++              bucket.push({run:tag(payload.runId), session:tag(payload.sessionKey), row:image(payload.message)});
++            }
++          }
++          events.publish(e);
++        },
++      });
++      let ordinal = 0;
++      let armed: { params: object; row: Step; plan: string | null; calls: number } | undefined;
++      const sdk = new OpenClaw({ transport: {
++        request: async <T,>(m: string, p?: unknown, o?: GatewayRequestOptions) => {
++          const w = armed;
++          if (!w || w.params !== p) { return fixture.client.request<T>(m,p,{...o,signal}); }
++          w.calls++;
++          const input = rec(p);
++          w.row.sent = { at: ++ordinal, method: m, session: tag(input.sessionKey),
++            scopePresent: Object.hasOwn(input,"sessionId"), scope: tag(input.sessionId), operand: tag(input.messageId), plan: w.plan };
++          try { return await fixture.client.request<T>(m,p,{...o,signal}); }
++          finally { w.row.settledAt = ++ordinal; }
++        },
++        events: (filter) => events.stream(filter), close: () => events.close(),
++      } });
++      await runQaGatewayFixture(async () => {
++        doc.stage = "fixture"; await fixture.start(); await sdk.connect();
++        const created = rec(await sdk.request("sessions.create", { agentId: "main", label: "Ordinary reply questions" }));
++        gate(typeof created.key === "string"); const sessionKey = created.key;
++        const loaded = await loadSessionEntryAsync(sessionKey);
++        const physical = loaded.entry?.sessionId; gate(physical && loaded.canonicalKey === sessionKey);
++        const ledger = () => {
++          const snap = withFreshOpenClawAgentDatabaseReadOnly((db) => {
++            const rows: Row[] = [];
++            readTranscriptEventRowsDigest(db, physical, (e) => {
++              gate(rows.length < 128); rows.push(image(JSON.parse(e.eventJson), true, e.seq));
++            });
++            return rows;
++          }, { agentId: "main" }, { snapshot: true });
++          gate(snap.found); return snap.value;
++        };
++        let prev = ledger();
++        gate(prev.every((r) => r.role === "other"));
++        const allowedRuns = new Map<string, { raw: unknown; event: string }>();
++        type Addr = { id: string; run?: string; ref: number; index: number; name: string; born: number };
++        const frontier = new Map<string, Addr>();
++        const survivors: Addr[] = [];
++        const groups = ["point", "around"] as const;
++        type Group = typeof groups[number];
++        async function read(op: Group | "tail", address: Addr | undefined, step: number, plan: string | null = null) {
++          const point = op === "point";
++          const method = point ? "chat.message.get" : "chat.history";
++          gate((op === "tail") === !address);
++          const params = { sessionKey, ...(address ? { sessionId: physical, messageId: address.id } : {}),
++            ...(point ? {} : { limit: op === "tail" ? 1 : 6 }) };
++          const slot = reads.length;
++          const row: Step = { op, step, method, scope: tag(physical), session: tag(sessionKey),
++            operand: tag(params.messageId), limit: point ? null : params.limit, via: address ? [address.ref,address.index] : null,
++            result: "pending", returned: null, sid: null, count: null, rows: null, expansion: null,
++            sent: null, settledAt: null, pointShape: null };
++          reads.push(row); await save();
++          let response: Record<string, unknown>;
++          const w = {params,row,plan,calls:0};
++          gate(!armed); armed=w;
++          try { response = rec(await sdk.request(method, params, { timeoutMs: 12_000 })); }
++          catch { row.result = "rpc-error"; await save(); return { transition: "rpc-error", found: [] as Addr[] }; }
++          finally {
++            armed=undefined;
++            const sent=rec(row.sent);
++            gate(w.calls===1 && sent.method===method && sent.session===row.session && sent.operand===row.operand &&
++              sent.scopePresent===Boolean(address) && sent.scope===(address ? row.scope : null) && sent.plan===plan &&
++              typeof sent.at==="number" && typeof row.settledAt==="number" && sent.at<row.settledAt);
++          }
++          row.result = "returned"; row.sid = tag(response.sessionId);
++          row.returned = point ? (typeof response.ok === "boolean" ? response.ok : null) : Array.isArray(response.messages);
++          if (point) {
++            const { ok, message, unavailableReason } = response;
++            const pair = Object.keys(response).length === 2 && Object.hasOwn(response,"ok");
++            const hasMessage = Object.hasOwn(response,"message");
++            const hasReason = Object.hasOwn(response,"unavailableReason");
++            row.pointShape = pair && ok === true && hasMessage && !hasReason && message !== null &&
++              typeof message === "object" && !Array.isArray(message) ? "message" :
++              pair && ok === false && !hasMessage && hasReason &&
++              (unavailableReason === "not_found" || unavailableReason === "not_visible" || unavailableReason === "oversized")
++                ? unavailableReason : "malformed";
++          }
++          const values: unknown[] | null = point ? (response.message != null ? [response.message] : []) :
++            Array.isArray(response.messages) ? response.messages : null;
++          row.count = values?.length ?? null;
++          row.rows = values?.slice(0,16).map((v) => image(v)) ?? null;
++          await save();
++          gate(row.pointShape !== "malformed" && (!values || values.length <= 16));
++          if (!values || (!point && response.sessionId !== physical) || (point && response.ok !== true)) {
++            return { transition: "unavailable", found: [] as Addr[] };
++          }
++          const found: Addr[] = [];
++          let expansion = 0;
++          for (const [index,v] of values.entries()) {
++            const m = rec(v), meta = rec(m.__openclaw);
++            if (m.role !== "assistant" || typeof meta.id !== "string" || !meta.id || meta.truncated === true ||
++              !textOf(m)) { continue; }
++            const old = frontier.get(meta.id);
++            const entry = { id: meta.id, ...(typeof meta.runId === "string" ? {run:meta.runId} : {}),
++              name: old?.name ?? "r"+frontier.size, ref: slot, index, born: old?.born ?? step };
++            if (!old) { gate(frontier.size < 6); frontier.set(entry.id, entry); expansion++; }
++            found.push(entry);
++          }
++          row.expansion = expansion; await save();
++          const hit = address && found.some((v) => v.id === address.id);
++          return { transition: expansion ? "expanded" : !found.length ? "no-address" :
++            address && !hit ? "other-address" : "retained", found };
++        }
++        for (let i=0; i<words.length; i++) {
++          const word = words[i]; gate(word); offerText = word;
++          const prompt = "Name object number " + (i+1) + " in a few words.";
++          const run = randomUUID(), observed: Step[] = [], socketFinals: Step[] = [];
++          finals.set(run,socketFinals);
++          const turn: Step = { session:tag(sessionKey), physical:tag(physical), run:tag(run),
++            userKey:tag(run+":user"), prompt:bytes(prompt), fixtureReply:bytes(word), ack:null,
++            events:observed, socketFinals, reader:null, wait:null, requests:null, providerPromptPresent:null, rows:null, answer:null };
++          turns.push(turn); doc.stage="turn"; await save();
++          const oldCount = fixture.requests.length;
++          const iter = sdk.runEvents(run)[Symbol.asyncIterator]();
++          const terminals = new Set(["run.completed","run.failed","run.cancelled","run.timed_out"]);
++          const listening = (async () => {
++            for (let n=0;n<64;n++) {
++              const item=await iter.next(); if (item.done) { return "ended"; }
++              const e=item.value;
++              if (!terminals.has(e.type)) { continue; }
++              const data=rec(e.data), payload=rec(e.raw?.payload);
++              observed.push({ kind:e.type, run:tag(e.runId), origin:e.raw?.event==="chat"?"chat":
++                e.raw?.event==="agent"?"agent":"other", body:bytes(data.outputText),
++                entry:tag(rec(rec(payload.message).__openclaw).id) });
++              return e.type;
++            }
++            return "bound";
++          })().catch(()=>"reader-error");
++          try {
++            const a=rec(await sdk.request("chat.send",{sessionKey,message:prompt,idempotencyKey:run,deliver:false},{timeoutMs:10_000}));
++            turn.ack={run:tag(a.runId),started:a.status==="started",statusDigest:tag(a.status)}; await save();
++            gate(a.runId===run && a.status==="started");
++            const wait=await sdk.runs.wait(run,{timeoutMs:30_000});
++            const w=rec(wait.raw), reply=rec(w.terminalReply), receipt=rec(w.terminalReceipt);
++            turn.wait={run:tag(w.runId),ok:wait.status==="completed",statusDigest:tag(w.status),
++              disposition:tag(reply.disposition),body:bytes(reply.text),receipt:{runId:tag(receipt.runId),
++                sessionId:tag(receipt.sessionId),assistantTranscriptIdempotencyKey:tag(receipt.assistantTranscriptIdempotencyKey)}};
++            await save();
++            const terminal=await withTestTimeout(listening,12_000,"missing reader terminal").catch(()=>"timeout");
++            turn.reader=terminal; await save();
++            const now=ledger(), prevSeq=prev.at(-1)?.seq ?? 0;
++            const added=now.filter(r=>r.seq!==null && r.seq>prevSeq);
++            turn.rows=now; turn.requests=fixture.requests.length-oldCount;
++            turn.providerPromptPresent=turn.requests===1 ? providerCarries(fixture.requests[oldCount],prompt) : null;
++            await save();
++            const users=added.filter(r=>r.role==="user"), answers=added.filter(r=>r.role==="assistant");
++            const u=users[0], arow=answers[0];
++            gate(users.length===1 && u?.key===tag(run+":user") && answers.length===1 && arow?.id && u.id &&
++              u.body?.digest===tag(prompt) && arow.body && turn.requests===1);
++            const nodes=new Map(now.filter(r=>r.id).map(r=>[r.id,r.parent]));
++            let next=arow.parent;
++            for(let j=0;j<now.length && next && next!==u.id;j++) { next=nodes.get(next)??null; }
++            gate(next===u.id);
++            gate(terminal==="run.completed" && w.runId===run && wait.status==="completed");
++            turn.answer=arow.id; allowedRuns.set(run,{raw:wait.raw,event:arow.id}); prev=now;
++            if(i===0 || i===words.length-1) {
++              doc.stage="seed-read"; const page=await read("tail",undefined,-1);
++              const seedRead=reads.at(-1);
++              gate(seedRead?.result==="returned" && seedRead.returned===true && seedRead.sid===tag(physical));
++              if (i===0) {
++                const gateRow=page.found.find(e=>tag(e.id)===arow.id);
++                const first=rec((reads.at(-1)?.rows as Row[] | null)?.[gateRow?.index ?? -1]);
++                doc.controls.healthy=!!gateRow && arow.body.digest===tag(word) &&
++                  rec(first.body).digest===arow.body.digest && typeof reply.text==="string" && tag(reply.text)===arow.body.digest;
++                await save(); gate(doc.controls.healthy);
++              }
++            }
++          } finally { offerText=undefined; await iter.return?.(); }
++        }
++        offerText=undefined; gate(outsideTurn===0 && fixture.errors.length===0 && frontier.size>=1);
++        doc.stage="choose";
++        function backed(a: Addr, through: number) {
++          const source=reads[a.ref], sent=rec(source?.sent);
++          if (a.ref<0 || a.ref>=through || !source || source.result!=="returned" ||
++            source.returned!==true || source.scope!==tag(physical) || sent.session!==tag(sessionKey) ||
++            (source.op==="point" ? source.pointShape!=="message" : source.sid!==tag(physical)) ||
++            sent.scope!==(source.op==="tail" ? null : tag(physical)) || !Array.isArray(source.rows)) { return false; }
++          const item=rec(source.rows[a.index]);
++          return item.role==="assistant" && item.id===tag(a.id) && item.run===tag(a.run) &&
++            item.clipped===false && Number(rec(item.body).size)>0;
++        }
++        const history: DecisionInput["history"][number][]=[];
++        const witnesses: DecisionInput["witnesses"][number][]=[];
++        for(let step=0;step<5;step++) {
++          const offers=[...frontier.values()].flatMap(a=>groups.map(group=>({
++            a, group, id:group+"-"+a.name,
++          }))).filter(o=>!history.some(h=>h.id===o.id));
++          if(!offers.length) { break; }
++          const menu=offers.map(o=>({id:o.id,group:o.group,cost:1,safe:true}));
++          if(step===0) { gate(menu.length>=2); }
++          const input:DecisionInput={seed,step,state:"ordinary",remaining:5-step,history:history.slice(),
++            menu,witnesses:witnesses.slice(),supports:[]};
++          const live=rankForward(input), baseline=rankForward({...input,witnesses:[]});
++          const operands=offers.map(o=>({id:o.id,addr:tag(o.a.id),born:o.a.born,via:[o.a.ref,o.a.index]}));
++          const plannedAt=++ordinal, knownReads=reads.length;
++          const plan=hash(JSON.stringify([step,plannedAt,knownReads,input,live,baseline,operands]));
++          const d:Step={step,input,live,baseline,operands,executed:null,transition:null,receipt:null,
++            plannedAt,knownReads,plan,gradedAt:null};
++          decisions.push(d); await save();
++          const chosen=offers.find(o=>o.id===rankForward(input).chosen);
++          gate(chosen && chosen.id===live.chosen);
++          gate(backed(chosen.a,knownReads)); doc.controls.sources.checked++;
++          gate(!backed({...chosen.a,ref:knownReads},knownReads)); doc.controls.sources.futureRejected++;
++          const other=[...frontier.values()].find(a=>a.id!==chosen.a.id);
++          if (other) {
++            gate(backed(other,knownReads) && !backed({...chosen.a,ref:other.ref,index:other.index},knownReads));
++            doc.controls.sources.alternateRejected++;
++          }
++          doc.controls.recomputed++; const n=reads.length; gate(n===knownReads);
++          const result=await read(chosen.group,chosen.a,step,plan);
++          d.gradedAt=++ordinal;
++          const observed=reads[n], sent=rec(observed?.sent);
++          gate(observed && sent.plan===plan && typeof sent.at==="number" && plannedAt<sent.at &&
++            typeof observed.settledAt==="number" && observed.settledAt<ordinal);
++          d.executed=n; d.transition=result.transition;
++          const receipt=hash(JSON.stringify(reads[n])); d.receipt=receipt;
++          if (chosen.id!==baseline.chosen) { doc.controls.changedChoice=true; }
++          if (chosen.a.born>=0) { doc.controls.selectedNewAddress=true; }
++          if (chosen.a.born>=0 && tag(chosen.a.id)===turns[1]?.answer) { doc.controls.selectedMiddle=true; }
++          for(const a of result.found) {
++            if(a.born>=0 && tag(a.id)===turns[1]?.answer) { doc.controls.heldOutExposed=true; }
++            if(a.run && allowedRuns.has(a.run) && result.found.some(v=>v.id===chosen.a.id)) { survivors.push(a); }
++          }
++          const pass={id:chosen.id,group:chosen.group,state:input.state};
++          history.push(pass); witnesses.push({...pass,receipt,transition:result.transition,
++            inspected:[hash(JSON.stringify(reads[chosen.a.ref]))]}); await save();
++        }
++        doc.stage="follow";
++        const chosen=survivors.find(a=>a.born>=0) ?? survivors.at(-1);
++        if (!chosen?.run) {
++          noSurvivor=true; doc.follow={result:"no-observed-run-address"}; await save();
++          doc.lastRows=ledger(); await save();
++          gate(reads.every(r=>r.result==="returned" && (r.op==="point" ?
++            ((r.returned===true && r.pointShape==="message") || (r.returned===false &&
++              (r.pointShape==="not_found" || r.pointShape==="not_visible" || r.pointShape==="oversized"))) :
++            r.returned===true && r.sid===tag(physical))) && decisions.length>0 && decisions.every(d=>d.executed!==null));
++          return;
++        }
++        const accepted=allowedRuns.get(chosen.run); gate(accepted && backed(chosen,reads.length));
++        const calls:Step[]=[], selected:Step[]=[];
++        const consumed = new WeakMap<object, [number,number]>();
++        let followProbeBad=false;
++        const follow:Step={via:[chosen.ref,chosen.index],entry:tag(chosen.id),run:tag(chosen.run),
++          committed:accepted.event,calls,selected,result:"pending",body:null,reason:null};
++        doc.follow=follow; await save();
++        const recovered=await recoverTerminalReply({ runId:chosen.run, scope:{sessionKey,sessionId:physical},
++          result:accepted.raw,signal,request: async (method,params,sig)=>{
++            if (!(calls.length<12 && (method==="chat.history" || method==="chat.message.get") &&
++              params.sessionKey===sessionKey && !sig.aborted)) { followProbeBad=true; throw new Error("follow scope"); }
++            const call:Step={method,session:tag(params.sessionKey),entry:tag(params.messageId),
++              offset:params.offset??null,limit:params.limit??null,result:"pending",rows:null,sid:null,count:null};
++            calls.push(call); await save();
++            let raw: unknown;
++            try { raw=await fixture.client.request(method,params,{signal:sig,timeoutMs:12_000}); }
++            catch(error) { call.result="rpc-error"; await save(); throw error; }
++            {
++              const rr=rec(raw);
++              call.result="returned";
++              call.count=Array.isArray(rr.messages)?rr.messages.length:rr.message!=null?1:0;
++              call.sid=tag(rr.sessionId);
++              const messages: unknown[] = Array.isArray(rr.messages) ? rr.messages : rr.message!=null?[rr.message]:[];
++              call.rows=messages.slice(0,16).map(m=>image(m)); await save();
++              if (messages.length>16) { followProbeBad=true; throw new Error("read bound"); }
++              for (const [i,m] of messages.entries()) {
++                if (m && typeof m==="object") { consumed.set(m,[calls.length-1,i]); }
++              }
++              return raw;
++            }
++          },onMessage:(m)=>{
++            if (selected.length>=16) { followProbeBad=true; throw new Error("callback bound"); }
++            const via=consumed.get(m)??null;
++            if (!via) { followProbeBad=true; }
++            selected.push({row:image(m),via});
++          } });
++        follow.result="returned";follow.body=bytes(recovered.outputText);follow.reason=tag(recovered.unavailable);
++        await save(); doc.lastRows=ledger(); await save();
++        gate(fixture.errors.length===0 && outsideTurn===0 && !followProbeBad);
++      },async()=>{await sdk.close();doc.cleanup.sdk=true;},async()=>{
++        try { await fixture.close(); doc.cleanup.gateway=true; }
++        finally {
++          doc.controls.providerExit={calls:fixture.requests.length,errors:fixture.errors.length,outsideTurn};
++        }
++        gate(fixture.requests.length===words.length && fixture.errors.length===0 && outsideTurn===0);
++      });
++    }); doc.cleanup.state=true;
++    doc.status=noSurvivor?"no-survivor":"measured";doc.stage="done";
++  } catch { doc.status="inconclusive"; }
++  await save();
++  expect(["measured","no-survivor"],"discovery measurement prerequisites and cleanup").toContain(doc.status);
++});
