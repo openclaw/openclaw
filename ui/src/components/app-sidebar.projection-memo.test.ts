@@ -1240,7 +1240,9 @@ describe("sidebar projection memo", () => {
       expect([...after.keys()].toSorted()).toEqual([...before.keys()].toSorted());
       return {
         projected: projections.mock.calls.map(([row]) => row.key).toSorted(),
-        rebuilt: [...after].filter(([key, node]) => before.get(key) !== node).map(([key]) => key),
+        rebuilt: [...after]
+          .filter(([nodeKey, node]) => before.get(nodeKey) !== node)
+          .map(([nodeKey]) => nodeKey),
         order: sidebar
           .selectedAgentSessionRows(sidebar.getSessionNavigationState())
           .map((node) => node.key),
