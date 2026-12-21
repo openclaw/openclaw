@@ -336,8 +336,18 @@ function summarizeStoredChatOutboxes(
   }
   const attentionCount = (scopeKey: string) => idsByScope.get(scopeKey)?.attention.size ?? 0;
   const total = [...idsByScope.values()].reduce((count, ids) => count + ids.all.size, 0);
-  const sessionScopeKey = (sessionKey: string) =>
-    storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
+  // The sidebar asks once per row on every projection; resolve each key once per summary.
+  const scopeKeys = new Map<string, string>();
+  const sessionScopeKey = (sessionKey: string) => {
+    let scopeKey = scopeKeys.get(sessionKey);
+    if (scopeKey === undefined) {
+      scopeKey = storedChatOutboxScopeKey(resolveStoredUiConversationIdentity(state, sessionKey));
+      scopeKeys.set(sessionKey, scopeKey);
+    }
+    return scopeKey;
+  };
+  const hasActiveDraft = [...drafts.values()].some((draft) => draft.active);
+  const hasAttention = [...idsByScope.values()].some((ids) => ids.attention.size > 0);
   return {
     signature: JSON.stringify([
       total,
@@ -358,9 +368,10 @@ function summarizeStoredChatOutboxes(
           hasComposerDraft: Boolean(drafts.get(key)?.active),
           outboxAttentionCount: attentionCount(key),
         })),
-      attentionCountForSession: (sessionKey: string) => attentionCount(sessionScopeKey(sessionKey)),
+      attentionCountForSession: (sessionKey: string) =>
+        hasAttention ? attentionCount(sessionScopeKey(sessionKey)) : 0,
       hasSessionDraft: (sessionKey: string) =>
-        Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
+        hasActiveDraft && Boolean(drafts.get(sessionScopeKey(sessionKey))?.active),
     },
   };
 }

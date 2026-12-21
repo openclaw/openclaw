@@ -60,6 +60,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { rejectOnNextAbort } from "./test-helpers/abort-signal.js";
 
 const state = vi.hoisted(() => ({
@@ -3283,8 +3284,13 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
             ...createSqliteTranscriptTarget({ dir: commandDirectories.make() }),
             config: state.defaultRuntimeConfig,
           };
+      const canonical = "Transcript:\nCompare the notes\n\nKeep this caption";
+      const rich =
+        "Compare the notes\n\nQuoted reference budget is 42\n\n[Image]\nDescription:\nA lighthouse";
+      const media = [{ path: "/tmp/voice.ogg", contentType: "audio/ogg", transcribed: true }];
+      let submitted = "";
       const recorder = createUserTurnTranscriptRecorder({
-        input: { text: "accepted ACP input", idempotencyKey: "acp-input:user" },
+        input: { text: canonical, media, idempotencyKey: "acp-input:user" },
         target: () => target,
       });
       const onExecutionStarted = vi.fn(() => {
@@ -3292,6 +3298,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       });
       state.acpRunTurnMock.mockImplementationOnce(async (params: unknown) => {
         const callbacks = params as {
+          text: string;
           onBeforePrompt?: () => Promise<void> | void;
           onLifecycle?: (event: { type: string; at: number }) => void;
           onEvent?: (event: unknown) => void;
@@ -3299,13 +3306,20 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect(onExecutionStarted).not.toHaveBeenCalled();
         await callbacks.onBeforePrompt?.();
         expect(onExecutionStarted).toHaveBeenCalledOnce();
+        submitted = callbacks.text;
+        expect(submitted).toContain(rich);
+        expect(recorder.getPersistedMessage?.()).toMatchObject({
+          content: canonical,
+          __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+        });
         callbacks.onLifecycle?.({ type: "prompt_submitted", at: Date.now() });
         callbacks.onEvent?.({ type: "text_delta", stream: "output", text: "done" });
         callbacks.onEvent?.({ type: "done", stopReason: "end_turn" });
       });
 
       const pending = agentCommand({
-        message: "accepted ACP input",
+        message: rich,
+        transcriptMessage: canonical,
         sessionKey: "agent:main:main",
         userTurnTranscriptRecorder: recorder,
         onExecutionStarted,
@@ -3317,6 +3331,32 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       } else {
         await pending;
         expect(onExecutionStarted).toHaveBeenCalledTimes(1);
+        const { SessionManager } = await import("./sessions/session-manager.js");
+        const { loadCliSessionPromptContext } = await import("./cli-runner/session-history.js");
+        const savedTarget = expectDefined(target, "saved ACP target");
+        const session = await SessionManager.openAsync(savedTarget);
+        session[sessionManagerReleaseTranscript]();
+        const reopened = await SessionManager.openAsync(savedTarget);
+        try {
+          expect(
+            reopened.buildSessionContext().messages.filter((message) => message.role === "user"),
+          ).toMatchObject([
+            {
+              content: canonical,
+              __openclaw: { media, modelPromptProjection: { version: 1, text: submitted } },
+            },
+          ]);
+        } finally {
+          reopened[sessionManagerReleaseTranscript]();
+        }
+        const replay = await loadCliSessionPromptContext({
+          sessionTarget: savedTarget,
+          allowRawTranscriptReseed: true,
+          rawTranscriptReseedReason: "missing-transcript",
+        });
+        expect(replay.reseedMessages.filter((message) => message.role === "user")).toMatchObject([
+          { content: submitted },
+        ]);
       }
     },
   );

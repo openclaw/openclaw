@@ -36,7 +36,11 @@ import type { TuiBackend } from "./tui-backend.js";
 import { runTuiBrowserSetup } from "./tui-browser-setup.js";
 import type { CommandHandlerContext } from "./tui-command-context.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
-import { captureTuiSessionIncarnation } from "./tui-session-events.js";
+import {
+  captureTuiSessionIncarnation,
+  captureTuiSessionSelection,
+  matchesTuiSessionSelection,
+} from "./tui-session-events.js";
 import { buildSessionChoices, loadRecentSessions } from "./tui-session-picker.js";
 import {
   readTuiSessionProjectionScope,
@@ -55,7 +59,7 @@ import {
   type TuiChatSubmitSnapshot,
   type TuiEditorSubmit,
 } from "./tui-submit-state.js";
-import type { GatewayStatusSummary } from "./tui-types.js";
+import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
 
 const TERMINAL_CHAT_SEND_FAILURE_MESSAGE = "Chat failed before the run started; try again.";
 
@@ -144,6 +148,40 @@ export function createCommandHandlers(context: CommandHandlerContext) {
 
   const addUnsupportedLocalCommand = (name: string) => {
     chatLog.addSystem(`/${name} is not available in local embedded mode; message not sent`);
+  };
+
+  const autoMessage = opts.message?.trim();
+  let launchAfterTransition: (() => Promise<void>) | undefined;
+  const sendInitialMessage = async (options?: {
+    history?: Promise<TuiHistoryLoadResult>;
+    missingAfterRetry?: boolean;
+  }) => {
+    if (!autoMessage || state.autoMessageSent || !state.isConnected) {
+      return;
+    }
+    state.autoMessageSent = true;
+    const target = sessionTransition.active && captureTuiSessionSelection(state);
+    const send = async () => {
+      if (options?.missingAfterRetry) {
+        chatLog.addSystem(
+          "initial message not sent — remembered chat deleted; choose a chat and resend",
+        );
+      } else if (
+        (options?.history && !(await options.history).loaded) ||
+        (target && !matchesTuiSessionSelection(state, target)) ||
+        resolveMessageAdmission(autoMessage).status === "blocked"
+      ) {
+        chatLog.addSystem("initial message not sent — retry it after the session is ready");
+      } else {
+        await sendMessage(autoMessage, opts.initialMessageTimeoutMs);
+      }
+      tui.requestRender();
+    };
+    if (target) {
+      launchAfterTransition = send;
+    } else {
+      await send();
+    }
   };
 
   const setAgent = async (id: string) => {
@@ -470,6 +508,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       settleDraft?.();
       sessionTransition.active = null;
       sessionTransition.epoch += 1;
+      const launch = launchAfterTransition;
+      launchAfterTransition = undefined;
+      await launch?.();
     }
   };
 
@@ -987,6 +1028,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
   return {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
