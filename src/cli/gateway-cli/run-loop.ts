@@ -378,7 +378,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       expectedOwner && !cancelled && eagerLifecycleRuntime.isForegroundUpdateHandoff(expectedOwner);
     if (foregroundHandoff) {
       try {
-        await eagerLifecycleRuntime.stopActiveManagedProviderLocalServices();
+        await eagerLifecycleRuntime.stopActiveManagedProviderLocalServices({
+          unloadLocalAiModels: true,
+        });
       } catch (error) {
         gatewayLog.error(
           `foreground update cancelled after provider cleanup failed: ${formatErrorMessage(error)}`,

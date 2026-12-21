@@ -1,9 +1,16 @@
+export type ManagedProviderLocalServicesStopOptions = {
+  unloadLocalAiModels?: boolean;
+};
+type ManagedProviderLocalServicesStop = (
+  options?: ManagedProviderLocalServicesStopOptions,
+) => Promise<void>;
+
 let hasServiceOrigin: ((origin: string) => boolean) | undefined;
-let managedProviderLocalServicesStop: (() => Promise<void>) | undefined;
+let managedProviderLocalServicesStop: ManagedProviderLocalServicesStop | undefined;
 let providerTransportDispatcherPoolActive = false;
 
 export function setManagedProviderLocalServicesStop(
-  stop: (() => Promise<void>) | undefined,
+  stop: ManagedProviderLocalServicesStop | undefined,
   hasOrigin?: (origin: string) => boolean,
 ): void {
   hasServiceOrigin = hasOrigin;
@@ -16,8 +23,10 @@ export function hasManagedProviderLocalServices(origin?: string): boolean {
     : hasServiceOrigin?.(origin) === true;
 }
 
-export async function stopActiveManagedProviderLocalServices(): Promise<void> {
-  await managedProviderLocalServicesStop?.();
+export async function stopActiveManagedProviderLocalServices(
+  options?: ManagedProviderLocalServicesStopOptions,
+): Promise<void> {
+  await managedProviderLocalServicesStop?.(options);
 }
 
 export function setProviderTransportDispatcherPoolActive(active: boolean): void {

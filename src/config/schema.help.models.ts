@@ -72,7 +72,18 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "models.providers.*.localService.readyTimeoutMs":
     "Maximum milliseconds to wait for the local model server readiness check after starting the process.",
   "models.providers.*.localService.idleStopMs":
-    "Milliseconds to keep an OpenClaw-started local model server alive after the last request finishes. Set 0 to keep it alive until OpenClaw exits.",
+    "Milliseconds to keep an OpenClaw-started local model server alive after the last request finishes. Set 0 to keep it alive until OpenClaw exits. When omitted, models.localModels.unloadAfterMs applies.",
+  "models.localModels":
+    "Settings for local model servers that OpenClaw starts (providers with localService) and the Windows app's Local AI (the llamacpp provider on a loopback address).",
+  "models.localModels.preloadOnChatOpen":
+    "Load a chat's local model when the chat opens, before the first message. Only for ordinary chats whose provider sets localService.healthUrl and sends no API key or headers, or whose model is the Windows app's Local AI.",
+  "models.localModels.preloadOnChatOpen.pluggedIn": "Preload while plugged in. Default: true.",
+  "models.localModels.preloadOnChatOpen.onBattery": "Preload while on battery. Default: true.",
+  "models.localModels.unloadAfterMs":
+    "Milliseconds after the last reply before an OpenClaw-started local model server stops; 0 never stops it. A provider's localService.idleStopMs takes precedence.",
+  "models.localModels.unloadAfterMs.pluggedIn": "Unload time while plugged in. Default: 0 (never).",
+  "models.localModels.unloadAfterMs.onBattery":
+    "Unload time while on battery. Default: 600000 (10 minutes).",
   "models.providers.*.request":
     "Optional request overrides for model-provider requests, including extra headers, auth overrides, proxy routing, TLS client settings, and optional allowPrivateNetwork for trusted self-hosted endpoints. Use these only when your upstream or enterprise network path requires transport customization.",
   "models.providers.*.request.headers":

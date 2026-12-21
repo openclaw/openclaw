@@ -56,6 +56,14 @@ function resolveProviderEntry(
   );
 }
 
+/** True when channels.modelByChannel can route a model for this channel, matched as turns match it. */
+export function hasChannelModelRoutes(cfg: OpenClawConfig, channel: string): boolean {
+  const routes = cfg.channels?.modelByChannel;
+  return Object.values((routes && resolveProviderEntry(routes, channel)) ?? {}).some((model) =>
+    Boolean(normalizeOptionalString(model)),
+  );
+}
+
 function buildChannelCandidates(
   params: Pick<
     ChannelModelOverrideParams,

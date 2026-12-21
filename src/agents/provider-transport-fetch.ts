@@ -367,6 +367,7 @@ export function buildGuardedModelFetch(
       beforeRequest: () => {
         assertAuthCurrent?.();
         claimTargetedProbeFetch(model, baseInit?.headers);
+        localServiceLease?.dispatched?.();
       },
       ...(policy ? { policy } : {}),
     };

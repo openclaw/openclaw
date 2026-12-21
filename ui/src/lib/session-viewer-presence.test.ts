@@ -6,14 +6,18 @@ import { pendingSetRequests, watchedGateway } from "./gateway-stores.test-suppor
 import { sessionViewerPresenceForGateway } from "./session-viewer-presence.ts";
 
 const SESSION_VIEWERS_SET_METHOD = "sessions.viewers.set";
+const SESSION_VIEWERS_FOCUSED_METHOD = "sessions.viewers.focused";
 const cleanups: Array<() => Promise<void>> = [];
 
-function createHello(mainSessionKey = "agent:main:main"): GatewayHelloOk {
+function createHello(
+  mainSessionKey = "agent:main:main",
+  methods = [SESSION_VIEWERS_SET_METHOD],
+): GatewayHelloOk {
   return {
     type: "hello-ok",
     protocol: 1,
     auth: { role: "operator", scopes: [] },
-    features: { methods: [SESSION_VIEWERS_SET_METHOD] },
+    features: { methods },
     snapshot: { sessionDefaults: { defaultAgentId: "main", mainKey: "main", mainSessionKey } },
   };
 }
@@ -264,6 +268,70 @@ it("threads the selected owner for a bare global viewer identity", async () => {
   await flushSync();
 
   expectDeclaration(harness, ["global"], "work");
+  store.unwatch(owner);
+  await flushSync();
+});
+
+it("reports each window focus on the chats on screen", async () => {
+  const harness = createGatewayHarness();
+  harness.setSnapshot({
+    ...harness.gateway.snapshot,
+    assistantAgentId: "work",
+    hello: createHello("global", [SESSION_VIEWERS_SET_METHOD, SESSION_VIEWERS_FOCUSED_METHOD]),
+  });
+  const { store, owner } = harness;
+  window.dispatchEvent(new Event("focus"));
+  expect(harness.request).not.toHaveBeenCalled();
+
+  store.watch(owner, ["global", "agent:main:other"]);
+  await flushSync();
+  harness.request.mockClear();
+  window.dispatchEvent(new Event("focus"));
+  window.dispatchEvent(new Event("focus"));
+  const focused = [
+    SESSION_VIEWERS_FOCUSED_METHOD,
+    { agentId: "work", sessionKeys: ["agent:main:other", "global"] },
+    expect.anything(),
+  ];
+  expect(harness.request.mock.calls).toEqual([focused, focused]);
+
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  window.dispatchEvent(new Event("focus"));
+  expect(harness.request).toHaveBeenCalledTimes(2);
+  store.unwatch(owner);
+  await flushSync();
+});
+
+it("reports a window focus to a Gateway whose hello does not list the request and logs a failed report", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const harness = createGatewayHarness();
+  const { store, owner } = harness;
+  store.watch(owner, ["agent:main:visible"]);
+  await flushSync();
+  harness.request.mockClear();
+  const failure = new Error("unknown method: sessions.viewers.focused");
+  harness.request.mockRejectedValueOnce(failure);
+
+  window.dispatchEvent(new Event("focus"));
+  await flushSync();
+
+  const focused = [
+    SESSION_VIEWERS_FOCUSED_METHOD,
+    { sessionKeys: ["agent:main:visible"] },
+    expect.anything(),
+  ];
+  expect(harness.request.mock.calls).toEqual([focused]);
+  expect(logged.mock.calls).toEqual([["[sessions] sessions.viewers.focused failed:", failure]]);
+
+  const dropped = createDeferred<never>();
+  harness.request.mockReturnValueOnce(dropped.promise);
+  window.dispatchEvent(new Event("focus"));
+  harness.setSnapshot({ ...harness.gateway.snapshot, phase: "reconnecting" });
+  dropped.reject(new Error("connection closed"));
+  await flushSync();
+
+  expect(harness.request.mock.calls).toEqual([focused, focused]);
+  expect(logged).toHaveBeenCalledOnce();
   store.unwatch(owner);
   await flushSync();
 });

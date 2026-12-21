@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { sleepWithAbort } from "@openclaw/retry";
+import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import {
   isChildProcessTreeAlive,
   isChildProcessTreeAliveAsync,
@@ -151,4 +151,27 @@ export function hasLocalServiceProcessExited(
   child: Pick<ChildProcess, "exitCode" | "signalCode">,
 ): boolean {
   return child.exitCode !== null || child.signalCode !== null;
+}
+
+export function toAbortError(signal?: AbortSignal | null): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const error = new Error("The operation was aborted.");
+  error.name = "AbortError";
+  return error;
+}
+
+export function throwIfAborted(signal?: AbortSignal | null): void {
+  if (signal?.aborted) {
+    throw toAbortError(signal);
+  }
+}
+
+export function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  throwIfAborted(signal);
+  if (!signal) {
+    return promise;
+  }
+  return racePromiseWithAbortSignal(promise, signal, toAbortError);
 }

@@ -2,19 +2,23 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
-import {
-  clampPositiveTimerTimeoutMs,
-  resolvePositiveTimerTimeoutMs,
-} from "@openclaw/normalization-core/number-coercion";
-import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
+import { resolvePositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
+import { sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import {
+  getRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshotMetadata,
+  registerRuntimeConfigSnapshotPreparer,
+} from "../config/runtime-snapshot.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
+import { onHostPowerSourceChange } from "../infra/host-power.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
+import { SsrFBlockedError } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -26,8 +30,22 @@ import {
 } from "../plugins/provider-auth-authority.js";
 import { shouldDetachChildForProcessTree } from "../process/child-process-tree.js";
 import { prepareOomScoreAdjustedSpawnPreservingExecEnv as prepareLocalServiceSpawn } from "../process/linux-oom-score.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
+import {
+  checkLocalAiRouterHealth,
+  isLocalAiRouter,
+  isSameOrigin,
+  resolveLocalAiModel,
+  resolvePublishedLocalAiRoute,
+  unloadIdleLocalAiModel,
+  unloadLocalAiModelsAtStop,
+  type LocalAiModel,
+  type LocalAiRoute,
+  type LocalAiRouterCallResult,
+} from "./llama-cpp-router.js";
+import { resolveLocalModelUnloadAfterMs, unloadAfterDependsOnPower } from "./local-model-policy.js";
 import {
   captureLocalServiceOutput,
   createLocalServiceError,
@@ -38,8 +56,11 @@ import {
   forceStopLocalServiceProcess,
   hasLocalServiceProcessExited,
   stopLocalServiceProcess,
+  throwIfAborted,
+  toAbortError,
   trackLocalServiceProcess,
   unrefLocalServiceOutput,
+  waitForAbort,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
 import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
@@ -49,13 +70,18 @@ import type {
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
 import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
-import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
+import {
+  setManagedProviderLocalServicesStop,
+  type ManagedProviderLocalServicesStopOptions,
+} from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
 const log = createSubsystemLogger("provider-local-service");
-const DEFAULT_READY_TIMEOUT_MS = 120_000;
+export const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 const PROBE_INTERVAL_MS = 250;
+// Node timers don't advance during sleep on Linux, so idle deadlines are wall-clock and rechecked.
+const IDLE_RECHECK_MS = 60_000;
 
 const SDK_PLATFORM_NAMES = new Map([
   ["android", "Android"],
@@ -82,19 +108,40 @@ type ModelWithProviderLocalService = {
 };
 
 type ManagedLocalService = {
+  providerId: string;
   origin?: string;
   process?: ManagedLocalServiceProcess;
   processStop?: Promise<void>;
   stopping?: { promise?: Promise<void> };
   starting?: Promise<void>;
   startupAbort?: AbortController;
+  /** The start's health checks are a chat-open preload's until a request joins the start. */
+  startupForChatPreload?: boolean;
   active: number;
   idleTimer?: NodeJS.Timeout;
+  idleSince?: number;
+  idleStopMs?: number;
   diagnostics?: LocalServiceDiagnostics;
+  /** The Windows app's Local AI model: OpenClaw unloads it from the app's router, starts nothing. */
+  localAi?: LocalAiModel;
+  localAiRoute?: LocalAiRoute;
+  localAiSent?: { authorization?: string };
+  localAiRouter?: Promise<boolean>;
+  firstUse?: object;
+  unloadFailed?: boolean;
+};
+
+export type LocalAiLease = {
+  release: (refused?: boolean) => void;
+  sent: (authorization?: string) => void;
 };
 
 const services = new Map<string, ManagedLocalService>();
+const localAiUnloads = new Map<string, Promise<boolean>>();
+const runHolds = new Map<string, number>();
 let exitHandlerInstalled = false;
+let idlePolicyWatchInstalled = false;
+let stopWatchingPowerSource: (() => void) | undefined;
 
 function syncServiceLifecycle() {
   setManagedProviderLocalServicesStop(
@@ -105,9 +152,14 @@ function syncServiceLifecycle() {
 
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
+  { forChatPreload }: Pick<ProviderLocalServiceTarget, "forChatPreload"> = {},
 ): AcquireConfiguredProviderLocalService {
   return async (target, signal) => {
-    const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
+    const resolved = resolveConfiguredProviderLocalServiceTarget(
+      getConfig(),
+      target,
+      forChatPreload,
+    );
     return resolved ? await ensureProviderLocalService(resolved, signal) : undefined;
   };
 }
@@ -153,7 +205,7 @@ export async function ensureModelProviderLocalService(
     }
   }
 
-  return await ensureProviderLocalServiceWithDiagnostics(
+  const lease = await ensureProviderLocalServiceWithDiagnostics(
     attachProviderAuthAuthority(
       {
         providerId: model.provider,
@@ -167,6 +219,138 @@ export async function ensureModelProviderLocalService(
     signal,
     diagnosticHeaders,
   );
+  if (lease) {
+    return lease;
+  }
+  const localAi = resolveSameOriginLocalAiModel(model);
+  if (!localAi) {
+    return undefined;
+  }
+  const authorization = headers?.get("authorization") ?? undefined;
+  const { release, sent } = await leaseLocalAiModel(localAi, signal);
+  return { release, dispatched: () => sent(authorization) };
+}
+
+function resolveSameOriginLocalAiModel(
+  model: Pick<Model, "provider" | "baseUrl" | "id">,
+): LocalAiModel | undefined {
+  const localAi = resolveLocalAiModel(readIdlePolicyConfig(), model.provider, model.id);
+  return localAi && isSameOrigin(model.baseUrl, localAi.baseUrl) ? localAi : undefined;
+}
+
+async function leaseLocalAiModel(
+  model: LocalAiModel,
+  signal?: AbortSignal | null,
+): Promise<LocalAiLease> {
+  const key = localAiKey(model);
+  for (let unloading = localAiUnloads.get(key); unloading; unloading = localAiUnloads.get(key)) {
+    await waitForAbort(unloading, signal);
+  }
+  throwIfAborted(signal);
+  installIdlePolicyWatch();
+  const counted = services.get(key);
+  const managed: ManagedLocalService = counted ?? {
+    providerId: model.provider,
+    active: 0,
+    origin: URL.parse(model.baseUrl)?.origin,
+  };
+  services.set(key, managed);
+  const firstUse = counted ? undefined : {};
+  managed.firstUse = firstUse;
+  syncServiceLifecycle();
+  managed.localAi = model;
+  managed.localAiRoute = resolvePublishedLocalAiRoute(readIdlePolicyConfig(), model);
+  managed.unloadFailed = undefined;
+  clearIdleTimer(managed);
+  managed.active += 1;
+  let released = false;
+  return {
+    sent: (authorization) => {
+      managed.localAiSent = { authorization };
+      if (!managed.localAiRouter && managed.localAiRoute) {
+        managed.localAiRouter = isLocalAiRouter(managed.localAiRoute, authorization);
+      }
+    },
+    release: (refused = false) => {
+      if (released) {
+        return;
+      }
+      released = true;
+      managed.active -= 1;
+      if (
+        (refused && firstUse && managed.firstUse === firstUse) ||
+        (managed.active === 0 && !managed.localAiSent)
+      ) {
+        forgetLocalAiModel(key, managed);
+        return;
+      }
+      scheduleIdleStop(key, managed, {});
+    },
+  };
+}
+
+export async function leaseHealthyLocalAiModel(
+  model: LocalAiModel,
+  prepare: (signal?: AbortSignal) => Promise<LocalAiRouterCallResult>,
+  signal?: AbortSignal,
+): Promise<{ lease: LocalAiLease } | { skip: string }> {
+  const checked = await prepare(signal);
+  if ("skip" in checked) {
+    return checked;
+  }
+  if (!(await checkLocalAiRouterHealth(checked.call, signal))) {
+    return { skip: "the local server did not pass its health check" };
+  }
+  return { lease: await leaseLocalAiModel(model, signal) };
+}
+
+function localAiKey(model: LocalAiModel): string {
+  return JSON.stringify({
+    localAi: model.provider,
+    origin: new URL(model.baseUrl).origin,
+    model: model.id,
+  });
+}
+
+/**
+ * Keeps a model's managed service, or the Windows app's Local AI model, loaded across an agent
+ * run, including tool calls.
+ */
+export function holdModelProviderLocalService(
+  model: Pick<Model, "provider" | "baseUrl" | "id">,
+): (() => void) | undefined {
+  const service = getModelProviderLocalService(model);
+  const localAi = service ? undefined : resolveSameOriginLocalAiModel(model);
+  let key: string;
+  if (service) {
+    key = localServiceKey(model.provider, service, resolveHealthUrl(service, model.baseUrl));
+  } else if (localAi) {
+    key = localAiKey(localAi);
+  } else {
+    return undefined;
+  }
+  runHolds.set(key, (runHolds.get(key) ?? 0) + 1);
+  const held = services.get(key);
+  if (held) {
+    clearIdleTimer(held);
+  }
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (runHolds.get(key) ?? 1) - 1;
+    if (remaining > 0) {
+      runHolds.set(key, remaining);
+      return;
+    }
+    runHolds.delete(key);
+    const managed = services.get(key);
+    if (managed) {
+      scheduleIdleStop(key, managed, service ?? {});
+    }
+  };
 }
 
 export async function ensureProviderLocalService(
@@ -217,13 +401,18 @@ async function acquireProviderLocalService(
   const outputHeaders = diagnosticHeaders ?? healthHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
+  installIdlePolicyWatch();
   let current = services.get(key);
   while (current?.stopping) {
     await waitForAbort(stopManagedService(key, current, "reacquire"), signal);
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0, origin: URL.parse(target.baseUrl)?.origin };
+  const managed = current ?? {
+    providerId: target.providerId,
+    active: 0,
+    origin: URL.parse(target.baseUrl)?.origin,
+  };
   services.set(key, managed);
   syncServiceLifecycle();
   clearIdleTimer(managed);
@@ -276,22 +465,35 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
+          ? await probeHealth(
+              healthUrl,
+              healthHeaders,
+              signal,
+              assertAuthCurrent,
+              target.forChatPreload,
+            )
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
       if (
         !managed.starting &&
         currentProcess &&
-        (healthy || currentProcess.issuedLeases > 0) &&
+        (healthy || currentProcess.issuedLeases > 0 || target.forChatPreload) &&
         managed.process === currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
       ) {
+        // Another caller's lease keeps an unhealthy child running. A preload neither loads
+        // anything into nor restarts a running child that fails its check.
+        if (target.forChatPreload && !healthy) {
+          release();
+          return undefined;
+        }
         return leaseFor(currentProcess);
       }
       if (!managed.starting) {
         ownsStartup = true;
+        managed.startupForChatPreload = target.forChatPreload;
         const startup = {
           key,
           provider: target.providerId,
@@ -314,9 +516,20 @@ async function acquireProviderLocalService(
             },
           );
         });
+      } else if (!target.forChatPreload) {
+        // A request joined a preload's start: its remaining checks are the request's.
+        managed.startupForChatPreload = undefined;
       }
       await waitForAbort(managed.starting, signal);
       ownsStartup = false;
+      // A request's checks may have passed this start; a preload needs its own check to pass.
+      if (
+        target.forChatPreload &&
+        !(await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent, true))
+      ) {
+        release();
+        return undefined;
+      }
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
       return leaseFor(
@@ -334,6 +547,10 @@ async function acquireProviderLocalService(
       if (abortingStartup && managed.active === 0) {
         managed.startupAbort?.abort(toAbortError(signal));
         await stopManagedService(key, managed, "startup-aborted");
+      }
+    } else if (target.forChatPreload && error instanceof SsrFBlockedError) {
+      if (ownsStartup && managed.active === 0) {
+        await stopManagedService(key, managed, "startup-failed");
       }
     } else if (!credentialRevoked || ownsStartup) {
       await stopManagedService(key, managed, "startup-failed");
@@ -353,10 +570,34 @@ function assertCurrentServiceAcquisition(
   }
 }
 
-export async function stopManagedProviderLocalServices(): Promise<void> {
-  await Promise.all(
-    [...services].map(([key, managed]) => stopManagedService(key, managed, "host-shutdown")),
-  );
+export async function stopManagedProviderLocalServices(
+  options?: ManagedProviderLocalServicesStopOptions,
+): Promise<void> {
+  const entries = [...services];
+  const published = getRuntimeConfigSnapshot();
+  const generation = getRuntimeConfigSnapshotMetadata();
+  const localAi = options?.unloadLocalAiModels
+    ? entries.flatMap(([key, managed]) =>
+        managed.localAi && managed.localAiSent && managed.localAiRouter
+          ? [
+              {
+                model: managed.localAi,
+                route: published
+                  ? resolvePublishedLocalAiRoute(published, managed.localAi)
+                  : managed.localAiRoute,
+                generation,
+                authorization: managed.localAiSent.authorization,
+                unloading: localAiUnloads.get(key),
+                router: managed.localAiRouter,
+              },
+            ]
+          : [],
+      )
+    : [];
+  await Promise.all([
+    ...entries.map(([key, managed]) => stopManagedService(key, managed, "host-shutdown")),
+    unloadLocalAiModelsAtStop(localAi),
+  ]);
 }
 
 export function getManagedProviderLocalServiceDiagnosticsForTest(): LocalServiceDiagnostics[] {
@@ -365,7 +606,10 @@ export function getManagedProviderLocalServiceDiagnosticsForTest(): LocalService
     .filter((value): value is LocalServiceDiagnostics => value !== undefined);
 }
 
-function resolveHealthUrl(service: ModelProviderLocalServiceConfig, baseUrl: string): string {
+export function resolveHealthUrl(
+  service: ModelProviderLocalServiceConfig,
+  baseUrl: string,
+): string {
   return service.healthUrl?.trim() || `${baseUrl.replace(/\/+$/, "")}/models`;
 }
 
@@ -411,6 +655,7 @@ async function probeHealth(
   headers: HeadersInit | undefined,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
+  forChatPreload = false,
 ): Promise<boolean> {
   throwIfAborted(signal);
   const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
@@ -426,8 +671,11 @@ async function probeHealth(
       init: { headers: egressHeaders },
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
-      policy: { allowPrivateNetwork: true },
-      maxRedirects: 20,
+      policy: forChatPreload
+        ? { allowedOrigins: [new URL(url).origin] }
+        : { allowPrivateNetwork: true },
+      maxRedirects: forChatPreload ? 0 : 20,
+      requireDirectLoopback: forChatPreload,
       capture: false,
       beforeRequest: () => {
         try {
@@ -440,7 +688,7 @@ async function probeHealth(
     });
     return guarded.response.ok;
   } catch (error) {
-    if (credentialRevoked) {
+    if (credentialRevoked || (forChatPreload && error instanceof SsrFBlockedError)) {
       throw error;
     }
     if (signal?.aborted) {
@@ -465,7 +713,22 @@ async function startAndWaitForLocalService(params: {
 }): Promise<void> {
   const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
     params;
-  const healthy = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
+  const probeStartupHealth = async () => {
+    const forChatPreload = managed.startupForChatPreload;
+    try {
+      return await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent, forChatPreload);
+    } catch (error) {
+      if (
+        !forChatPreload ||
+        managed.startupForChatPreload ||
+        !(error instanceof SsrFBlockedError)
+      ) {
+        throw error;
+      }
+      return await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
+    }
+  };
+  const healthy = await probeStartupHealth();
   assertCurrentServiceAcquisition(key, managed, signal);
   if (healthy) {
     return;
@@ -534,7 +797,7 @@ async function startAndWaitForLocalService(params: {
   );
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
+    if (await probeStartupHealth()) {
       diagnostics.readyAt = Date.now();
       unrefLocalServiceOutput(child);
       log.info(
@@ -555,43 +818,199 @@ async function startAndWaitForLocalService(params: {
 function scheduleIdleStop(
   key: string,
   managed: ManagedLocalService,
-  service: ModelProviderLocalServiceConfig,
+  service: Pick<ModelProviderLocalServiceConfig, "idleStopMs">,
 ) {
-  if (managed.stopping || services.get(key) !== managed) {
+  if (managed.stopping || services.get(key) !== managed || managed.active > 0) {
     return;
   }
-  const idleStopMs = clampPositiveTimerTimeoutMs(service.idleStopMs);
-  if (managed.active > 0) {
-    return;
-  }
-  if (!managed.process) {
+  if (!managed.process && !managed.localAi) {
     if (!managed.starting) {
       services.delete(key);
       syncServiceLifecycle();
     }
     return;
   }
-  if (idleStopMs === undefined) {
+  managed.idleStopMs = service.idleStopMs;
+  if (runHolds.has(key)) {
     return;
   }
+  managed.idleSince = Date.now();
+  const config = readIdlePolicyConfig();
+  if (retireUnpublishedLocalAi(key, managed, config)) {
+    return;
+  }
+  syncPowerSourceWatch(config);
+  armIdleStop(key, managed, config);
+}
+
+function armIdleStop(key: string, managed: ManagedLocalService, config: OpenClawConfig) {
+  if (managed.idleTimer) {
+    clearTimeout(managed.idleTimer);
+    managed.idleTimer = undefined;
+  }
+  if (managed.idleSince === undefined || localAiUnloads.has(key)) {
+    return;
+  }
+  const unloadAfterMs =
+    resolveIdleStopMs(managed, config) ?? resolveLocalModelUnloadAfterMs(config);
+  if (unloadAfterMs <= 0) {
+    return;
+  }
+  const remainingMs = managed.idleSince + unloadAfterMs - Date.now();
+  if (remainingMs <= 0) {
+    if (managed.localAi) {
+      unloadIdleLocalAi(key, managed, managed.localAi, managed.idleSince, config);
+      return;
+    }
+    void stopManagedService(key, managed, "idle").catch((error: unknown) => {
+      log.warn("idle local model service shutdown failed", {
+        error: toErrorObject(error, "Local model service shutdown failed").message,
+      });
+    });
+    return;
+  }
+  armIdleCheck(key, managed, Math.min(remainingMs, IDLE_RECHECK_MS));
+}
+
+function armIdleCheck(key: string, managed: ManagedLocalService, delayMs: number) {
   managed.idleTimer = runInDetachedAsyncContext(() =>
-    setTimeout(() => {
-      if (managed.active === 0) {
-        void stopManagedService(key, managed, "idle").catch((error: unknown) => {
-          log.warn("idle local model service shutdown failed", {
-            error: toErrorObject(error, "Local model service shutdown failed").message,
-          });
-        });
-      }
-    }, idleStopMs),
+    setTimeout(() => armIdleStop(key, managed, readIdlePolicyConfig()), delayMs),
   );
   managed.idleTimer.unref();
+}
+
+/** Asks the Windows app's router to unload an idle Local AI model; retries each minute on failure. */
+function unloadIdleLocalAi(
+  key: string,
+  managed: ManagedLocalService,
+  model: LocalAiModel,
+  idleSince: number,
+  config: OpenClawConfig,
+) {
+  const unloading = (managed.localAiRouter ?? Promise.resolve(false))
+    .then(
+      (router) =>
+        !router ||
+        unloadIdleLocalAiModel(
+          config,
+          model,
+          managed.localAiSent?.authorization,
+          Date.now() - idleSince,
+          managed.unloadFailed === true,
+        ),
+    )
+    .then((unloaded) => {
+      localAiUnloads.delete(key);
+      if (services.get(key) === managed) {
+        if (unloaded) {
+          forgetLocalAiModel(key, managed);
+        } else {
+          managed.unloadFailed = true;
+          armIdleCheck(key, managed, IDLE_RECHECK_MS);
+        }
+      }
+      return unloaded;
+    });
+  localAiUnloads.set(key, unloading);
+}
+
+/** An idle Local AI model whose provider the published config no longer routes is forgotten. */
+function retireUnpublishedLocalAi(
+  key: string,
+  managed: ManagedLocalService,
+  published: OpenClawConfig,
+): boolean {
+  if (
+    !managed.localAi ||
+    managed.idleSince === undefined ||
+    resolvePublishedLocalAiRoute(published, managed.localAi)
+  ) {
+    return false;
+  }
+  forgetLocalAiModel(key, managed);
+  return true;
+}
+
+function forgetLocalAiModel(key: string, managed: ManagedLocalService) {
+  clearIdleTimer(managed);
+  services.delete(key);
+  syncServiceLifecycle();
+}
+
+// Read the provider's current idleStopMs so edits reach idle servers; unconfigured providers keep the lease value.
+function resolveIdleStopMs(managed: ManagedLocalService, config: OpenClawConfig) {
+  const configured = config.models?.providers?.[managed.providerId]?.localService;
+  return configured ? configured.idleStopMs : managed.idleStopMs;
+}
+
+function rearmIdleServices() {
+  const published = getRuntimeConfigSnapshot();
+  const config = published ?? {};
+  syncPowerSourceWatch(config);
+  for (const [key, managed] of services) {
+    // Without a published config, a Local AI model's route is unknown: leave it as it is.
+    if (managed.localAi && !published) {
+      continue;
+    }
+    if (!retireUnpublishedLocalAi(key, managed, config)) {
+      armIdleStop(key, managed, config);
+    }
+  }
+}
+
+function readIdlePolicyConfig(): OpenClawConfig {
+  return getRuntimeConfigSnapshot() ?? {};
+}
+
+function syncPowerSourceWatch(config: OpenClawConfig) {
+  const follows =
+    unloadAfterDependsOnPower(config) &&
+    [...services.values()].some(
+      (managed) =>
+        managed.idleSince !== undefined && resolveIdleStopMs(managed, config) === undefined,
+    );
+  if (follows) {
+    stopWatchingPowerSource ??= onHostPowerSourceChange(rearmIdleServices);
+  } else {
+    stopWatchingPowerSource?.();
+    stopWatchingPowerSource = undefined;
+  }
+}
+
+function installIdlePolicyWatch() {
+  if (idlePolicyWatchInstalled) {
+    return;
+  }
+  idlePolicyWatchInstalled = true;
+  // A provider edit can change a Local AI model's route without a new unload time.
+  let generation = getRuntimeConfigSnapshotMetadata();
+  sessionChanges.subscribeFacts((change) => {
+    const published = getRuntimeConfigSnapshot();
+    const next = getRuntimeConfigSnapshotMetadata();
+    if (!("all" in change) || !published || next === generation) {
+      return;
+    }
+    generation = next;
+    for (const managed of services.values()) {
+      if (managed.localAi) {
+        managed.localAiRoute = resolvePublishedLocalAiRoute(published, managed.localAi);
+      }
+    }
+  });
+  // Preparers run before publication; read the snapshot once it has published.
+  registerRuntimeConfigSnapshotPreparer(() => {
+    queueMicrotask(rearmIdleServices);
+  });
 }
 
 function clearIdleTimer(managed: ManagedLocalService) {
   if (managed.idleTimer) {
     clearTimeout(managed.idleTimer);
     managed.idleTimer = undefined;
+  }
+  if (managed.idleSince !== undefined) {
+    managed.idleSince = undefined;
+    syncPowerSourceWatch(readIdlePolicyConfig());
   }
 }
 
@@ -678,34 +1097,11 @@ function installExitHandler() {
   });
 }
 
-function toAbortError(signal?: AbortSignal | null): Error {
-  if (signal?.reason instanceof Error) {
-    return signal.reason;
-  }
-  const error = new Error("The operation was aborted.");
-  error.name = "AbortError";
-  return error;
-}
-
-function throwIfAborted(signal?: AbortSignal | null): void {
-  if (signal?.aborted) {
-    throw toAbortError(signal);
-  }
-}
-
 function isAbortForSignal(error: unknown, signal?: AbortSignal | null): boolean {
   return (
     Boolean(signal?.aborted) &&
     (error === signal?.reason || (error instanceof Error && error.name === "AbortError"))
   );
-}
-
-function waitForAbort<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
-  throwIfAborted(signal);
-  if (!signal) {
-    return promise;
-  }
-  return racePromiseWithAbortSignal(promise, signal, toAbortError);
 }
 
 function waitForSpawnResult(
