@@ -1339,15 +1339,14 @@ private struct WatchChatComposer: View {
                 self.onComposeMessage()
             } label: {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 5) {
                         self.composeIcon
-                        Text("Write…")
-                            .font(WatchClawType.body(size: 14, weight: .semibold))
-                            .lineLimit(1)
+                        self.composeTitle
                     }
+                    self.composeTitle
                     self.composeIcon
                 }
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 4)
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .background {
                     watchPanelBackground(Capsule(), fill: WatchClawStyle.raised)
@@ -1388,6 +1387,12 @@ private struct WatchChatComposer: View {
             .buttonStyle(.plain)
             .accessibilityLabel(self.voiceButtonAccessibilityLabel)
         }
+    }
+
+    private var composeTitle: some View {
+        Text("Write…")
+            .font(WatchClawType.body(size: 14, weight: .semibold))
+            .lineLimit(1)
     }
 
     private var composeIcon: some View {
