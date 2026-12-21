@@ -70,10 +70,12 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const beforeWebPushOpenClawIdGrants =
     withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
   add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
+  const beforeSubagentMaintenanceProtectedWithWebPushGrants =
+    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
   add(
     "state-before-subagent-maintenance-protected-with-web-push-grants",
     "state",
-    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL),
+    beforeSubagentMaintenanceProtectedWithWebPushGrants,
   );
   const beforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
     beforeWebPushOpenClawIdGrants,
@@ -179,6 +181,10 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
       );
       for (const [era, schema] of [
         ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
+        [
+          "before-subagent-maintenance-protected-with-web-push-grants",
+          beforeSubagentMaintenanceProtectedWithWebPushGrants,
+        ],
         ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
         ["before-session-inbox", beforeSessionInbox],
         ["before-workshop-activity", beforeWorkshopActivity],
