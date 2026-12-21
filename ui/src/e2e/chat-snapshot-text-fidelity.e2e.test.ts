@@ -192,6 +192,15 @@ suite.define(() => {
                 landed.every((row) => Math.abs(row.y - landed.at(-1)!.y) <= 1),
                 JSON.stringify(result),
               ).toBe(true);
+              const end = await page.locator(".chat-thread").evaluate((thread) => {
+                const padding = Number.parseFloat(getComputedStyle(thread).paddingBottom);
+                return thread.getBoundingClientRect().top + thread.clientHeight - padding;
+              });
+              const last = landed.at(-1)!;
+              expect(Math.abs(last.y + last.height - end)).toBeLessThanOrEqual(1);
+              if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+                await page.screenshot({ path: path.join(suite.artifactDir, "cached-end.png") });
+              }
             }
             expect(
               await page
