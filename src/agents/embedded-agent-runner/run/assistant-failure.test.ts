@@ -235,6 +235,55 @@ async function streamIncompleteMistralResponseOverLoopback() {
 
 describe("handleEmbeddedAssistantFailure", () => {
   it.each([
+    { code: "model_not_supported", attempts: ["github-copilot/mock-1", "groq/mock-2"] },
+    { code: "unknown_parameter", attempts: ["github-copilot/mock-1"] },
+  ])("routes Copilot HTTP 400 code $code to the right model", async ({ code, attempts }) => {
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({ pluginId: "github-copilot", artifactBasename: "index.js" });
+    const { api, providers } = createCapturedPluginRegistration({ id: "github-copilot" });
+    plugin.register?.(api);
+    const owner = providers.find((candidate) => candidate.id === "github-copilot");
+    assert(owner);
+    const input = makeAssistantFailureInput(
+      buildEmbeddedRunnerAssistant({ provider: "github-copilot", model: "mock-1" }),
+    );
+    input.providerOwner = owner;
+    setAttempt(
+      input,
+      buildEmbeddedRunnerAssistant({
+        provider: "github-copilot",
+        model: "mock-1",
+        stopReason: "error",
+        errorMessage: "400 The requested model is not supported.",
+        errorCode: code,
+        errorType: "invalid_request_error",
+      }),
+    );
+    const seen: string[] = [];
+    const run = runWithModelFallback({
+      cfg: createModelFallbackConfig("github-copilot/mock-1", ["groq/mock-2"]),
+      provider: "github-copilot",
+      model: "mock-1",
+      skipAuthProfileRuntime: true,
+      run: async (provider, model) => {
+        seen.push(`${provider}/${model}`);
+        if (provider === "github-copilot") {
+          await handleEmbeddedAssistantFailure(input);
+        }
+        return "fallback complete";
+      },
+    });
+    if (code === "model_not_supported") {
+      expect((await run).result).toBe("fallback complete");
+      expect(input.failover.advanceAuthProfile).toHaveBeenCalledOnce();
+    } else {
+      await expect(run).rejects.toThrow();
+    }
+    expect(seen).toEqual(attempts);
+  });
+
+  it.each([
     "404 model not found",
     "404 model_not_found",
     "model-not-found",

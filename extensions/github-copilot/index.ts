@@ -502,6 +502,8 @@ export default definePluginEntry({
       loginOAuth: loginGithubCopilotOAuth,
       refreshOAuth: async (credential) => refreshGithubCopilotOAuth(credential),
       buildAuthDoctorHint: buildGithubCopilotAuthDoctorHint,
+      classifyFailoverReason: ({ status, code }) =>
+        status === 400 && code === "model_not_supported" ? "model_not_found" : undefined,
       wrapStreamFn: wrapCopilotProviderStream,
       wrapSimpleCompletionStreamFn: wrapCopilotSimpleCompletionStream,
       buildReplayPolicy: buildGithubCopilotReplayPolicy,
