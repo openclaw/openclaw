@@ -75,6 +75,7 @@ import {
 import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
+  hasRecordedCollectorResult,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
@@ -209,11 +210,7 @@ export async function resolveEmbeddedRunTerminal(input: {
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
     });
-  // A recorded structured_output is the collector's result; its run ends without closing text.
-  const collectorResultRecorded = attempt.toolMetas.some(
-    (entry) =>
-      entry.toolName === "structured_output" && entry.terminate === true && entry.isError !== true,
-  );
+  const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
     replyExpectation === "result-required" &&
     !collectorResultRecorded &&

@@ -414,6 +414,30 @@ describe("runEmbeddedAgent incomplete-turn safety", () => {
     },
   );
 
+  it("treats a recorded structured_output as terminal when Codex projects read last without call IDs", () => {
+    const outputAssistant = toolAssistant(["tool_2", "structured_output"]);
+    const readAssistant = toolAssistant(["tool_1", "read"]);
+    const attempt = makeAttempt({
+      assistantTexts: [],
+      toolMetas: [
+        { toolName: "structured_output", terminate: true, isError: false },
+        { toolName: "read", isError: false },
+      ],
+      itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+      messagesSnapshot: [
+        { role: "user", content: "Collect the answer.", timestamp: 0 },
+        outputAssistant,
+        makeTextToolResult("tool_2", "structured_output", "recorded", false, 1),
+        readAssistant,
+        makeTextToolResult("tool_1", "read", "file text", false, 2),
+      ],
+      lastAssistant: readAssistant,
+      currentAttemptAssistant: readAssistant,
+    });
+
+    expect(resolveSettledToolBatchEvidence(attempt).intentionalTermination).toBe(true);
+  });
+
   it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
     ["async tool", { toolMetas: [{ toolName: "exec", isError: true, asyncStarted: true }] }],
     [
