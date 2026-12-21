@@ -14,6 +14,7 @@ import {
   writeSessionSqliteMigrationManifest,
   type SessionSqliteMigrationMove,
 } from "../infra/session-sqlite-migration-manifest.js";
+import { withSqliteSnapshotReuse } from "../infra/sqlite-snapshot-reuse.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { UPDATE_CAPTURE_PRIVACY_MARKER } from "../infra/update-capture-privacy-marker.js";
 import {
@@ -21,6 +22,7 @@ import {
   finishUpdateRun,
   recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
+import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runDoctorLintCli } from "./doctor-lint.js";
@@ -99,9 +101,8 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
     await withOpenClawTestState({ label: "recovery-usage-bounded" }, async (state) => {
       fs.mkdirSync(state.statePath("state"), { recursive: true });
       if (reason === "metadata-byte-limit") {
-        fs.mkdirSync(state.statePath("git-install", "releases"), { recursive: true });
         fs.writeFileSync(
-          state.statePath("git-install", "releases", ".trial"),
+          state.statePath("state", "openclaw.sqlite"),
           Buffer.alloc(3 * 1024 * 1024),
         );
       }
@@ -133,7 +134,7 @@ it.each(["entry-limit", "metadata-byte-limit", "time-limit"] as const)(
   },
 );
 
-it("reads update history when the state database exceeds the metadata budget", async () => {
+it("reads update history from a large live state database only for status", async () => {
   await withOpenClawTestState(
     { label: "recovery-usage-large-db", applyEnv: true },
     async (state) => {
@@ -171,9 +172,18 @@ it("reads update history when the state database exceeds the metadata budget", a
       expect(fs.statSync(database).size).toBeGreaterThan(2 * 1024 * 1024);
       using scanClock = vi.spyOn(performance, "now");
       scanClock.mockReturnValue(0);
-      const usage = await collectRecoveryDiskUsage({ cfg: {}, env: state.env });
-      expect(usage.incomplete, usage.incompleteReasons.join(", ")).toBe(false);
-      expect(usage.total.retirable).toEqual({ count: 1, logicalBytes: 11 });
+      const status = await withLiveStateReads(() =>
+        collectRecoveryDiskUsage({ cfg: {}, env: state.env }),
+      );
+      expect(status.incomplete, status.incompleteReasons.join(", ")).toBe(false);
+      expect(status.total.retirable).toEqual({ count: 1, logicalBytes: 11 });
+      const doctor = await withSqliteSnapshotReuse(() =>
+        collectRecoveryDiskUsage({ cfg: {}, env: state.env }),
+      );
+      expect(doctor.incompleteReasons).toEqual(
+        expect.arrayContaining(["metadata-byte-limit", "eligibility-not-verified"]),
+      );
+      expect(doctor.total.retirable).toEqual({ count: 0, logicalBytes: 0 });
     },
   );
 });
