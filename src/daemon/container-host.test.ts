@@ -50,9 +50,9 @@ const toolboxEnv = {
   XDG_RUNTIME_DIR: distroboxTestEnv.XDG_RUNTIME_DIR,
 };
 
-function enterToolbox(containerEnv = podmanContainerEnv) {
-  runFiles.set("/run/.containerenv", containerEnv);
-  runFiles.set("/run/.toolboxenv", "");
+function enterToolbox() {
+  runFiles.set("/run/.containerenv", podmanContainerEnv);
+  runFiles.set("/run/.toolbxenv", "");
 }
 
 function block(
@@ -109,6 +109,16 @@ describe("resolveContainerHostServiceBlock", () => {
       "Run the node in the container instead, with the same Gateway connection options: openclaw node run",
     );
   });
+
+  it.each(["/run/.toolbxenv", "/run/.toolboxenv"])(
+    "identifies a sanitized, unnamed Toolbx by %s only with a shared manager",
+    async (marker) => {
+      runFiles.set(marker, "");
+      expect((await block({}))?.message).toContain("inside the Toolbx container.");
+      setHostUserRuntime("private");
+      expect(await block({})).toBeUndefined();
+    },
+  );
 
   it("keeps the active profile in the suggested run command", async () => {
     const result = await block({ ...distroboxTestEnv, OPENCLAW_PROFILE: "work" });
@@ -182,6 +192,21 @@ describe("resolveContainerHostServiceBlock", () => {
     },
   );
 
+  it("does not turn a space-prefixed bus entry into a working private endpoint", async () => {
+    setHostUserRuntime("private");
+    resolveSystemdUserTransport.mockImplementation(async (env: NodeJS.ProcessEnv) => {
+      const address = env.DBUS_SESSION_BUS_ADDRESS?.trim();
+      return address?.split(";").some((entry) => entry.startsWith("unix:"))
+        ? selectTestTransport(env)
+        : undefined;
+    });
+    const result = await block({
+      ...distroboxTestEnv,
+      DBUS_SESSION_BUS_ADDRESS: `unknown:; ${boxSessionBusAddress};${hostUserBusAddress}`,
+    });
+    expect(result?.message).toContain("Gateway install blocked");
+  });
+
   it("allows shells that carried container variables out to the host", async () => {
     setHostUserRuntime("absent");
     enterToolbox();
@@ -237,13 +262,12 @@ describe("resolveContainerHostServiceBlock", () => {
     expect(await block(distroboxTestEnv)).toBe(undefined);
   });
 
-  it("ignores relative tool paths and a Toolbx container without a recorded name", async () => {
-    enterToolbox();
+  it("ignores relative distrobox paths and Toolbx variables without a marker", async () => {
+    runFiles.set("/run/.containerenv", podmanContainerEnv);
     expect(await block({ ...distroboxTestEnv, DISTROBOX_ENTER_PATH: "distrobox-enter" })).toBe(
       undefined,
     );
 
-    enterToolbox('engine="podman"\n');
     expect(await block(toolboxEnv)).toBe(undefined);
   });
 });

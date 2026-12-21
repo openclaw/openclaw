@@ -585,12 +585,12 @@ describe("installTestEnv", () => {
   );
 
   it.each(["live-aware", "hermetic"] as const)(
-    "isolates and restores distrobox and Toolbx variables in %s mode",
+    "isolates and restores container and session bus variables in %s mode",
     async (mode) => {
       const containerEnv = {
         DISTROBOX_ENTER_PATH: "/usr/bin/distrobox-enter",
         CONTAINER_ID: "dev-box",
-        TOOLBOX_PATH: "/usr/bin/toolbox",
+        DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
       };
       setEnv(containerEnv);
 

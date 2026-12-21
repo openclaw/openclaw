@@ -6,18 +6,14 @@ import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
 
 type ContainerHost = {
   tool: "distrobox" | "Toolbx";
-  name: string;
+  name: string | undefined;
 };
 
 const PODMAN_CONTAINER_ENV = "/run/.containerenv";
 const DISTROBOX_PROFILE = "/etc/profile.d/distrobox_profile.sh";
-const TOOLBOX_ENV = "/run/.toolboxenv";
 const HOST_ROOT = "/run/host";
 
 function readToolboxName(): string | undefined {
-  if (!existsSync(TOOLBOX_ENV)) {
-    return undefined;
-  }
   try {
     return /^name="([^"\n]*)"$/m.exec(readFileSync(PODMAN_CONTAINER_ENV, "utf8"))?.[1]?.trim();
   } catch {
@@ -59,15 +55,15 @@ async function probeTransport(env: NodeJS.ProcessEnv) {
 }
 
 async function answeringEndpoint(env: NodeJS.ProcessEnv, address: string) {
-  const entries = address
-    .split(";")
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const entries = address.split(";").filter(Boolean);
   if (entries.length < 2) {
     return entries[0];
   }
   for (const entry of entries) {
-    const single = await probeTransport({ ...env, DBUS_SESSION_BUS_ADDRESS: entry });
+    const single = await probeTransport({
+      ...env,
+      DBUS_SESSION_BUS_ADDRESS: entry === entry.trim() ? entry : `;${entry};`,
+    });
     if (single?.kind === "session-bus") {
       return entry;
     }
@@ -96,13 +92,11 @@ async function reachesHostUserManager(env: NodeJS.ProcessEnv): Promise<boolean> 
 async function resolveContainerHost(env: NodeJS.ProcessEnv): Promise<ContainerHost | null> {
   const enterPath = env.DISTROBOX_ENTER_PATH?.trim();
   const containerId = env.CONTAINER_ID?.trim();
-  const toolboxPath = env.TOOLBOX_PATH?.trim();
   let host: ContainerHost | null = null;
   if (containerId && (enterPath?.startsWith("/") || existsSync(DISTROBOX_PROFILE))) {
     host = { tool: "distrobox", name: containerId };
-  } else if (toolboxPath?.startsWith("/")) {
-    const name = readToolboxName();
-    host = name ? { tool: "Toolbx", name } : null;
+  } else if (existsSync("/run/.toolbxenv") || existsSync("/run/.toolboxenv")) {
+    host = { tool: "Toolbx", name: readToolboxName() };
   }
   return host && (await reachesHostUserManager(env)) ? host : null;
 }
@@ -121,9 +115,10 @@ export async function resolveContainerHostServiceBlock(params: {
     return undefined;
   }
   const noun = params.service === "gateway" ? "Gateway" : "Node";
+  const name = host.name ? ` "${host.name}"` : "";
   return {
     message:
-      `${noun} install blocked: OpenClaw is running inside the ${host.tool} container "${host.name}". ` +
+      `${noun} install blocked: OpenClaw is running inside the ${host.tool} container${name}. ` +
       "This container shares the host's systemd user manager, so the service would run on the host, outside the container.",
     hints: [
       params.service === "gateway"

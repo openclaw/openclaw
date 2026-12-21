@@ -1001,7 +1001,7 @@ describe("finalizeSetupWizard", () => {
       setHostUserRuntime("absent");
     });
 
-    it.each([undefined, true])(
+    it.each([undefined, true, false])(
       "points recovery at the foreground gateway when installDaemon is %s",
       async (installDaemon) => {
         await withMockedPlatform("linux", async () => {
@@ -1012,7 +1012,12 @@ describe("finalizeSetupWizard", () => {
           });
 
           expect(gatewayServiceInstall).not.toHaveBeenCalled();
-          expectNoteContains(prompter, "Gateway install blocked", "Gateway service");
+          if (installDaemon === false) {
+            expectNoteNotContains(prompter, "Gateway install blocked");
+            expectNoCalls(readSystemdUserLingerStatus, gatewayServiceRestart, startGatewayService);
+          } else {
+            expectNoteContains(prompter, "Gateway install blocked", "Gateway service");
+          }
           expectNoteContains(prompter, "Start now: openclaw gateway run", "Gateway");
           expectNoteNotContains(prompter, "openclaw gateway install --force");
           expectNoteNotContains(prompter, "openclaw onboard --install-daemon");

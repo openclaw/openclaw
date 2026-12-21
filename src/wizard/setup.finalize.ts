@@ -127,6 +127,7 @@ export type GatewayServiceSetupOutcome =
 function buildGatewayRecoveryProjection(params: {
   gateway: GatewayServiceSetupOutcome;
   reachable: boolean;
+  omitInstallHint?: boolean;
   serviceLabel?: string;
 }): {
   detail: string;
@@ -175,7 +176,7 @@ function buildGatewayRecoveryProjection(params: {
           command: formatCliCommand("openclaw gateway run"),
         });
   const summary = [notDetected, startGuidance].join(" ");
-  if (gateway.reason === "external") {
+  if (gateway.reason === "external" || params.omitInstallHint) {
     return { detail: [notDetected, startGuidance].join("\n"), summary };
   }
   return {
@@ -600,7 +601,14 @@ export async function finalizeSetupWizard(
         );
       } else if (!gatewayProbe.ok) {
         await prompter.note(
-          buildGatewayRecoveryProjection({ gateway, reachable: false }).detail,
+          buildGatewayRecoveryProjection({
+            gateway,
+            reachable: false,
+            omitInstallHint:
+              gateway.status === "skipped" &&
+              gateway.reason === "explicit" &&
+              Boolean(await resolveOnboardingContainerBlock()),
+          }).detail,
           "Gateway",
         );
       }
