@@ -415,6 +415,17 @@ describe("Picker", () => {
     expect(document.activeElement).toBe(input);
     await expectActive("model-0", 1);
     expect(p.params.onChange).not.toHaveBeenCalled();
+    await p.update({
+      options: [
+        { value: "first", label: "First", disabled: true },
+        ...choices,
+        { value: "last", label: "Last", disabled: true },
+      ],
+    });
+    await listKey("End");
+    await expectActive("model-999", 1001, 1002);
+    await listKey("Home");
+    await expectActive("model-0", 2, 1002);
     await p.search("Model 0998");
     await expectActive("model-998", 1, 1);
     expect(p.rows()).toHaveLength(1);
