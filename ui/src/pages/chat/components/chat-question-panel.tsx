@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
+import { isDesktopPanelAvailable } from "../../../app/panel-availability.ts";
 import type { QuestionDraft } from "../../../app/question-prompt.ts";
 import {
   DESKTOP_PANEL_TOGGLE_EVENT,
@@ -12,6 +13,8 @@ import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-sessio
 import { EXTERNAL_LINK_TARGET, buildExternalLinkRel } from "../../../lib/external-link.ts";
 import { formatRelativeTimestamp } from "../../../lib/format.ts";
 import { focusProgrammatically } from "../../../lib/programmatic-focus.ts";
+import { projectGateway } from "../../../lib/reactive/application.ts";
+import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../../lib/reactive/pending-focus.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
@@ -37,6 +40,9 @@ type PanelBridgeProps = { props?: QuestionPanelProps };
 export type ChatQuestionPanel = SolidBridgeElement<PanelBridgeProps>;
 
 function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
+  const context = useOptionalApplication();
+  const gateway = context && projectGateway(context.gateway);
+  const desktopAvailable = () => gateway && isDesktopPanelAvailable(gateway.read().snapshot);
   const initialModel = untrack(() => props.panel.model);
   initializeQuestionDrafts(initialModel.questions, initialModel.drafts);
   const [currentQuestionIndex, setCurrentQuestionIndex] = createSignal(0);
@@ -404,10 +410,10 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   <button
                     class="btn btn--sm"
                     type="button"
-                    disabled={disabled()}
+                    disabled={disabled() || !desktopAvailable()}
                     onClick={() => {
                       const source = question()?.desktop?.source;
-                      if (!source || disabled()) {
+                      if (!source || disabled() || !desktopAvailable()) {
                         return;
                       }
                       const detail: DesktopPanelToggleDetail = {
@@ -431,7 +437,11 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   >
                     <Icon name="monitor" /> {t("chat.questions.openDesktop")}
                   </button>
-                  <span class="muted">{t("chat.questions.desktopStepHint")}</span>
+                  <span class="muted">
+                    {t(
+                      desktopAvailable() ? "chat.questions.desktopStepHint" : "desktop.unavailable",
+                    )}
+                  </span>
                 </div>
               )}
               {item().url && (
