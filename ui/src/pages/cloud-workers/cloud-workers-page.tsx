@@ -176,7 +176,9 @@ export function CloudWorkersPage() {
     );
   }
 
-  function openEditor(profile?: ConfiguredCloudWorkerProfile) {
+  let editorOpener: HTMLButtonElement | undefined;
+  const entryFields: { id?: HTMLInputElement; backend?: HTMLInputElement } = {};
+  function openEditor(opener?: HTMLButtonElement, profile?: ConfiguredCloudWorkerProfile) {
     if (!canManage()) {
       return false;
     }
@@ -190,6 +192,10 @@ export function CloudWorkersPage() {
       state.draft = createCloudWorkerDraft(profile);
     });
     configSave.update({ error: null, notice: null });
+    editorOpener = opener;
+    if (opener) {
+      onSettled(() => entryFields[profile ? "backend" : "id"]?.focus());
+    }
     return true;
   }
 
@@ -205,6 +211,7 @@ export function CloudWorkersPage() {
     if (saveState().busy) {
       return;
     }
+    editorOpener?.focus();
     dismissEditor();
     configSave.update({ error: null });
   }
@@ -357,7 +364,7 @@ export function CloudWorkersPage() {
               type="button"
               aria-label={`${t("cloudWorkersPage.editAction")}: ${profile.id}`}
               disabled={saving() || !canManage()}
-              onClick={() => openEditor(profile)}
+              onClick={(event) => openEditor(event.currentTarget, profile)}
             >
               {t("cloudWorkersPage.editAction")}
             </button>
@@ -417,6 +424,11 @@ export function CloudWorkersPage() {
             when={props.field === "id" && view.editor?.kind === "edit"}
             fallback={
               <input
+                ref={(input) => {
+                  if (props.field === "id" || props.field === "backend") {
+                    entryFields[props.field] = input;
+                  }
+                }}
                 class="settings-input mono"
                 aria-label={t(`cloudWorkersPage.fields.${label()}`)}
                 placeholder={props.placeholder}
@@ -681,7 +693,11 @@ export function CloudWorkersPage() {
                 count={configSave.config() ? profiles().length : undefined}
                 actions={
                   <Show when={!saving() && canManage()}>
-                    <button class="btn btn--sm primary" type="button" onClick={() => openEditor()}>
+                    <button
+                      class="btn btn--sm primary"
+                      type="button"
+                      onClick={(event) => openEditor(event.currentTarget)}
+                    >
                       {t("cloudWorkersPage.addProfile")}
                     </button>
                   </Show>

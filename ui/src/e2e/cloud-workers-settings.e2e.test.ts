@@ -137,6 +137,47 @@ async function waitForConfigPatch(
 }
 
 suite.define(() => {
+  it("brings the cloud profile editor into focus and returns to its button on Cancel", async () => {
+    await suite.withPage(
+      { ...editorPageOptions, hasTouch: true, viewport: { width: 390, height: 844 } },
+      async ({ page }) => {
+        const profiles = Object.fromEntries(
+          ["build", "docs", "linux", "preview", "release", "windows"].map((id) => [
+            id,
+            configuredCloudWorkerProfile(),
+          ]),
+        );
+        await workerGateway(page, "ready", profilesConfig(profiles));
+        await page.goto(`${suite.server.baseUrl}settings/cloud-workers`);
+        await page.locator(".settings-disclosure > summary").tap();
+        for (const [action, field] of [
+          ["Edit: build", "Crabbox backend"],
+          ["Add profile", "Profile ID"],
+        ] as const) {
+          const opener = exactButton(page, action);
+          await opener.tap();
+          const input = page.getByRole("textbox", { name: field, exact: true });
+          await expect
+            .poll(() =>
+              input.evaluate((element) => {
+                const bounds = element.getBoundingClientRect();
+                return (
+                  element === document.activeElement &&
+                  bounds.top >= 0 &&
+                  bounds.bottom <= innerHeight
+                );
+              }),
+            )
+            .toBe(true);
+          await exactButton(page, "Cancel").tap();
+          await expect
+            .poll(() => opener.evaluate((button) => button === document.activeElement))
+            .toBe(true);
+        }
+      },
+    );
+  });
+
   it("does not report missing cloud profiles while their config is pending", async () => {
     await suite.withPage(editorPageOptions, async ({ page }) => {
       const config = profilesConfig({ "build-fleet": configuredCloudWorkerProfile() });
