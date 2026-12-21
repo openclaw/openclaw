@@ -36,7 +36,7 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { formatByteSize, formatDateTimeMs } from "../../lib/format.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
-import { liveValue } from "../../lib/reactive/live-value.ts";
+import { liveValue as createLiveValue } from "../../lib/reactive/live-value.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { showToast } from "../../lib/toast.ts";
 import { BackupsSettings } from "./backups-settings.tsx";
@@ -193,7 +193,7 @@ export function SessionStorageSettings(props: SettingsProps) {
     );
   }
   const archiveDays = () => storageConfig().afterDays ?? DEFAULT_ARCHIVE_DAYS;
-  const ageValue = liveValue(() => ageDraft() ?? String(archiveDays()));
+  const ageValue = createLiveValue(() => ageDraft() ?? String(archiveDays()));
   function runNow() {
     const currentClient = client();
     const ownsConnection = capture();
@@ -499,15 +499,16 @@ export function SessionStorageSettings(props: SettingsProps) {
                         type="button"
                         class="btn btn--sm"
                         aria-describedby="session.maintenance.coldStorage.afterDays-title"
-                        disabled={disabled() || ageDraft() !== null}
-                        onClick={() =>
+                        disabled={disabled()}
+                        onClick={() => {
+                          setAgeDraft(null);
                           context.runtimeConfig.removeFormValue([
                             "session",
                             "maintenance",
                             "coldStorage",
                             "afterDays",
-                          ])
-                        }
+                          ]);
+                        }}
                       >
                         {t("configForm.useDefaultValue", { value: String(DEFAULT_ARCHIVE_DAYS) })}
                       </button>

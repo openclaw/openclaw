@@ -193,6 +193,8 @@ suite.define(() => {
         );
         await expect.poll(() => age.inputValue()).toBe("90");
         expect(await archiveSwitch(page).isChecked()).toBe(false);
+        await age.fill("");
+        await age.blur();
         expect(await gateway.getRequests("config.set")).toHaveLength(0);
         await button(page, "Use default (30)").tap();
         expect(submittedConfig(await gateway.waitForRequest("config.set"))).toHaveProperty(
