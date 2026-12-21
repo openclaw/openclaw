@@ -259,7 +259,7 @@ as generated output or disable the existing retry deadline.
 
 ## Decision models
 
-The `google` plugin serves `google/gemini-decision-1` through the Gemini
+The `google` plugin serves `google/gemini-decision-1` and `google/gemini-decision-2` through the Gemini
 Decisions API as a [Decision model](/concepts/decision-models). With a Gemini
 API key configured, select it in the Decision picker or set:
 
@@ -269,7 +269,7 @@ API key configured, select it in the Decision picker or set:
 }
 ```
 
-It is typed-only: it stays out of the chat model pickers and runs only on the
+Recheck probability thresholds before switching to Decision 2. Both models are typed-only. Each stays out of the chat model pickers and runs only on the
 Gemini Developer API, not Vertex AI. It accepts text, JSON (sent as text), or
 one inline PNG, JPEG, or WebP image up to 4 MiB, with Boolean, Choice, and
 Score questions of 2 to 255 options. Question keys must match `[A-Za-z0-9_-]`,

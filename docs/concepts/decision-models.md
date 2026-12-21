@@ -101,6 +101,7 @@ The current plugins declare these model references:
 | `celeris/celeris-1.1-decision`                       | Celeris-1.1 Decision   | Celeris credential                                     |
 | `fastino/fastino/GLiDE`                              | GLiDE (hosted)         | Fastino credential; unversioned hosted selector        |
 | `google/gemini-decision-1`                           | Gemini Decision 1      | Gemini API key                                         |
+| `google/gemini-decision-2`                           | Gemini Decision 2      | Gemini API key                                         |
 | `nace/drex-max-v1.1`                                 | Drex Max v1.1          | Nace credential and model access                       |
 | `onnx/deberta-v3-base-zeroshot-v2.0`                 | DeBERTa Zero-shot v2   | Download pinned ONNX artifacts                         |
 | `onnx/gliclass-base-v3.0`                            | GLiClass Base v3       | Download pinned ONNX artifacts                         |

@@ -42,6 +42,13 @@ const routes = [
     providers: undefined,
     env: { GOOGLE_API_KEY: undefined },
   },
+  {
+    plugin: "google",
+    model: "gemini-decision-2",
+    keyEnv: "GEMINI_API_KEY",
+    providers: undefined,
+    env: { GOOGLE_API_KEY: undefined },
+  },
 ].filter(
   (route) => process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[route.keyEnv]?.trim()),
 );
