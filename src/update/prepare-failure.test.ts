@@ -530,7 +530,11 @@ it.each(["normal", "failure", "systemd", "archive", "override"])(
         return;
       }
       expect(result.status).toBe("current");
-      expect((await getUpdateRunAsync(run.runId))?.reason).toBe("already-current");
+      const record = await getUpdateRunAsync(run.runId);
+      expect(record?.reason).toBe("already-current");
+      expect(record?.steps.some((step) => step.step === "warning:release-cleanup")).toBe(
+        mode === "failure",
+      );
       expect((await fs.readdir(path.join(prefix, "releases"))).includes("surplus")).toBe(
         mode === "failure",
       );
