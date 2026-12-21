@@ -119,6 +119,9 @@ const scopedWrites = createSqliteDatabaseWriteReceipts({
   suspended: (database) => state.suspended.has(database),
   hasPendingSchemaMutation: (database) =>
     database.isTransaction && sqliteSchemaOwners.get(database)?.transactionalSchema === true,
+  noteWriteScopeAdvance(record, previousRevision) {
+    state.registry.noteLocalWriteScopeAdvance(record, previousRevision);
+  },
   publish(record, keys) {
     state.registry.publish(record, keys);
     exchange(record);
@@ -281,13 +284,27 @@ function publishFact<T>(
     throw new Error("SQLite host-owned admission facts require the host publisher");
   }
   if (
-    !publishSqliteDatabaseFact(record, key, value, revision, `${threadId}:${++state.publication}`)
+    !publishSqliteDatabaseFact(
+      record,
+      key,
+      value,
+      revision,
+      threadId + ":" + ++state.publication,
+      threadId === 0 || key.writer === "connection" || state.exchange.getStore() === undefined,
+    )
   ) {
     return;
   }
-  state.registry.publish(record);
-  if (key.writer !== "connection") {
-    exchange(record);
+  try {
+    state.registry.publish(record);
+    if (key.writer !== "connection") {
+      exchange(record);
+    }
+  } catch (error) {
+    if (value.mapUpdate && !value.mapUpdate.preserveExisting) {
+      revokeSqliteDatabaseAdmissionFacts(record);
+    }
+    throw error;
   }
 }
 
@@ -303,6 +320,13 @@ export function beginSqliteDatabaseWrite(database: DatabaseSync, unscoped = fals
   }
 }
 
+function releasePendingWrite(references: SharedArrayBuffer): void {
+  const counts = new Int32Array(references);
+  if (Atomics.sub(counts, 1, 1) === 1) {
+    Atomics.notify(counts, 1);
+  }
+}
+
 export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = false): void {
   if (!state.dataWriters.has(database)) {
     return;
@@ -313,7 +337,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   if (noEffect) {
     scopedWrites.cancel(database);
     if (record) {
-      Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+      releasePendingWrite(record.references.get(threadId)!);
     }
     return;
   }
@@ -321,7 +345,7 @@ export function finishSqliteDatabaseWrite(database: DatabaseSync, noEffect = fal
   scopedWrites.finish(database, record);
   if (record) {
     advanceSqliteDatabaseGeneration(record, "writeRevision");
-    Atomics.sub(new Int32Array(record.references.get(threadId)!), 1, 1);
+    releasePendingWrite(record.references.get(threadId)!);
     const listeners = state.writeListeners.get(record);
     if (listeners) {
       notifyListeners(listeners, undefined);
@@ -353,7 +377,7 @@ export function publishSqliteDatabaseAdmission<T>(
   database: DatabaseSync | PostgresSqlConnection,
   key: SqliteDatabaseFactKey<T>,
   value: T,
-  options: { schemaRevision?: number } = {},
+  options: { schemaRevision?: number; preserveExisting?: boolean; writeRevision?: number } = {},
 ): void {
   const anchor = sqlPublicationAnchor(database);
   const record = admission(anchor, !database.isTransaction);
@@ -370,6 +394,13 @@ export function publishSqliteDatabaseAdmission<T>(
     ? undefined
     : getSqliteNativeAdmissionFacts(database);
   const admitted = admitSqliteDatabaseFactValue(key, value);
+  if (key.mapCapacity !== undefined) {
+    admitted.mapUpdate = {
+      capacity: key.mapCapacity,
+      preserveExisting: options.preserveExisting === true,
+      writeRevision: options.writeRevision,
+    };
+  }
   if (!native && !database.isTransaction && !hasSqlitePostCommitScope(database)) {
     publishFact(record, key, admitted, revision);
     return;

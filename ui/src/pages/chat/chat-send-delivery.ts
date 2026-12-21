@@ -16,6 +16,8 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
   getChatHistoryLoadState,
+  matchesChatSendTarget,
+  resolveChatRefreshSendLeaf,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
 import {
@@ -41,6 +43,7 @@ import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
+import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
@@ -92,6 +95,23 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
+    const refresh = options?.refreshTarget;
+    if (refresh && !host.chatLoading && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
+      const current = readQueuedMessageById(host, id);
+      if (
+        !host.connected ||
+        !matchesChatSendTarget(host, refresh.history) ||
+        !onRetryRoute() ||
+        !current ||
+        !queued ||
+        !sameQueuedDeliveryVersion(current, queued) ||
+        isQueuedMessageBeingEdited(host, id)
+      ) {
+        preparationFailure = "pending";
+        return false;
+      }
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    }
     if (reviewed && (!host.connected || !connectionIsCurrent() || !onRetryRoute())) {
       preparationFailure = "pending";
       return false;

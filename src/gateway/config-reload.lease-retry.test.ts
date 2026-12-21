@@ -68,11 +68,12 @@ async function readyHarness(
 }
 
 async function admittedWrite(hash: string) {
-  const harness = await readyHarness(hash);
+  const onConfigCandidateFailed = vi.fn();
+  const harness = await readyHarness(hash, { onConfigCandidateFailed });
   const application = harness.admit();
   const settled = vi.fn();
   void application.result.then(settled);
-  return { ...harness, application, settled };
+  return { ...harness, application, settled, onConfigCandidateFailed };
 }
 
 it("keeps config observation and application free of main-thread lease reads", async () => {
@@ -326,6 +327,7 @@ it("settles an exhausted admission receipt and retries a later observation with 
   await flushReload(harness.reloader);
 
   for (const delayMs of [250, 500, 1000, 2000, 4000, 5000]) {
+    expect(harness.onConfigCandidateFailed).not.toHaveBeenCalled();
     const attempts = acquire.mock.calls.length;
     await flushReload(harness.reloader, delayMs - 1);
     expect(acquire).toHaveBeenCalledTimes(attempts);
@@ -334,6 +336,7 @@ it("settles an exhausted admission receipt and retries a later observation with 
     expect(harness.onHotReload).not.toHaveBeenCalled();
   }
   expect(settled).toHaveBeenCalledExactlyOnceWith("failed");
+  expect(harness.onConfigCandidateFailed).toHaveBeenCalledExactlyOnceWith("backoff");
   const exhaustedAttempts = acquire.mock.calls.length;
   await flushReload(harness.reloader, 10_000);
   expect(acquire).toHaveBeenCalledTimes(exhaustedAttempts);

@@ -787,7 +787,7 @@ describe("setupWizardCommand", () => {
   ])("keeps %s on guided onboarding", async (_label, opts) => {
     const runtime = await runSetup(opts);
 
-    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime);
+    expect(mocks.runGuidedOnboarding).toHaveBeenCalledWith(opts, runtime, expect.any(Object));
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 

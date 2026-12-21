@@ -3,7 +3,7 @@ import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -15,6 +15,8 @@ import {
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
@@ -36,6 +38,7 @@ import {
   idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
+import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
@@ -108,6 +111,94 @@ async function saveOffline(leaf: string | null | undefined, ...messages: string[
 function advertiseIdle(host: ReturnType<typeof makeChatHost>) {
   host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
 }
+
+async function saveOfflineRecording() {
+  const content = "UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==";
+  const attachments: ChatAttachment[] = [
+    {
+      id: "pending-clip",
+      fileName: "mic.wav",
+      mimeType: "audio/wav",
+      dataUrl: `data:audio/wav;base64,${content}`,
+      recordedAudio: true,
+    },
+  ];
+  const prior = makeChatHost({
+    connected: false,
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    chatAttachments: attachments,
+    requestHandlers: {},
+  });
+  await handleSendChat(prior);
+  const saved = prior.chatQueue[0]!;
+  expect(saved).toMatchObject({
+    sendState: "waiting-reconnect",
+    sendAttempts: 0,
+    attachmentPayload: expect.anything(),
+  });
+  return { prior, saved, attachments, content };
+}
+
+it("keeps a saved recording without a destination until the user retries it", async () => {
+  const { saved, attachments, content } = await saveOfflineRecording();
+  reloadChatDocumentStorage(attachments);
+  const host = makeChatHost({
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: { "chat.send": ack("ok") },
+  });
+  advertiseIdle(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  expect(host.chatQueue[0]).toMatchObject({
+    sendState: "failed",
+    sendAttempts: 0,
+    sendError: expect.stringMatching(/verify.*recording.*Play.*Retry/iu),
+    attachments: [{ recordedAudio: true }],
+  });
+  expect(shouldRenderQueuedSendInThread(host.chatQueue[0]!)).toBe(true);
+  await retryQueuedChatMessage(host, saved.id, { source: "user" });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { attachments: [{ type: "native-audio", content }] },
+  ]);
+});
+
+it("retries a stopped legacy recording only with a user click and its original receipt", async () => {
+  const { prior, saved, attachments, content } = await saveOfflineRecording();
+  const retryAbortedAttempt = crypto.randomUUID();
+  expect(
+    updateQueuedMessage(prior, saved.id, (item) => ({
+      ...item,
+      offlineTarget: "guarded",
+      sendState: "held",
+      sendAttempts: 1,
+      retryAbortedAttempt,
+    })),
+  ).toBeTruthy();
+  reloadChatDocumentStorage(attachments);
+  const host = makeChatHost({
+    currentSessionId: "original",
+    chatDisplayedLeafEntryId: "anchor",
+    requestHandlers: { "chat.send": ack("started") },
+  });
+  advertiseIdle(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await resumeStoredChatOutboxes(host);
+  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", retryAbortedAttempt });
+  await retryQueuedChatMessage(host, saved.id, { source: "automatic", canDispatch: () => true });
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  await retryQueuedChatMessage(host, saved.id, { source: "user" });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    {
+      idempotencyKey: saved.sendRunId,
+      requireIdle: true,
+      retryAbortedAttempt,
+      attachments: [{ type: "native-audio", content }],
+    },
+  ]);
+});
 
 it("dispatches an anchored reconnect without loading the history fallback", async () => {
   const [item] = await saveOffline("anchor", "Reserved on the train");
@@ -347,10 +438,7 @@ it.each(["legacy Retry", "history Discard", "second rejection"])(
     const [a, b] = await saveOffline("anchor", "A", "B");
     const history = idleChatHistory();
     history.sessionInfo.sessionId = "original";
-    const refusal = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Review the target",
-    });
+    const refusal = gatewayRequestError("INVALID_REQUEST", "Review the target");
     const send = vi.fn(ack("ok")).mockRejectedValueOnce(refusal);
     const host = makeChatHost({
       currentSessionId: "original",
@@ -420,9 +508,7 @@ it("uses legacy checks after a definite busy refusal, with the same key", async 
 });
 
 function busyRefusal() {
-  return new GatewayRequestError({
-    code: "UNAVAILABLE",
-    message: "Busy",
+  return gatewayRequestError("UNAVAILABLE", "Busy", {
     retryable: true,
     details: { reason: "chat-session-busy" },
   });
@@ -573,9 +659,7 @@ it.each(["original", "replacement"])(
     history.sessionInfo.sessionId = sessionId;
     history.sessionInfo.activeLeafEntryId = "refreshed-leaf";
     const send = vi.fn(ack("started")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Review the target",
+      gatewayRequestError("INVALID_REQUEST", "Review the target", {
         details: { reason: "active-leaf-changed" },
       }),
     );
@@ -643,9 +727,7 @@ it.each(
       status: "running",
     };
     const send = vi.fn(ack("started")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Review the target",
+      gatewayRequestError("INVALID_REQUEST", "Review the target", {
         details: { reason: "active-leaf-changed" },
       }),
     );
@@ -866,10 +948,7 @@ it.each([
   }
   if (scenario === "legacy") {
     send.mockImplementationOnce(() => {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "unexpected property 'retryAbortedAttempt'",
-      });
+      throw gatewayRequestError("INVALID_REQUEST", "unexpected property 'retryAbortedAttempt'");
     });
     await retryQueuedChatMessage(host, input.id, { source: "user" });
     await resumeStoredChatOutboxes(host);
@@ -1095,10 +1174,10 @@ it("keeps a guarded replay under review after legacy validation until its receip
   const { input, sent } = await loseGuardedAck();
   const send = vi.fn((params: unknown) => {
     if ("requireIdle" in requireRecord(params, "legacy send")) {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-      });
+      throw gatewayRequestError(
+        "INVALID_REQUEST",
+        "invalid chat.send params: at root: unexpected property 'requireIdle'",
+      );
     }
     return ack("started")(params);
   });
@@ -1164,12 +1243,14 @@ it.each(["payload", "attachment", "capable peer"])(
     const sent = requestCalls(offlineHost.request, "chat.send")[0]![1];
     expect(sent).toMatchObject({ requireIdle: true, idempotencyKey: input.sendRunId });
 
-    const send = vi.fn(ack("in_flight")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-      }),
-    );
+    const send = vi
+      .fn(ack("in_flight"))
+      .mockRejectedValueOnce(
+        gatewayRequestError(
+          "INVALID_REQUEST",
+          "invalid chat.send params: at root: unexpected property 'requireIdle'",
+        ),
+      );
     const next = makeChatHost({ requestHandlers: { "chat.send": send } });
     const detach = chatOutboxOwner(next).subscribe(next);
     await resumeStoredChatOutboxes(next);
@@ -1225,10 +1306,10 @@ it.each(["retry", "receipt", "unattempted"])(
       const legacy = makeChatHost({
         requestHandlers: {
           "chat.send": () => {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-            });
+            throw gatewayRequestError(
+              "INVALID_REQUEST",
+              "invalid chat.send params: at root: unexpected property 'requireIdle'",
+            );
           },
         },
       });
@@ -1336,10 +1417,7 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
             return saved;
           }
           if (siblingState === "failed history") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "No sibling history",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "No sibling history");
           }
           return { messages: [] };
         },
@@ -2268,11 +2346,7 @@ describe("stored readiness owner and commit boundaries", () => {
           originalWrite(target, value);
         });
         restoreWrite = () => writer.mockRestore();
-        const frame = {
-          type: "event" as const,
-          event: "sessions.changed",
-          payload: { key: second },
-        };
+        const frame = gatewayEventFrame("sessions.changed", { key: second });
         joining = resumeStoredWithDependencies(peer, dependencies, frame);
         if (write === "rejection") {
           history.reject(
@@ -2351,9 +2425,7 @@ describe("stored delivery commit boundaries", () => {
                 armed = true;
               }
               if (phase === "reconnect") {
-                throw new GatewayRequestError({
-                  code: "UNAVAILABLE",
-                  message: "Gateway temporarily unavailable",
+                throw gatewayRequestError("UNAVAILABLE", "Gateway temporarily unavailable", {
                   retryable: true,
                 });
               }
@@ -2397,11 +2469,11 @@ describe("stored delivery commit boundaries", () => {
       let joining: Promise<void> | undefined;
       try {
         await awaitGateBeforeSettlement(started.promise, draining, "first delivery did not start");
-        joining = resumeStoredWithDependencies(peer, dependencies, {
-          type: "event",
-          event: "sessions.changed",
-          payload: { key: second },
-        });
+        joining = resumeStoredWithDependencies(
+          peer,
+          dependencies,
+          gatewayEventFrame("sessions.changed", { key: second }),
+        );
         armed = phase === "attempt" || phase === "settings";
         settings.resolve(true);
         ready.resolve();

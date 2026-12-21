@@ -31,6 +31,7 @@ export type ManagedGatewayUpdateVerdict =
       fingerprint: string;
       refreshDefinition: boolean;
       requiresInstallRootRefresh?: boolean;
+      definitionRefusal?: string;
     }
   | { kind: "unresolved"; root: string; fingerprint: string }
   | { kind: "unavailable"; message: string; inspectionReason?: ServiceInspectionReason };

@@ -52,6 +52,7 @@ import {
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+import { SidebarGatewayHealth } from "./sidebar-gateway-health.ts";
 
 registerSidebarAttentionEnglish();
 
@@ -138,6 +139,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
+  #gatewayHealth?: SidebarGatewayHealth;
 
   constructor(
     private readonly sources: SidebarAttentionStoreSources,
@@ -154,7 +156,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#requestAutomationRecovery();
       }),
       sources.gateway.subscribeEvents((event) => {
-        if (event.event === "openclawId.people.changed") {
+        if (event.event === "health") {
+          this.#gatewayHealth?.receive(event.payload);
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "tick") {
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
         } else if (event.event === "cron") {
           this.#applyCronEvent(event.payload);
@@ -393,6 +400,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
+        ...(this.#gatewayHealth?.items() ?? []),
         ...automationOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
@@ -689,6 +697,24 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       snapshot.selfUser === undefined &&
       this.#dismissalKey !== null &&
       hasOperatorReadAccess(snapshot.hello?.auth ?? null);
+    const admin = snapshot.hello?.auth?.scopes && hasOperatorAdminAccess(snapshot.hello.auth);
+    if (
+      identityChanged ||
+      snapshot.phase === "stopped" ||
+      (snapshot.phase === "connected" && !admin)
+    ) {
+      this.#gatewayHealth?.retireRead();
+      if (this.#gatewayHealth) {
+        this.#gatewayHealth = undefined;
+        this.onChange();
+      }
+    }
+    if (snapshot.phase === "connected" && admin && !identityPending) {
+      this.#gatewayHealth ??= new SidebarGatewayHealth(this.sources, this.onChange);
+      this.#gatewayHealth.refresh();
+    } else {
+      this.#gatewayHealth?.retireRead();
+    }
     const key =
       (snapshot.phase !== "connected" || identityPending) && !identityChanged
         ? this.#dismissalKey
@@ -784,6 +810,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #refreshDeferred = () => {
     this.#scheduleHealthRefresh();
     if (document.visibilityState === "visible") {
+      this.#gatewayHealth?.refresh();
       this.refreshOpenClawId();
       this.onChange();
       if (this.#cronRefreshNeeded) {
@@ -831,6 +858,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   dispose(): void {
     this.#disposed = true;
+    this.#gatewayHealth?.retireRead();
     this.#loadGeneration += 1;
     this.#modelAuthRefreshAt = undefined;
     this.#scheduleHealthRefresh();

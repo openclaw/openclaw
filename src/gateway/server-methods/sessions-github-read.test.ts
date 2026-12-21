@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionGitHubStatusResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { clearGitHubCredentialVerificationCache } from "../../agents/github-oauth-client.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -203,12 +204,8 @@ it.each([
   "bounds a stalled %s read and prevents late work or a second response",
   async (phase, expectedPending) => {
     await withPersonalReadFixture(async (fixture) => {
-      const entered = createDeferredCore();
-      const pending = createDeferredCore();
-      const hold = async () => {
-        entered.resolve();
-        await pending.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const hold = enteredGate.wait;
       if (phase === "session") {
         vi.spyOn(publicationRead, "prepareGitHubPublicationOptionsRead").mockImplementationOnce(
           async () => {
@@ -242,7 +239,7 @@ it.each([
       const respond = vi.fn();
       const request = fixture.options(respond);
       try {
-        await awaitGateBeforeSettlement(entered.promise, request, "Held read did not start");
+        await enteredGate.waitForEntry(request, "Held read did not start");
         await vi.advanceTimersByTimeAsync(4_999);
         expect(respond).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
@@ -268,7 +265,7 @@ it.each([
         const atDeadline = structuredClone(meta);
         expect(respond).toHaveBeenCalledOnce();
         await request;
-        pending.resolve();
+        enteredGate.release();
         await vi.advanceTimersByTimeAsync(0);
         expect(respond).toHaveBeenCalledOnce();
         if (phase === "refresh") {
@@ -278,7 +275,7 @@ it.each([
         expect(fixture.personalConnectionStatus).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
         expect(fixture.latestShared).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
       } finally {
-        pending.resolve();
+        enteredGate.release();
         await vi.advanceTimersByTimeAsync(0);
         vi.useRealTimers();
         await request;

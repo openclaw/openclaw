@@ -64,16 +64,17 @@ available for failed-open and process-exit cleanup.
     ```
 
     `enqueueSystemEvent(...)` queues context without starting a turn.
-    `enqueueSessionEvent(...)` starts a turn and returns a receipt: `accepted`
-    confirms the turn was admitted, and `settled` reports `completed`, `failed`,
-    or `cancelled`, independent of reply delivery. Record your own bookkeeping
-    only after acceptance, and check settlement before reporting completion.
+    `enqueueSessionEvent(...)` returns a receipt. Record turn admission only
+    when `accepted` resolves with `ok: true`. Check `settled` (`completed`, `failed`,
+    or `cancelled`) separately from reply delivery.
 
-    `captureSessionEventTarget(agentId, sessionKey)` returns an opaque handle for
-    the current session. Capture it before async work and pass it as
-    `expectedTarget`; copied or fabricated handles are rejected. If the session was
-    reset or access revoked, the event fails instead of going to a new
-    conversation.
+    Before asynchronous work, call `captureSessionEventTarget(agentId, sessionKey)`.
+    Pass the original opaque handle as `expectedTarget`. The runtime rechecks
+    plugin and Gateway ownership at admission and rejects copied, fabricated,
+    or revoked handles. After a reset, events can run in that chat's new session.
+
+    Plugins cannot supply a sender. [Slack interactions](/channels/slack#interaction-permissions)
+    require the host to bind the verified sender to that target.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and
@@ -99,13 +100,15 @@ available for failed-open and process-exit cleanup.
     support is absent or uncertain; do not probe by sending it or fall back to an
     ordinary event. The presence of `enqueueSessionEvent` does not prove support.
 
-    To review a result in the original session without posting the event or the
-    agent's response to chat, set `presentation: "internal"` with a captured
-    `expectedTarget` and a stable `idempotencyKey`, and omit `deliveryContext` and
-    `createIfMissing`. The turn keeps its normal tool permissions, and its
-    messages stay in the transcript. This controls display only and is not
-    confidential. Explicit sends and approval requests still happen. Check
-    `settled` for failure.
+    For internal review, pass `presentation: "internal"`, a captured `expectedTarget`
+    and a stable `idempotencyKey`. Omit `deliveryContext` and `createIfMissing`.
+    Chat hides the event and reply. Both remain in the transcript. Normal
+    permissions, explicit sends and approvals still apply. Check `settled`.
+
+    For [trusted coordinators](/concepts/session-tool#let-one-agent-start-sessions-as-you),
+    pass the completed assignment's run ID as `workerRevisionAsUser`. One
+    `sessions_send` follow-up to that worker with matching `revisionOf` can use
+    the owner's profile before the result expires. Older hosts ignore this option.
 
     Use `createIfMissing` only for new authorized ingress, not for a completion
     tied to an earlier target. The event source is always the plugin.

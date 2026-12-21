@@ -13,16 +13,10 @@ import { collectRuntimeImportClosure } from "../../scripts/lib/runtime-import-cl
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
+import { createObservationContext } from "./ci-observation-context.test-support.js";
 import { writeFixture } from "./vitest-worker-artifacts.test-support.js";
 
-const context = {
-  repository: "example/project",
-  revision: "a".repeat(40),
-  tree: "b".repeat(40),
-  configDigest: "c".repeat(64),
-  lockDigest: "d".repeat(64),
-  environmentDigest: "e".repeat(64),
-};
+const context = createObservationContext();
 const sql = "src/state/openclaw-state-schema.sql";
 const catalog = "src/state/postgres-schema.generated/sqlite-state-catalogs.json";
 const locale = "ui/src/i18n/.i18n/fr.tm.jsonl";

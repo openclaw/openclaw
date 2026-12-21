@@ -7,6 +7,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { persistAccessProgramFallbackNotice } from "../../agents/access-program-notice.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -281,6 +282,97 @@ describe("SQLite report payload selection", () => {
       "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
     ).run(scope.sessionId);
     await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow();
+    const selectReport = vi.fn(() => statusReport("yield"));
+    await expect(
+      appendSessionTranscriptReport(scope, { ...custom(selectReport), customTypes: [] }),
+    ).rejects.toThrow(SyntaxError);
+    expect(selectReport).not.toHaveBeenCalled();
+  });
+
+  function prepareYieldReport() {
+    const database = agentDatabase();
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const counter = trackSqliteStatementExecutions(nativeDatabase(), ["events"], (sql) =>
+      sql.includes('from "transcript_events"') ? "events" : null,
+    );
+    try {
+      const result = prepareTranscriptReportSelection(database, resolved, {
+        kind: "custom",
+        customTypes: [],
+      });
+      return { ...result, eventRows: counter.rowCounts.events };
+    } finally {
+      counter.restore();
+    }
+  }
+
+  it("validates an unconditional report without projecting the message branch", async () => {
+    await seedEvents(
+      Array.from({ length: 20 }, (_, index) =>
+        messageEvent(`row-${index}`, index ? `row-${index - 1}` : null, {
+          role: "user",
+          content: index === 5 ? body : "ok",
+        }),
+      ),
+    );
+    expect(prepareYieldReport()).toEqual({
+      appendParentId: "row-19",
+      suppressed: false,
+      latest: undefined,
+      eventRows: 3,
+    });
+    const selectReport = vi.fn(() => statusReport("yield"));
+    const report = { ...custom(selectReport), customTypes: [] };
+    expect(await appendSessionTranscriptReport(scope, report)).toMatchObject({ ok: true });
+    expect(selectReport).toHaveBeenCalledExactlyOnceWith(undefined);
+    expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({
+      type: "custom_message",
+      parentId: "row-19",
+      content: "yield",
+    });
+  });
+
+  it("keeps an opaque message link as the yield parent without replaying compressed history", async () => {
+    await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      messageEvent("other", "root", { role: "user", content: body }),
+      messageEvent("opaque", "other", { role: "assistant", content: null }),
+    ]);
+    expect(prepareYieldReport()).toEqual({
+      appendParentId: "opaque",
+      suppressed: false,
+      latest: undefined,
+      eventRows: 4,
+    });
+  });
+
+  it("validates the first stored header when checking the tail first", async () => {
+    await seedEvents([
+      { ...header, version: 1 },
+      messageEvent("latest", null, { role: "user", content: "ok" }),
+    ]);
+    expect(prepareYieldReport().appendParentId).toBe("latest");
+  });
+
+  it("keeps the selected append parent when the last record is a leaf", async () => {
+    await seedEvents([
+      messageEvent("root", null, { role: "user", content: body }),
+      messageEvent("other", "root", { role: "user", content: body }),
+      { type: "leaf", id: "switch", parentId: "other", targetId: "root" },
+    ]);
+    expect(prepareYieldReport()).toEqual({
+      appendParentId: "root",
+      suppressed: false,
+      latest: undefined,
+      eventRows: 4,
+    });
+    expect(
+      await appendSessionTranscriptReport(scope, {
+        ...custom(() => statusReport("yield")),
+        customTypes: [],
+      }),
+    ).toMatchObject({ ok: true });
+    expect((await loadTranscriptEvents(scope)).at(-1)).toMatchObject({ parentId: "root" });
   });
 
   it("reuses compressed report identities only until the transcript is rewritten", async () => {
@@ -748,6 +840,11 @@ describe("SQLite report payload selection", () => {
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );
       await expect(appendSessionTranscriptReport(scope, report)).rejects.toThrow(
+        kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
+      );
+      await expect(
+        appendSessionTranscriptReport(scope, { ...report, customTypes: [] }),
+      ).rejects.toThrow(
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );
       expect(selectReport).not.toHaveBeenCalled();

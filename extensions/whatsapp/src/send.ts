@@ -70,7 +70,7 @@ async function requireOutboundActiveWebListener(params: {
     }
     if (Date.now() >= deadline) {
       const cause = new Error(
-        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s.`,
       );
       throw new PlatformMessageNotDispatchedError(cause.message, {
         cause,

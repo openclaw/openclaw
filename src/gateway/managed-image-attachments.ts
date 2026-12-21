@@ -14,6 +14,7 @@ import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
+import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveDeliveryQueueStateEnv } from "../infra/delivery-queue-sqlite.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-storage.js";
@@ -660,6 +661,16 @@ async function readManagedOutgoingAttachmentIndex(
       }
     }
   } catch (error) {
+    if (
+      scheduled &&
+      isSessionTranscriptProjectionUnavailableError(error) &&
+      error.reason === "rebuilding"
+    ) {
+      createSubsystemLogger("media").warn(
+        "Keeping outgoing attachments until the session transcript finishes rebuilding",
+      );
+      return null;
+    }
     if (extractErrorCode(error) !== "TRANSCRIPT_SOURCE_MESSAGE_TOO_LARGE") {
       throw error;
     }

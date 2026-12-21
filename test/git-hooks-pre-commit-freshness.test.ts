@@ -28,10 +28,7 @@ beforeEach(() => {
   const script = path.join(dir, "scripts/pre-commit/check-staged-freshness.mts");
   fs.rmSync(script);
   fs.symlinkSync(path.join(process.cwd(), "scripts/pre-commit/check-staged-freshness.mts"), script);
-  writeScripts({
-    "lint:docs": "node lint-docs.cjs",
-    "protocol:check": "node protocol-check.cjs",
-  });
+  writeScripts({ "lint:docs": "node lint-docs.cjs" });
   write(
     "lint-docs.cjs",
     `const fs = require("node:fs");
@@ -41,11 +38,11 @@ for (const file of ["docs/page.md", "notes.txt"].filter(fs.existsSync)) {
 process.exit(1);
 `,
   );
-  write("protocol-check.cjs", 'console.error("protocol models drift"); process.exit(1);\n');
+  write("scripts/check-protocol.mts", 'console.error("protocol models drift"); process.exit(1);\n');
   stage(dir, "docs/page.md", "# Page\n");
   stage(dir, "packages/gateway-protocol/src/schema/logs-chat.ts", "export const a = 1;\n");
   stage(dir, "src/gateway/methods/core-method-policy.ts", "export const b = 1;\n");
-  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "protocol-check.cjs"]);
+  run(dir, "git", ["add", "package.json", "lint-docs.cjs", "scripts/check-protocol.mts"]);
   run(dir, "git", ["commit", "-qm", "fixture", "--no-verify"]);
 });
 
@@ -101,9 +98,9 @@ process.exit(${exitCode});`,
   it("skips working-tree checks for unstaged edits outside their trigger paths", () => {
     const schema = "packages/gateway-protocol/src/schema/logs-chat.ts";
     stage(dir, schema, "export const a = 2;\n");
-    expect(runFailure(dir, "bash", ["git-hooks/pre-commit"]).stderr).toContain(
-      "protocol generated models failed",
-    );
+    const failure = runFailure(dir, "bash", ["git-hooks/pre-commit"]).stderr;
+    expect(failure).toContain("protocol models drift");
+    expect(failure).toContain("protocol generated models failed");
 
     fs.appendFileSync(
       path.join(dir, "src/gateway/methods/core-method-policy.ts"),
