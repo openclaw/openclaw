@@ -321,10 +321,27 @@ describe("edit and regenerate publication order through a real Gateway", () => {
                 `FORKSEQ ${JSON.stringify({ edited, regenerated, editFrames, regenerateFrames, misordered })}`,
               );
               expect(misordered).toEqual([]);
-              for (const settled of [edited, regenerated]) {
+              for (const [settled, live] of [
+                [edited, editFrames],
+                [regenerated, regenerateFrames],
+              ] as const) {
                 expect(settled.map((entry) => entry.seq)).toEqual(
                   settled.map((_, index) => settled[0]!.seq! + index),
                 );
+                for (const entry of settled.slice(2)) {
+                  const published = live.filter((frame) => frame.messageId === entry.id);
+                  expect(published.length, `live frame for ${entry.text}`).toBeGreaterThan(0);
+                  for (const frame of published) {
+                    expect(frame.messageSeq ?? entry.seq, `live seq for ${entry.text}`).toBe(
+                      entry.seq,
+                    );
+                  }
+                }
+                const reply = settled.at(-1)!;
+                expect(live.findLast((frame) => frame.messageId === reply.id)).toMatchObject({
+                  messageSeq: reply.seq,
+                  positioned: true,
+                });
               }
             },
           ),

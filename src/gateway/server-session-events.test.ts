@@ -255,6 +255,31 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     });
   });
 
+  it("reads the stored seq when the commit anchor has no display seq", async () => {
+    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
+    readSessionMessageByIdAsyncMock.mockResolvedValueOnce({
+      found: true,
+      oversized: false,
+      seq: 4,
+      message: { role: "assistant", content: "stored", __openclaw: { id: "same-id" } },
+    });
+    const { broadcastToConnIds, handler } = createHandler(false);
+    await handler({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      target: transcriptTarget("/tmp/explicit-sessions.sqlite"),
+      messageId: "same-id",
+      message: { role: "assistant", content: "committed" },
+      anchor: committedAnchor("same-id", 6),
+    });
+    expect(readSessionMessageByIdAsyncMock).toHaveBeenCalledOnce();
+    expectBroadcast(broadcastToConnIds, {
+      messageId: "same-id",
+      messageSeq: 4,
+      message: expect.objectContaining({ content: "stored" }),
+    });
+  });
+
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
     const { broadcastToConnIds, handler } = routedHandler(
       { "agent:main:main": ["conn-targeted", "conn-shared"] },

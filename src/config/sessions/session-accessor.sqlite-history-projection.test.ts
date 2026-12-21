@@ -228,7 +228,7 @@ it("stamps each committed append with the seq the visible history projection ass
           await replaceTranscriptEvents(target, [
             { type: "session", version: 3, id: target.sessionId },
             ...events,
-          ] as never);
+          ]);
         }
         continue;
       } else {
@@ -262,7 +262,7 @@ it("stamps each committed append with the seq the visible history projection ass
             timestamp: new Date().toISOString(),
           };
         }
-        await appendTranscriptEvent(target, event as never);
+        await appendTranscriptEvent(target, event);
         events.push(event);
       }
       parentId = id;

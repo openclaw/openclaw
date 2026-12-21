@@ -464,7 +464,11 @@ async function handleTranscriptUpdateBroadcast(
   let publicationFailed = false;
   let messageSeq = asPositiveSafeInteger(update.messageSeq);
   let transcriptPosition: TranscriptDisplayPosition | undefined;
-  if (message !== undefined && update.anchor && update.anchor.sessionId === targetSessionId) {
+  if (
+    message !== undefined &&
+    update.anchor?.displaySeq !== undefined &&
+    update.anchor.sessionId === targetSessionId
+  ) {
     const committed = projectCommittedTranscriptMessage(message, update.anchor);
     message = committed.message;
     messageSeq = committed.seq;

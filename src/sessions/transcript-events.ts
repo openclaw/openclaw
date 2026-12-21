@@ -156,12 +156,14 @@ function normalizeSessionTranscriptUpdate(
   if (!trimmed && !target) {
     return undefined;
   }
-  const messageSeq = asPositiveSafeInteger(update.messageSeq);
+  const messageId = normalizeOptionalString(update.messageId);
+  const anchor = messageId && update.anchor?.entryId === messageId ? update.anchor : undefined;
+  const messageSeq =
+    asPositiveSafeInteger(update.messageSeq) ?? asPositiveSafeInteger(anchor?.displaySeq);
   const sessionKey = normalizeOptionalString(update.sessionKey) ?? target?.sessionKey;
   const agentId = normalizeOptionalString(update.agentId) ?? target?.agentId;
   const sessionId = normalizeOptionalString(update.sessionId) ?? target?.sessionId;
   const lifecycleRevision = normalizeOptionalString(update.lifecycleRevision);
-  const messageId = normalizeOptionalString(update.messageId);
   const runId = normalizeOptionalString(update.runId);
   return {
     ...(trimmed ? { sessionFile: trimmed } : {}),
@@ -173,7 +175,7 @@ function normalizeSessionTranscriptUpdate(
     ...(update.message !== undefined ? { message: update.message } : {}),
     ...(messageId ? { messageId } : {}),
     ...(messageSeq !== undefined ? { messageSeq } : {}),
-    ...(messageId && update.anchor?.entryId === messageId ? { anchor: update.anchor } : {}),
+    ...(anchor ? { anchor } : {}),
     ...(runId ? { runId } : {}),
     ...(update.assistantItemIds ? { assistantItemIds: update.assistantItemIds } : {}),
   };
