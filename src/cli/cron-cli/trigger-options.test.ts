@@ -515,6 +515,13 @@ describe("cron scratch", () => {
     expectRpc(...calls);
   });
 
+  it("rejects --expected-revision on a scratch read before contacting the Gateway", async () => {
+    await expectJsonFailure(
+      ["scratch", "job-1", "--expected-revision", "0", "--json"],
+      "--expected-revision requires --set, --file, or --unset",
+    );
+  });
+
   it("uses the read revision for an implicit CAS write and prints JSON", async () => {
     const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});

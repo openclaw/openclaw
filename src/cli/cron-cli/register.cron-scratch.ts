@@ -19,7 +19,10 @@ export function registerCronScratchCommand(cron: Command) {
       .option("--set <text>", "Replace scratch with exact text")
       .option("--file <path>", "Replace scratch from a file, or - for stdin")
       .option("--unset", "Remove the scratch row", false)
-      .option("--expected-revision <n>", "Require the current scratch revision")
+      .option(
+        "--expected-revision <n>",
+        "Require this scratch revision for --set, --file, or --unset",
+      )
       .action(async (idArg, opts) => {
         try {
           const id = requireCronJobId(idArg);
@@ -31,8 +34,10 @@ export function registerCronScratchCommand(cron: Command) {
           if (mutations > 1) {
             throw new CronCliError("choose only one of --set, --file, or --unset");
           }
+          if (mutations === 0 && opts.expectedRevision !== undefined) {
+            throw new CronCliError("--expected-revision requires --set, --file, or --unset");
+          }
           let expectedRevision =
-            mutations === 1 &&
             opts.expectedRevision !== undefined &&
             opts.file === undefined &&
             (opts.unset ||
