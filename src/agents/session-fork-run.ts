@@ -623,7 +623,15 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     const pin = await readSessionForkPin(full, scoped, params.model, abortSignal);
     let sessionManager = full;
     const history = forkRead ? full.takeModelContextTokenPressure() : undefined;
-    if (contextTokens && history && history.tokens > compactionEstimateLimit(contextTokens)) {
+    const limit = contextTokens ? compactionEstimateLimit(contextTokens) : 0;
+    // A bounded read must retain every non-tool message. Only an anchored fork has
+    // the same source on both reads.
+    if (
+      contextTokens &&
+      history &&
+      history.tokens > limit &&
+      (params.currentContext || history.nonToolTokens <= limit)
+    ) {
       const bounded = await open({
         maxBytes: contextTokens * CHARS_PER_TOKEN_ESTIMATE,
         maxEvents: FORK_TURN_SEARCH_LIMITS.maxEvents,
@@ -640,7 +648,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         bounded &&
         view &&
         view.nonToolMessages === history.nonToolMessages &&
-        view.tokens <= compactionEstimateLimit(contextTokens)
+        view.tokens <= limit
       ) {
         sessionManager = bounded;
       }
