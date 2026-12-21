@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createNestedGitEnv } from "../../../test/helpers/temp-repo.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import * as version from "../../version.js";
@@ -91,6 +94,8 @@ it.each([
       const config = custody.createConfig(
         {
           backend,
+          // Keep the synthetic mount distinct from host test paths under /workspace.
+          docker: { workdir: "/sandbox-project" },
           workspaceAccess: managedReadOnly ? "ro" : "none",
           workspaceRoot: path.join(root, "sandboxes"),
         },
@@ -166,7 +171,7 @@ it.each([
           id: backend,
           runtimeId: "synthetic-docs",
           runtimeLabel: "Synthetic docs sandbox",
-          workdir: "/workspace",
+          workdir: params.cfg.docker.workdir,
           buildExecSpec: vi.fn(),
           runShellCommand: async ({ script, args = [] }: SandboxBackendCommandParams) => {
             if (script.includes("LC_ALL=C stat")) {
@@ -235,6 +240,30 @@ it.each([
           throw new Error("Expected host-backed documentation");
         }
         const copyRoot = path.dirname(staged);
+        const project = roots.make("sandbox-docs-git-");
+        const git = async (...args: string[]) =>
+          (await promisify(execFile)("git", args, { cwd: project, env: createNestedGitEnv() }))
+            .stdout;
+        await git("init", "--quiet");
+        await fsp.writeFile(path.join(project, "README.md"), "original\n");
+        await git("add", "README.md");
+        await git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@users.noreply.github.com",
+          "commit",
+          "-qm",
+          "baseline",
+        );
+        const expectCleanMount = async () => {
+          // Only the generation directory is visible at the read-only mount point.
+          const mounted = path.join(project, ".openclaw/sandbox-docs");
+          await fsp.rm(mounted, { recursive: true, force: true });
+          await fsp.cp(copyRoot, mounted, { recursive: true });
+          expect(await git("status", "--porcelain=v2", "-z", "--untracked-files=all")).toBe("");
+        };
+        await expectCleanMount();
         if (process.platform !== "win32") {
           for (const directory of [".", "plugins", "plugins/reference"]) {
             expect((await fsp.stat(path.join(copyRoot, directory))).mode & 0o777).toBe(0o755);
@@ -306,6 +335,14 @@ it.each([
           expect((await fsp.stat(copyRoot)).ino).toBe(directory.ino);
           expect(JSON.stringify(await readDocs("guide.md"))).toContain("UPDATED_GUIDE");
           await expect(readDocs("plugins/reference/public.md")).rejects.toThrow();
+          await expectCleanMount();
+          await fsp.writeFile(path.join(project, "README.md"), "changed\n");
+          await fsp.writeFile(path.join(project, "local.txt"), "local\n");
+          await fsp.writeFile(path.join(project, ".openclaw/project.txt"), "project\n");
+          await git("add", "-A");
+          expect(await git("diff", "--cached", "--name-only")).toBe(
+            ".openclaw/project.txt\nREADME.md\nlocal.txt\n",
+          );
         } finally {
           refreshed?.[Symbol.dispose]?.();
         }
