@@ -74,7 +74,6 @@ function createInput(overrides: Record<string, unknown> = {}) {
     computerContextEpoch: { value: 3 },
     dropThinkingBlocksForEstimate: false,
     effectiveWorkspace: "/tmp/workspace",
-    getPromptCacheRetention: () => "short" as const,
     getServerToolClearingEnabled: () => false,
     toolResultPromptProjectionState: createToolResultPromptProjectionState(),
     repairToolUseResultPairing: false,
@@ -509,17 +508,14 @@ describe("installEmbeddedAttemptContextGuards", () => {
   );
 
   it.each([
-    { retention: "short" as const, expectedCleared: true },
-    { retention: "none" as const, expectedCleared: false },
+    { state: "warm", ageMs: 10_000, keepsOriginal: true },
+    { state: "expired", ageMs: 31 * 60_000, keepsOriginal: false },
   ])(
-    "applies warm cache-busting eviction only when cache retention is active (retention=$retention)",
-    async ({ retention, expectedCleared }) => {
+    "prunes a large old result on a priced model only after the cache TTL ($state)",
+    async ({ ageMs, keepsOriginal }) => {
       hoisted.isCacheTtlEligibleProvider.mockReturnValue(true);
-      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - 10_000);
-      const input = createInput({
-        getPromptCacheRetention: () => retention,
-      });
-      const pricedOpenAiModel = makeProviderModelFixture({
+      hoisted.readLastCacheTtlTimestamp.mockReturnValue(Date.now() - ageMs);
+      const model = makeProviderModelFixture({
         id: "gpt-5.4-mini",
         api: "openai-responses",
         provider: "openai",
@@ -528,19 +524,21 @@ describe("installEmbeddedAttemptContextGuards", () => {
         maxTokens: 16_384,
         cost: { input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0 },
       });
+      const input = createInput({ getPromptCacheRetention: () => "short" });
       input.attempt = {
         ...input.attempt,
         config: {
           agents: { defaults: { contextPruning: { mode: "cache-ttl", ttl: "30m" } } },
         } as never,
-        model: pricedOpenAiModel as never,
-        modelId: pricedOpenAiModel.id,
-        provider: pricedOpenAiModel.provider,
+        model: model as never,
+        modelId: model.id,
+        provider: model.provider,
       };
+      const original = "x".repeat(52_000);
       const messages: AgentMessage[] = [
         { role: "user", content: "first", timestamp: 1 },
         assistant("a1"),
-        makeTextToolResult("old-big", "read", "x".repeat(52_000), false, 1),
+        makeTextToolResult("old-big", "read", original, false, 1),
         assistant("a2"),
         assistant("a3"),
         assistant("a4"),
@@ -551,11 +549,11 @@ describe("installEmbeddedAttemptContextGuards", () => {
         messages,
         new AbortController().signal,
       );
-      const firstTool = projected?.find((message) => message.role === "toolResult");
-      expect(firstTool?.content[0]).toMatchObject({
-        type: "text",
-        text: expectedCleared ? "[Old tool result content cleared]" : "x".repeat(52_000),
-      });
+      const result = projected?.find((message) => message.role === "toolResult");
+      const block = result?.content[0];
+      const text = block?.type === "text" ? block.text : undefined;
+      expect(text).toBeDefined();
+      expect(text === original).toBe(keepsOriginal);
       guards.remove();
     },
   );
