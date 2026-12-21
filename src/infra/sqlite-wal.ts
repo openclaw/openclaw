@@ -372,11 +372,11 @@ function configureSqliteWalMaintenanceInternal(
       : undefined;
   // Agent writers turn autocheckpoint off (#172009) so commits never run an inline
   // checkpoint; on btrfs a 64 MB one is a multi-second stall. That holds only while
-  // the checkpointer owns their WAL. Where none serves (no checkpointer in this process,
-  // or one unavailable until its retry), SQLite's default bound applies; the writer's
-  // tick re-reads availability, so a recovered checkpointer restores the intended policy.
+  // the checkpointer owns their WAL. Until one serves (none in this process, still
+  // starting, or waiting on its retry), SQLite's default bound applies; the writer's tick
+  // re-reads the slot, so a serving checkpointer restores the intended policy.
   const autoCheckpointPolicy = (): number =>
-    offThreadCheckpoint && !checkpointer?.available()
+    offThreadCheckpoint && !checkpointer?.serving()
       ? DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES
       : autoCheckpointPages;
   let appliedAutoCheckpointPages = isSqliteWalWorkerMaintained(db) ? 0 : autoCheckpointPolicy();
@@ -721,8 +721,8 @@ function configureSqliteWalMaintenanceInternal(
         setSqliteWalAutoCheckpoint(db, pages);
         appliedAutoCheckpointPages = pages;
       }
-      if (!checkpointer.available()) {
-        // The server already warned about the failed start; SQLite bounds the WAL meanwhile.
+      if (!checkpointer.serving()) {
+        // SQLite bounds the WAL until the checkpointer serves; a failed start already warned.
         return undefined;
       }
       const revision = readSqliteDatabaseWriteRevision(db);

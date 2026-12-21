@@ -4,6 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { setEnvironmentData, type Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { describe, expect, it, vi } from "vitest";
+import * as bunSqliteLibrary from "./bun-sqlite-library.js";
 import {
   serveSqliteWalCheckpointerInProcess,
   sqliteMaintenanceFixture,
@@ -157,7 +158,8 @@ describe("SQLite WAL checkpointer thread", () => {
     try {
       server.ensureSqliteWalCheckpointer();
       const starting = openWriter();
-      expect(starting.autoCheckpoint()).toBe(0);
+      // A starting checkpointer does not serve yet, so SQLite's bound stays on.
+      expect(starting.autoCheckpoint()).toBe(DEFAULT_SQLITE_WAL_AUTOCHECKPOINT_PAGES);
 
       failedStart.emit("exit", 1);
       const unavailable = openWriter();
@@ -221,6 +223,27 @@ describe("SQLite WAL checkpointer thread", () => {
 
     const { writer } = writerWithCheckpointer({ autoCheckpointPages: 0 });
     expect(autoCheckpoint(writer)).toBe(0);
+  });
+
+  it("connects no writer on runtimes that never run a checkpointer", () => {
+    const databasePath = resources.file();
+    resources.open(databasePath, {}, true);
+    const capabilities = vi
+      .spyOn(bunSqliteLibrary, "getSqliteRuntimeCapabilities")
+      .mockReturnValue({
+        explicitSqliteCloseReleasesNativeResources: false,
+        decided: true,
+        reason: "test: conservative close",
+      });
+    const slot = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.store(slot, 0, SQLITE_WAL_CHECKPOINTER_UNAVAILABLE);
+    setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, slot.buffer);
+    try {
+      expect(connectSqliteWalCheckpointer(databasePath)).toBeUndefined();
+    } finally {
+      capabilities.mockRestore();
+      setEnvironmentData(SQLITE_WAL_CHECKPOINTER_SLOT, undefined);
+    }
   });
 
   it("never checkpoints on the writer's thread when no checkpointer serves", async () => {
