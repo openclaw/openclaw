@@ -27,7 +27,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function start(params: { executionTimeoutMs?: number; forceKillAfterMs?: number } = {}) {
+function start(
+  params: {
+    executionTimeoutMs?: number;
+    forceKillAfterMs?: number;
+    forwardParentSignals?: boolean;
+    windowsCleanup?: Parameters<typeof createQaPosixCommandSettlement>[0]["windowsCleanup"];
+  } = {},
+) {
   const child = new EventEmitter() as ChildProcess;
   const childKill = vi.fn(() => true);
   const stdout = Object.assign(new EventEmitter(), { destroy: vi.fn() });
@@ -42,6 +49,8 @@ function start(params: { executionTimeoutMs?: number; forceKillAfterMs?: number 
     executionTimeoutMs: params.executionTimeoutMs,
     forceKillAfterMs: params.forceKillAfterMs ?? 20,
     onSettled: settled,
+    forwardParentSignals: params.forwardParentSignals,
+    windowsCleanup: params.windowsCleanup,
     processGroupId: 42,
     verifyAfterMs: 10,
   });
@@ -146,4 +155,17 @@ it("preserves a stream failure that follows a successful exit", async () => {
     message: "stdout stream error: stdout pipe failed",
   });
   expectOutcome(fixture, { type: "exit", exitCode: 0, signal: null }, failure);
+});
+
+it("leaves Windows hangup handling to the platform", () => {
+  const before = process.listeners("SIGHUP");
+  const fixture = start({
+    forwardParentSignals: true,
+    windowsCleanup: { closeCompletesCleanup: true, signal: vi.fn() },
+  });
+  try {
+    expect(process.listeners("SIGHUP")).toEqual(before);
+  } finally {
+    fixture.child.emit("close", 0, null);
+  }
 });

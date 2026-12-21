@@ -250,7 +250,9 @@ export function createQaPosixCommandSettlement(params: QaPosixCommandSettlementP
     process.on("exit", onParentExit);
     process.on("SIGINT", onParentSigint);
     process.on("SIGTERM", onParentSigterm);
-    process.on("SIGHUP", onParentSighup);
+    if (!windows) {
+      process.on("SIGHUP", onParentSighup);
+    }
   }
   if (params.executionTimeoutMs !== undefined) {
     executionTimer = schedule(() => freeze({ type: "timeout" }), params.executionTimeoutMs);

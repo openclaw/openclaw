@@ -4542,6 +4542,7 @@ fs.appendFileSync(process.env.FIXTURE_DOCKER_LOG, JSON.stringify(process.argv.sl
     for (const file of [
       "scripts/qa-performance.mts",
       "scripts/lib/qa-performance-gateway.ts",
+      "src/shared/deferred.ts",
       "extensions/qa-lab/src",
     ]) {
       expect(run).toContain(`${realpathSync(process.cwd())}/${file}:/app/${file}:ro`);
