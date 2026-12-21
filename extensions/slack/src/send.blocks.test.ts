@@ -8,17 +8,18 @@ import {
   hasSlackThreadParticipation,
 } from "./sent-thread-cache.js";
 
-const { sendMessageSlack, setSlackDefaultSendIdentity } = await import("./send.js");
+const { sendMessageSlack, registerSlackRelayIdentity } = await import("./send.js");
 const { slackPlugin } = await import("./channel.js");
 const SLACK_TEST_CFG = { channels: { slack: { botToken: "xoxb-test" } } };
 const SLACK_TEXT_LIMIT = 8000;
+let relay: ReturnType<typeof registerSlackRelayIdentity>;
 let client: ReturnType<typeof createSlackSendTestClient>;
 beforeEach(() => {
   client = createSlackSendTestClient();
   clearSlackThreadParticipationCache();
-  setSlackDefaultSendIdentity("default", undefined);
+  relay = registerSlackRelayIdentity("default");
 });
-afterEach(() => setSlackDefaultSendIdentity("default", undefined));
+afterEach(() => relay.release());
 function send(
   message: string,
   options: Partial<Parameters<typeof sendMessageSlack>[2]> = {},
@@ -214,7 +215,7 @@ describe("sendMessageSlack blocks", () => {
   });
 
   it("falls back to the app identity when a custom DM cannot open without im:write", async () => {
-    setSlackDefaultSendIdentity("default", { iconEmoji: ":wave:" });
+    relay.setIdentity({ iconEmoji: ":wave:" });
     client.conversations.open.mockRejectedValueOnce(slackPlatformError("missing_scope"));
 
     await send("Report", {}, "user:U123");
@@ -391,8 +392,32 @@ const invalidIdentity = () =>
   });
 
 describe("sendMessageSlack identity and target fallback", () => {
+  it("keeps the active identity when an aborted relay finishes startup late", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    relay.setIdentity({ username: "Current" });
+    const cancelled = registerSlackRelayIdentity("default", controller.signal);
+    cancelled.release();
+    await send("ready");
+    expect(postedMessage().username).toBe("Current");
+  });
+
+  it("ignores late updates and cleanup from a replaced relay", async () => {
+    const old = relay;
+    old.setIdentity({ username: "Old" });
+    relay = registerSlackRelayIdentity("default");
+    await send("waiting");
+    expect(postedMessage()).not.toHaveProperty("username");
+    relay.setIdentity({ username: "New" });
+    old.setIdentity(undefined);
+    old.setIdentity({ username: "Stale" });
+    old.release();
+    await send("ready");
+    expect(postedMessage(1).username).toBe("New");
+  });
+
   it("uses the relay identity on a folded session target", async () => {
-    setSlackDefaultSendIdentity("default", {
+    relay.setIdentity({
       username: "Relay",
       iconUrl: "https://example.com/bot.png",
     });
@@ -439,7 +464,7 @@ describe("sendMessageSlack identity and target fallback", () => {
   });
 
   it("reuses the downgraded explicit identity for later chunks", async () => {
-    setSlackDefaultSendIdentity("default", { username: "Relay" });
+    relay.setIdentity({ username: "Relay" });
     client.chat.postMessage.mockRejectedValueOnce(invalidIdentity());
     await send("alpha beta", { identity: { username: "Pulse", iconEmoji: "📟" }, textLimit: 5 });
     expect(client.chat.postMessage).toHaveBeenCalledTimes(3);

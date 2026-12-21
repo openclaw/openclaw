@@ -99,7 +99,6 @@ export async function monitorSlackRelaySource(params: {
       await sleepWithAbort(delayMs, params.abortSignal);
     } finally {
       closeRelayWebSocket(connection);
-      params.setIdentity?.(undefined);
     }
   }
 }
@@ -155,6 +154,7 @@ function runRelayWebSocket(params: {
   setIdentity?: (identity: SlackSendIdentity | undefined) => void;
 }): Promise<void> {
   const ws = params.connection;
+  let disconnected = false;
   let pending = Promise.resolve();
   return new Promise((resolve, reject) => {
     const stopKeepalive = startWebSocketKeepalive(ws, () => {
@@ -162,11 +162,14 @@ function runRelayWebSocket(params: {
       settleReject(new Error("Slack relay websocket heartbeat timed out"));
     });
     const cleanup = () => {
+      disconnected = true;
       stopKeepalive();
       ws.off("message", onMessage);
       ws.off("error", onError);
       ws.off("close", onClose);
       params.abortSignal?.removeEventListener("abort", onAbort);
+      params.setIdentity?.(undefined);
+      params.setStatus?.({ relayIdentity: null });
     };
     const settleResolve = () => {
       cleanup();
@@ -181,6 +184,9 @@ function runRelayWebSocket(params: {
         .then(async () => {
           const frame = asOptionalRecord(parseRelayFrame(data));
           if (frame?.type === "hello") {
+            if (disconnected) {
+              return;
+            }
             const identity = extractRelayIdentity(frame);
             params.setIdentity?.(identity);
             params.setStatus?.({ relayIdentity: identity ?? null });
@@ -207,12 +213,12 @@ function runRelayWebSocket(params: {
     };
     const onClose = (code: number, reason: Buffer) => {
       const closeReason = formatRelayClose(code, reason);
+      settleReject(new Error(closeReason));
       params.setStatus?.({
         connected: false,
         lifecycle: "recovering",
         lastDisconnect: { at: Date.now(), error: closeReason },
       });
-      settleReject(new Error(closeReason));
     };
     const onAbort = () => {
       closeRelayWebSocket(ws);
