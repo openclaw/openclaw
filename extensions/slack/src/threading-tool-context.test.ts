@@ -30,6 +30,24 @@ it.each([
     required: false,
   },
   {
+    name: "first-mode root thread anchor",
+    context: { ChatType: "channel", CurrentMessageId: anchor, MessageThreadId: anchor },
+    config: { replyToMode: "first" } as const,
+    mode: "first",
+    required: false,
+  },
+  {
+    name: "first-mode thread follow-up",
+    context: {
+      ChatType: "channel",
+      CurrentMessageId: "1772000000.111111",
+      MessageThreadId: anchor,
+    },
+    config: { replyToMode: "first" } as const,
+    mode: "all",
+    required: true,
+  },
+  {
     name: "CurrentMessageId without ReplyToId",
     context: { ChatType: "channel", To: "channel:C123", CurrentMessageId: anchor },
     config: { replyToMode: "first" } as const,

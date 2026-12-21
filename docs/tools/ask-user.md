@@ -42,6 +42,9 @@ You can answer from any supported conversation surface:
   composer stays available, including its draft and attachments. Collapsing the
   panel does not cancel the question. Answering in either session resolves the
   same question; its history stays in the child's transcript.
+  When `sessions_send` starts a peer's run, its ordinary questions and required
+  manual steps appear in the requesting chat if you can participate there and
+  answer the original question. Answering the panel resumes the waiting peer.
   Switching between pending questions preserves both selected choices and typed
   answers, even when typed text matches an option label.
   Use number keys to choose an option and Ctrl+Enter (Cmd+Enter on macOS) to
@@ -63,6 +66,8 @@ You can answer from any supported conversation surface:
   creator's. Reply with a number, an option label, or your own answer. For
   multi-select questions, separate choices with commas.
 
+With `messages.queue.allowCollaborativeSteering: false`, native channel buttons for a channel-started turn accept answers only from the person who started that turn. Other admitted participants can answer when collaborative steering is enabled. This does not change questions started by Gateway clients, including `chat.send` with `deliver: true`.
+
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the
 Control UI, TUI, or native app, not an ordinary channel message.
@@ -83,6 +88,12 @@ If a standalone question link cannot refresh after reconnecting, use **Retry**
 to load it again without losing the answer you typed in that page. A question
 that is no longer available remains unavailable.
 
+The Control UI renders Markdown, including hyperlinks and fenced code blocks,
+in the question area. Other clients retain their platform formatting. Put only
+the actual question or human-action request in the question arguments. Send
+preamble, progress, context, commands, and explanatory prose in a regular
+assistant message **before calling the tool**, not in the question or its options.
+
 For ordinary decision questions, OpenClaw enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
 
@@ -96,15 +107,13 @@ If a tool fails to start, try supported recovery within the task's permissions
 and finish independent work. Use `requiredAction` instead of `questions` for an
 observed step only the human can perform, such as a browser sign-in. The panel
 shows the reason, instructions, and optional **Open link** while the run waits.
-Code Mode includes this guidance when `ask_user` is available, even if full tool
-descriptions are deferred.
+Keep `reason` to the brief observed blocker and `instructions` to the actual
+human-only action request. Explain the background and detailed steps in a regular
+assistant message before calling the tool.
 
-Do not invent an approval or manual prerequisite for work the user has already
-authorized. An inactive [Goal](/tools/goal) stops automatic pursuit, not the
-current user-requested turn: executable work can continue within its actual
-permissions without Goal Resume. Do not wait in `ask_user` for Goal Resume or
-any native session control that requires an idle session. If such a control is
-genuinely needed, explain it and finish the current turn so the user can use it.
+The user must be able to complete the step while the run waits. A control that
+requires an idle session cannot be used this way. Use the existing approval
+flow for permission requests.
 
 Opening the link does not answer the question. **Ready to recheck** returns
 `status: "ready_to_verify"`: the agent must re-observe the original target through
@@ -215,6 +224,11 @@ use it to keep the prompt and its terminal answer summary with the correct agent
 turn, including after reconnecting and recovering the question with
 `question.list` or `question.get`.
 
+Gateway clients that advertise `question-form-message` receive an MCP form's
+explanation in the optional `message` field. Display it above the current
+question. Other clients receive the explanation at the start of each question's
+text, including when they reopen a pending form.
+
 ## Tool schema
 
 ```ts
@@ -222,7 +236,7 @@ turn, including after reconnecting and recovering the question with
   questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // one sentence
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;
@@ -260,22 +274,18 @@ question.
 
 ## Model guidance
 
-The model-facing contract tells the agent to:
+Use `ask_user` when progress requires an answer or an action only the user can
+perform. Use your judgment and sensible defaults for decisions you can make
+independently. The run waits for the user's response before continuing.
 
-- use ordinary questions only for genuinely user-owned decisions;
-- use `requiredAction` only for a specific, supported human-only step;
-- ask exactly one question per call unless several answers must be submitted
-  together, because one-question prompts can use native messaging controls;
-- put every selectable choice in `options`, never only in question prose;
-- use `multiSelect` only when several choices can be selected at once;
-- put the recommended option first and suffix its label with `(Recommended)`;
-- omit an authored `Other` option because free text is added automatically;
-- continue with best judgment after ordinary decision `no_answer`;
-- verify the actual prerequisite after `ready_to_verify`;
-- keep dependent work blocked after `action_unresolved`.
+Ask one question at a time unless the answers are needed together. Put the
+recommended option first and suffix its label with `(Recommended)`. Free-text
+answers are available automatically. Set `multiSelect` when several selections
+are valid. For an ordinary question that returns `no_answer`, continue with your
+best judgment.
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+For a manual step such as signing in, use `requiredAction` only if the user can
+complete it while the run waits. Verify the result before resuming dependent work.
 
 ## Related
 

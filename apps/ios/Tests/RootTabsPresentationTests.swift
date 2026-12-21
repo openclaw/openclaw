@@ -8,32 +8,56 @@ import UIKit
 
 @MainActor
 struct RootTabsPresentationTests {
-    @Test func `notification guidance opens delivery setup before system permissions`() {
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: false, disclosureAccepted: true) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: false) == "/settings/device")
-        #expect(RootTabs
-            .notificationSettingsPath(servingEnabled: true, disclosureAccepted: true) == "/settings/device/permissions")
+    @Test func `notification switch is on only when iOS allows alerts and this iPhone is set up`() {
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: true))
+        #expect(NotificationDeliveryChoice.isOn(
+            authorization: .provisional, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: false, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .authorized, servingEnabled: true, usesHostedRelay: true, disclosureAccepted: false))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .denied, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
+        #expect(!NotificationDeliveryChoice.isOn(
+            authorization: .notDetermined, servingEnabled: true, usesHostedRelay: false, disclosureAccepted: true))
     }
 
-    @Test func `every sidebar destination resolves to a native screen or a valid Dashboard route`() {
+    @Test func `failed notification registration stays on and recovers after a retry`() {
+        let failed = NotificationDeliveryInputs(
+            gatewayConnected: true, hasDeviceToken: true, registrationSubmitted: false)
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: failed) == .notReady)
+        var retried = failed
+        retried.registrationSubmitted = true
+        #expect(NotificationDeliveryState.resolve(choiceOn: true, inputs: retried) == .ready)
+        #expect(NotificationDeliveryState.resolve(choiceOn: false, inputs: failed) == .off)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: false, hasDeviceToken: true, registrationSubmitted: false))
+            == .waitingForGateway)
+        #expect(NotificationDeliveryState.resolve(
+            choiceOn: true,
+            inputs: .init(gatewayConnected: true, hasDeviceToken: false, registrationSubmitted: false))
+            == .waitingForApple)
+    }
+
+    @Test func `sidebar destinations resolve to native screens or dashboard routes`() {
         let expected: [RootTabs.SidebarDestination: RootTabs.SidebarScreen] = [
             .chat: .chat, .sessions: .sessions,
             .files: .files, .desktop: .desktop, .terminal: .terminal,
-            .settings: .settings, .gateway: .gateway,
+            .settings: .chat, .gateway: .chat,
             .activity: .dashboard("/activity"), .workboard: .dashboard("/workboard"),
             .systems: .dashboard("/systems"),
             .skillWorkshop: .dashboard("/skills/workshop"), .instances: .dashboard("/settings/devices"),
-            .dreaming: .dashboard("/settings/memory/dreams"), .usage: .dashboard("/usage"),
+            .usage: .usage,
             .cron: .automations,
         ]
         #expect(Set(expected.keys) == Set(RootTabs.SidebarDestination.allCases))
+        let sheetPaths: [RootTabs.SidebarDestination: [SettingsRoute]] = [.settings: [], .gateway: [.gateway]]
         for destination in RootTabs.SidebarDestination.allCases {
-            #expect(expected[destination] == destination.screen)
-            if case let .dashboard(path) = destination.screen {
+            #expect(destination.settingsSheetPath == sheetPaths[destination])
+            #expect(expected[destination] == destination.rootScreen)
+            if case let .dashboard(path) = destination.rootScreen {
                 #expect(DashboardRouteMap.isValidSameAppPath(path))
             }
         }
@@ -313,7 +337,6 @@ struct RootTabsPresentationTests {
             .skillWorkshop,
             .instances,
             .files,
-            .dreaming,
             .desktop,
             .terminal,
         ])
@@ -326,7 +349,6 @@ struct RootTabsPresentationTests {
             "instances",
             "sessions",
             "files",
-            "dreaming",
             "usage",
             "cron",
             "desktop",
@@ -405,21 +427,6 @@ struct RootTabsPresentationTests {
         #expect(!SettingsProTab.localizedFormat(
             "qr loaded. connecting to %1$@:%2$@...",
             matches: "qr loaded. connecting to gateway.local..."))
-    }
-
-    @Test func `settings sidebar route follows navigation top then direct base`() {
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals],
-            baseRoute: nil) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals, .licenses],
-            baseRoute: .gateway) == .licenses)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: .approvals) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: nil) == nil)
     }
 
     @Test func `wide i pad portrait uses persistent sidebar`() {
@@ -831,7 +838,7 @@ struct RootTabsPresentationTests {
         #expect(RootTabs.pinnedSidebarPagesStorage([]) == "none")
 
         // Storage order is the user's pin order (web parity).
-        let parsed = RootTabs.pinnedSidebarPages(from: "usage,overview,docs,agents")
+        let parsed = RootTabs.pinnedSidebarPages(from: "usage,dreaming,overview,docs,agents")
         #expect(parsed == [.usage])
 
         let storage = RootTabs.pinnedSidebarPagesStorage([.sessions, .activity, .usage])

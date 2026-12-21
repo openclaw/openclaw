@@ -1,5 +1,5 @@
-/** Selected turn/source associations and their retained cleanup fence. */
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
@@ -37,7 +37,6 @@ export function bindSessionControllerInputOperation(
   input.claim.operation = operation;
 }
 
-/** An ingress which already owns the exact operation joins that claim, never waits on itself. */
 export function attachSessionControllerInputOperation(
   source: FollowupRun,
   operation: ReplyOperation,
@@ -83,10 +82,11 @@ export function attachSessionControllerInputOperation(
   settleSessionControllerSourceInjectionOrder(input, false);
   input.claim = claim;
   input.phase = "claimed";
+  if (input.custody.rpcAccepted) {
+    notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+  }
 }
 
-/** The execution producer alone reports a closed, pre-execution refusal.
- * A callback throw, absent adoption callback, or cancellation is not this receipt. */
 export function deferSessionControllerClaimBeforeExecution(
   claim: SessionControllerMailboxClaim,
 ): boolean {
@@ -121,8 +121,6 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
   ].filter((promise): promise is Promise<unknown> => Boolean(promise));
   const finish = () => {
     claim.released = true;
-    // Sources may retire now, but the selected claim remains a lifecycle fence
-    // until their real asynchronous cleanup receipts settle.
     const mailbox = claim.mailbox;
     const wasClearing = mailbox.clearing;
     mailbox.clearing = true;
@@ -137,7 +135,6 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           !input.abortSignal.aborted &&
           !input.custody.completed;
         if (retry) {
-          // The completed claim request cannot receive a second selection.
           input.ready = undefined;
           input.task = undefined;
           input.taskTurnKind = undefined;
@@ -150,6 +147,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
       }
     } finally {
       mailbox.clearing = wasClearing;
+      notifyGatewayWorkMetricsChanged(mailbox.owner.aliases);
       void Promise.allSettled(
         claim.inputs
           .filter((input) => input.claim === claim)

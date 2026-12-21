@@ -25,7 +25,7 @@ Setup commands by intent:
 | Area                         | Commands                                                                                                                                                                                                                              |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Setup and onboarding         | [`openclaw`](/cli/openclaw) · [`setup`](/cli/setup) · [`onboard`](/cli/onboard) · [`configure`](/cli/configure) · [`config`](/cli/config) · [`completion`](/cli/completion) · [`doctor`](/cli/doctor) · [`dashboard`](/cli/dashboard) |
-| Reset, backup, and migration | [`backup`](/cli/backup) · [`database`](/cli#database) · [`migrate`](/cli/migrate) · [`reset`](/cli/reset) · [`uninstall`](/cli/uninstall) · [`update`](/cli/update)                                                                   |
+| Reset, backup, and migration | [`backup`](/cli/backup) · [`database`](/cli#database) · [`migrate`](/cli/migrate) · [`storage`](/cli/storage) · [`reset`](/cli/reset) · [`uninstall`](/cli/uninstall) · [`update`](/cli/update)                                       |
 | Messaging and agents         | [`message`](/cli/message) · [`agent`](/cli/agent) · [`agents`](/cli/agents) · [`templates`](/cli/templates) · [`attach`](/cli/attach) · [`acp`](/cli/acp) · [`mcp`](/cli/mcp)                                                         |
 | Health and sessions          | [`status`](/cli/status) · [`health`](/cli/health) · [`triage`](/cli/triage) · [`sessions`](/cli/sessions) · [`resume`](/cli/resume) · [`audit`](/cli/audit)                                                                           |
 | Gateway and logs             | [`gateway`](/cli/gateway) · [`logs`](/cli/logs) · [`system`](/cli/system)                                                                                                                                                             |
@@ -155,7 +155,13 @@ openclaw [--dev] [--profile <name>] <command>
     validate
   database
     prepare-state
+    migration-capture
+      capabilities
+      create
+      restore
     port
+    restore-session-dependencies
+    restore-migration-backup
     preflight
     preflight-agent
     verify-preservation
@@ -187,6 +193,10 @@ openclaw [--dev] [--profile <name>] <command>
     list
     plan <provider>
     apply <provider>
+  storage
+    list
+    init <name>
+    test <name>
   security
     audit
   secrets
@@ -309,6 +319,17 @@ openclaw [--dev] [--profile <name>] <command>
     bind
     unbind
     set-identity
+    team create
+    render-blobster <design>
+  templates
+    create
+    draft
+    validate
+    dev
+    build
+    inspect
+    add <source>
+    release <agent-id>
   attach
   acp
   mcp
@@ -320,7 +341,15 @@ openclaw [--dev] [--profile <name>] <command>
   status
   health
   sessions
+    list
     cleanup
+    tail
+    export-trajectory
+    export-trajectories
+    archive <keys...>
+    delete <keys...>
+    import [catalogId] [threadId]
+    compact <key>
   audit
   tasks
     list
@@ -331,6 +360,7 @@ openclaw [--dev] [--profile <name>] <command>
     cancel
     flow list|show|cancel
   gateway
+    auth-token
     call
     usage-cost
     health
@@ -343,6 +373,8 @@ openclaw [--dev] [--profile <name>] <command>
     uninstall
     start
     stop
+    suspend
+    resume
     restart
     run
   worktrees
@@ -547,7 +579,7 @@ Completed ports retain exact original captures and an archived manifest under
 `<stateDir>/recovery/database-port/<operation-id>/`. To keep later writes when
 returning to SQLite, run a new `--to sqlite` port; completed manifests are not an
 undo mechanism. Reverse-port before a raw package-manager downgrade. See the
-[port runbook](/reference/database-engines#port-existing-stores) for
+[port runbook](/gateway/postgresql#migrate-an-existing-installation) for
 backup contents, interruption recovery, and restart guidance.
 
 ### Prepare exact PostgreSQL shared state
@@ -581,7 +613,7 @@ Only a namespace that is entirely absent is bootstrapped with the installed
 schema. An existing namespace, even an empty or incomplete one, is never treated
 as new: it must pass existing-only identity, metadata, catalog, and current
 schema-version validation. This command does not migrate or repair existing state.
-See [anchors and catalog admission](/reference/database-engines#anchors-and-backups).
+See [anchors](/gateway/postgresql#what-stays-local).
 
 Success reports `prepared` after bootstrap or `ready` for an already valid store.
 With `--json`, the result includes `ok`, `status`, `path` (the local anchor),

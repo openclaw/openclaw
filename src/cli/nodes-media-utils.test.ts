@@ -1,4 +1,3 @@
-// Nodes media utility tests cover media argument helpers for node CLI commands.
 import { describe, expect, it } from "vitest";
 import { mediaPathMatchesFormat, resolveTempPathParts } from "./nodes-media-utils.js";
 
@@ -20,11 +19,9 @@ describe("cli/nodes-media-utils", () => {
 
   it("accepts matching, equivalent, extensionless, and unrecognizable cases", () => {
     expect(mediaPathMatchesFormat("/out/shot.png", "png")).toBe(true);
-    // `jpeg` and `jpg` are the same encoding; neither spelling contradicts it.
     expect(mediaPathMatchesFormat("/out/shot.jpeg", "jpeg")).toBe(true);
     expect(mediaPathMatchesFormat("/out/shot.jpeg", "jpg")).toBe(true);
     expect(mediaPathMatchesFormat("/out/shot.jpg", "jpeg")).toBe(true);
-    // A name without an extension claims nothing about the bytes.
     expect(mediaPathMatchesFormat("/out/shot", "png")).toBe(true);
     expect(mediaPathMatchesFormat("/workspace/", "jpg")).toBe(true);
     expect(mediaPathMatchesFormat("/out/shot.png", "png/../escape")).toBe(true);

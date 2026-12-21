@@ -4,10 +4,32 @@ import Testing
 @testable import OpenClawChatUI
 
 final class ChatSessionSidebarCacheTests: ClientDatabaseTestSuite, @unchecked Sendable {
+    @Test func `reconfirming the newest sidebar avoids writes and still replaces its owner`() async throws {
+        let row = cacheSessionEntry(key: "global", updatedAt: 1, agentID: "main")
+        let original = OpenClawChatSQLiteTranscriptCache.SidebarRoster(
+            profileID: "profile", credentialBinding: "one", pinKeys: [])
+        await store.storeSidebarSessions([row], agentID: "main", roster: original)
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        await store.storeSidebarSessions([row], agentID: "main", roster: original)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(before == after)
+
+        await store.storeSidebarSessions(
+            [row], agentID: "main", roster: .init(profileID: "profile", credentialBinding: "two", pinKeys: []))
+        #expect(await store.loadSidebarSessions(agentID: "main", credentialBinding: "one", profileID: "profile") == nil)
+        let current = await store.loadSidebarSessions(agentID: "main", credentialBinding: "two", profileID: "profile")
+        #expect(current?.rows.map(\.key) == ["global"])
+    }
+
     @Test func `sidebar enrichment preserves the existing stored row and reopen contract`() async throws {
         let response = try OpenClawChatGatewayPayloadCodec.decodeSessionsList(
             ChatSessionSidebarFieldsTests.rosterFixture, agentID: "research")
-        await self.store.storeSessions(response.sessions, agentID: "research")
+        var sessions = response.sessions
+        for index in sessions.indices {
+            sessions[index].lastRunId = "previous"
+            sessions[index].yieldWaitReasons = ["children"]
+        }
+        await self.store.storeSessions(sessions, agentID: "research")
         let stored = try await self.databases.cacheQueue.read { db in
             try String.fetchOne(db, sql: "SELECT payload_json FROM cached_agent_sessions")
         }

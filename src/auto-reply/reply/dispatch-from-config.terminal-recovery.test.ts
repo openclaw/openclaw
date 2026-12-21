@@ -4,7 +4,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
-import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
+import {
+  readAgentRunTerminalError,
+  readAgentRunTerminalOutcome,
+} from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setVerbose } from "../../global-state.js";
 import { onDiagnosticEvent, type DiagnosticEventPayload } from "../../infra/diagnostic-events.js";
 import { applyLoggingConfig, flushLogger, resetLogger } from "../../logging/logger.js";
@@ -14,6 +17,7 @@ import {
 } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { withReplyDispatcher } from "../dispatch-dispatcher.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -261,6 +265,34 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     );
   });
 
+  it.each([
+    { allow: ["tts"], mode: "automatic", delivered: true },
+    { allow: ["message"], mode: "message_tool_only", delivered: false },
+  ] as const)(
+    "uses $mode for a device notification with an exact grant",
+    async ({ allow, mode, delivered }) => {
+      const replyResolver = vi.fn<ReplyResolver>(async () => ({ text: "Download complete" }));
+      const params = createVisibleDispatchParams(replyResolver, {
+        cfg: { messages: { visibleReplies: "message_tool" } },
+        replyOptions: projectToolGrant(exactToolGrant([...allow])),
+      });
+      params.ctx.InputProvenance = { kind: "internal_system", sourceTool: "device" };
+
+      await dispatchReplyFromConfig(params);
+
+      expect(params.dispatcher.sendFinalReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
+      if (delivered) {
+        expect(params.dispatcher.sendFinalReply).toHaveBeenCalledWith(
+          expect.objectContaining({ text: "Download complete" }),
+        );
+      }
+      expect(replyResolver.mock.calls[0]?.[1]).toMatchObject({
+        sourceReplyDeliveryMode: mode,
+        sessionPromptSourceReplyDeliveryMode: "message_tool_only",
+      });
+    },
+  );
+
   it("records a terminal agent failure before the first visible reply", async () => {
     const resolverError = new Error("provider failed before output");
     let replyOperation: ReturnType<typeof createReplyOperation> | undefined;
@@ -279,6 +311,43 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     expect(result).toMatchObject(expectedNoQueuedReplyResult());
     expect(readAgentRunTerminalOutcome(result)).toBe("failed");
     expect(dispatchParams.dispatcher.sendFinalReply).not.toHaveBeenCalled();
+  });
+
+  it("records a stopped run as aborted, not completed", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      options?.onAgentRunTerminalOutcome?.("aborted");
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run the user stops mid-turn as aborted", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stopped-run");
+      expect(options?.replyOperation?.abortByUser()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("aborted");
+  });
+
+  it("records a run whose watchdog stall ends the turn as failed, not stopped", async () => {
+    const replyResolver: ReplyResolver = async (_ctx, options) => {
+      options?.onAgentRunStart?.("stalled-run");
+      expect(options?.replyOperation?.abortForStall()).toBe(true);
+      return undefined;
+    };
+
+    const result = await dispatchReplyFromConfig(createVisibleDispatchParams(replyResolver));
+
+    expect(readAgentRunTerminalOutcome(result)).toBe("failed");
+    expect(readAgentRunTerminalError(result)).toContain("stopped making progress");
   });
 
   it.each([
@@ -468,19 +537,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     [undefined, true],
     [false, true],
     [true, false],
-    // A final message-tool answer reached the source before the watchdog fired.
     [true, false, true],
-    // A newer input steered in after that answer still needs one.
     [true, false, true, true],
   ] as const)(
     "sends the watchdog stall notice only as a last resort (continued=%s, notice=%s)",
     async (continued, notice, answered = false, steered = false) => {
       const resolverStarted = createDeferred();
       const continueStalledTurn = vi.fn(() => continued === true);
+      let replyRunState: ReturnType<typeof resolveReplyOperationRunState>;
       const dispatchParams = createVisibleDispatchParams(async (_ctx, options) => {
-        const runState = resolveReplyOperationRunState(options);
-        if (runState && continued !== undefined) {
-          runState.continueStalledTurn = continueStalledTurn;
+        replyRunState = resolveReplyOperationRunState(options);
+        if (replyRunState && continued !== undefined) {
+          replyRunState.continueStalledTurn = continueStalledTurn;
         }
         const operation = getSessionControllerOperation(sessionKey);
         if (!operation) {
@@ -511,6 +579,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(continueStalledTurn).toHaveBeenCalledTimes(
         continued !== undefined && (!answered || steered) ? 1 : 0,
       );
+      expect(replyRunState?.continueStalledTurn).toBeUndefined();
       if (notice) {
         expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith({
           text: "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
@@ -527,8 +596,6 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     sessionStoreMocks.currentEntry = { sessionId: "active-session", updatedAt: Date.now() };
     const runState: ReplyOperationRunState = {};
     const dispatchParams = createVisibleDispatchParams(async () => {
-      // The turn queues behind pending follow-up work; the owner settles before
-      // dispatch reacquires the now-idle session for final delivery.
       runState.admission = { status: "accepted", mode: "followup" };
       activeOperation.complete();
       return undefined;

@@ -19,7 +19,7 @@ scenario:
     - The other sender's queued request runs without the recovery context and its DM receives only its own reply.
     - Neither DM receives the "stopped making progress. Please try again" notice once the session settles idle.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/queue.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts

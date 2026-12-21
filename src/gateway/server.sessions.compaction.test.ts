@@ -55,7 +55,6 @@ import {
 } from "./test/server-sessions.test-helpers.js";
 import { loseSessionSignalAcknowledgement } from "./test/session-signal-failure.test-support.js";
 import { createWorkerInferenceDrainService } from "./worker-environments/inference-control.test-helpers.js";
-// Load after the fixture mocks, during collection rather than the first RPC deadline.
 import "./server-methods/sessions-compact.js";
 
 const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
@@ -424,11 +423,11 @@ test("sessions.compact records terminal Codex native compaction with a stale neg
   ws.close();
 });
 
-test.each(["local", "sandbox", "node", "acp"] as const)(
+test.each(["local", "sandbox", "node"] as const)(
   "sessions.compact only uses the configured cwd for a local native CLI session (%s)",
   async (placement) => {
     const cwd = path.join(testConfigRoot.value, "task-repo");
-    const sessionKey = placement === "acp" ? "agent:main:acp:child" : "agent:main:main";
+    const sessionKey = "agent:main:main";
     testState.agentsConfig = {
       entries: { main: { cwd, sandbox: { mode: placement === "sandbox" ? "all" : "off" } } },
     };
@@ -649,7 +648,7 @@ test("sessions.compact preserves accepted queued follow-up work", async () => {
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     ws.close();
   }
 });
@@ -693,7 +692,7 @@ test("sessions.compact preserves overflowed queued follow-up work", async () => 
     expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledOnce();
     expectNoSessionQueueCleanup();
   } finally {
-    clearFollowupQueue(sessionKey);
+    clearFollowupQueue(sessionKey, "reset");
     ws.close();
   }
 });

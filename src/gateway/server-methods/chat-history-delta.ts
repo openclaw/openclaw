@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../chat/transcript-display-position.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.js";
-import type { SessionTranscriptDisplayDeltaResult } from "../../config/sessions/session-accessor.sqlite-history-query.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
 import { jsonUtf8BytesOrInfinity } from "../../infra/json-utf8-bytes.js";
@@ -28,7 +27,10 @@ import {
   projectSessionMessagePayload,
   type SessionMessageProjectionState,
 } from "../session-transcript-message.js";
-import type { SubagentCoordinationDisplayResolver } from "../session-transcript-read.types.js";
+import type {
+  SessionTranscriptDisplayDeltaResult,
+  SubagentCoordinationDisplayResolver,
+} from "../session-transcript-read.types.js";
 import type { ChatHistoryMessageProjector } from "./chat-history-pages.js";
 
 const CHAT_HISTORY_DELTA_MAX_EVENTS = 200;
@@ -41,6 +43,7 @@ type ChatHistoryDeltaParams = {
   maxChars?: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  omitSessionSnapshot?: boolean;
   scope: SessionTranscriptReadScope;
   sessionKey: string;
   sessionSnapshot: Record<string, unknown>;
@@ -140,13 +143,7 @@ async function projectChatHistoryDelta(
     ? await displayProjector.project(entryMessages)
     : entryMessages;
   subagentCoordination.assertCurrent?.();
-  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(
-    result.events.flatMap((row) =>
-      row.messageSeq === undefined
-        ? []
-        : [projectTranscriptEntryMessage(row.event, row.messageSeq, row.displayPosition)],
-    ),
-  );
+  const resolveCronJobName = await prepareForwardedMessageCronJobNameResolver(entryMessages);
   subagentCoordination.assertCurrent?.();
   let projectionState: SessionMessageProjectionState = {
     assistantErrorPending: false,
@@ -157,10 +154,9 @@ async function projectChatHistoryDelta(
   );
   const messages: Record<string, unknown>[] = [];
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
-  // Include array brackets and separators without serializing the whole page.
   let messagesBytes = 2;
   const envelopeBytes =
-    result.events.length > 1
+    result.events.length > 1 && !params.omitSessionSnapshot
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
       : undefined;
   for (const [index, row] of result.events.entries()) {
@@ -176,17 +172,16 @@ async function projectChatHistoryDelta(
       asOptionalRecord(asOptionalRecord(entryMessage)?.openclawDeliveryMirror)?.kind ===
         "channel-final"
     ) {
-      // Mirror suppression needs the preceding reply, which can be before this cursor.
       return { kind: "reset" as const };
     }
     if (isAssistantTtsSupplementMessage(entryMessage)) {
-      // Full history owns merging audio into a reply that can precede this cursor.
       return { kind: "reset" as const };
     }
     const messageId = asOptionalRecord(row.event)?.id;
     const projected = projectSessionMessagePayload({
       agentId: params.agentId,
       historyDelta: true,
+      omitSessionSnapshot: params.omitSessionSnapshot,
       includePluginSteering: params.includePluginSteering,
       maxChars: params.maxChars,
       toolResultMaxChars: params.toolResultMaxChars,
@@ -205,8 +200,6 @@ async function projectChatHistoryDelta(
       return { kind: "reset" as const };
     }
     projectionState = projected.projectionState;
-    // Recovery can remove this row from history, which an append-only delta cannot express.
-    // Keep the last accepted cursor before the error and let a full tail own reconciliation.
     if (projectionState.assistantErrorPending) {
       return { kind: "reset" as const };
     }

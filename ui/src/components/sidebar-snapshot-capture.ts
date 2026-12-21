@@ -3,8 +3,8 @@ import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
+import { navigationDestination } from "../plugins/navigation-sections.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -66,11 +66,15 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
     return false;
   }
   if (host.sidebarAgentsMode === "roster") {
-    const roster = rosterActivityStore(context).snapshot;
-    return (
+    if (host.sessionData.rosterLoadFailed) {
+      return true;
+    }
+    const roster = host.sessionData.rosterSnapshot;
+    return Boolean(
+      roster &&
       (roster.membershipReady || roster.error !== null) &&
       !roster.loading &&
-      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe
+      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe,
     );
   }
   if (hasSidebarListFilter(host)) {
@@ -88,7 +92,7 @@ export function captureSidebarSnapshotModel(
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
   const windowKeys = host.scroll?.windowKeys();
-  if (!windowKeys) {
+  if (!windowKeys || host.sessionOrganizer.draggingSession) {
     return null;
   }
   const bootRoster = context.sessions.captureBootRoster();
@@ -98,28 +102,22 @@ export function captureSidebarSnapshotModel(
   }
   const zone = host.reconciledSidebarZone(rows);
   const ownerId = host.sessionOwnerFilterId;
-  const roster = rosterActivityStore(context).snapshot;
+  const roster = host.sessionData.rosterSnapshot;
   if (
     host.sidebarSnapshot ||
     host.sessionData.sessionListError !== null ||
     context.sessions.state.error !== null ||
     (host.navigationView === "online" && host.sessionData.ownerCounts.error !== null) ||
-    (host.sidebarAgentsMode === "roster" && roster.error !== null) ||
+    (host.sidebarAgentsMode === "roster" && roster?.error !== null) ||
     (context.plugins.registryStatus !== "complete" && !host.sidebarPluginSnapshot)
   ) {
     return null;
   }
   const online = sidebarOnlineOrder(host);
-  const plugins = [...zone.pluginTabs].map(([key, tab]) => ({
-    key,
-    pluginId: tab.pluginId,
-    id: tab.id,
-    label: tab.label,
-    icon: tab.icon,
-  }));
-  for (const { key, pluginId, value } of host.pluginNavigation()) {
-    plugins.push({ key, pluginId, id: value.page.id, label: value.label, icon: value.icon });
-  }
+  const plugins = [
+    ...Array.from(zone.pluginTabs, ([key, tab]) => ({ ...tab, key })),
+    ...host.pluginNavigation().map(navigationDestination),
+  ];
   const presentation = (row: SidebarRecentSession) => ({
     childrenDisplayMode: host.sessionProjection.children.capture(row.key),
     snapshotSubtitle: row.snapshot
@@ -132,7 +130,6 @@ export function captureSidebarSnapshotModel(
       mainKey: agents.mainKey,
       scope: agents.scope,
     },
-    // The read receipt is not a display change.
     roster: { ...bootRoster, result: { ...bootRoster.result, ts: 0 } },
     mode: host.sidebarAgentsMode,
     grouping: host.effectiveSessionsGrouping(),
@@ -161,7 +158,7 @@ export function captureSidebarSnapshotModel(
     }),
     issuesCount: snapshotIssuesCount(context.sidebarAttention.entries),
     ...snapshotSections(sections, host.collapsedSessionSections, presentation),
-    cards: roster.cards,
+    cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],
     plugins,

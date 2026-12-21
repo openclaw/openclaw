@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { showToast } from "../../lib/toast.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { meetingEntry } from "../../test-helpers/transcripts.test-support.ts";
 import { button, meetingPage, mount } from "./meetings-page.test-support.tsx";
+
+vi.mock(import("../../lib/toast.ts"), async (actual) => ({
+  ...(await actual()),
+  showToast: vi.fn(),
+}));
 
 const waitForText = (page: Element, text: string) =>
   waitForSolid(() => expect(page.textContent).toContain(text));
@@ -26,10 +33,11 @@ function requestFor(exportRequest: (selector?: string) => Promise<unknown>) {
   });
 }
 function captureDownloads() {
+  const createObjectURL = vi.fn(() => "blob:notes");
   vi.stubGlobal(
     "URL",
     class extends URL {
-      static override createObjectURL = vi.fn(() => "blob:notes");
+      static override createObjectURL = createObjectURL;
       static override revokeObjectURL = vi.fn();
     },
   );
@@ -39,11 +47,12 @@ function captureDownloads() {
   ) {
     downloads.push(this.download);
   });
-  return downloads;
+  return { downloads, createObjectURL };
 }
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.mocked(showToast).mockClear();
 });
 
 afterEach(() => {
@@ -53,13 +62,46 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(["success", "denial"])(
+  "ignores an export %s after the selected transcript changes",
+  async (outcome) => {
+    const pending = deferred<unknown>();
+    const { createObjectURL } = captureDownloads();
+    const { page, setSearch } = mount(
+      requestFor(() => pending.promise),
+      `?tab=transcript&selector=${encodeURIComponent(meetingEntry.selector)}`,
+    );
+    await waitForText(page, "Keep the reader quiet");
+    button(page, "Download Markdown").click();
+    await waitForText(page, "Preparing download");
+    setSearch("?tab=transcript&selector=another");
+    flush();
+    if (outcome === "denial") {
+      pending.reject(new GatewayRequestError({ code: "FORBIDDEN", message: "Old export denial" }));
+    } else {
+      pending.resolve({
+        selector: meetingEntry.selector,
+        filename: "notes.md",
+        mimeType: "text/markdown",
+        encoding: "base64",
+        data: btoa("Private old text"),
+        sizeBytes: 16,
+      });
+    }
+    await pending.promise.catch(() => {});
+    flush();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(page.textContent).not.toContain("Transcript access is restricted");
+  },
+);
+
 it("finishes a replacement download while a cancelled export remains unresolved", async () => {
   const retired = deferred<unknown>();
   const replacement = deferred<unknown>();
   const request = requestFor((selector) =>
     selector === "old" ? retired.promise : replacement.promise,
   );
-  const downloads = captureDownloads();
+  const { downloads } = captureDownloads();
   const { page, setSearch } = mount(request, "?selector=old");
   await waitForText(page, "Meeting old");
   button(page, "Download Markdown").click();
@@ -84,7 +126,7 @@ it("keeps export retries and tab navigation responsive without replacing notes o
   const retry = deferred<unknown>();
   let exports = 0;
   const request = requestFor(() => (++exports === 1 ? failed.promise : retry.promise));
-  const downloads = captureDownloads();
+  const { downloads } = captureDownloads();
   const { page, unmount } = mount(request, "?selector=meeting");
   try {
     await waitForText(page, "Reader layout discussed.");
@@ -92,12 +134,18 @@ it("keeps export retries and tab navigation responsive without replacing notes o
     const notes = page.querySelector(".meetings-notes");
     control.click();
     failed.reject(new Error("Export unavailable"));
-    await waitForText(page, "Export unavailable");
+    await waitForSolid(() =>
+      expect(showToast).toHaveBeenCalledExactlyOnceWith({
+        severity: "error",
+        message: expect.stringContaining("Couldn’t download the transcript."),
+      }),
+    );
+    expect(page.querySelector(".transcripts-reader__header [role=alert]")).toBeNull();
+    expect(page.textContent).not.toContain("Download started");
     expect(button(page, "Download Markdown")).toBe(control);
-    expect(control.disabled).toBe(false);
+    await waitForSolid(() => expect(control.disabled).toBe(false));
     control.click();
     await waitForText(page, "Preparing download");
-    expect(page.textContent).not.toContain("Export unavailable");
     expect(page.querySelector(".meetings-notes")).toBe(notes);
     expect(button(page, "Download Markdown")).toBe(control);
     await waitForSolid(() => expect(control.disabled).toBe(true));

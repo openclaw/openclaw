@@ -9,13 +9,67 @@ import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.te
 import { setDisplayName, setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
+import { projectSessionMemberPermissions } from "./sessions-sharing-permissions.js";
 import { createSharingState, seedSharingSession } from "./sessions-sharing-state.test-support.js";
 import {
   callSessionSharingHandler,
   identifiedClient,
   sessionSharingTestContext,
 } from "./sessions-sharing.test-support.js";
+
+it("indexes the first bounded grant per profile in one pass", () =>
+  createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {
+    const profiles = Array.from({ length: 12 }, (_, index) => {
+      const { id } = ensureProfileForEmail(`bounded-${index}@example.test`);
+      return { id, label: id, hasAvatar: false, updatedAt: 1 };
+    });
+    let reads = 0;
+    const members = profiles.map(({ id }) => ({
+      get identityId() {
+        reads++;
+        return id;
+      },
+      addedAt: 1,
+      access: "suggest" as const,
+    }));
+    const sessionKey = "agent:main:bounded-index";
+    const permissions = projectSessionMemberPermissions({
+      cfg: {
+        gateway: gatewayWithRole("guest", {
+          scopes: ["operator.read", "operator.write"],
+          agents: "*",
+          sessions: { others: "invited", maxInvitedAccess: "send" },
+        }),
+      },
+      client: identifiedClient("owner"),
+      target: {
+        agentId: "main",
+        canonicalKey: sessionKey,
+        storeKey: sessionKey,
+        storeKeys: [sessionKey],
+        storePath: "unused",
+        entry: { sessionId: sessionKey, updatedAt: 1, visibility: "draft" },
+      },
+      profiles,
+      identities: profiles.map(({ id }) => ({
+        type: "human",
+        id,
+        identity: { type: "profile", id },
+      })),
+      members: [...members, { identityId: profiles[0]!.id, addedAt: 2, access: "send" }],
+    });
+    expect(reads).toBeLessThanOrEqual(members.length * 2);
+    expect(permissions).toEqual(
+      profiles.map(({ id }) => ({
+        identityId: id,
+        invitation: "member",
+        level: "suggest",
+        options: ["read", "suggest", "send"],
+      })),
+    );
+  }));
 
 it("manages bounded invitation levels without granting send members session management", () =>
   createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {
@@ -235,3 +289,79 @@ it("manages bounded invitation levels without granting send members session mana
       }
     }
   }));
+
+it.each(["session.members.setAccess", "session.members.remove"] as const)(
+  "returns unconfirmed Stop after %s commits with an unavailable process owner",
+  (method) =>
+    createSharingState(() => setRuntimeConfigSnapshot({}))(async () => {
+      const owner = ensureProfileForEmail("settlement-owner@example.test");
+      const member = ensureProfileForEmail("settlement-member@example.test");
+      setUserProfileRole(member.id, "guest");
+      const cfg: OpenClawConfig = {
+        gateway: {
+          roles: {
+            default: "ordinary",
+            definitions: {
+              ordinary: {
+                scopes: ["operator.read", "operator.write"],
+                agents: "*",
+                sessions: { others: "write" },
+              },
+              guest: {
+                scopes: ["operator.read", "operator.write"],
+                agents: "*",
+                sessions: { others: "invited", maxInvitedAccess: "send" },
+              },
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:sharing-stop-settlement";
+      await seedSharingSession(sessionKey, "sharing-stop-settlement", {
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: owner.id },
+      });
+      await addSessionMember(
+        { agentId: "main", sessionKey },
+        {
+          identityId: member.id,
+          addedBy: owner.id,
+          addedAt: Date.now(),
+          access: "send",
+        },
+      );
+      const context = sessionSharingTestContext(vi.fn(), cfg);
+      Object.assign(context, {
+        workerSessionPlacementService: {
+          listAsync: async () => [],
+          getManyAsync: async () => new Map(),
+        },
+      });
+      const response = await callSessionSharingHandler(
+        method,
+        {
+          sessionKey,
+          identityId: member.id,
+          ...(method === "session.members.setAccess" ? { access: "read" } : {}),
+        },
+        context,
+        identifiedClient(owner.id),
+      );
+      expect(response[0]?.[0], JSON.stringify(response)).toBe(true);
+      expect(response[0]?.[1]).toMatchObject({ ok: true, workStop: "unconfirmed" });
+      const evidence = await callSessionSharingHandler(
+        "session.members.listEvidence",
+        { sessionKey },
+        context,
+        identifiedClient(owner.id),
+      );
+      const result = evidence[0]?.[1];
+      expect(result).toMatchObject({
+        members:
+          method === "session.members.remove"
+            ? []
+            : [expect.objectContaining({ identityId: member.id, access: "read" })],
+      });
+    }),
+);

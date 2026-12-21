@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
@@ -14,6 +15,62 @@ beforeEach(() => {
   projection = new SidebarSessionProjection();
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("reuses the held Home lookup across routed lineage changes", () => {
+  const key = vi.fn(() => " AGENT:MAIN:MAIN ");
+  const home = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+    updatedAt: 1,
+  };
+  const rows = [home];
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  key.mockClear();
+  expect(
+    projection.mainSessionRow("main", rows, {
+      key: "agent:main:other",
+      kind: "direct",
+      updatedAt: 1,
+    }),
+  ).toBe(home);
+  expect(projection.mainSessionRow("main", rows, null)).toBe(home);
+  expect(key).not.toHaveBeenCalled();
+  const successor = { key: "agent:main:main", kind: "direct" as const, updatedAt: 2 };
+  expect(projection.mainSessionRow("main", [successor], null)).toBe(successor);
+  expect(projection.mainSessionRow("agent:work:main", rows, successor)).toBeNull();
+  expect(projection.mainSessionRow("main", [], successor)).toBe(successor);
+});
+
+it("reuses one roster across interleaved Home keys without holding lineage", () => {
+  const key = vi.fn(() => "agent:main:chat");
+  const chat = {
+    get key() {
+      return key();
+    },
+    kind: "direct" as const,
+  };
+  const main = { key: "main", kind: "direct" as const };
+  const work = { ...main, key: "AGENT:WORK:MAIN" };
+  const rows = [main, chat, work, { ...work, key: "agent:work:main" }];
+  const missing = { ...main, key: "agent:other:main" };
+
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(projection.mainSessionRow(missing.key, rows, missing)).toBe(missing);
+  expect(key).toHaveBeenCalledTimes(1);
+  key.mockClear();
+  expect(projection.mainSessionRow("agent:main:main", rows, null)).toBe(main);
+  expect(projection.mainSessionRow(missing.key, rows, null)).toBeNull();
+  expect(projection.mainSessionRow("agent:work:main", rows, null)).toBe(work);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [missing, chat, work, main], null)).toBe(missing);
+  expect(key).not.toHaveBeenCalled();
+  expect(projection.mainSessionRow(missing.key, [...rows, missing], null)).toBe(missing);
+});
+
 const project = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput> = {}) =>
   projection.project(projectionInput(rows, overrides));
 const sectionIds = (rows: SidebarRecentSession[], overrides: Partial<ProjectionInput>) =>
@@ -48,6 +105,7 @@ function projectionInput(
     collapsedSections: new Set(),
     emptyGroupsMode: "filtering",
     showEmptyOther: false,
+    draggingPinToOther: false,
     ownerFilter: null,
     visibleSessionLimits: new Map(),
     sortMode: "created",
@@ -60,6 +118,30 @@ function projectionInput(
     ...overrides,
   };
 }
+
+it("uses the displayed project-group order without counting a collapsed slice as a lost page", () => {
+  const crabbox = { kind: "workspace", name: "Crabbox", path: "/repo/Crabbox" } as const;
+  const openclaw = { kind: "workspace", name: "OpenClaw", path: "/repo/OpenClaw" } as const;
+  const rows = [
+    sessionRow("oc-review", { workContext: openclaw, category: "Review" }),
+    sessionRow("cb-review", { workContext: crabbox, category: "Review" }),
+    sessionRow("oc-direct", { workContext: openclaw }),
+  ];
+  const result = project(rows, {
+    grouping: "project",
+    nestProjectGroups: true,
+    collapsedSections: new Set([projectSessionGroupId(crabbox.path, "Review")]),
+  });
+  expect(result.visibleRows.map(({ label }) => label)).toEqual(["oc-direct", "oc-review"]);
+  expect(
+    result.sections
+      .filter((section) => section.project)
+      .map(({ totalRowCount, visibleRowCount }) => [totalRowCount, visibleRowCount]),
+  ).toEqual([
+    [1, 1],
+    [2, 2],
+  ]);
+});
 
 const narrate = (session: SidebarRecentSession, line: string) =>
   project([session], {
@@ -119,7 +201,6 @@ describe("SidebarSessionProjection personal pins", () => {
         projectionInput(rows, { grouping, pinnedKeys }),
       );
       const ungrouped = sections.find((section) => section.id === "ungrouped")!;
-      // Archived pins stay in place so the archived view can still list them.
       expect(ungrouped.rows.map((row) => row.key)).toEqual([
         "agent:main:archived",
         "agent:main:plain",
@@ -362,7 +443,6 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([root, unrelated]);
   expect(treeProjection.children.isFullyShown(root.key)).toBe(true);
   expect(treeProjection.children.isExpanded(middle.key)).toBe(false);
-  // A partial refresh is not a navigation away from the selected session.
   projectTree([
     {
       ...root,

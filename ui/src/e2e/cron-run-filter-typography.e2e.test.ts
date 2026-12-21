@@ -55,7 +55,7 @@ suite.define(() => {
             );
           }),
         ).toBe(true);
-        await header.press("Space");
+        await header.and(page.locator(":not(:active)")).press("Space");
         await note.waitFor({ state: "hidden" });
       },
     );
@@ -98,6 +98,8 @@ suite.define(() => {
             elements.map((element) => getComputedStyle(element).fontSize),
           );
           expect(new Set(fontSizes).size).toBe(1);
+          const spacing = await labels.first().evaluate((el) => getComputedStyle(el).wordSpacing);
+          expect(spacing).toBe("1px");
 
           await page.getByRole("button", { name: "Sort Newest first", exact: true }).click();
           await page.locator('[data-value="asc"]').click();

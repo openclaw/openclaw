@@ -10,6 +10,15 @@ import { createTabList } from "../../../lib/tabs.ts";
 import { ChatModelProviderIcon, ChatModelTargetIcon } from "./chat-model-picker-options.tsx";
 import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
 
+function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
+  if (saved.length === 0) {
+    return [...live];
+  }
+  const liveIds = new Set(live);
+  const savedIds = new Set(saved);
+  return [...saved.filter((id) => liveIds.has(id)), ...live.filter((id) => !savedIds.has(id))];
+}
+
 export function ChatModelProviderRail(props: {
   providers: string[];
   favorites?: boolean;
@@ -21,10 +30,7 @@ export function ChatModelProviderRail(props: {
 }) {
   const horizontal = createMediaQuery("(max-width: 640px)");
   const [order, setOrder] = createSignal(loadModelProviderOrder());
-  const providers = createMemo(() => [
-    ...order().filter((id) => props.providers.includes(id)),
-    ...props.providers.filter((id) => !order().includes(id)),
-  ]);
+  const providers = createMemo(() => mergeProviderOrder(order(), props.providers));
   const items = createMemo(() => [
     ...(props.favorites
       ? [{ id: "$favorites", label: t("chat.modelFavorites.label"), draggable: false }]
@@ -40,6 +46,8 @@ export function ChatModelProviderRail(props: {
       draggable: false,
     })),
   ]);
+  const dragImage = new Image();
+  dragImage.src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   let root!: HTMLDivElement;
   let source: string | undefined;
   let dragOrigin = { x: 0, y: 0 };
@@ -96,7 +104,6 @@ export function ChatModelProviderRail(props: {
         aria-orientation={horizontal() ? "horizontal" : "vertical"}
         onDragOver={(event) => {
           if (source) {
-            // The composer rejects text drops; this rail owns its internal reorder.
             event.stopPropagation();
             setDragOffset({
               x: event.clientX - dragOrigin.x,
@@ -115,7 +122,6 @@ export function ChatModelProviderRail(props: {
                   if (event.dataTransfer) {
                     event.dataTransfer.dropEffect = "move";
                   }
-                  // Drag styling disables tab hit testing; applying it in dragstart cancels the native drag.
                   setDrag({
                     from: providers().indexOf(source),
                     to: providers().indexOf(item().id),
@@ -155,9 +161,10 @@ export function ChatModelProviderRail(props: {
                   if (event.dataTransfer) {
                     event.dataTransfer.effectAllowed = "move";
                     event.dataTransfer.setData("text/plain", source);
+                    if (dragImage.naturalWidth) {
+                      event.dataTransfer.setDragImage(dragImage, 0, 0);
+                    }
                   }
-                  // Paint the moving tab in the rail instead of the browser's drag image.
-                  event.dataTransfer?.setDragImage(document.createElement("canvas"), 0, 0);
                 }}
                 onDragEnd={endDrag}
                 onClick={(event) => {

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -70,7 +71,6 @@ export async function waitForQaTransportAccountReady(
               .join(", ")}`
           : `no ${params.channel} accounts reported`;
 
-      // Connected sockets can still be unauthenticated or identity-blocked.
       if (
         account?.running === true &&
         account.connected === true &&
@@ -239,6 +239,7 @@ export type QaTransportAdapter = Omit<
   "assertTransportHealthy" | "resetTransport"
 > &
   ReturnType<typeof createQaTransportStateMethods> & {
+    configureScenarioGateway?: (cfg: OpenClawConfig, primaryModel: string) => OpenClawConfig;
     waitForCompletedReply?: (input: {
       inbound: QaBusMessage;
       gateway: Parameters<QaTransportAdapterDefinition["waitReady"]>[0]["gateway"];
@@ -434,7 +435,6 @@ export async function waitForQaTransportOutboundSequence(params: {
           ({ message }) =>
             message.accountId === params.accountId && message.direction === "outbound",
         );
-      // Failures belong to the account, even when a different conversation has a matching final.
       for (const { kind, message } of ownedEvents) {
         const failureReply =
           kind === "deleted" || message.deleted ? undefined : extractQaFailureReplyText(message);

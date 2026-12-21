@@ -15,7 +15,7 @@ Wake words are **one global list owned by the Gateway** — there are no per-nod
 
 ## Storage
 
-Wake words and routing rules live in the Gateway state database, `~/.openclaw/state/openclaw.sqlite` by default (override with `OPENCLAW_STATE_DIR`), under the `config_machine_state` keys `voicewake.triggers` and `voicewake.routing`. The state keys and the Gateway methods below name the wake-word list `triggers`. Legacy `settings/voicewake.json` and `settings/voicewake-routing.json` are `openclaw doctor --fix` migration inputs only — runtime never reads them.
+Wake words and routing rules live in the Gateway state database, `~/.openclaw/state/openclaw.sqlite` by default (override with `OPENCLAW_STATE_DIR`), under the `config_machine_state` keys `voicewake.triggers` and `voicewake.routing`. Legacy `settings/voicewake.json` and `settings/voicewake-routing.json` files are imported by `openclaw doctor --fix`; runtime never reads them.
 
 ## Protocol
 
@@ -30,9 +30,13 @@ Wake words and routing rules live in the Gateway state database, `~/.openclaw/st
 
 ### Routing (trigger to target)
 
+Routing is **read-only**. There is no RPC, CLI command, or settings UI to create or edit routes. Routes imported by Doctor from legacy `settings/voicewake-routing.json` stay in use.
+
 | Method                  | Params | Result                               |
 | ----------------------- | ------ | ------------------------------------ |
 | `voicewake.routing.get` | none   | `{ config: VoiceWakeRoutingConfig }` |
+
+Example read response configuration (not a configuration file to edit):
 
 ```json
 {
@@ -49,7 +53,7 @@ Each route `target` supports exactly one of:
 - `{ "agentId": "main" }`
 - `{ "sessionKey": "agent:main:main" }`
 
-Limits: at most 32 routes, trigger text at most 64 characters. Route triggers are normalized for matching and duplicate detection by lowercasing, stripping leading/trailing punctuation from each word, and collapsing whitespace (`"Hey, Bot!!"` and `"hey bot"` match and count as duplicates) — this is a stricter normalization than the plain trim used for the global trigger list above.
+Limits: at most 32 routes, trigger text at most 64 characters. Route triggers match case-insensitively, ignoring punctuation around words and extra whitespace (`"Hey, Bot!!"` and `"hey bot"` match and count as duplicates).
 
 ### Events
 
@@ -58,7 +62,7 @@ Limits: at most 32 routes, trigger text at most 64 characters. Route triggers ar
 | `voicewake.changed`         | `{ triggers: string[] }`             |
 | `voicewake.routing.changed` | `{ config: VoiceWakeRoutingConfig }` |
 
-Both broadcast to every WebSocket client with read scope (macOS app, WebChat, and similar) and to every connected node. A node also gets both as an initial snapshot push right after it connects.
+`voicewake.changed` broadcasts trigger-list changes to every WebSocket client with read scope (macOS app, WebChat, and similar) and to every connected node. A node also gets both events as initial snapshot pushes right after it connects. `voicewake.routing.changed` carries the routing snapshot on node connection only.
 
 ## Client behavior
 

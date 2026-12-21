@@ -3,6 +3,105 @@ import OpenClawProtocol
 import Testing
 
 struct GatewayModelsCompatibilityTests {
+    @Test
+    func `required nullable initializers accept scalar and nil values`() {
+        let title = "Session title"
+        let result = SessionsTitlePrepareResult(title: title)
+        let cleared = SessionsTitlePrepareResult(title: nil)
+        let constructedTitle: String? = result.title
+
+        #expect(constructedTitle == title)
+        #expect(cleared.title == nil)
+    }
+
+    @Test(arguments: [#"null"#, #""Session title""#])
+    func `required nullable strings retain their key`(_ value: String) throws {
+        let result = try JSONDecoder().decode(
+            SessionsTitlePrepareResult.self,
+            from: Data(#"{"title":\#(value)}"#.utf8))
+        let title: String? = result.title
+        let encoded = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any])
+
+        if value == "null" {
+            #expect(title == nil)
+            #expect(encoded["title"] is NSNull)
+        } else {
+            #expect(title == "Session title")
+            #expect(encoded["title"] as? String == title)
+        }
+    }
+
+    @Test(arguments: [#"{}"#, #"{"title":42}"#, #"{"title":true}"#, #"{"title":[]}"#])
+    func `required nullable strings reject missing keys and other types`(_ json: String) {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(SessionsTitlePrepareResult.self, from: Data(json.utf8))
+        }
+    }
+
+    @Test(arguments: [#"null"#, "1.25"])
+    func `required nullable numbers retain their key`(_ value: String) throws {
+        let event = try JSONDecoder().decode(
+            ProgressCardChangedEvent.self,
+            from: Data(#"{"sessionKey":"main","revision":\#(value)}"#.utf8))
+        let revision: Double? = event.revision
+        let encoded = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(event)) as? [String: Any])
+
+        if value == "null" {
+            #expect(revision == nil)
+            #expect(encoded["revision"] is NSNull)
+        } else {
+            #expect(revision == 1.25)
+            #expect(encoded["revision"] as? Double == revision)
+        }
+    }
+
+    @Test(arguments: [#"{"sessionKey":"main"}"#, #"{"sessionKey":"main","revision":"1"}"#])
+    func `required nullable numbers reject missing keys and other types`(_ json: String) {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ProgressCardChangedEvent.self, from: Data(json.utf8))
+        }
+    }
+
+    private func identityFactsPayload(expiration: String?) -> Data {
+        let expirationField = expiration.map { #","accessExpiresAtMs":\#($0)"# } ?? ""
+        let json = #"""
+        {"source":"system-detected","credentialKind":"native","credentialState":"available",
+         "account":null,"gitAuthor":{"name":null,"email":null},"evidence":"none"\#(expirationField),
+         "refreshState":"not_applicable",
+         "oauthScopes":[],"repositoryGrants":"unknown"}
+        """#
+        return Data(json.utf8)
+    }
+
+    @Test(arguments: [#"null"#, "1797200000000"])
+    func `required nullable integers retain 64-bit values and their key`(_ value: String) throws {
+        let facts = try JSONDecoder().decode(
+            GitHubIdentityFacts.self,
+            from: self.identityFactsPayload(expiration: value))
+        let expiration: Int64? = facts.accessexpiresatms
+        let encoded = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(facts)) as? [String: Any])
+
+        if value == "null" {
+            #expect(expiration == nil)
+            #expect(encoded["accessExpiresAtMs"] is NSNull)
+        } else {
+            #expect(expiration == 1_797_200_000_000)
+            #expect(encoded["accessExpiresAtMs"] as? Int64 == expiration)
+        }
+    }
+
+    @Test(arguments: [Optional<String>.none, "1.5", #""1797200000000""#, "true"])
+    func `required nullable integers reject missing keys and other types`(_ value: String?) {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(
+                GitHubIdentityFacts.self,
+                from: self.identityFactsPayload(expiration: value))
+        }
+    }
+
     @Test(arguments: [false, true])
     func `plugin catalog channel ownership decodes old and current payloads`(hasOwnership: Bool) throws {
         let ownership = hasOwnership ? #","channelIds":["agent-system-github"]"# : ""
@@ -215,7 +314,11 @@ struct GatewayModelsCompatibilityTests {
     @Test
     func `response frames round trip current payloads`() throws {
         let frame = try self.roundTripGatewayFrame(
-            #"{"type":"res","id":"req-1","ok":true,"payload":{"sessions":[]}}"#)
+            """
+            {"type":"res","id":"req-1","ok":true,"payload":{"values":[
+              true,1,false,0,"1",null,-42,0.25,9007199254740993,18446744073709551615
+            ],"nextOffset":null}}
+            """)
 
         guard case let .res(response) = frame else {
             Issue.record("Expected a response frame")
@@ -225,7 +328,13 @@ struct GatewayModelsCompatibilityTests {
 
         #expect(response.id == "req-1")
         #expect(response.ok)
-        #expect(payload["sessions"] == AnyCodable([Any]()))
+        let values = try #require(payload["values"]?.value as? [AnyCodable])
+        #expect(values == [
+            AnyCodable(true), AnyCodable(1), AnyCodable(false), AnyCodable(0), AnyCodable("1"), AnyCodable(NSNull()),
+            AnyCodable(-42), AnyCodable(0.25), AnyCodable(Int64(9_007_199_254_740_993)), AnyCodable(UInt64.max),
+        ])
+        #expect(payload["nextOffset"]?.value is NSNull)
+        #expect(payload["offset"] == nil)
     }
 
     @Test

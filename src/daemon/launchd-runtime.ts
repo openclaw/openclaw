@@ -2,7 +2,6 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
@@ -25,9 +24,12 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import {
+  type InspectLaunchdCommand,
   LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
   decodeLaunchdPlistMetadata,
+  readLaunchAgentCommandFields,
   readLaunchAgentProgramArgumentsFromFile,
+  readLaunchdPlistMetadataSync,
   resolveLaunchAgentProgramArguments,
   resolveGeneratedEnvWrapperLayout,
 } from "./launchd-plist.js";
@@ -51,14 +53,15 @@ import type {
   GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceEnvArgs,
+  GatewayServiceInstallArgs,
   GatewayServiceReadOptions,
   GatewayServiceState,
 } from "./service-types.js";
 
-/** Operation-local facts; never serialized into a command fingerprint or used as control authority. */
 export type LoadedLaunchAgentState = GatewayServiceState & {
   launchAgent?: {
     readonly target: string;
+    readonly runs?: number;
     readonly sourcePath: string;
     readonly program: string;
     readonly programArguments: readonly string[];
@@ -67,17 +70,19 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
   };
 };
 
-function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
+function parseLoadedLaunchAgentEnvironment(
+  block: string,
+  entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
+): Map<string, string> {
   const environment = new Map<string, string>();
-  // launchctl prints values verbatim, then writes one newline before the next entry or brace.
   for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s.exec(entry);
+    const match = entryPattern.exec(entry);
     if (!match || environment.has(match[1]!)) {
       throw new Error("Loaded LaunchAgent environment is unavailable.");
     }
     environment.set(match[1]!, match[2]!);
   }
-  return Object.fromEntries(environment);
+  return environment;
 }
 
 function withLaunchAgentEnvironmentMetadata(
@@ -86,11 +91,9 @@ function withLaunchAgentEnvironmentMetadata(
   label: string,
 ): Record<string, string> {
   const expected = { ...environment };
-  // launchd-current-service recognizes this native label marker. It is not a user override.
   if (!Object.hasOwn(environment, "XPC_SERVICE_NAME") && loaded.XPC_SERVICE_NAME === label) {
     expected.XPC_SERVICE_NAME = label;
   }
-  // launchd adds logging metadata even when the plist declares no environment.
   if (!Object.hasOwn(environment, "OSLogRateLimit") && loaded.OSLogRateLimit !== undefined) {
     expected.OSLogRateLimit = loaded.OSLogRateLimit;
   }
@@ -102,13 +105,20 @@ function launchAgentPrintMatchesEnvironment(
   environment: Record<string, string>,
   label: string,
 ): boolean {
-  const observed = parseLoadedLaunchAgentEnvironment(block);
-  const expected = withLaunchAgentEnvironmentMetadata(environment, observed, label);
-  const remaining = new Set(Object.keys(environment));
+  const keys = Object.keys(environment);
+  const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
+  const observed = parseLoadedLaunchAgentEnvironment(
+    block,
+    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+  );
+  const expected = withLaunchAgentEnvironmentMetadata(
+    environment,
+    Object.fromEntries(observed),
+    label,
+  );
+  const remaining = new Set(keys);
   let offset = 0;
-  // launchctl prints values verbatim. Consume each staged entry whole so a line
-  // inside its value cannot introduce another variable at the comparison boundary.
-  for (const key of Object.keys(observed)) {
+  for (const key of observed.keys()) {
     if (!Object.hasOwn(expected, key)) {
       continue;
     }
@@ -121,57 +131,98 @@ function launchAgentPrintMatchesEnvironment(
   return offset === block.length && remaining.size === 0;
 }
 
-/** kickstart retains the loaded arguments and inline environment. */
-export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
+const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
+const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
+
+export function compareLaunchAgentDefinitionSync(
+  env: GatewayServiceEnv,
+  timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+): "match" | "different" | "unknown" {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
-  const options = {
-    env: resolveServiceManagerEnv(),
-    encoding: "utf8" as const,
-    timeout: Math.max(1, Math.min(timeoutMs, 2_000)),
+  const deadline = performance.now() + Math.min(timeoutMs, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  const managerEnv = resolveServiceManagerEnv();
+  const inspect: InspectLaunchdCommand = (file, args, input) => {
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      return undefined;
+    }
+    const result = spawnSync(file, args, {
+      env: managerEnv,
+      input,
+      encoding: "utf8",
+      timeout: Math.min(remaining, LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS),
+    });
+    return result.error || result.status !== 0 ? undefined : result.stdout;
   };
-  const loaded = spawnSync("launchctl", ["print", target], options);
-  const plist =
-    loaded.status === 0 && !loaded.error
-      ? spawnSync(
-          "/usr/bin/plutil",
-          ["-convert", "json", "-o", "-", "--", resolveLaunchAgentPlistPath(env)],
-          options,
-        )
-      : undefined;
-  if (!plist || plist.error || plist.status !== 0) {
-    return false;
+  const loaded = inspect("launchctl", ["print", target]);
+  if (loaded === undefined) {
+    return "unknown";
   }
   try {
-    const job = parseLaunchctlJob(loaded.stdout, target);
-    const definition = safeParseJsonRecord(plist.stdout);
-    const args = definition?.ProgramArguments;
-    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
-    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
-      return false;
+    const job = parseLaunchctlJob(loaded, target);
+    const plistPath = resolveLaunchAgentPlistPath(env);
+    if (!matchesLaunchAgentPlistPath(job.fields.get("path"), plistPath, inspect)) {
+      return "unknown";
     }
-    if (!isDeepStrictEqual(args, job.arguments)) {
-      return true;
+    const definition = readLaunchdPlistMetadataSync(plistPath, inspect);
+    if (definition?.Label !== label) {
+      return "unknown";
     }
-    const environment = definition?.EnvironmentVariables ?? {};
-    return (
+    const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
+    if (
+      !args.length ||
+      !job.arguments?.length ||
+      (definition.Program !== undefined && typeof definition.Program !== "string")
+    ) {
+      return "unknown";
+    }
+    const program = definition?.Program ?? args[0];
+    const loadedProgram = job.fields.get("program") ?? "";
+    const knownProgram =
+      typeof program === "string" && path.isAbsolute(program) && path.isAbsolute(loadedProgram);
+    if (knownProgram && program !== loadedProgram) {
+      return "different";
+    }
+    if (
+      !isDeepStrictEqual(args, job.arguments) ||
+      (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
+    ) {
+      return "different";
+    }
+    for (const [property, staged] of [
+      ["keepalive", definition.KeepAlive ?? definition.OnDemand === false],
+      ["runatload", definition.RunAtLoad ?? false],
+    ] as const) {
+      const registered = job.propertyTokens?.includes(property);
+      if (registered !== undefined && typeof staged === "boolean" && staged !== registered) {
+        return "different";
+      }
+    }
+    if (
       job.environment !== undefined &&
-      isStringRecord(environment) &&
-      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
-    );
+      !launchAgentPrintMatchesEnvironment(job.environment, inlineEnvironment ?? {}, label)
+    ) {
+      return "different";
+    }
+    const knownEnvironment =
+      job.environment !== undefined || Object.keys(inlineEnvironment ?? {}).length === 0;
+    return knownProgram && knownEnvironment ? "match" : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
 }
 
-/** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
+export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs?: number): boolean {
+  return compareLaunchAgentDefinitionSync(env, timeoutMs) === "different";
+}
+
 export async function readLoadedLaunchAgentState(
   env: GatewayServiceEnv,
   options: { plistPath?: string; timeoutMs?: number } = {},
 ): Promise<LoadedLaunchAgentState> {
   const label = resolveLaunchAgentLabel(env);
   const expectedPath = options.plistPath ?? resolveLaunchAgentPlistPath(env);
-  // Global LaunchAgents also have system file scope, but still run in the GUI domain.
   const domain =
     path.dirname(expectedPath) === "/Library/LaunchDaemons"
       ? "system"
@@ -206,13 +257,18 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment = parseLoadedLaunchAgentEnvironment(job.environment ?? "");
+  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
+  const effectiveEnvironment = {
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.defaultEnvironment ?? "")),
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.inheritedEnvironment ?? "")),
+    ...environment,
+  };
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
       ? { workingDirectory: job.fields.get("working directory") }
       : {}),
-    ...(Object.keys(environment).length ? { environment } : {}),
+    ...(Object.keys(effectiveEnvironment).length ? { environment: effectiveEnvironment } : {}),
     sourcePath,
   };
   const parsed = job.runtime;
@@ -226,6 +282,7 @@ export async function readLoadedLaunchAgentState(
     runtime: { ...parsed, status: running ? "running" : "stopped" },
     launchAgent: {
       target,
+      runs: job.runs,
       sourcePath,
       program,
       programArguments: job.arguments,
@@ -235,14 +292,13 @@ export async function readLoadedLaunchAgentState(
   };
 }
 
-/** A selected package no-restart exemption still requires its current, unchanged definition. */
 export async function readCorrespondingLaunchAgentCommand(
   env: GatewayServiceEnv,
   observation: NonNullable<LoadedLaunchAgentState["launchAgent"]>,
   timeoutMs: number,
+  plistPath = resolveLaunchAgentPlistPath(env),
 ): Promise<GatewayServiceCommandConfig | null> {
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
   if (
     observation.target !== `${resolveLaunchAgentGuiDomain()}/${label}` ||
     path.resolve(observation.sourcePath) !== path.resolve(plistPath)
@@ -286,7 +342,6 @@ export async function readLaunchAgentProgramArguments(
     ...options,
   });
   if (!command && options?.requireEffective && !options.allowMissingDefinition) {
-    // A removed plist can leave its job registered; only launchd can prove absence.
     const timeoutMs =
       options.timeoutMs && options.timeoutMs > 0 ? Math.min(options.timeoutMs, 5_000) : 5_000;
     const [probe, system] = await Promise.all([
@@ -310,9 +365,6 @@ export async function readLaunchAgentProgramArguments(
   return command;
 }
 
-// launchd reserves the label until the outgoing job actually exits, and it
-// SIGKILLs that job once ExitTimeOut elapses. Bound the bootstrap retry by that
-// same deadline plus slack so a drain-on-SIGTERM gateway cannot outlast it.
 const LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS = (LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS + 10) * 1_000;
 const LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_POLL_MS = 500;
 export async function resolveLaunchAgentGatewayContext(env: GatewayServiceEnv): Promise<{
@@ -357,6 +409,44 @@ export function formatLaunchAgentGuiSessionError(params: {
   ].join("\n");
 }
 
+type LaunchAgentReplacement = {
+  previousArguments: readonly string[];
+  previousRuns?: number;
+  install: Pick<GatewayServiceInstallArgs, "env" | "programArguments" | "workingDirectory">;
+};
+
+async function isRegisteredLaunchAgentReplacement(
+  { install, previousArguments, previousRuns }: LaunchAgentReplacement,
+  serviceTarget: string,
+  timeoutMs: number,
+): Promise<boolean> {
+  const until = performance.now() + timeoutMs;
+  const { launchAgent, runtime } = await readLoadedLaunchAgentState(install.env, { timeoutMs });
+  const remaining = Math.ceil(until - performance.now());
+  if (remaining <= 0 || launchAgent?.target !== serviceTarget) {
+    return false;
+  }
+  const running = runtime?.state === "running" && (runtime.pid ?? 0) > 1;
+  const idle =
+    (runtime?.state === "not running" || runtime?.state === "waiting") &&
+    !runtime.pid &&
+    launchAgent.runs === 0;
+  if (!running && !idle) {
+    return false;
+  }
+  const reset =
+    previousRuns !== undefined && launchAgent.runs !== undefined && launchAgent.runs < previousRuns;
+  if (!reset && isDeepStrictEqual(launchAgent.programArguments, previousArguments)) {
+    return false;
+  }
+  const current = await readCorrespondingLaunchAgentCommand(install.env, launchAgent, remaining);
+  return (
+    current !== null &&
+    isDeepStrictEqual(current.programArguments, install.programArguments) &&
+    current.workingDirectory === install.workingDirectory
+  );
+}
+
 export async function bootstrapLaunchAgentOrThrow(params: {
   domain: string;
   serviceTarget: string;
@@ -369,10 +459,8 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   preservedEnabled?: boolean;
   assertCurrent?: () => void;
   deadline?: GatewayServiceControlArgs["deadline"];
-  // Opt-in for callers that just issued `bootout` on this label. Only those can
-  // race a pending teardown, so start/install/recovery paths keep failing fast
-  // on an unrelated EIO instead of waiting out the teardown deadline.
   retryPendingTeardown?: boolean;
+  replacement?: LaunchAgentReplacement;
 }): Promise<"bootstrapped" | "already-loaded"> {
   if (params.preserveAutoStart) {
     params.assertCurrent?.();
@@ -419,8 +507,6 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     return boot.value;
   }
 
-  // `disable` state survives bootout and plist rewrites; explicit start/repair
-  // paths must clear it before asking launchd to load the job again.
   if (!params.skipEnable) {
     params.assertCurrent?.();
     const enable = await execLaunchctl(["enable", params.serviceTarget], params.deadline);
@@ -464,11 +550,26 @@ export async function bootstrapLaunchAgentOrThrow(params: {
       }
     }
     const remainingMs = teardownDeadline - performance.now();
+    const retryTeardown =
+      remainingMs > 0 && params.retryPendingTeardown && isLaunchctlBootstrapPendingTeardown(boot);
     if (
-      !params.retryPendingTeardown ||
-      !isLaunchctlBootstrapPendingTeardown(boot) ||
-      remainingMs <= 0
+      params.replacement &&
+      remainingMs > 0 &&
+      (retryTeardown || isLaunchctlAlreadyLoaded(boot)) &&
+      (await isRegisteredLaunchAgentReplacement(
+        params.replacement,
+        params.serviceTarget,
+        Math.min(
+          remainingMs,
+          params.deadline?.remainingMs() ?? Infinity,
+          LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
+        ),
+      ).catch(ignoreNonCleanupCommandError))
     ) {
+      params.deadline?.signal.throwIfAborted();
+      return "already-loaded";
+    }
+    if (!retryTeardown) {
       throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
     }
     await sleep(
@@ -498,7 +599,6 @@ export function parseLaunchAgentEnabled(output: string, label: string): boolean 
     }
     throw new Error(`launchctl print-disabled returned an unrecognized state for ${label}`);
   }
-  // No persisted override means launchd uses the plist's normal enabled state.
   return true;
 }
 
@@ -538,9 +638,25 @@ export async function launchAgentPlistExists(env: GatewayServiceEnv): Promise<bo
   }
 }
 
+export async function hasInstalledLaunchAgentDefinition(
+  args: GatewayServiceEnvArgs,
+): Promise<boolean> {
+  const env = args.env ?? process.env;
+  if ((await launchAgentPlistExists(env)) || (await isLaunchAgentLoaded(args))) {
+    return true;
+  }
+  const system = await inspectSystemLaunchDaemonOwnership(resolveLaunchAgentLabel(env), {
+    timeoutMs: args.timeoutMs,
+  });
+  if (system.status === "unverifiable") {
+    throw new ServiceInspectionError(system.reason);
+  }
+  return system.status !== "absent";
+}
+
 export async function readLaunchAgentRuntime(
   env: Record<string, string | undefined>,
-  opts?: Pick<GatewayServiceEnvArgs, "timeoutMs">,
+  opts?: Pick<GatewayServiceReadOptions, "timeoutMs" | "requireLoaded">,
 ): Promise<GatewayServiceRuntime> {
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
@@ -578,6 +694,7 @@ export async function readLaunchAgentRuntime(
   return {
     status: probe.state,
     state: parsed.state,
+    ...(opts?.requireLoaded && probe.state === "stopped" && probe.idle ? { subState: "idle" } : {}),
     pid: parsed.pid,
     lastExitStatus: parsed.lastExitStatus,
     lastExitReason: parsed.lastExitReason,
@@ -610,13 +727,6 @@ function isLaunchctlOperationAlreadyInProgress(detail: string): boolean {
 }
 
 function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
-  // `bootout` returns once launchd accepts the request, not once the job is gone,
-  // so bootstrapping the same label mid-teardown answers EIO. The plist is valid
-  // here, so this is a timing conflict to retry rather than a real I/O fault.
-  //
-  // launchd answers the same EIO for a label that is simply still registered
-  // ("already exists in domain"). That job is not tearing down, so waiting for a
-  // teardown that never comes only delays the failure.
   if (res.termination !== "exit" || isLaunchctlAlreadyLoaded(res)) {
     return false;
   }
@@ -624,17 +734,41 @@ function isLaunchctlBootstrapPendingTeardown(res: LaunchctlResult): boolean {
   return normalized.includes("bootstrap failed: 5") || normalized.includes("input/output error");
 }
 type LaunchAgentProbeResult =
-  | { state: "running"; runtime: LaunchctlPrintInfo }
-  | { state: "stopped"; runtime: LaunchctlPrintInfo }
+  | {
+      state: "running";
+      runtime: LaunchctlPrintInfo;
+      runs?: number;
+      programArguments?: readonly string[];
+    }
+  | {
+      state: "stopped";
+      idle?: true;
+      runtime: LaunchctlPrintInfo;
+      runs?: number;
+      programArguments?: readonly string[];
+    }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
+
+export async function waitForLaunchAgentStart(serviceTarget: string, assertCurrent: () => void) {
+  const deadline = performance.now() + LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS;
+  let probe = await probeLaunchAgentState(serviceTarget, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  while (probe.state === "stopped" && probe.runtime.state === "waiting" && probe.runs === 0) {
+    await sleep(100);
+    assertCurrent();
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
+    probe = await probeLaunchAgentState(serviceTarget, remaining);
+  }
+  return probe;
+}
 
 export async function probeLaunchAgentState(
   serviceTarget: string,
   timeoutMs?: number,
 ): Promise<LaunchAgentProbeResult> {
-  // `launchctl print` output is not a stable API. Keep expected absence and
-  // unexpected failures distinct so every caller applies one classification.
   const probe = await execLaunchctl(["print", serviceTarget], timeoutMs);
   if (probe.code !== 0) {
     if (isLaunchctlNotLoaded(probe)) {
@@ -647,12 +781,63 @@ export async function probeLaunchAgentState(
     };
   }
   try {
-    const { runtime } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
+    const {
+      runtime,
+      runs,
+      arguments: programArguments,
+      fields,
+      propertyTokens,
+    } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
     const running =
       normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
       (typeof runtime.pid === "number" && runtime.pid > 1);
-    return { state: running ? "running" : "stopped", runtime };
+    const idle =
+      runtime.state === "not running" &&
+      !fields.has("pid") &&
+      propertyTokens?.includes("keepalive") === false &&
+      !["semaphores", "event triggers", "run interval", "sockets", "endpoints"].some((key) =>
+        fields.has(key),
+      );
+    return {
+      state: running ? "running" : "stopped",
+      ...(idle ? { idle: true as const } : {}),
+      runtime,
+      runs,
+      ...(programArguments?.length ? { programArguments } : {}),
+    };
   } catch (error) {
     return { state: "unknown", detail: formatErrorMessage(error) };
   }
+}
+
+function matchesLaunchAgentPlistPath(
+  registered: string | undefined,
+  expected: string,
+  inspect: InspectLaunchdCommand,
+): boolean {
+  if (registered === expected) {
+    return true;
+  }
+  if (!registered || !path.isAbsolute(registered)) {
+    return false;
+  }
+  const stat = inspect("/usr/bin/stat", [
+    "-L",
+    "-f",
+    "%d:%i",
+    path.dirname(registered),
+    path.dirname(expected),
+    registered,
+    expected,
+  ]);
+  if (stat === undefined) {
+    return false;
+  }
+  const [registeredDir, expectedDir, registeredFile, expectedFile] = stat.trimEnd().split("\n");
+  return Boolean(
+    registeredDir &&
+    registeredDir === expectedDir &&
+    registeredFile &&
+    registeredFile === expectedFile,
+  );
 }

@@ -33,6 +33,7 @@ let package = Package(
         .default(enabledTraits: ["Talk"]),
     ],
     dependencies: nativePackages + [
+        .package(path: "Tests/OpenClawWebKitTestSupport"),
         .package(url: "https://github.com/steipete/ElevenLabsKit", exact: "0.1.3"),
         .package(url: "https://github.com/groue/GRDB.swift.git", exact: "7.12.0"),
         .package(url: "https://github.com/mgriebling/SwiftMath", exact: "1.7.3"),
@@ -92,6 +93,10 @@ let package = Package(
         .testTarget(
             name: "OpenClawKitTests",
             dependencies: nativeDependencies + [
+                .product(
+                    name: "OpenClawWebKitTestSupport",
+                    package: "OpenClawWebKitTestSupport",
+                    condition: .when(platforms: [.macOS])),
                 "OpenClawKit",
                 "OpenClawChatUI",
                 "OpenClawProtocol",

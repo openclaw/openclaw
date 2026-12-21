@@ -1,42 +1,51 @@
-import { readScheduledToolTargets } from "../../../cron/execution-context-registry.js";
-import {
-  ConversationScribeWork,
-  isKnowledgeConversationScribe,
-} from "../../knowledge-conversation-scribe.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
+import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
 
+export function resolveUncheckedFileChanges(
+  attempt: Parameters<typeof resolveModelCallUrgency>[0] & {
+    oneShotCliRun?: boolean;
+    completionCheck?: EmbeddedRunCompletionCheck;
+  },
+) {
+  // The notice makes the model answer again after its first final was shown. Wake-ups in a chat
+  // session (exec completions, subagent reports to a parent) are "normal" urgency but land in front
+  // of the person, so only one-shot CLI runs, subagents, peer sessions_send requests (their result
+  // returns to the requesting agent) and background runs take the notice.
+  const provenance = attempt.inputProvenance;
+  const peerRequest =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    !provenance.sourceRole &&
+    !provenance.sourceRelation;
+  return attempt.oneShotCliRun ||
+    attempt.spawnedBy ||
+    peerRequest ||
+    resolveModelCallUrgency(attempt) === "background"
+    ? attempt.completionCheck?.uncheckedFileChanges
+    : undefined;
+}
+
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
 ) {
-  const settlingChildren =
-    attempt.inputProvenance?.kind === "inter_session" &&
-    attempt.inputProvenance.sourceTool === "subagent_settle";
-  const state =
-    canRevise &&
-    (settlingChildren ||
-      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
-      ? attempt.completionCheck
-      : undefined;
+  const state = canRevise && !attempt.silentExpected ? attempt.completionCheck : undefined;
   if (!state) {
     return undefined;
   }
+  const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
-    isKnowledgeConversationScribe(
-      attempt.runId,
-      attempt.sessionKey,
-      attempt.jobId
-        ? readScheduledToolTargets(attempt.admittedRunContext)?.sessionReadAgentOnly === true
-        : false,
-    )
+    attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(
       attempt.sessionKey,
@@ -44,46 +53,48 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = state.conversationScribe;
-  const onAgentToolResult: typeof attempt.onAgentToolResult = scribe
-    ? (event) => {
-        scribe.observe(event.toolName, event.result, event.isError);
-        attempt.onAgentToolResult?.(event);
-      }
-    : attempt.onAgentToolResult;
+  const observer = state.conversationScribe;
+  const scribe = scribeCheck ? observer : undefined;
+  const memory = scribeCheck ? state.memoryScribe : undefined;
+  const fileChanges = resolveUncheckedFileChanges(attempt);
+  if (!observer && !memory?.sources && !fileChanges) {
+    return undefined;
+  }
+  const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
+    observer?.observe(event.toolName, event.result, event.isError);
+    attempt.onAgentToolResult?.(event);
+  };
 
   return {
-    deferTerminalDelivery: scribe !== undefined,
+    deferTerminalDelivery: Boolean(scribe || memory?.sources),
     onAgentToolResult,
-    next(finalText: string, hasToolResults: boolean): CompletionAction | undefined {
-      const userToolWork =
-        (attempt.currentInboundEventKind === "user_request" ||
-          attempt.inputProvenance?.kind === "external_user") &&
-        hasToolResults;
-      const finalStatus =
-        scribe && finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining =
-        scribe && !/^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-          ? scribe.check()
-          : undefined;
-      if (remaining && scribe?.failure) {
-        return { failure: scribe.failure };
-      }
+    next(finalText: string): CompletionAction | undefined {
+      const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
+      const remaining = memory
+        ? memory.continueIncomplete(finalText)
+        : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+          ? undefined
+          : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
-        if (state.checked || (!state.unfinishedPlan && !settlingChildren && !userToolWork)) {
-          return undefined;
-        }
-        state.checked = true;
+        const notice = fileChanges?.takeNotice();
+        return notice
+          ? {
+              message: {
+                customType: "openclaw.unchecked-file-changes",
+                display: false,
+                content: notice,
+              },
+            }
+          : undefined;
+      }
+      if (scribe?.failure) {
+        return { failure: scribe.failure };
       }
       return {
         message: {
-          customType: remaining
-            ? "openclaw.scribe-remainder-check"
-            : "openclaw.plan-completion-check",
+          customType: "openclaw.scribe-remainder-check",
           display: false,
-          content:
-            remaining ??
-            "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+          content: remaining,
         },
       };
     },

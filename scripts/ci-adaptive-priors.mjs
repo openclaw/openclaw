@@ -7,12 +7,14 @@ import { pathToFileURL } from "node:url";
 import {
   downloadActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
+  isActiveActionsWorkflowRun,
 } from "./lib/actions-artifact-archive.mjs";
 import { isObservationPath } from "./lib/ci-test-observations.mjs";
 
 const MAX_ARCHIVE_BYTES = 32 * 1024 * 1024;
 const MAX_MEMBER_BYTES = 8 * 1024 * 1024;
 const MAX_TREE_BYTES = 32 * 1024 * 1024;
+const MAX_ARCHIVES = 2;
 const SHA = /^[a-f0-9]{40}$/u;
 const REPOSITORY = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
 const MEMBER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}\/(?:observations|launch)\.json$/u;
@@ -32,6 +34,19 @@ function requirePrior(condition, reason) {
   if (!condition) {
     throw new PriorRestoreError(reason);
   }
+}
+
+function describeRestoreFailure(stage, error, fallbackReason = "request-failed") {
+  return {
+    stage,
+    reason:
+      error instanceof PriorRestoreError
+        ? error.message
+        : error instanceof SyntaxError
+          ? "invalid-metadata"
+          : fallbackReason,
+    status: error instanceof PriorRestoreError ? error.status : null,
+  };
 }
 
 async function readJson(
@@ -128,8 +143,6 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
       }
     }
   };
-  // The complete repository can exceed GitHub's recursive-tree limit even for
-  // a small diff. Equal root subtrees need no inventory; expand only changed ones.
   await readEntries(baseTree, "", false);
   const results = await Promise.allSettled(
     Array.from({ length: Math.min(2, pending.length) }, async () => {
@@ -157,11 +170,11 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
   for (const path of prior.keys()) {
     changed.add(path);
   }
-  requirePrior(Date.now() < deadline && changed.size < 600, "prior-tree-diff-unavailable");
+  requirePrior(Date.now() < deadline, "deadline-exceeded");
+  requirePrior(changed.size < 600, "prior-tree-diff-too-large");
   return changed;
 }
 
-// Preflight owns network access. Consumers receive inert, immutable JSON only.
 export async function restoreCiAdaptivePriors(options = {}) {
   const deadline = Date.now() + 10_000;
   const env = options.env ?? process.env;
@@ -178,9 +191,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
     })
       .trim()
       .split("\n");
-  } catch {
-    // Missing checkout identity makes the optional bundle ineligible.
-  }
+  } catch {}
   const bundle = {
     version: 1,
     restoredAt: new Date().toISOString(),
@@ -208,9 +219,29 @@ export async function restoreCiAdaptivePriors(options = {}) {
     bundle.fallbackReasons.push("restore-context-unavailable");
     return bundle;
   }
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const transport = options.fetchImpl ?? fetch;
+  let requestFailure = null;
+  const fetchImpl = async (input, init) => {
+    if (requestFailure) {
+      throw requestFailure;
+    }
+    const response = await transport(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    const origin = new URL(response.url || url).origin;
+    if (
+      response.status === 429 ||
+      (!response.ok && response.headers.has("retry-after")) ||
+      (origin === "https://api.github.com" && [401, 403].includes(response.status))
+    ) {
+      requestFailure = new PriorRestoreError("metadata-unavailable", response.status);
+      await response.body?.cancel().catch(() => {});
+      throw requestFailure;
+    }
+    return response;
+  };
   const read = (endpoint) => readJson(fetchImpl, token, repository, endpoint, deadline);
   const comparisons = new Map();
+  let firstArtifactFailure = null;
   let stage = "consumer-run";
   try {
     const current = await read(
@@ -230,12 +261,12 @@ export async function restoreCiAdaptivePriors(options = {}) {
     const cutoff = Date.parse(current.created_at);
     stage = "prior-run-list";
     const listing = await read(
-      "actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=5",
+      `actions/workflows/ci.yml/runs?event=schedule&branch=main&created=${encodeURIComponent(`<${current.created_at}`)}&per_page=5`,
     );
     requirePrior(Array.isArray(listing.workflow_runs), "run-list-unavailable");
     let downloads = 0;
     for (const run of listing.workflow_runs.slice(0, 5)) {
-      if (downloads === 2) {
+      if (downloads === MAX_ARCHIVES) {
         break;
       }
       if (
@@ -244,70 +275,137 @@ export async function restoreCiAdaptivePriors(options = {}) {
         run.id === Number(bundle.consumer.runId) ||
         run.event !== "schedule" ||
         run.head_branch !== "main" ||
-        run.status !== "completed" ||
-        !["success", "failure"].includes(run.conclusion) ||
+        !(
+          isActiveActionsWorkflowRun(run) ||
+          (run.status === "completed" && ["success", "failure"].includes(run.conclusion))
+        ) ||
         !SHA.test(run.head_sha) ||
         run.repository?.full_name !== repository ||
         run.head_repository?.full_name !== repository ||
-        !time(run.updated_at) ||
-        Date.parse(run.updated_at) >= cutoff
+        !time(run.created_at) ||
+        Date.parse(run.created_at) >= cutoff
       ) {
         continue;
       }
       stage = "prior-artifact-list";
-      const artifacts = await read(`actions/runs/${run.id}/artifacts?per_page=100`);
-      requirePrior(
-        Array.isArray(artifacts.artifacts) && artifacts.total_count === artifacts.artifacts.length,
-        "artifact-list-incomplete",
-      );
+      let artifacts;
+      try {
+        const byteBudget = { remaining: 2 * 1024 * 1024 };
+        artifacts = { artifacts: [], total_count: null };
+        for (let page = 1; ; page++) {
+          const pageListing = await readJson(
+            fetchImpl,
+            token,
+            repository,
+            `actions/runs/${run.id}/artifacts?per_page=100${page === 1 ? "" : `&page=${page}`}`,
+            deadline,
+            2 * 1024 * 1024,
+            byteBudget,
+          );
+          artifacts.total_count ??= pageListing.total_count;
+          requirePrior(
+            Number.isSafeInteger(pageListing.total_count) &&
+              pageListing.total_count >= 0 &&
+              pageListing.total_count === artifacts.total_count &&
+              Array.isArray(pageListing.artifacts) &&
+              pageListing.artifacts.length <= 100,
+            "artifact-list-incomplete",
+          );
+          artifacts.artifacts.push(...pageListing.artifacts);
+          if (artifacts.artifacts.length === artifacts.total_count) {
+            break;
+          }
+          requirePrior(
+            pageListing.artifacts.length === 100 &&
+              artifacts.artifacts.length < artifacts.total_count,
+            "artifact-list-incomplete",
+          );
+        }
+        requirePrior(
+          new Set(artifacts.artifacts.map((artifact) => artifact.id)).size ===
+            artifacts.artifacts.length,
+          "artifact-list-incomplete",
+        );
+      } catch (error) {
+        if (requestFailure || Date.now() >= deadline) {
+          throw requestFailure ?? error;
+        }
+        bundle.fallbackReasons.push("prior-artifact-unavailable");
+        firstArtifactFailure ??= describeRestoreFailure("prior-artifact-list", error);
+        continue;
+      }
       const matches = artifacts.artifacts.filter(
         (artifact) =>
-          new RegExp(`^ci-test-observations-${run.id}-${run.run_attempt}-[0-9]+$`, "u").test(
-            artifact.name,
-          ) &&
+          new RegExp(
+            `^ci-test-observations-${run.id}-${run.run_attempt}-(?:job-)?[0-9]+$`,
+            "u",
+          ).test(artifact.name) &&
+          (artifact.name.includes("-job-") ||
+            (run.status === "completed" &&
+              time(run.updated_at) &&
+              Date.parse(run.updated_at) < cutoff)) &&
           artifact.expired === false &&
+          Number.isSafeInteger(artifact.size_in_bytes) &&
+          artifact.size_in_bytes > 0 &&
+          artifact.size_in_bytes <= MAX_ARCHIVE_BYTES &&
           time(artifact.created_at) &&
           Date.parse(artifact.created_at) < cutoff,
       );
       matches.sort(
         (left, right) =>
-          Date.parse(right.created_at) - Date.parse(left.created_at) || right.id - left.id,
+          right.size_in_bytes - left.size_in_bytes ||
+          Date.parse(right.created_at) - Date.parse(left.created_at) ||
+          right.id - left.id,
       );
-      for (const artifact of matches) {
-        if (downloads === 2) {
+      for (const artifact of matches.slice(0, MAX_ARCHIVES)) {
+        if (downloads === MAX_ARCHIVES) {
           break;
         }
-        downloads++;
         try {
-          const { archiveBytes, artifactMetadata, workflowRun } =
-            await downloadActionsArtifactArchive({
-              token,
-              fetchImpl,
-              deadlineMs: deadline,
-              timeoutMs: 10_000,
-              retryAttempts: 1,
-              maxArchiveBytes: MAX_ARCHIVE_BYTES,
-              expected: {
-                repository,
-                artifactId: artifact.id,
-                artifactName: artifact.name,
-                artifactDigest: artifact.digest,
-                artifactSizeBytes: artifact.size_in_bytes,
-                runId: run.id,
-                runAttempt: run.run_attempt,
-                workflowSha: run.head_sha,
-                workflowPath: ".github/workflows/ci.yml",
-                workflowEvent: "schedule",
-                workflowHeadBranch: "main",
-                runStatePolicy: "completed-success-or-failure",
-              },
-            });
-          requirePrior(
-            artifactMetadata.created_at === artifact.created_at &&
-              time(workflowRun.updated_at) &&
-              Date.parse(workflowRun.updated_at) < cutoff,
-            "prior-created-after-cutoff",
-          );
+          stage = "prior-artifact";
+          const producerJobId = artifact.name.match(/-job-([0-9]+)$/u)?.[1];
+          const { archiveBytes } = await downloadActionsArtifactArchive({
+            token,
+            fetchImpl: (input, init) => {
+              const url = input instanceof Request ? input.url : String(input);
+              if (
+                url ===
+                `https://api.github.com/repos/${repository}/actions/artifacts/${artifact.id}/zip`
+              ) {
+                requirePrior(downloads < MAX_ARCHIVES, "archive-budget-exhausted");
+                downloads++;
+              }
+              return fetchImpl(input, init);
+            },
+            deadlineMs: deadline,
+            timeoutMs: 10_000,
+            retryAttempts: 1,
+            maxArchiveBytes: MAX_ARCHIVE_BYTES,
+            expected: {
+              repository,
+              artifactId: artifact.id,
+              artifactName: artifact.name,
+              artifactDigest: artifact.digest,
+              artifactSizeBytes: artifact.size_in_bytes,
+              artifactCreatedAt: artifact.created_at,
+              publishedBefore: current.created_at,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              workflowSha: run.head_sha,
+              workflowPath: ".github/workflows/ci.yml",
+              workflowEvent: "schedule",
+              workflowHeadBranch: "main",
+              runStatePolicy: producerJobId
+                ? "completed-producer-before-cutoff"
+                : "completed-success-or-failure",
+              ...(producerJobId
+                ? {
+                    producerJobId: Number(producerJobId),
+                    producerStepName: "Upload adaptive CI observations",
+                  }
+                : {}),
+            },
+          });
           const files = inspectActionsArtifactZipWithPolicy(archiveBytes, {
             minEntries: 1,
             maxEntries: 4,
@@ -316,10 +414,52 @@ export async function restoreCiAdaptivePriors(options = {}) {
             allowPath: (name) => MEMBER.test(name),
             maxEntryBytes: () => MAX_MEMBER_BYTES,
           });
+          const candidates = [];
+          for (const [memberPath, bytes] of files) {
+            requirePrior(Date.now() < deadline, "deadline-exceeded");
+            if (!memberPath.endsWith("/observations.json")) {
+              continue;
+            }
+            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+            const context = observations.observations?.context;
+            requirePrior(
+              observations.version === 1 &&
+                [1, 2].includes(observations.observations?.version) &&
+                String(observations.source?.runId) === String(run.id) &&
+                String(observations.source?.runAttempt) === String(run.run_attempt) &&
+                observations.source?.event === "schedule" &&
+                context?.repository === repository &&
+                context.revision === run.head_sha,
+              "prior-source-mismatch",
+            );
+            const preContext = observations.preExecution?.observations?.context;
+            requirePrior(
+              !preContext ||
+                (preContext.repository === repository &&
+                  preContext.revision === context.revision &&
+                  preContext.tree === context.tree),
+              "prior-inventory-mismatch",
+            );
+            const launchHash = observations.preExecution?.launchInputs?.sha256;
+            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
+            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
+            candidates.push({
+              artifactId: artifact.id,
+              runId: run.id,
+              runAttempt: run.run_attempt,
+              createdAt: artifact.created_at,
+              archiveSha256: hash(archiveBytes),
+              memberPath,
+              memberSha256: hash(bytes),
+              observations,
+            });
+          }
+          requirePrior(
+            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
+            "prior-member-count",
+          );
           let comparison = comparisons.get(run.head_sha);
           if (!comparison) {
-            // Test checkouts are shallow. Resolve the complete path diff once here,
-            // while preflight owns network access, instead of fetching in every shard.
             const result = await read(`compare/${run.head_sha}...${revision}?per_page=1&page=1`);
             requirePrior(
               result.base_commit?.sha === run.head_sha &&
@@ -330,8 +470,6 @@ export async function restoreCiAdaptivePriors(options = {}) {
                 Array.isArray(result.files),
               "prior-comparison-unavailable",
             );
-            // Compare caps file lists at 300. Compare root subtree identities before
-            // expanding changed directories within the shared byte and time budgets.
             const treeBudget = { remaining: MAX_TREE_BYTES };
             const changedFiles =
               result.files.length >= 300
@@ -378,56 +516,28 @@ export async function restoreCiAdaptivePriors(options = {}) {
             };
             comparisons.set(run.head_sha, comparison);
           }
-          const candidates = [];
-          for (const [memberPath, bytes] of files) {
-            requirePrior(Date.now() < deadline, "deadline-exceeded");
-            if (!memberPath.endsWith("/observations.json")) {
-              continue;
-            }
-            const observations = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
-            const context = observations.observations?.context;
+          for (const candidate of candidates) {
             requirePrior(
-              observations.version === 1 &&
-                [1, 2].includes(observations.observations?.version) &&
-                String(observations.source?.runId) === String(run.id) &&
-                String(observations.source?.runAttempt) === String(run.run_attempt) &&
-                observations.source?.event === "schedule" &&
-                context?.repository === repository &&
-                context.revision === run.head_sha &&
-                context.tree === comparison.baseTree,
+              candidate.observations.observations.context.tree === comparison.baseTree,
               "prior-source-mismatch",
             );
-            const preContext = observations.preExecution?.observations?.context;
-            requirePrior(
-              !preContext ||
-                (preContext.repository === repository &&
-                  preContext.revision === context.revision &&
-                  preContext.tree === context.tree),
-              "prior-inventory-mismatch",
-            );
-            const launchHash = observations.preExecution?.launchInputs?.sha256;
-            const launch = files.get(memberPath.replace(/observations\.json$/u, "launch.json"));
-            requirePrior(launch && hash(launch) === launchHash, "prior-launch-mismatch");
-            candidates.push({
-              artifactId: artifact.id,
-              runId: run.id,
-              runAttempt: run.run_attempt,
-              createdAt: artifact.created_at,
-              archiveSha256: hash(archiveBytes),
-              memberPath,
-              memberSha256: hash(bytes),
-              observations,
-              comparison,
-            });
+            candidate.comparison = comparison;
           }
-          requirePrior(
-            candidates.length > 0 && candidates.length <= 2 && files.size === candidates.length * 2,
-            "prior-member-count",
-          );
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
-        } catch {
+        } catch (error) {
+          if (requestFailure || Date.now() >= deadline) {
+            throw requestFailure ?? error;
+          }
           bundle.fallbackReasons.push("prior-artifact-unavailable");
+          firstArtifactFailure ??= describeRestoreFailure(
+            "prior-artifact",
+            error,
+            "artifact-unavailable",
+          );
+          if (error instanceof PriorRestoreError && error.message === "prior-tree-diff-too-large") {
+            break;
+          }
         }
       }
     }
@@ -436,17 +546,12 @@ export async function restoreCiAdaptivePriors(options = {}) {
     }
   } catch (error) {
     bundle.fallbackReasons.push("restore-unavailable");
-    // Keep only our own reason codes and status, never remote bodies or transport messages.
-    bundle.restoreFailure = {
-      stage,
-      reason:
-        error instanceof PriorRestoreError
-          ? error.message
-          : error instanceof SyntaxError
-            ? "invalid-metadata"
-            : "request-failed",
-      status: error instanceof PriorRestoreError ? error.status : null,
-    };
+    if (bundle.candidates.length === 0) {
+      bundle.restoreFailure = describeRestoreFailure(stage, error);
+    }
+  }
+  if (bundle.candidates.length === 0) {
+    bundle.restoreFailure ??= firstArtifactFailure;
   }
   bundle.restoredAt = new Date().toISOString();
   bundle.fallbackReasons = [...new Set(bundle.fallbackReasons)];

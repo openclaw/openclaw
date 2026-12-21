@@ -14,9 +14,10 @@ const tabLookup = vi.hoisted(() => vi.fn());
 const routeState = vi.hoisted(() => ({
   profileCtx: {
     profile: {
-      driver: "openclaw" as const,
+      driver: "openclaw" as "extension" | "openclaw",
       name: "openclaw",
       cdpUrl: "http://127.0.0.1:18800",
+      cdpHost: "127.0.0.1",
       cdpIsLoopback: true,
       headless: false,
     },
@@ -33,8 +34,12 @@ const cdp = vi.hoisted(() => ({
   readCdpTargetCrashState: async () => false,
   captureScreenshot: vi.fn(),
   getDocumentIdentitiesViaCdp: vi.fn<
-    (_opts?: unknown) => Promise<{ mainFrame?: string; frameTree?: string }>
-  >(async () => ({ mainFrame: "cdp:test-document", frameTree: "cdp:test-tree" })),
+    (_opts?: unknown) => Promise<{ mainFrame?: string; frameTree?: string; url?: string }>
+  >(async () => ({
+    mainFrame: "cdp:test-document",
+    frameTree: "cdp:test-tree",
+    url: "https://example.com",
+  })),
   snapshotAria: vi.fn(async () => ({
     nodes: [{ ref: "1", role: "link", name: "private", depth: 0 }],
   })),
@@ -93,6 +98,7 @@ vi.mock("../navigation-guard.js", () => navigation);
 
 // mock-isolation: Supply synthetic profile and tab ownership without starting a browser service.
 vi.mock("./agent.shared.js", () => ({
+  assertRouteCurrentDocumentAllowed: vi.fn(async () => {}),
   browserNavigationPolicyForProfile: vi.fn(() => ({
     ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
   })),
@@ -113,6 +119,7 @@ vi.mock("./agent.shared.js", () => ({
         profileCtx: typeof routeState.profileCtx;
         tab: { targetId: string; url: string; wsUrl: string; wsLookup: typeof tabLookup };
         cdpUrl: string;
+        signal: AbortSignal;
       }) => Promise<void>;
     }) =>
       await params.run({
@@ -124,6 +131,7 @@ vi.mock("./agent.shared.js", () => ({
           wsLookup: tabLookup,
         },
         cdpUrl: "http://127.0.0.1:18800",
+        signal: new AbortController().signal,
       }),
   ),
 }));
@@ -157,6 +165,7 @@ function createPwModule(overrides: Record<string, ReturnType<typeof vi.fn>> = {}
     getDocumentIdentitiesViaPlaywright: vi.fn(async () => ({
       mainFrame: "pw:test-document",
       frameTree: "pw:test-tree",
+      url: "https://example.com",
     })),
     getObservedBrowserStateViaPlaywright: vi.fn(async () => dialogState()),
     snapshotRoleViaPlaywright: vi.fn(async () => ({
@@ -187,6 +196,7 @@ describe("local-managed browser snapshot routes", () => {
     expectResponse(response, { error: blocked }, 400);
     expect(navigation.assertBrowserNavigationResultAllowed).toHaveBeenCalledWith({
       url: "http://127.0.0.1:8080/admin",
+      signal: expect.any(AbortSignal),
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
     });
     expect(cdp.snapshotRoleViaCdp).not.toHaveBeenCalled();
@@ -197,6 +207,7 @@ describe("local-managed browser snapshot routes", () => {
     const response = await snapshot({
       format: "ai",
       maxChars: 123,
+      limit: 3,
       depth: 2,
       timeoutMs: 3_000_000_000,
     });
@@ -207,12 +218,14 @@ describe("local-managed browser snapshot routes", () => {
       expect.objectContaining({
         recurseIframes: false,
         maxChars: 123,
+        limit: 3,
         timeoutMs: 2_147_483_647,
         options: { interactive: undefined, compact: undefined, maxDepth: 2 },
       }),
     );
     expect(pw.storeSnapshotRefsViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       expectedDocumentIdentity: "pw:test-document",
       refs: { e1: { role: "link", name: "private" } },
       signal: expect.any(AbortSignal),
@@ -243,10 +256,15 @@ describe("local-managed browser snapshot routes", () => {
     async (_label, usePlaywright, query, reject) => {
       const identities = vi
         .fn()
-        .mockResolvedValueOnce({ mainFrame: "main", frameTree: "before-child-navigation" })
+        .mockResolvedValueOnce({
+          mainFrame: "main",
+          frameTree: "before-child-navigation",
+          url: "https://example.com",
+        })
         .mockResolvedValue({
           mainFrame: _label === "changed main-frame loader" ? "changed" : "main",
           frameTree: "after-child-navigation",
+          url: "https://example.com",
         });
       if (usePlaywright) {
         createPwModule({ getDocumentIdentitiesViaPlaywright: identities });
@@ -268,6 +286,7 @@ describe("local-managed browser snapshot routes", () => {
       { maxChars: 40_000 },
     ],
     ["an explicit zero cap", { maxChars: "0" }, {}],
+    ["an explicit node cap", { limit: "3" }, { maxChars: 40_000, limit: 3 }],
   ])("forwards %s to Playwright AI snapshots", async (_name, query, expected) => {
     const { snapshotRoleViaPlaywright } = createPwModule();
     const response = await snapshot(query);
@@ -275,6 +294,7 @@ describe("local-managed browser snapshot routes", () => {
     expect(response.statusCode).toBe(200);
     expect(snapshotRoleViaPlaywright).toHaveBeenCalledWith({
       ...target,
+      cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
       refsMode: "aria",
       signal: expect.any(AbortSignal),
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
@@ -303,17 +323,15 @@ describe("local-managed browser snapshot routes", () => {
     expect(snapshotRoleViaPlaywright).not.toHaveBeenCalled();
   });
 
-  it("disables deltas when no stable document identity is available", async () => {
+  it("refuses content when no stable document identity is available", async () => {
     cdp.getDocumentIdentitiesViaCdp.mockResolvedValue({});
-    const handler = snapshotRoute();
-    await snapshot(roleQuery, handler);
-    const second = await snapshot(roleQuery, handler);
-    expect(cdp.snapshotRoleViaCdp.mock.calls.map(([options]) => options)).toMatchObject([
-      { delta: undefined },
-      { delta: undefined },
-    ]);
-    expect(second.body).not.toHaveProperty("newElements");
-    expect(second.body).not.toHaveProperty("snapshot", expect.stringContaining("[new]"));
+    const response = await snapshot(roleQuery);
+    expectResponse(
+      response,
+      { error: "Could not identify the current browser document; retry." },
+      400,
+    );
+    expect(cdp.snapshotRoleViaCdp).not.toHaveBeenCalled();
   });
 
   it("reuses same-document delta keys across request contexts in one browser runtime", async () => {
@@ -384,6 +402,7 @@ describe("browser agent snapshot timeout routing", () => {
   beforeEach(() => {
     pwMocks.screenshot = true;
     cdp.captureScreenshot.mockReset();
+    routeState.profileCtx.profile.driver = "openclaw";
     routeState.profileCtx.profile.headless = false;
     browserRuntime.profiles.clear();
     pwMocks.connected = false;
@@ -421,7 +440,7 @@ describe("browser agent snapshot timeout routing", () => {
           }
         : {}),
     });
-    cdp.captureScreenshot.mockResolvedValueOnce(Buffer.from("png"));
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
     const response = await screenshot();
     expect(response.statusCode).toBe(200);
     expect(cdp.captureScreenshot).toHaveBeenCalledWith(
@@ -432,6 +451,32 @@ describe("browser agent snapshot timeout routing", () => {
     expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
       expect.objectContaining({ headless: false }),
     );
+  });
+
+  it("passes headed mode for an extension relay profile, whose launch mode is never observed", async () => {
+    routeState.profileCtx.profile.driver = "extension";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(cdp.captureScreenshot).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+    pwMocks.connected = true;
+    expect((await screenshot()).statusCode).toBe(200);
+    expect(pwMocks.takeScreenshotViaPlaywright).toHaveBeenCalledWith(
+      expect.objectContaining({ headless: false }),
+    );
+  });
+
+  it("keeps an unobserved non-extension profile unresolved so headless captures still activate", async () => {
+    routeState.profileCtx.profile.driver = "openclaw";
+    routeState.profileCtx.profile.headless = false;
+    browserRuntime.profiles.set(routeState.profileCtx.profile.name, { running: null });
+    cdp.captureScreenshot.mockResolvedValueOnce({ buffer: Buffer.from("png") });
+    expect((await screenshot()).statusCode).toBe(200);
+    const capture = cdp.captureScreenshot.mock.calls[0]?.[0] as { headless?: boolean } | undefined;
+    expect(capture?.headless).toBeUndefined();
   });
 
   it("rejects loose screenshot timeoutMs values before dispatching", async () => {

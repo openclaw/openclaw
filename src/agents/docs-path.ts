@@ -1,10 +1,8 @@
-/**
- * Locates local OpenClaw docs/source roots for references shown to agents.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { MATERIALIZED_SANDBOX_DOCS } from "../shared/sandbox-workspace-paths.js";
 import { resolveSandboxPathMapping } from "./path-policy.js";
 import { resolveSandboxReferencePath } from "./sandbox/fs-bridge.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -17,10 +15,12 @@ type ResolveOpenClawReferencePathParams = {
   argv1?: string;
   cwd?: string;
   moduleUrl?: string;
-  sandbox?: Pick<SandboxContext, "enabled" | "fsBridge"> | null;
+  sandbox?:
+    | (Pick<SandboxContext, "enabled" | "fsBridge" | "readOnlyResourceMounts"> &
+        Partial<Pick<SandboxContext, "containerWorkdir">>)
+    | null;
 };
 
-/** Resolve docs and source from one package root, preferring workspace docs. */
 export async function resolveOpenClawReferencePaths(
   params: ResolveOpenClawReferencePathParams,
 ): Promise<{
@@ -44,7 +44,6 @@ export async function resolveOpenClawReferencePaths(
       });
       const mapped = mappings ? resolveSandboxPathMapping(mappings, resolved.containerPath) : null;
       const backingPath = mappings ? mapped?.hostPath : resolved.hostPath;
-      // Preserve mount aliases, but reject shadows and symlinks outside the selected source.
       return backingPath &&
         (await fs.realpath(backingPath)) === hostPath &&
         (!mapped || isPathInside(await fs.realpath(mapped.mapping.hostRoot), hostPath))
@@ -56,12 +55,22 @@ export async function resolveOpenClawReferencePaths(
   };
   const packageRoot = await resolveOpenClawPackageRoot(params);
   const workspaceDir = params.workspaceDir?.trim();
+  const sandbox = params.sandbox;
+  const documentationTarget = sandbox?.containerWorkdir
+    ? path.posix.join(sandbox.containerWorkdir, MATERIALIZED_SANDBOX_DOCS)
+    : undefined;
+  const documentationMount = sandbox?.enabled
+    ? sandbox.readOnlyResourceMounts?.find((mount) => mount.containerPath === documentationTarget)
+    : undefined;
   return {
     docsPath:
       (workspaceDir
         ? await resolveReference(path.join(workspaceDir, "docs"), "docs.json")
         : null) ??
-      (packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null),
+      (packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null) ??
+      (documentationMount
+        ? await resolveReference(documentationMount.hostPath, "docs.json")
+        : null),
     sourcePath: packageRoot ? await resolveReference(packageRoot, ".git") : null,
   };
 }

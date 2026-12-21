@@ -1,4 +1,3 @@
-// Trajectory export tests cover packaged trajectory output and metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -140,6 +139,153 @@ afterAll(async () => {
 });
 
 describe("exportTrajectoryBundle", () => {
+  it("preserves bare token declarations through both export files", async () => {
+    const source =
+      "class DecoderState(NamedTuple):\n    token: int\n\ndef decode(self, token: int) -> str:\n    return str(token)\n";
+    const { tmpDir, sessionFile } = exportPaths();
+    writeToolCallSessionFile(sessionFile, source);
+    const bundle = await exportFrom(tmpDir, { sessionFile });
+    const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.result");
+    expect(event?.data).toMatchObject({
+      message: { content: [{ type: "text", text: source }] },
+    });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          id: "entry-tool-result",
+          message: expect.objectContaining({ content: [{ type: "text", text: source }] }),
+        }),
+      ]),
+    });
+  });
+
+  it("preserves bare comparison operands without swallowing following credentials", async () => {
+    for (const source of [
+      "if candidate == token:\n    return candidate\n",
+      "if candidate==token:\n    return token\n",
+      "if candidate == token:\r\n    return candidate\r\n",
+    ]) {
+      const secret = "opaque-following-credential-1234567890";
+      const { tmpDir, sessionFile } = exportPaths();
+      writeToolCallSessionFile(sessionFile, `${source}api_token: ${secret}`);
+      const bundle = await exportFrom(tmpDir, { sessionFile });
+      const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.result");
+      expect(event?.data).toMatchObject({
+        message: { content: [{ text: expect.stringContaining(source) }] },
+      });
+      expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+        entries: expect.arrayContaining([
+          expect.objectContaining({
+            id: "entry-tool-result",
+            message: expect.objectContaining({
+              content: [{ type: "text", text: expect.stringContaining(source) }],
+            }),
+          }),
+        ]),
+      });
+      for (const name of ["events.jsonl", "session-branch.json"]) {
+        expect(readText(bundle.outputDir, name)).not.toContain(secret);
+      }
+    }
+  });
+
+  it("preserves structured tokenizer markers through both export files", async () => {
+    const markers = {
+      pad_token: "<pad>",
+      bos_token: "<bos>",
+      eos_token: "<eos>",
+      unk_token: "<unk>",
+    };
+    const secret = "opaque-structured-credential-1234567890";
+    const bundle = await exportBranch([
+      messageEntry(
+        "entry-call",
+        null,
+        assistantMessage([
+          {
+            type: "toolCall",
+            id: "call-markers",
+            name: "decode",
+            arguments: { ...markers, apiToken: secret },
+          },
+        ]),
+      ),
+    ]);
+    const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.call");
+    expect(event?.data).toMatchObject({ arguments: markers });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: [{ message: { content: [{ arguments: markers }] } }],
+    });
+    for (const name of ["events.jsonl", "session-branch.json"]) {
+      expect(readText(bundle.outputDir, name)).not.toContain(secret);
+    }
+  });
+
+  it("preserves source syntax in both diagnostic exports while masking credentials", async () => {
+    const source = [
+      "class DecoderState(NamedTuple):",
+      "    previous_token: int",
+      "    window: tuple[int, ...]",
+      "",
+      "def decode(",
+      "    self, previous_token: int, token_id: int",
+      ") -> str:",
+      "    token = lexicon.id_to_token[int(token_id)]",
+      "    if token == self.unk_token:",
+      "        return token",
+      '    return [{"token": lexicon.id_to_token[token_id]}]',
+      "",
+      "def metrics(values):",
+      "    return {",
+      '        "mean_per_token": (',
+      "            sum(values) / len(values)",
+      "        ),",
+      "    }",
+      'config = {"pad_token":"<pad>","bos_token":"<bos>","eos_token":"<eos>","unk_token":"<unk>"}',
+    ].join("\n");
+    const secret = "opaque-export-credential-1234567890";
+    const { tmpDir, sessionFile } = exportPaths();
+    writeToolCallSessionFile(sessionFile, `${source}\napi_token: ${secret}`);
+    const bundle = await exportFrom(tmpDir, { sessionFile });
+    const result = readEvents(bundle.outputDir).find((event) => event.type === "tool.result");
+    expect(result?.data).toMatchObject({
+      message: { content: [{ type: "text", text: expect.stringContaining(source) }] },
+    });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          id: "entry-tool-result",
+          message: expect.objectContaining({
+            content: [{ type: "text", text: expect.stringContaining(source) }],
+          }),
+        }),
+      ]),
+    });
+    for (const name of ["events.jsonl", "session-branch.json"]) {
+      expect(readText(bundle.outputDir, name)).not.toContain(secret);
+    }
+  });
+
+  it("keeps assistant prose identical in branch and event exports", async () => {
+    const message = "The checks now pass: all outputs match.";
+    const bundle = await exportBranch([
+      messageEntry("user", null, userMessage("Run the checks.")),
+      messageEntry("assistant", "user", assistantText(message)),
+    ]);
+    const events = readEvents(bundle.outputDir);
+    const assistant = events.find((event) => event.type === "assistant.message");
+    expect(assistant?.data).toMatchObject({
+      message: { content: [{ type: "text", text: message }] },
+    });
+    const branch = readJson(bundle.outputDir, "session-branch.json");
+    expect(branch).toMatchObject({
+      entries: [
+        { id: "user" },
+        { id: "assistant", message: { content: [{ type: "text", text: message }] } },
+      ],
+    });
+  });
+
   it.each(["agent:main:session-1", "session-1", " agent:main:session-1 "])(
     "resolves legacy marker metadata without decoding saved session prompts (%s)",
     async (sessionKey) => {
@@ -1259,4 +1405,3 @@ describe("exportTrajectoryBundle", () => {
     expect(fs.existsSync(path.join(tmpDir, "trajectory", "session-1.jsonl"))).toBe(false);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

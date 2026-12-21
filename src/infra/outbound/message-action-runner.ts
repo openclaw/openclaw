@@ -24,11 +24,9 @@ import { withSessionTranscriptWriteAssertion } from "../../config/sessions/trans
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { hasPollCreationParams } from "../../poll-params.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
-import {
-  CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY,
-  readClawHubRecommendations,
-} from "../../shared/clawhub-recommendations.js";
+import { CLAWHUB_RECOMMENDATIONS_CHANNEL_DATA_KEY } from "../../shared/clawhub-recommendations.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { formatErrorMessage, toErrorObject } from "../errors.js";
@@ -53,6 +51,7 @@ import {
   beforeMessageDeliveryAttempt,
   executeMessagePlugin,
   executeMessagePoll,
+  projectGatewayQueuedDeliveryResult,
 } from "./message-action-execution.js";
 import {
   collectActionMediaSourceHints,
@@ -60,6 +59,7 @@ import {
   waitForLocalMessageMedia,
   normalizeSandboxMediaParams,
   parseJsonMessageParam,
+  rejectExecLooseningControls,
   requirePresentationTableCaptions,
   resolveAttachmentMediaPolicy,
   resolveExtraActionMediaSourceParamKeysAsync,
@@ -86,7 +86,6 @@ export function getToolResult(result: MessageActionResult): AgentToolResult<unkn
     return toolResult;
   }
   const response = toolResult ?? jsonResult(result.payload);
-  // Successful-send extraction must see the routed account, including bindings.
   return {
     ...response,
     details: { ...asOptionalRecord(response.details), accountId: result.accountId },
@@ -105,7 +104,6 @@ function withMessageTargetPreparation<T>(
       }
     : assertCallerCurrent;
   return withChannelReadAuthority(assertCurrent, prepare, signal).catch((error: unknown) => {
-    // Preparation has not handed a message to a provider; preserve that fact on cancellation.
     assertOutboundHandoffCurrent(assertCurrent);
     throw error;
   });
@@ -254,9 +252,8 @@ async function handleBroadcastAction(
         }
         results.push(entry);
       } catch (err) {
+        const queued = projectGatewayQueuedDeliveryResult(err);
         if (err instanceof MessageActionDeniedError) {
-          // Preserve the owner fact before broadcast converts the failure to result text;
-          // otherwise admitted-run audit would have to infer policy from presentation.
           input.onActionDenied?.(err, targetChannel, receiptDiscriminator);
         }
         const interruption =
@@ -264,7 +261,7 @@ async function handleBroadcastAction(
         let sentBeforeError: boolean | undefined;
         if (interruption) {
           sentBeforeError = errorSentBefore(err);
-          if (!hadAcceptedResult && !sentBeforeError) {
+          if (!hadAcceptedResult && !sentBeforeError && !queued) {
             throw err;
           }
           interrupted = true;
@@ -272,18 +269,20 @@ async function handleBroadcastAction(
         results.push({
           channel: targetChannel,
           to: target,
-          ok: false,
-          ...(interruption && !sentBeforeError && err instanceof OutboundHandoffRejectedError
-            ? {
-                attempted: false as const,
-                error: "Broadcast canceled before this target was attempted.",
-              }
-            : {
-                error: formatErrorMessage(err),
-                ...((sentBeforeError ?? errorSentBefore(err))
-                  ? { sentBeforeError: true as const }
-                  : {}),
-              }),
+          ok: Boolean(queued),
+          ...(queued
+            ? { payload: queued }
+            : interruption && !sentBeforeError && err instanceof OutboundHandoffRejectedError
+              ? {
+                  attempted: false as const,
+                  error: "Broadcast canceled before this target was attempted.",
+                }
+              : {
+                  error: formatErrorMessage(err),
+                  ...((sentBeforeError ?? errorSentBefore(err))
+                    ? { sentBeforeError: true as const }
+                    : {}),
+                }),
         });
       }
     }
@@ -327,9 +326,8 @@ async function handleInternalSourceReplySendAction(
         input.workspaceDir ?? (agentId ? resolveAgentWorkspaceDir(input.cfg, agentId) : undefined),
     });
     throwIfAborted(input.abortSignal);
-    // Successful cards speak for themselves. Keep lookup failures visible, and
-    // preserve any explicit message or media caption supplied by the caller.
     if (
+      !recommendations.appReplyText &&
       recommendations.cards.length === 0 &&
       !normalizeOptionalString(params.message) &&
       !normalizeOptionalString(params.caption)
@@ -374,7 +372,7 @@ async function handleInternalSourceReplySendAction(
     actionParams: params,
     input,
     agentId,
-    // Only verified Gateway-authored cards may satisfy a card-only send.
+    appendedReplyText: recommendations?.appReplyText,
     resolvedChannelData: recommendations?.cards.length
       ? {
           ...asOptionalRecord(params.channelData),
@@ -433,7 +431,7 @@ async function handleInternalSourceReplySendAction(
     await beforeMessageDeliveryAttempt(input);
   }
   if (!dryRun && input.sessionId) {
-    const sessionKey = input.sourceReplySessionKey ?? input.sessionKey;
+    const sessionKey = input.sourceReplySessionKey;
     if (!sessionKey) {
       throw new Error("Internal source reply requires a session key");
     }
@@ -486,20 +484,12 @@ async function handleInternalSourceReplySendAction(
     dryRun,
   };
   const sink = payload.sourceReplySink ? ` via ${payload.sourceReplySink}` : "";
-  // A WebChat transcript shows this reply to its user. An inter-session turn in a session bound
-  // to an external chat may have no viewer here, so claim no visible delivery.
   const receipt = input.sourceReplyTranscriptOnly
     ? payload.dryRun
       ? "Prepared reply for the current chat history."
       : `Recorded reply in the current chat history${sink}. This send did not deliver it to an external channel.`
     : `${payload.dryRun ? "Prepared" : "Sent"} visible reply to the current source conversation${sink}.`;
-  const cards = readClawHubRecommendations(payload.sourceReply.channelData);
-  // The model sees content, not private details. Report verified state even when it supplied prose.
-  const recommendationSummary = cards.length
-    ? cards
-        .map((card) => `${card.name}: ${card.installed ? "Installed" : "Available to install"}.`)
-        .join("\n")
-    : recommendations?.text;
+  const recommendationSummary = recommendations?.text;
   const { sourceReplyDeliveryMode, ...details } = payload;
   const toolResult = textResult(
     `${receipt}${recommendationSummary ? `\n${recommendationSummary}` : ""}`,
@@ -523,17 +513,24 @@ async function handleInternalSourceReplySendAction(
   );
 }
 
-export async function runMessageAction(input: MessageActionInput): Promise<MessageActionResult> {
+export async function runMessageAction(
+  actionInput: MessageActionInput,
+): Promise<MessageActionResult> {
+  const input = {
+    ...actionInput,
+    sourceReplySessionKey: actionInput.sourceReplySessionKey ?? actionInput.sessionKey,
+  };
   throwIfAborted(input.abortSignal);
   const cfg = input.cfg;
   let params = { ...input.params };
   const resolvedAgentId =
     input.agentId ??
-    (input.sessionKey
-      ? resolveSessionAgentId({ sessionKey: input.sessionKey, config: cfg })
+    (input.sourceReplySessionKey
+      ? resolveSessionAgentId({ sessionKey: input.sourceReplySessionKey, config: cfg })
       : undefined);
   parseJsonMessageParam(params, "presentation");
   requirePresentationTableCaptions(params);
+  rejectExecLooseningControls(params);
   parseJsonMessageParam(params, "delivery");
   parseJsonMessageParam(params, "interactive");
 
@@ -552,7 +549,12 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
   if (action === "send" && hasPollCreationParams(params)) {
     throw new Error('Poll fields require action "poll"; use action "poll" instead of "send".');
   }
-  if (await shouldUseInternalSourceReplySink(input, params)) {
+  if (
+    await shouldUseInternalSourceReplySink(
+      { ...input, sessionKey: input.sourceReplySessionKey },
+      params,
+    )
+  ) {
     return handleInternalSourceReplySendAction({ ...input, agentId: resolvedAgentId }, params);
   }
   if (params.clawhub !== undefined) {
@@ -561,6 +563,28 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
     );
   }
 
+  const source = input.messageActionAuthorization?.channelReadSource;
+  const requestedChannel = normalizeOptionalLowercaseString(params.channel);
+  if (
+    source &&
+    isFencedProviderReadAction(action) &&
+    (!requestedChannel || requestedChannel === source.toolContext.currentChannelProvider)
+  ) {
+    const account = readToolStringParam(params, "accountId") ?? input.defaultAccountId;
+    if (
+      account &&
+      normalizeOptionalAccountId(account) !== normalizeOptionalAccountId(source.requesterAccountId)
+    ) {
+      throw new Error("Explicit account does not match the trusted current account.");
+    }
+    params.accountId = source.requesterAccountId;
+    input.toolContext = { ...source.toolContext };
+    input.messageActionAuthorization = {
+      ...input.messageActionAuthorization,
+      ...source,
+      toolContext: input.toolContext,
+    };
+  }
   const route = await prepareMessageRoute({
     input,
     actionParams: params,
@@ -637,6 +661,7 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
             Boolean(gateway) &&
             (channelPlugin.actions?.resolveExecutionMode?.({
               action: "send",
+              args: params,
             }) === "gateway" ||
               channelPlugin.outbound?.deliveryMode === "gateway");
 
@@ -672,13 +697,9 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
           });
 
           if (stagesBuffer) {
-            // Target validation must finish before buffer staging, which can perform
-            // filesystem reads and mutate the outbound action payload.
             await hydrateActionAttachmentParams();
           }
 
-          // Channel discovery is process-stable; carry its prepared plugin and route
-          // into every action so handlers cannot rediscover a different transport.
           return {
             cfg,
             params,

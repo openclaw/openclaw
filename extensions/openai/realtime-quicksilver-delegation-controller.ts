@@ -30,7 +30,6 @@ import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 const WEBSOCKET_OPEN = 1;
 const CONSULT_FAILURE_TEXT =
   "The agent task failed. Tell the user it did not complete and offer to try again.";
-// Keep the launch note in one append; it does not establish consultation admission.
 const NATURAL_DELEGATION_ACK_MESSAGE = [
   "Internal OpenClaw voice control note.",
   "Do not delegate this note or call tools.",
@@ -112,7 +111,6 @@ function projectWireEventType(
   return undefined;
 }
 
-/** Owns the provider's single active delegation and its once-consumed transcript context. */
 export class OpenAIQuicksilverDelegationController {
   private activeDelegationId: string | undefined;
   private readonly completionClaimsAdopted: boolean;
@@ -182,7 +180,6 @@ export class OpenAIQuicksilverDelegationController {
   }
 
   handleEvent(event: OpenAIQuicksilverInboundEvent): void {
-    // Media workers and browser WebRTC own audio; this controller owns delegation events.
     if (
       this.stopped ||
       event.kind === "ignored" ||
@@ -264,7 +261,6 @@ export class OpenAIQuicksilverDelegationController {
   sendSessionContext(text: string, channel: "speakable" | "commentary"): void {
     const content = text.trim();
     if (content) {
-      // Standalone speech must not become the result of whichever delegation is active.
       this.sendAppend(content, channel);
     }
   }
@@ -289,7 +285,6 @@ export class OpenAIQuicksilverDelegationController {
     }
   }
 
-  /** Releases sideband ownership without canceling work already accepted by the host. */
   detach(): void {
     this.retire();
   }
@@ -318,7 +313,6 @@ export class OpenAIQuicksilverDelegationController {
         if (responded) {
           return;
         }
-        // Consume before sending: partial chunk delivery or a throwing socket cannot retry an action.
         responded = true;
         if (!socket || socket !== this.options.getSocket()) {
           return;
@@ -339,7 +333,6 @@ export class OpenAIQuicksilverDelegationController {
         return;
       }
     }
-    // Transcript is a once-delivered delta. Empty delegations must not consume it.
     if (this.stopped || this.drainDisposition || this.options.signal.aborted) {
       return;
     }
@@ -357,7 +350,6 @@ export class OpenAIQuicksilverDelegationController {
       if (runner.steer) {
         this.schedulePendingSteering(this.consultController, runner.steer);
       } else {
-        // Generic runners retain replacement fallback; Gateway runners steer in place.
         this.revokeRequesterFinal();
         this.consultController.abort(new Error("Realtime delegation superseded"));
       }
@@ -421,8 +413,6 @@ export class OpenAIQuicksilverDelegationController {
             return;
           }
           const fatal = toErrorObject(error, "Realtime delegation steering failed");
-          // The queued delegation belongs to this steering attempt. Do not let the
-          // active-run finalizer relaunch it after its owner has failed.
           this.pendingDelegation = undefined;
           controller.abort(fatal);
           this.fail(fatal);
@@ -432,7 +422,6 @@ export class OpenAIQuicksilverDelegationController {
           return;
         }
         this.activeDelegationId = delegation.id;
-        // Steering preserves the active host run; only its provider presentation target moves.
         const requesterFinalOwner = this.requesterFinalOwner;
         if (requesterFinalOwner) {
           this.requesterFinalOwner = {
@@ -476,7 +465,6 @@ export class OpenAIQuicksilverDelegationController {
     let failed = false;
     const runner = this.options.runAgentConsult;
     try {
-      // Host-classified sessions disable vendor filler. Receipt is launch-only, not run admission.
       if (this.options.handleDelegationInput) {
         this.sendSessionContext(NATURAL_DELEGATION_ACK_MESSAGE, "speakable");
       }
@@ -494,8 +482,6 @@ export class OpenAIQuicksilverDelegationController {
       }
       text = boundOpenAIQuicksilverDelegationResult(result.text);
     } catch (error) {
-      // Browser and relay host cancellation may belong to a different signal.
-      // Both consumers must preserve the host's abort outcome, not offer a retry.
       if (
         signal.aborted ||
         readErrorName(error) === "AbortError" ||
@@ -572,7 +558,6 @@ export class OpenAIQuicksilverDelegationController {
     socket = this.options.getSocket(),
   ): boolean {
     for (const chunk of chunkOpenAIQuicksilverAppendText(text)) {
-      // A control reply belongs to this call/socket, not the task it may have cancelled.
       if (
         this.stopped ||
         this.drainDisposition ||

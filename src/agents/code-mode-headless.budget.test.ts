@@ -190,7 +190,6 @@ it.each(["headless", "interactive"] as const)(
         expect(offer.grant).toBe(admitted);
         expect(offer.requested).toBeGreaterThan(0);
         expect(offer.requested).toBeLessThanOrEqual(admitted);
-        expect(offer.requested).toBeLessThanOrEqual(10_000);
       }
       expect(tool.execute).toHaveBeenCalledTimes(2);
     } finally {

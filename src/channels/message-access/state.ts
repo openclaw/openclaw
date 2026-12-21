@@ -134,8 +134,6 @@ function matchedAuthentication(params: {
     strongest = strongerAuthentication(strongest, strength);
   }
   if (!strongest) {
-    // Legacy adapters return only matched entry ids. Preserve their asserted/static behavior,
-    // but do not assign a per-message claim without an exact subject edge.
     for (const entryId of params.match.matchedEntryIds) {
       const entry = entries.get(entryId);
       if (entry) {
@@ -182,27 +180,23 @@ async function originSubjectAuthentication(
           context,
           accountId: input.accountId,
         });
-        return (
-          normalizedIdentifierEntries.matchable
-            // Origin subjects are identity material, not configured allowlists.
-            // Do not let a subject value normalize into adapter wildcard semantics.
-            .filter(
-              (entry) =>
-                entry.kind === identifier.kind &&
-                (entry.identityFieldKey === undefined ||
-                  entry.identityFieldKey === identifier.opaqueId) &&
-                entry.value !== "*",
-            )
-            .map((entry, entryIndex) => ({
-              opaqueEntryId: `${opaquePrefix}-${identifierIndex + 1}:${entryIndex + 1}`,
-              kind: entry.kind,
-              value: entry.value,
-              identityFieldKey: entry.identityFieldKey,
-              authentication: identifier.authentication,
-              dangerous: entry.dangerous,
-              sensitivity: entry.sensitivity,
-            }))
-        );
+        return normalizedIdentifierEntries.matchable
+          .filter(
+            (entry) =>
+              entry.kind === identifier.kind &&
+              (entry.identityFieldKey === undefined ||
+                entry.identityFieldKey === identifier.opaqueId) &&
+              entry.value !== "*",
+          )
+          .map((entry, entryIndex) => ({
+            opaqueEntryId: `${opaquePrefix}-${identifierIndex + 1}:${entryIndex + 1}`,
+            kind: entry.kind,
+            value: entry.value,
+            identityFieldKey: entry.identityFieldKey,
+            authentication: identifier.authentication,
+            dangerous: entry.dangerous,
+            sensitivity: entry.sensitivity,
+          }));
       }),
     );
     const entries = normalized.flat();
@@ -260,8 +254,6 @@ async function resolveIngressAllowlist(params: {
     if (fact?.kind === "matched") {
       accessGroups.matched.push(groupName);
       for (const opaqueEntryId of fact.matchedEntryIds) {
-        // Dynamic membership proves the group predicate, not a stronger sender identifier.
-        // Model it as asserted so raised authentication thresholds fail closed.
         normalizedEntries.push({
           opaqueEntryId,
           kind: "plugin:access-group-membership",

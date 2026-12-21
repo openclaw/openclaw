@@ -1,10 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { focusChatComposerFromKeydown } from "../pages/chat/chat-pane-shared.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import {
-  containers,
   menuItem,
   menuItemLabels,
   mountMenu,
@@ -125,7 +124,7 @@ it("preserves focus and owner search with the Solid application provider", async
 it("ignores a stale native toggle after reopening the same session", async () => {
   const onClose = vi.fn();
   const trigger = document.body.appendChild(document.createElement("button"));
-  containers.push(trigger);
+  onTestFinished(() => trigger.remove());
   const menu = await mountMenu({ onClose, trigger });
   const stalePanel = menuPanel(menu);
   const advanced = menuItem(menu, "Advanced");

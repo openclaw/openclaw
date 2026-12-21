@@ -1,3 +1,4 @@
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -17,7 +18,6 @@ import {
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 
-/** Inspect all required inputs before maintenance can create a store or migrate shared schema. */
 async function prepareRequiredLegacyClientCredentials(env: NodeJS.ProcessEnv) {
   const [
     { prepareLegacyDeviceIdentity },
@@ -85,7 +85,6 @@ async function prepareRequiredLegacyClientCredentials(env: NodeJS.ProcessEnv) {
       approvals: readLegacyExecApprovalsPreparationFacts(db, resolveExecApprovalsPath(env)),
     };
   };
-  // PostgreSQL boot admission is synchronous; SQLite snapshot preparation may await.
   const source = isStatePostgres()
     ? withEngineStoreAdmission(() =>
         withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(readSource, { env }),
@@ -143,7 +142,7 @@ async function prepareNativeStartupRuntimePins(
   await withDaemonRuntimePinMigration(env, () => undefined, stateEngine);
 }
 
-async function readCredentialConfig(env: NodeJS.ProcessEnv) {
+async function readCredentialConfig(env: NodeJS.ProcessEnv, nativeStartup = false) {
   const { createConfigIO } = await import("../config/io.js");
   const snapshot = await createConfigIO({
     env,
@@ -151,13 +150,30 @@ async function readCredentialConfig(env: NodeJS.ProcessEnv) {
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshot();
+  if (!snapshot.valid && nativeStartup) {
+    const [{ projectLegacyConfigForUpdateAdmission }, { withArtifactPreservingStateReads }] =
+      await Promise.all([
+        import("./doctor-automatic-heartbeat-repair.js"),
+        import("../state/artifact-preserving-state-reads.js"),
+      ]);
+    const projected = await withArtifactPreservingStateReads(() =>
+      projectLegacyConfigForUpdateAdmission(snapshot, env, false),
+    );
+    if (projected) {
+      return projected;
+    }
+  }
   if (!snapshot.valid) {
-    throw new Error(`Cannot prepare client credentials with invalid config at ${snapshot.path}.`);
+    const { formatConfigIssueSummary } = await import("../config/issue-format.js");
+    const issues = formatConfigIssueSummary([...snapshot.issues, ...snapshot.legacyIssues]);
+    // The native app reads this from stderr, so it must not be hidden as an unexpected failure.
+    throwExpectedCliError(
+      `Cannot prepare client credentials with invalid config at ${snapshot.path}.${issues ? ` ${issues}` : ""}`,
+    );
   }
   return snapshot.config;
 }
 
-/** A separate app identity root can contain released Gateway SQLite state rather than native-v0. */
 export async function prepareLegacyMacIdentityCredentials(
   env: NodeJS.ProcessEnv,
   runtime: RuntimeEnv,
@@ -173,7 +189,6 @@ export async function prepareLegacyMacIdentityCredentials(
     import("../state/openclaw-state-db-maintenance.js"),
     import("../state/openclaw-state-db-schema-version.js"),
   ]);
-  // This file is not the selected Gateway. Do not resolve its PostgreSQL DSN or migrate service pins here.
   const rootConfig = await readCredentialConfig(cloneEnvWithPlatformSemantics(env));
   if (resolveDatabaseFamilyEngines(rootConfig).state !== "sqlite") {
     throw new Error("The macOS identity root is configured for a non-SQLite state database.");
@@ -202,13 +217,11 @@ export async function prepareLegacyMacIdentityCredentials(
   );
 }
 
-/** Complete the selected root's cutover before any client acquires credentials. */
 export async function prepareStartupClientCredentials(
   params: {
     env?: NodeJS.ProcessEnv;
     runtime?: RuntimeEnv;
     config?: OpenClawConfig;
-    /** Native startup must settle service intent before choosing a Gateway runtime. */
     prepareRuntimePins?: boolean;
   } = {},
 ): Promise<void> {
@@ -222,16 +235,13 @@ export async function prepareStartupClientCredentials(
     import("../infra/database-engine/config.js"),
     import("../infra/database-engine/context.js"),
   ]);
-  // Config supplies the engine, not a different migration target or process-wide environment.
   const engineEnv = cloneEnvWithPlatformSemantics(env);
-  const config = params.config ?? (await readCredentialConfig(engineEnv));
+  const config =
+    params.config ?? (await readCredentialConfig(engineEnv, params.prepareRuntimePins));
   if (preparation === "ready") {
-    // Native startup still settles local runtime pins after an interrupted first launch.
-    // The configured state engine identifies the legacy pin source without resolving its DSN.
     await prepareNativeStartupRuntimePins(env, resolveDatabaseFamilyEngines(config).state);
     return;
   }
-  // Gateway recovery may have validated a backup before its lease-owned application.
   const selection = await resolveDatabaseEngineSelection(config, engineEnv);
   await withDatabaseEngineSelection(selection, async () => {
     let retainedApprovals = false;
@@ -247,7 +257,6 @@ export async function prepareStartupClientCredentials(
       await import("../state/openclaw-state-db-schema-policy.js");
     const managedStatePath = getExistingOpenClawStateSchemaPath();
     if (managedStatePath) {
-      // A managed node runtime may not take repair ownership; retrying would loop forever.
       if (preparation === "upgrade") {
         runtime.error(
           "Client credential metadata upgrade deferred to the installation that owns shared state; existing credentials remain available.",
@@ -266,7 +275,6 @@ export async function prepareStartupClientCredentials(
         root: null,
         options: { repair: true, nonInteractive: true },
         waitForMaintenance: preparation === "required",
-        // JSONL node workers reserve stdout for their protocol.
         runtime: { ...runtime, log: runtime.error },
       });
     } catch (error) {
@@ -299,7 +307,6 @@ export async function prepareStartupClientCredentials(
             "Client credential metadata upgrade deferred; existing credentials remain available. Startup will retry automatically.",
           );
         }
-        // Admission has settled. A peer may have completed required recovery meanwhile.
         return;
       }
       throw error;
@@ -372,9 +379,6 @@ export async function prepareStartupClientCredentials(
     }
   });
   if (params.prepareRuntimePins) {
-    // Credential cutover may advance shared state beyond the old seeded Gateway.
-    // Release Doctor custody first; the daemon owner admits its own offline migration
-    // under native service custody, preserving explicit pins and refusing conflicts.
     await withDatabaseEngineSelection(selection, () => prepareNativeStartupRuntimePins(env));
   }
 }

@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { finished } from "node:stream/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node slack-read-normalize.mjs --team TEAM_ID --channel CHANNEL_ID --input PATH [--input PATH ...] [--output PATH|-]\n\n" +
@@ -18,38 +19,18 @@ const USAGE =
   "keeps its hash across overlapping reads. A message read more than once keeps its latest edit.\n" +
   "Prints the source key and counts to stderr.\n";
 
-/** Run the command; the help branch returns so stdout drains before Node exits. */
 async function run(argv) {
   if (argv.includes("--help") || argv.includes("-h")) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  const inputs = [];
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--") || argv[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    if (argv[index] === "--input") {
-      inputs.push(argv[index + 1]);
-    } else {
-      options.set(argv[index].slice(2), argv[index + 1]);
-    }
-  }
-  const need = (name) => {
-    const value = options.get(name);
-    if (!value) {
-      throw new Error("--" + name + " is required");
-    }
-    return value;
-  };
+  const { options, repeated: inputs, need } = parseIngestOptions(argv, "input");
   const team = need("team");
   const channel = need("channel");
   if (!inputs.length) {
     throw new Error("--input is required");
   }
 
-  // Slack ts is "<seconds>.<microseconds>"; it becomes RFC3339 UTC with microseconds.
   const instant = (ts, what) => {
     const match = typeof ts === "string" ? /^(\d+)\.(\d{6})$/.exec(ts) : null;
     if (!match) {
@@ -58,7 +39,6 @@ async function run(argv) {
     return new Date(Number(match[1]) * 1000).toISOString().slice(0, 19) + "." + match[2] + "Z";
   };
 
-  // Every read result in the inputs: a result, an array of results, or JSON Lines of results.
   const results = [];
   const collect = (value, file) => {
     if (Array.isArray(value)) {
@@ -85,9 +65,7 @@ async function run(argv) {
     parsed.forEach((value) => collect(value, file));
   }
 
-  // One message per ts. A message read twice keeps its latest edit; a tie keeps the later read.
   const messages = new Map();
-  // Mentioned users' names from every read, by user ID.
   const mentionNames = new Map();
   for (const result of results) {
     for (const [userId, profile] of Object.entries(result.userProfiles ?? {})) {
@@ -111,13 +89,11 @@ async function run(argv) {
   }
 
   const id = (ts) => channel + "/" + ts;
-  // A thread is named by the first line of its root, when the root was read.
   const threadName = (threadTs) => {
     const root = messages.get(threadTs);
     const line = (root?.text ?? "").split("\n")[0].trim();
     return line ? [...line].slice(0, 60).join("") : "thread " + threadTs;
   };
-  // Names for the users a message's text mentions, when a read named them.
   const mentionsOf = (text) => {
     const named = {};
     for (const [, userId] of (text ?? "").matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)) {
@@ -129,7 +105,6 @@ async function run(argv) {
   };
   const rows = [...messages.values()].map((message) => {
     const reply = Boolean(message.thread_ts) && message.thread_ts !== message.ts;
-    // A reply also names the users its thread's name mentions.
     const mentioned = mentionsOf(
       reply ? message.text + " " + threadName(message.thread_ts) : message.text,
     );
@@ -168,7 +143,6 @@ async function run(argv) {
       },
     };
   });
-  // The hash leaves out labels that depend on the rest of the batch or change with later replies.
   for (const row of rows) {
     const {
       thread_name: _threadName,

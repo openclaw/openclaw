@@ -5,7 +5,6 @@ import { preserveSessionDelegationConstraints } from "./session-entry-lineage.js
 import { preserveCreationStamp } from "./session-entry-provenance.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Apply retained logical-node policy to an already normalized entry before writing it. */
 export function applySessionEntryWritePolicy(
   agentId: string,
   sessionKey: string,
@@ -16,6 +15,7 @@ export function applySessionEntryWritePolicy(
     allowStoredAliases?: boolean;
     providerReviewMutation?: boolean;
     shellCallMutation?: boolean;
+    authoringPresentationMutation?: boolean;
     profileInvolvement?: SessionEntry["profileInvolvement"];
     previousEntry?: SessionEntry | null;
     consumePendingReset?: boolean;
@@ -34,8 +34,6 @@ export function applySessionEntryWritePolicy(
     delete normalizedEntry.lifecycleRestartScope;
     delete normalizedEntry.mainRestartRecovery;
   } else {
-    // Public projections omit the shutdown marker and the run's restart resume scope;
-    // same-incarnation bookkeeping retains them.
     if (!Object.hasOwn(normalizedEntry, "resumeAfterRestart")) {
       normalizedEntry = {
         ...normalizedEntry,
@@ -45,8 +43,6 @@ export function applySessionEntryWritePolicy(
       };
     }
     if (!options.shellCallMutation) {
-      // Whole-row bookkeeping can carry an older list. Only the fenced shell writer
-      // changes it. Normal completion retires it when the terminal run identity matches.
       const pending = canonicalPreviousEntry.pendingShellCalls;
       if (
         pending &&
@@ -61,12 +57,10 @@ export function applySessionEntryWritePolicy(
     const nextRunId = normalizedEntry.lifecycleRunId;
     if (
       sourceRunId &&
-      nextRunId &&
-      nextRunId !== canonicalPreviousEntry.lifecycleRunId &&
-      nextRunId !== sourceRunId
+      sourceRunId !== nextRunId &&
+      (normalizedEntry.resumeAfterRestart?.admittedSource ||
+        (nextRunId && nextRunId !== canonicalPreviousEntry.lifecycleRunId))
     ) {
-      // Admission has transferred this row to another run. Its shutdown must not recover
-      // receipts or requester authority from a predecessor whose marker clear failed.
       delete normalizedEntry.resumeAfterRestart;
     }
     if (
@@ -79,15 +73,21 @@ export function applySessionEntryWritePolicy(
       };
     }
   }
-  if (
+  const sameSession =
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
-    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision &&
-    canonicalPreviousEntry.compactionQualityDegraded
-  ) {
+    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision;
+  if (!sameSession || normalizedEntry.incognito) {
+    delete normalizedEntry.skillLibraryAuthoringPresentation;
+  } else if (!options.authoringPresentationMutation || normalizedEntry.archivedAt !== undefined) {
+    const previous = canonicalPreviousEntry.skillLibraryAuthoringPresentation;
+    if (normalizedEntry.skillLibraryAuthoringPresentation !== previous) {
+      normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
+    }
+  }
+  if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };
   }
   if (!options.providerReviewMutation && !options.allowStoredAliases) {
-    // Bookkeeping can carry a stale snapshot; only the review owner may clear its pause.
     normalizedEntry = {
       ...normalizedEntry,
       providerReview:
@@ -113,22 +113,15 @@ export function applySessionEntryWritePolicy(
       );
     }
   }
-  // Doctor/import owners validate and select a whole creator stamp across aliases.
-  // Preserve their selection unless this canonical node already owns required isolation;
-  // ordinary writes cannot restamp a logical node's creator.
   if (!options.allowStoredAliases || canonicalPreviousEntry?.sandbox === "required") {
     normalizedEntry = preserveCreationStamp(normalizedEntry, canonicalPreviousEntry);
   }
   if (isIncognitoSessionKey(sessionKey) && normalizedEntry.createdAt === undefined) {
-    // Pin timestamp-less creation once at the writer, never independently in
-    // each Gateway observer. Existing legacy rows retain their known age.
     normalizedEntry = {
       ...normalizedEntry,
       createdAt: canonicalPreviousEntry?.updatedAt ?? Date.now(),
     };
   }
-  // Personal choices follow the logical node through reset and relocation. A
-  // fork has a different key; stale entry writers cannot replace committed choices.
   const involvement =
     options.profileInvolvement ??
     canonicalPreviousEntry?.profileInvolvement ??
@@ -144,8 +137,6 @@ export function applySessionEntryWritePolicy(
     const { profileInvolvement: _sourceInvolvement, ...forkEntry } = normalizedEntry;
     normalizedEntry = forkEntry;
   }
-  // Authenticated sources belong to this logical node's people, not its transcript generation.
-  // Writers that omit the private field keep the committed sources; a fork starts without them.
   const operatorSources = Object.hasOwn(normalizedEntry, "operatorSources")
     ? normalizedEntry.operatorSources
     : canonicalPreviousEntry?.operatorSources;
@@ -165,10 +156,8 @@ export function applySessionEntryWritePolicy(
     previousEntry.sessionId === normalizedEntry.sessionId &&
     previousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision
   ) {
-    // Same-lifecycle bookkeeping cannot cancel the one-time reset owed by legacy state.
     normalizedEntry.updatedAt = 0;
   }
-  // Fresh child installation can retain its current audience; other replacements clear it.
   if (previousEntry && previousEntry.sessionId !== normalizedEntry.sessionId) {
     if (options.preserveVisibility && canonicalPreviousEntry?.visibility !== undefined) {
       normalizedEntry.visibility = canonicalPreviousEntry.visibility;

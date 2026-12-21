@@ -1,12 +1,12 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayWireTestServer
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -21,21 +21,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -146,165 +139,128 @@ class WorkspaceEntryAccessibilityTest {
 
 /** Only external RPC data is synthetic; parsing, list composition, clicks and previews are production. */
 private class WorkspaceEntryGateway : AutoCloseable {
-  private val server = MockWebServer()
-  val endpoint: GatewayEndpoint
-
-  init {
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse =
-          if (request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-            MockResponse().withWebSocketUpgrade(listener())
-          } else {
-            MockResponse().setResponseCode(404)
-          }
-      }
-    server.start(java.net.InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
-  }
-
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send(
-          """{"type":"event","event":"connect.challenge","payload":{"nonce":"entry-proof","ts":1700000000123}}""",
-        )
-      }
-
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = Json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-        val payload =
-          when (method) {
-            "connect" -> {
-              buildJsonObject {
-                put("type", "hello-ok")
-                put("protocol", 3)
-                put(
-                  "server",
-                  buildJsonObject {
-                    put("host", "entry-proof")
-                    put("version", "proof")
-                  },
-                )
-                put(
-                  "features",
-                  buildJsonObject {
-                    put(
-                      "methods",
-                      buildJsonArray {
-                        add("agents.list")
-                        add("agents.workspace.list")
-                        add("agents.workspace.get")
-                        add("chat.history")
-                        add("chat.metadata")
-                        add("health")
-                        add("sessions.list")
-                      },
-                    )
-                    put("events", buildJsonArray {})
-                  },
-                )
-                put(
-                  "auth",
-                  buildJsonObject {
-                    put("role", params.getValue("role"))
-                    put(
-                      "scopes",
-                      buildJsonArray {
-                        if (params.getValue("role").jsonPrimitive.content == "operator") {
-                          add("operator.read")
-                          add("operator.write")
-                        }
-                      },
-                    )
-                  },
-                )
-                put(
-                  "snapshot",
-                  buildJsonObject {
-                    put("sessionDefaults", buildJsonObject { put("mainSessionKey", "agent:main:main") })
-                  },
-                )
-              }
-            }
-
-            "agents.list" -> {
-              Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
-            }
-
-            "agents.workspace.list" -> {
-              val path = params["path"]?.jsonPrimitive?.content.orEmpty()
-              buildJsonObject {
-                put("path", path)
-                put(
-                  "entries",
-                  buildJsonArray {
-                    if (path.isEmpty()) {
-                      add(entry("archive.txt", directory = true))
-                      add(entry("LICENSE", directory = false))
-                    } else {
-                      check(path == "archive.txt")
-                      add(entry("archive.txt/nested", directory = false))
-                    }
-                  },
-                )
-                put("totalEntries", if (path.isEmpty()) 2 else 1)
-                put("offset", 0)
-              }
-            }
-
-            "agents.workspace.get" -> {
-              val path = params.getValue("path").jsonPrimitive.content
-              check(path == "LICENSE" || path == "archive.txt/nested")
-              buildJsonObject {
-                put(
-                  "file",
-                  buildJsonObject {
-                    put("path", path)
-                    put("name", path.substringAfterLast('/'))
-                    put("mimeType", "text/plain")
-                    put("encoding", "utf8")
-                    put("content", if (path == "LICENSE") "Root file body" else "Nested file body")
-                  },
-                )
-              }
-            }
-
-            "chat.history" -> {
-              Json.parseToJsonElement("""{"sessionId":"entry-proof","messages":[]}""")
-            }
-
-            "chat.metadata" -> {
-              Json.parseToJsonElement("""{"commands":[],"models":[]}""")
-            }
-
-            "sessions.list" -> {
-              Json.parseToJsonElement("""{"sessions":[]}""")
-            }
-
-            else -> {
-              JsonObject(emptyMap())
+  private val server =
+    GatewayWireTestServer { request ->
+      val method = request.method
+      val params = request.params
+      val payload =
+        when (method) {
+          "connect" -> {
+            buildJsonObject {
+              put("type", "hello-ok")
+              put("protocol", 3)
+              put(
+                "server",
+                buildJsonObject {
+                  put("host", "entry-proof")
+                  put("version", "proof")
+                },
+              )
+              put(
+                "features",
+                buildJsonObject {
+                  put(
+                    "methods",
+                    buildJsonArray {
+                      add("agents.list")
+                      add("agents.workspace.list")
+                      add("agents.workspace.get")
+                      add("chat.history")
+                      add("chat.metadata")
+                      add("health")
+                      add("sessions.list")
+                    },
+                  )
+                  put("events", buildJsonArray {})
+                },
+              )
+              put(
+                "auth",
+                buildJsonObject {
+                  put("role", params.getValue("role"))
+                  put(
+                    "scopes",
+                    buildJsonArray {
+                      if (params.getValue("role").jsonPrimitive.content == "operator") {
+                        add("operator.read")
+                        add("operator.write")
+                      }
+                    },
+                  )
+                },
+              )
+              put(
+                "snapshot",
+                buildJsonObject {
+                  put("sessionDefaults", buildJsonObject { put("mainSessionKey", "agent:main:main") })
+                },
+              )
             }
           }
-        val result =
-          buildJsonObject {
-            put("type", "res")
-            put("id", frame.getValue("id"))
-            put("ok", true)
-            put("payload", payload)
+
+          "agents.list" -> {
+            Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
           }
-        webSocket.send(result.toString())
+
+          "agents.workspace.list" -> {
+            val path = params["path"]?.jsonPrimitive?.content.orEmpty()
+            buildJsonObject {
+              put("path", path)
+              put(
+                "entries",
+                buildJsonArray {
+                  if (path.isEmpty()) {
+                    add(entry("archive.txt", directory = true))
+                    add(entry("LICENSE", directory = false))
+                  } else {
+                    check(path == "archive.txt")
+                    add(entry("archive.txt/nested", directory = false))
+                  }
+                },
+              )
+              put("totalEntries", if (path.isEmpty()) 2 else 1)
+              put("offset", 0)
+            }
+          }
+
+          "agents.workspace.get" -> {
+            val path = params.getValue("path").jsonPrimitive.content
+            check(path == "LICENSE" || path == "archive.txt/nested")
+            buildJsonObject {
+              put(
+                "file",
+                buildJsonObject {
+                  put("path", path)
+                  put("name", path.substringAfterLast('/'))
+                  put("mimeType", "text/plain")
+                  put("encoding", "utf8")
+                  put("content", if (path == "LICENSE") "Root file body" else "Nested file body")
+                },
+              )
+            }
+          }
+
+          "chat.history" -> {
+            Json.parseToJsonElement("""{"sessionId":"entry-proof","messages":[]}""")
+          }
+
+          "chat.metadata" -> {
+            Json.parseToJsonElement("""{"commands":[],"models":[]}""")
+          }
+
+          "sessions.list" -> {
+            Json.parseToJsonElement("""{"sessions":[]}""")
+          }
+
+          else -> {
+            JsonObject(emptyMap())
+          }
+        }
+      suspend {
+        request.reply(payload.toString())
       }
     }
+  val endpoint get() = server.endpoint
 
   private fun entry(
     path: String,
@@ -316,7 +272,5 @@ private class WorkspaceEntryGateway : AutoCloseable {
       put("kind", if (directory) "directory" else "file")
     }
 
-  override fun close() {
-    server.shutdown()
-  }
+  override fun close() = runBlocking { server.close() }
 }

@@ -5,13 +5,11 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { maybeWrapCommandWithShellSnapshot } from "./shell-snapshot.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe.skipIf(process.platform === "win32")("shell snapshot broker deadlines", () => {
   it("cancels capture before its PID arrives and cleans up the late shell", async ({ signal }) => {

@@ -1,11 +1,12 @@
 import type { StatusReactionController } from "openclaw/plugin-sdk/channel-feedback";
 import {
-  buildChannelInboundEventContext,
+  type buildChannelInboundEventContext,
   type BuildChannelInboundEventContextParams,
   toLocationContext,
   createChannelPartialDeliveryError,
   isChannelPartialDeliveryError,
   readAgentRunTerminalOutcome,
+  type AgentRunTerminalOutcome,
   type ChannelInboundTurnPlan,
   toInboundMediaFactsWithMetadata,
   hasVisibleInboundReplyDispatch,
@@ -18,8 +19,16 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
+import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  type WhatsAppReplyContext,
+  getMentionIdentities,
+  getPrimaryIdentityId,
+  getSelfIdentity,
+  identitiesOverlap,
+} from "../../identity.js";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
@@ -28,12 +37,12 @@ import {
   normalizeWhatsAppPayloadTextPreservingIndentation,
 } from "../../outbound-media-contract.js";
 import { newConnectionId } from "../../reconnect.js";
-import type {
-  deliverWebReply,
-  WhatsAppReplyDeliveryResult,
-  WhatsAppReplyTransportContext,
+import {
+  createWhatsAppReplyTransportContext,
+  type deliverWebReply,
+  type WhatsAppReplyDeliveryResult,
+  type WhatsAppReplyTransportContext,
 } from "../deliver-reply.js";
-import { createWhatsAppReplyTransportContext } from "../deliver-reply.js";
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
 import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
@@ -44,6 +53,7 @@ import type {
   WhatsAppReplyPlan,
 } from "./inbound-dispatch.types.js";
 import type { updateLastRouteInBackground } from "./last-route.js";
+import { createWhatsAppReplyQuoting } from "./reply-quoting.js";
 import {
   getAgentScopedMediaLocalRoots,
   jidToE164,
@@ -60,16 +70,11 @@ import {
   type resolveAgentRoute,
 } from "./runtime-api.js";
 
-type VisibleReplyTarget = {
-  id?: string;
-  body?: string;
-  sender?: {
-    label?: string | null;
-  } | null;
-};
+type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
 type SenderContext = {
   id?: string;
+  aliases?: string[];
   name?: string;
   e164?: string;
 };
@@ -117,9 +122,6 @@ function resolveWhatsAppDeliverablePayload(
   if (payload.isReasoning === true || payload.isCompactionNotice === true) {
     return null;
   }
-  // Only mid-turn error noise (streamed blocks, tool progress) is suppressed. A final error
-  // payload is the host-owned terminal outcome of the turn; dropping it leaves the chat silent
-  // or replaced by the generic no-visible-reply fallback after a refused or failed run.
   if (payload.isError === true && info.kind !== "final") {
     return null;
   }
@@ -130,15 +132,6 @@ function resolveWhatsAppDeliverablePayload(
     return { ...payload, text: undefined };
   }
   return payload;
-}
-
-function hasWhatsAppMediaUrlOverlap(left: Set<string>, right: Set<string>): boolean {
-  for (const url of left) {
-    if (right.has(url)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function shouldDeferWhatsAppMediaOnlyPayload(params: {
@@ -163,7 +156,20 @@ export function buildWhatsAppInboundTransportContext(
   };
 }
 
+function resolveNativeMentionFacts(msg: AdmittedWebInboundMessage, authDir?: string) {
+  const mentions = getMentionIdentities(msg, authDir);
+  if (mentions.length === 0) {
+    return {};
+  }
+  const self = getSelfIdentity(msg, authDir);
+  return {
+    explicitlyMentionedBot: mentions.some((mention) => identitiesOverlap(self, mention)),
+    mentionedUserIds: mentions.flatMap((mention) => getPrimaryIdentityId(mention) ?? []),
+  };
+}
+
 export async function prepareWhatsAppInboundContext(params: {
+  authDir?: string;
   bodyForAgent?: string;
   combinedBody: string;
   command?: BuildChannelInboundEventContextParams["command"];
@@ -180,7 +186,7 @@ export async function prepareWhatsAppInboundContext(params: {
   replyThreading?: FinalizedMsgContext["ReplyThreading"];
   visibleReplyTo?: VisibleReplyTarget;
   suppressMessageReceivedHooks?: boolean;
-  buildContext?: typeof buildChannelInboundEventContext;
+  buildContext: typeof buildChannelInboundEventContext;
 }) {
   const admission = params.msg.admission;
   const conversationId = admission.conversation.id;
@@ -203,6 +209,7 @@ export async function prepareWhatsAppInboundContext(params: {
             timestamp: entry.timestamp,
             messageId: entry.id,
             media: entry.media,
+            structuredContext: entry.structuredContext,
           })),
           limit: params.groupHistory?.length ?? 1,
         })
@@ -227,12 +234,19 @@ export async function prepareWhatsAppInboundContext(params: {
           canDetectMention: conversationKind === "group",
           wasMentioned,
           requireMention: params.msg.groupMention?.requireMention,
+          ...resolveNativeMentionFacts(params.msg, params.authDir),
         }
       : undefined;
   const commands =
     params.command?.authorized !== undefined
       ? { authorized: params.command.authorized }
       : undefined;
+  const quotedContact = params.visibleReplyTo?.contact;
+  const currentContext = params.msg.payload.channelStructuredContext;
+  const isSelf = params.msg.platform.fromMe === true;
+  const senderName = normalizeOptionalString(params.sender.name);
+  const conversationLabel =
+    conversationKind === "direct" && !isSelf ? (senderName ?? conversationId) : conversationId;
   const inbound = {
     channelIngress,
     channel: "whatsapp",
@@ -245,7 +259,17 @@ export async function prepareWhatsAppInboundContext(params: {
           }
         : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
-      channelStructuredContext: params.msg.payload.channelStructuredContext,
+      channelStructuredContext: quotedContact
+        ? [
+            ...(currentContext ?? []),
+            {
+              label: "Quoted WhatsApp contact",
+              source: "whatsapp",
+              type: quotedContact.kind,
+              payload: quotedContact,
+            },
+          ]
+        : currentContext,
     },
     media,
     messageId: eventId,
@@ -253,13 +277,14 @@ export async function prepareWhatsAppInboundContext(params: {
     from: conversationId,
     sender: {
       id: params.sender.id ?? params.sender.e164,
+      aliases: params.sender.aliases,
       name: params.sender.name,
-      isSelf: params.msg.platform.fromMe === true,
+      isSelf,
     },
     conversation: {
       kind: conversationKind,
       id: conversationId,
-      label: conversationId,
+      label: conversationLabel,
     },
     route: {
       agentId: params.route.agentId,
@@ -311,7 +336,7 @@ export async function prepareWhatsAppInboundContext(params: {
       textForCommands: inbound.message.commandBody,
       raw: inbound,
     },
-    ctxPayload: (params.buildContext ?? buildChannelInboundEventContext)(inbound),
+    ctxPayload: params.buildContext(inbound),
   };
 }
 
@@ -394,6 +419,7 @@ export function createWhatsAppReplyPlan(params: {
   >;
 }): WhatsAppReplyPlan {
   const conversationId = params.conversationId;
+  const quoting = createWhatsAppReplyQuoting(params.context, params.transport);
   const statusReactionController = params.statusReactionController ?? null;
   const textLimit = resolveTextChunkLimit(params.cfg, "whatsapp", params.route.accountId);
   const chunkMode = resolveChunkMode(params.cfg, "whatsapp", params.route.accountId);
@@ -412,7 +438,7 @@ export function createWhatsAppReplyPlan(params: {
   const blockStreamingEnabled = resolveChannelStreamingBlockEnabled(params.cfg.channels?.whatsapp);
   let didSendReply = false;
   let reactionDeferred = false;
-  let agentRunOutcome: "completed" | "failed" | undefined;
+  let agentRunOutcome: AgentRunTerminalOutcome | undefined;
   let queuedDeliveryOutcome: typeof agentRunOutcome | "neutral";
   let reactionFinished = false;
   const finalizeStatusReaction = async (outcome: typeof queuedDeliveryOutcome) => {
@@ -431,7 +457,7 @@ export function createWhatsAppReplyPlan(params: {
     }
     await statusReactionController.restoreInitial();
   };
-  const onAgentRunTerminalOutcome = (outcome: "completed" | "failed") => {
+  const onAgentRunTerminalOutcome = (outcome: AgentRunTerminalOutcome) => {
     agentRunOutcome = outcome;
     if (outcome === "failed") {
       void finalizeStatusReaction(outcome);
@@ -532,8 +558,6 @@ export function createWhatsAppReplyPlan(params: {
                 }),
               );
         candidate.rejectFinalization(error);
-        // Every deferred payload left the queue when this flush began. Reject the unattempted
-        // tail too, or core will wait forever on finalization promises no later flush can own.
         for (const remaining of candidates.slice(index + 1)) {
           remaining.rejectFinalization(
             new Error("deferred WhatsApp media delivery was not attempted", { cause: error }),
@@ -558,14 +582,17 @@ export function createWhatsAppReplyPlan(params: {
       return finalization.promise;
     },
     flushNonDuplicateMedia: (mediaUrls: Set<string>) =>
-      flushWhere((pending) => !hasWhatsAppMediaUrlOverlap(pending.mediaUrls, mediaUrls)),
+      flushWhere((pending) => !Array.from(mediaUrls).some((url) => pending.mediaUrls.has(url))),
     supersedeMedia(mediaUrl: string): void {
       const retained: PendingWhatsAppMediaOnlyPayload[] = [];
       for (const pending of pendingMediaOnlyPayloads.splice(0)) {
         if (pending.mediaUrls.delete(mediaUrl)) {
-          // The original finalization still owns every unmatched attachment, in order.
           const mediaUrls = [...pending.mediaUrls];
-          pending.payload = { ...pending.payload, mediaUrl: mediaUrls[0], mediaUrls };
+          pending.payload = copyReplyPayloadMetadata(pending.payload, {
+            ...pending.payload,
+            mediaUrl: mediaUrls[0],
+            mediaUrls,
+          });
         }
         if (pending.mediaUrls.size === 0) {
           pending.resolveFinalization({ visibleReplySent: false });
@@ -596,7 +623,7 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
-      if (params.transport.suppressReplyQuotes) {
+      if (params.transport.replyToMode === "off") {
         normalizedOutboundPayload.replyToId = undefined;
         normalizedOutboundPayload.replyToTag = false;
         normalizedOutboundPayload.replyToCurrent = false;
@@ -622,22 +649,12 @@ export function createWhatsAppReplyPlan(params: {
       if (reply.hasMedia || !reply.text.trim()) {
         return false;
       }
-      const context = params.context;
-      const swipeReplyTarget =
-        info.kind === "final" &&
-        (normalizeOptionalString(context.ReplyToId) ||
-          normalizeOptionalString(context.ReplyToIdFull))
-          ? normalizeOptionalString(params.transport.correlationId)
-          : undefined;
-      const replyToId =
-        params.transport.suppressReplyQuotes || payload.replyToId === null
-          ? null
-          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,
         to: conversationId,
-        replyToId,
+        replyToId: quoting.durableTarget(payload, info.kind),
+        replyToMode: params.transport.replyToMode,
         formatting: {
           textLimit,
           tableMode,
@@ -666,8 +683,6 @@ export function createWhatsAppReplyPlan(params: {
         return { visibleReplySent: false, finalization };
       }
       return await deliverNormalizedPayload(normalizedDeliveryPayload, info, {
-        // Visibility may come from a caption or failure warning. Only a media acceptance
-        // transfers attachment ownership, including before later bookkeeping fails.
         onMediaAccepted: (mediaUrl) => {
           didSendReply = true;
           mediaOnlyCoalescer.supersedeMedia(mediaUrl);
@@ -681,8 +696,6 @@ export function createWhatsAppReplyPlan(params: {
       }
     },
     onError: (err, info) => {
-      // A deferred media payload may already be visible before a later durable text send fails.
-      // Preserve partial-delivery identity so core does not treat the turn as wholly unsent.
       if (didSendReply) {
         markWhatsAppVisibleDeliveryError(err);
       }
@@ -715,6 +728,7 @@ export function createWhatsAppReplyPlan(params: {
         ? !blockStreamingEnabled
         : undefined,
     ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
+    queuedOriginReply: quoting.queuedOriginReply,
     onModelSelected: params.onModelSelected,
     ...(statusReactionController
       ? {
@@ -775,18 +789,19 @@ export function createWhatsAppReplyPlan(params: {
       const didQueueVisibleReply = hasVisibleInboundReplyDispatch(dispatchResult);
       const didDeliverVisibleReply = didSendReply || dispatchResult.observedReplyDelivery === true;
 
-      // Execution success is not delivery evidence; queued sources settle after transport.
       reactionDeferred = dispatchResult.deferredToActiveRun !== undefined;
       void finalizeStatusReaction(
         reactionDeferred
           ? agentRunOutcome === "failed"
             ? "failed"
             : queuedDeliveryOutcome
-          : agentRunOutcome === "failed" ||
-              readAgentRunTerminalOutcome(dispatchResult) === "failed" ||
-              !didDeliverVisibleReply
+          : agentRunOutcome === "failed" || readAgentRunTerminalOutcome(dispatchResult) === "failed"
             ? "failed"
-            : "completed",
+            : readAgentRunTerminalOutcome(dispatchResult) === "aborted"
+              ? "neutral"
+              : didDeliverVisibleReply
+                ? "completed"
+                : "failed",
       );
       if (!didQueueVisibleReply && !didDeliverVisibleReply) {
         logVerbose("Skipping auto-reply: silent token or no text/media returned from resolver");
@@ -795,5 +810,3 @@ export function createWhatsAppReplyPlan(params: {
     },
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

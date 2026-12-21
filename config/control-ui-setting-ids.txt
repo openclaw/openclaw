@@ -9,6 +9,8 @@ agent.subagents.model
 agent.thinkingDefault
 agent.tools.access.*
 agent.tools.profile
+agent.tools.ssh
+agent.tools.ssh.*
 agent.utilityModel.fallbacks
 agent.utilityModel.primary
 agents.defaults.decisionModel
@@ -22,14 +24,10 @@ agents.defaults.thinkingDefault
 agents.defaults.utilityModel.fallbacks
 agents.defaults.utilityModel.primary
 agentsPage.defaults
-agentsPage.dreaming
-agentsPage.dreamingDailyLog
-agentsPage.dreamingInsights
-agentsPage.dreamingPromotions
-agentsPage.dreamingWaiting
-agentsPage.dreamingWiki
 agentsPage.memoryImport
 agentsPage.memorySettings
+agentsPage.memoryWikiPanelInsights
+agentsPage.memoryWikiPanelWiki
 agentsPage.moreModels
 aiAgents.sessionStorageAdvanced
 aiAgents.sessionStorageByAgent
@@ -38,6 +36,7 @@ appearance.hiddenSessionSections.*
 appearance.lobsterdex
 appearance.sessionObserverModel
 appearance.sessionSources.*
+appearance.tabIconShape
 browser.enabled
 channelsPage.browseAll
 channelsPage.channel.*
@@ -115,10 +114,12 @@ devices.execApprovals.defaults.*
 devices.execApprovals.defaults.autoAllowSkills
 devices.execApprovals.host
 devices.gateway
+gateway.controlUi.experimental.audioRecordings
 gateway.controlUi.experimental.chatBubbles
 gateway.controlUi.experimental.composerPredictions.enabled
 gateway.controlUi.experimental.composerPredictions.model
 gateway.controlUi.sessionObserver
+gateway.nodes.ssh.*
 gateway.openclawId.enabled
 gateway.roles.default
 local.accent
@@ -133,7 +134,6 @@ local.chatFollowUpMode
 local.chatMessageMaxWidth
 local.chatSendShortcut
 local.chatShowTaskProgress
-local.composerHoldToRecord
 local.customTheme
 local.fontChat
 local.fontUi
@@ -149,6 +149,9 @@ local.sessionDeleteConfirm
 local.sessionKey
 local.sidebarLiveActivity
 local.tabIcon
+local.talkChimeEnd
+local.talkChimeReply
+local.talkChimeStart
 local.terminalFontFamily
 local.textScale
 local.theme
@@ -168,7 +171,12 @@ notifications.account.categories.*
 notifications.account.detailLevel
 notifications.account.quietHours
 notifications.account.quietHoursWindow
+notifications.account.sessionScope
 notifications.account.timeZone
+notifications.chatApps.categories.*
+notifications.chatApps.detailLevel.*
+notifications.chatApps.enabled.*
+notifications.chatApps.sessionScope.*
 notifications.device.agents
 notifications.device.categories.*
 notifications.device.detailLevel
@@ -176,11 +184,10 @@ notifications.device.enabled
 notifications.device.label
 notifications.device.quietHours
 notifications.device.quietHoursWindow
+notifications.device.sessionScope
 notifications.device.timeZone
 notifications.permission
 notifications.pushSubscription
-plugin.memory-core.dreamingPhase.*
-plugin.memory-core.dreamingSchedule
 plugin.nostr.profile
 plugin.nostr.profile.*
 plugin.whatsapp.linkedPhone
@@ -189,6 +196,7 @@ plugins.slots.memory
 profile.accessDetails
 profile.adminAccess
 profile.avatar
+profile.channelAccounts
 profile.discord
 profile.displayName
 profile.gitCoauthor
@@ -203,6 +211,7 @@ providers.*
 role.agents
 role.sandbox
 role.scopes.*
+role.sessions.invitations
 role.sessions.invitedPermission
 role.sessions.invitedTools
 role.sessions.maxInvitedAccess
@@ -246,4 +255,3 @@ updates.deviceCheck
 updates.scheduleCron
 updates.scheduleDay
 updates.scheduleTime
-updates.updateNow

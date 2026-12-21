@@ -58,6 +58,8 @@ public struct OpenClawChatTalkControl {
     public var flipCamera: (@MainActor () -> Void)?
     /// Opens the app's page in Settings, offered when an access issue stops Talk.
     public var openSettings: (@MainActor () -> Void)?
+    /// Returns to an app-owned call screen while keeping the conversation active.
+    public var showCall: (@MainActor () -> Void)?
     public var toggle: @MainActor (_ sessionKey: String) -> Void
 
     private let levelProvider: (@MainActor () -> Double)?

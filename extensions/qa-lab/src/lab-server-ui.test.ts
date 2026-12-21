@@ -147,7 +147,6 @@ function runUpgradeProxy(socket: Socket, target: string) {
 
 async function readSocket(socket: Socket, marker?: string, timeoutMs = 2_000): Promise<string> {
   let body = "";
-  // The event iterator owns listener cleanup without destroying an upgraded socket.
   for await (const event of on(socket, "data", {
     signal: AbortSignal.timeout(timeoutMs),
     close: ["end", "close"],

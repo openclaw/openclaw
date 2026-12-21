@@ -27,3 +27,27 @@ it("rejects avatar paths outside the agent workspace", async () => {
     });
   });
 });
+
+it("accepts an explicit public PNG and rejects paths, remote URLs and invalid colors", () => {
+  const validate = (backgroundColor: string, artwork?: string) =>
+    validateConfigObject({
+      agents: { entries: { main: { publicCard: { backgroundColor, artwork } } } },
+    }).ok;
+  expect(validate("#234567")).toBe(true);
+  expect(
+    validate(
+      "#abcdef",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jL1sAAAAASUVORK5CYII=",
+    ),
+  ).toBe(true);
+  expect(validate("url(https://example.test)")).toBe(false);
+  for (const artwork of [
+    "private.png",
+    "https://example.test/art.png",
+    "data:image/svg+xml;base64,AAAA",
+    "data:image/png;base64,AAAA",
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8",
+  ]) {
+    expect(validate("#234567", artwork)).toBe(false);
+  }
+});

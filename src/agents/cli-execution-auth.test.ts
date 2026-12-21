@@ -1,49 +1,15 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import type { CliSessionBinding } from "../config/sessions/types.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
-import type { AuthProfileCredential, ProfileUsageStats } from "./auth-profiles/types.js";
+import type {
+  AuthProfileCredential,
+  AuthProfileStore,
+  ProfileUsageStats,
+} from "./auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
-
-const mocks = vi.hoisted(() => ({
-  order: [] as string[],
-  profiles: {} as Record<string, AuthProfileCredential>,
-  usageStats: {} as Record<string, ProfileUsageStats>,
-  explicitOrder: false,
-  useRealOrder: false,
-  config: {} as Record<string, unknown>,
-}));
-// mock-isolation: profile selection uses fixture credentials without opening runtime auth stores.
-vi.mock("./auth-profiles/store-runtime.js", () => ({
-  loadAuthProfileStoreForRuntimeAsync: async () => ({
-    version: 1,
-    profiles: mocks.profiles,
-    usageStats: mocks.usageStats,
-  }),
-}));
-// mock-isolation: fixture ordering avoids consulting runtime auth profile state.
-vi.mock("./auth-profiles/order.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./auth-profiles/order.js")>();
-  return {
-    ...actual,
-    resolveAuthProfileOrderWithMetadata: (
-      params: Parameters<typeof actual.resolveAuthProfileOrderWithMetadata>[0],
-    ) => {
-      if (mocks.useRealOrder) {
-        return actual.resolveAuthProfileOrderWithMetadata(params);
-      }
-      // Like the real resolver, a preferred profile is prepended even while cooling down.
-      const ids = [...mocks.order];
-      const preferred = params.preferredProfile;
-      if (preferred && !ids.includes(preferred)) {
-        ids.unshift(preferred);
-      } else if (preferred) {
-        ids.splice(ids.indexOf(preferred), 1);
-        ids.unshift(preferred);
-      }
-      return { profileIds: ids, hasExplicitOrder: mocks.explicitOrder };
-    },
-  };
-});
 import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
+
+let store: AuthProfileStore;
 
 const C = "claude-cli";
 const G = "google-gemini-cli";
@@ -75,19 +41,15 @@ function resolve(
   return resolveCliExecutionAuthProfileId({
     cliExecutionProvider,
     authProfileProvider,
-    config: mocks.config as never,
-    agentDir: "/tmp/unused-agent",
+    config: {},
+    agentDir: "unused-agent",
+    loadAuthProfileStoreForRuntimeAsync: async () => store,
     selected: { authProfileId, authProfileIdSource: "user" },
     ...overrides,
   });
 }
 beforeEach(() => {
-  mocks.order = [];
-  mocks.profiles = {};
-  mocks.usageStats = {};
-  mocks.explicitOrder = false;
-  mocks.useRealOrder = false;
-  mocks.config = {};
+  store = { version: 1, profiles: {} };
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
       claude,
@@ -114,7 +76,7 @@ it.each([
   "%s selection %s with %s %s in %s profile: accepted=%s",
   async (cli, provider, owner, type, prefix, accepted) => {
     const id = prefix + ":work";
-    mocks.profiles[id] = credential(owner, type);
+    store.profiles[id] = credential(owner, type);
     const pending = resolve(cli, provider, id);
     if (accepted) {
       await expect(pending).resolves.toBe(id);
@@ -127,8 +89,7 @@ it.each(["auto", "user"] as const)(
   "ignores retired native Claude credentials selected by %s",
   async (authProfileIdSource) => {
     const id = "anthropic:claude-cli";
-    mocks.profiles[id] = credential(C, "oauth", Date.now() - 60_000);
-    mocks.order.push(id);
+    store.profiles[id] = credential(C, "oauth", Date.now() - 60_000);
     await expect(
       resolve(C, C, id, { selected: { authProfileId: id, authProfileIdSource } }),
     ).resolves.toBeUndefined();
@@ -140,19 +101,18 @@ it("resolves canonical Anthropic credentials through the setup registry", async 
     resolvePluginSetupCliBackend: ({ backend }) =>
       backend === C ? { pluginId: "anthropic", backend: claude } : undefined,
   });
-  mocks.profiles["anthropic:work"] = credential("anthropic", "token");
+  store.profiles["anthropic:work"] = credential("anthropic", "token");
   await expect(resolve(C, "anthropic", "anthropic:work")).resolves.toBe("anthropic:work");
 });
 it("loads a selected personal profile without falling back to ambient Claude", async () => {
   const id = "personal:11111111-1111-4111-8111-111111111111:22222222-2222-4222-8222-222222222222";
-  mocks.profiles["claude-cli:ambient"] = credential(C);
-  mocks.order.push("claude-cli:ambient");
+  store.profiles["claude-cli:ambient"] = credential(C);
   await expect(
     resolve(C, "anthropic", id, {
       loadAuthProfileStoreForRuntimeAsync: async (_agentDir, options) => ({
         version: 1,
         profiles: {
-          ...mocks.profiles,
+          ...store.profiles,
           ...(options?.profileId === id ? { [id]: credential("anthropic", "token") } : {}),
         },
       }),
@@ -166,13 +126,11 @@ it.each(["absent", "auto"] as const)(
       selection === "auto"
         ? { authProfileId: "anthropic:default", authProfileIdSource: "auto" as const }
         : undefined;
-    mocks.profiles["anthropic:default"] = credential("anthropic");
-    mocks.order.push("anthropic:default");
+    store.profiles["anthropic:default"] = credential("anthropic");
     await expect(
       resolve(C, "anthropic", "anthropic:default", { selected }),
     ).resolves.toBeUndefined();
-    mocks.profiles["claude-cli:work"] = credential(C);
-    mocks.order.push("claude-cli:work");
+    store.profiles["claude-cli:work"] = credential(C);
     await expect(resolve(C, "anthropic", "anthropic:default", { selected })).resolves.toBe(
       "claude-cli:work",
     );
@@ -183,114 +141,106 @@ it("rejects a missing explicit profile instead of changing identities", async ()
     'No credentials found for profile "' + G + ':missing"',
   );
 });
-
-function rotationFixture() {
-  mocks.profiles = {
-    acct1: credential("anthropic", "token"),
-    acct2: credential("anthropic", "token"),
-  };
-  mocks.order = ["acct1", "acct2"];
-}
-const rateLimited: ProfileUsageStats = {
-  cooldownUntil: Date.now() + 3_600_000,
-  cooldownReason: "rate_limit",
-};
-function resolveBound(source: "auto" | "user") {
-  return resolve(C, "anthropic", "acct1", {
-    selected: { authProfileId: "acct1", authProfileIdSource: source },
-    sessionBinding: { authProfileId: "acct1" } as never,
-  });
-}
-
-it("rotates an auto-selected bound account in rate_limit cooldown to the next eligible profile", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: rateLimited };
-  // The real order resolver sorts cooled-down profiles last.
-  mocks.order = ["acct2", "acct1"];
-  await expect(resolveBound("auto")).resolves.toBe("acct2");
-});
-
-it("keeps the bound account while it is healthy or after its cooldown expired", async () => {
-  rotationFixture();
-  await expect(resolveBound("auto")).resolves.toBe("acct1");
-  mocks.usageStats = {
-    acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" as const },
-  };
-  await expect(resolveBound("auto")).resolves.toBe("acct1");
-});
-
-it("does not rotate an explicit user pin in cooldown", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: rateLimited };
-  await expect(resolveBound("user")).resolves.toBe("acct1");
-});
-
-it("keeps the bound account when every ordered profile is in cooldown", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: rateLimited, acct2: rateLimited };
-  await expect(resolveBound("auto")).resolves.toBe("acct1");
-});
-
-it("rotates to the replacement even when the order resolver prepends the cooled preferred profile", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: rateLimited };
-  mocks.order = ["acct1", "acct2"];
-  await expect(resolveBound("auto")).resolves.toBe("acct2");
-});
-
-it("rotates using the real order resolver", async () => {
-  rotationFixture();
-  mocks.useRealOrder = true;
-  mocks.profiles = {
-    "claude-cli:acct1": credential(C, "oauth"),
-    "claude-cli:acct2": credential(C, "oauth"),
-  };
-  mocks.config = { auth: { order: { [C]: ["claude-cli:acct1", "claude-cli:acct2"] } } };
-  mocks.usageStats = { "claude-cli:acct1": rateLimited };
-  await expect(
-    resolve(C, "anthropic", "claude-cli:acct1", {
-      selected: { authProfileId: "claude-cli:acct1", authProfileIdSource: "auto" },
-      sessionBinding: { authProfileId: "claude-cli:acct1" } as never,
-    }),
-  ).resolves.toBe("claude-cli:acct2");
-});
-
-it("keeps the bound account when an explicit empty CLI order bounds selection", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: rateLimited };
-  mocks.explicitOrder = true;
-  mocks.order = [];
-  await expect(resolveBound("auto")).resolves.toBe("acct1");
-});
-
-it.each(["billing", "auth", "auth_permanent"] as const)(
-  "does not rotate a %s cooldown",
-  async (reason) => {
-    rotationFixture();
-    mocks.usageStats = { acct1: { cooldownUntil: Date.now() + 3_600_000, cooldownReason: reason } };
-    mocks.order = ["acct2", "acct1"];
-    await expect(resolveBound("auto")).resolves.toBe("acct1");
+it.each([
+  ["native binding", { sessionId: "native-cli-session" }, undefined, undefined],
+  ["native binding ignores auto", { sessionId: "native-cli-session" }, "auto", undefined],
+  [
+    "stored binding continues",
+    { sessionId: "token-cli-session", authProfileId: "claude-cli:work" },
+    undefined,
+    "claude-cli:work",
+  ],
+  [
+    "explicit pick wins over native",
+    { sessionId: "native-cli-session" },
+    "user",
+    "claude-cli:work",
+  ],
+] satisfies Array<[string, CliSessionBinding, "auto" | "user" | undefined, string | undefined]>)(
+  "session binding: %s",
+  async (_name, sessionBinding, source, expected) => {
+    store.profiles["claude-cli:other"] = credential(C, "token");
+    store.profiles["claude-cli:work"] = credential(C, "token");
+    await expect(
+      resolve(C, "anthropic", "claude-cli:work", {
+        config: { auth: { order: { [C]: ["claude-cli:other", "claude-cli:work"] } } },
+        sessionBinding,
+        selected: source
+          ? { authProfileId: "claude-cli:work", authProfileIdSource: source }
+          : undefined,
+      }),
+    ).resolves.toBe(expected);
   },
 );
 
-it("does not rotate a disabled profile whose cooldown reason is rate_limit", async () => {
-  rotationFixture();
-  mocks.usageStats = { acct1: { ...rateLimited, disabledUntil: Date.now() + 3_600_000 } };
-  mocks.order = ["acct2", "acct1"];
-  await expect(resolveBound("auto")).resolves.toBe("acct1");
+const first = "anthropic:first";
+const next = "anthropic:next";
+const model = "claude-sonnet-4-6";
+const other = "claude-opus-4-7";
+
+function boundAccount(
+  usage: ProfileUsageStats,
+  options: {
+    replacement?: ProfileUsageStats;
+    order?: string[];
+    source?: "auto" | "user";
+    binding?: Partial<CliSessionBinding>;
+  } = {},
+) {
+  store.profiles[first] = credential("anthropic", "token");
+  store.profiles[next] = credential("anthropic", "token");
+  store.usageStats = { [first]: usage, [next]: options.replacement ?? {} };
+  return resolve(C, "anthropic", first, {
+    forModel: model,
+    config: { auth: { order: { anthropic: options.order ?? [first, next] } } },
+    selected: options.source
+      ? { authProfileId: first, authProfileIdSource: options.source }
+      : undefined,
+    sessionBinding: { sessionId: "existing", authProfileId: first, ...options.binding },
+  });
+}
+
+function limit(): ProfileUsageStats {
+  return { cooldownUntil: Date.now() + 60_000, cooldownReason: "rate_limit", cooldownModel: model };
+}
+
+it("moves a rate-limited automatic binding only for the affected model", async () => {
+  const differentModel = { ...limit(), cooldownModel: other };
+  await expect(boundAccount(differentModel)).resolves.toBe(first);
+  await expect(
+    boundAccount(limit(), { source: "auto", replacement: differentModel }),
+  ).resolves.toBe(next);
+  await expect(boundAccount({ ...limit(), cooldownModel: undefined })).resolves.toBe(next);
 });
 
-it("leaves non-Claude CLI backends unchanged", async () => {
-  mocks.profiles = {
-    acct1: credential(G, "oauth"),
-    acct2: credential(G, "oauth"),
+it("uses the requested model's window when multiple models are cooling", async () => {
+  const usage: ProfileUsageStats = {
+    ...limit(),
+    cooldownModel: other,
+    cooldownReason: "timeout",
+    otherModelCooldowns: [{ model, at: Date.now() + 60_000, reason: "rate_limit" }],
   };
-  mocks.order = ["acct2", "acct1"];
-  mocks.usageStats = { acct1: rateLimited };
-  await expect(
-    resolve(G, G, "acct1", {
-      selected: { authProfileId: "acct1", authProfileIdSource: "auto" },
-      sessionBinding: { authProfileId: "acct1" } as never,
-    }),
-  ).resolves.toBe("acct1");
+  await expect(boundAccount(usage)).resolves.toBe(next);
+  await expect(boundAccount(limit(), { replacement: usage })).resolves.toBe(first);
+});
+
+it("retains the original binding without an eligible replacement", async () => {
+  await expect(boundAccount(limit(), { order: [] })).resolves.toBe(first);
+  await expect(boundAccount(limit(), { replacement: limit() })).resolves.toBe(first);
+  await expect(boundAccount(limit(), { order: [first] })).resolves.toBe(first);
+});
+
+it("keeps pinned and native continuation accounts despite a rate limit", async () => {
+  await expect(boundAccount(limit(), { source: "user" })).resolves.toBe(first);
+  await expect(boundAccount(limit(), { binding: { forceReuse: true } })).resolves.toBe(first);
+  await expect(boundAccount(limit(), { binding: { forkNextResume: true } })).resolves.toBe(first);
+});
+
+it("keeps healthy, expired, disabled and blocked accounts", async () => {
+  const until = Date.now() + 60_000;
+  await expect(boundAccount({})).resolves.toBe(first);
+  await expect(boundAccount({ ...limit(), cooldownUntil: Date.now() - 1 })).resolves.toBe(first);
+  await expect(boundAccount({ ...limit(), disabledUntil: until })).resolves.toBe(first);
+  await expect(boundAccount({ ...limit(), blockedUntil: until })).resolves.toBe(first);
+  await expect(boundAccount({ ...limit(), cooldownReason: "billing" })).resolves.toBe(first);
 });

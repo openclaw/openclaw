@@ -10,8 +10,9 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
-import { computeDeclaredSurfaceHash, resolveAcceptedSurfaceCurrent } from "./capability-summary.js";
+import { resolveAcceptedSurfaceCurrent } from "./capability-summary.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
 import { enableExplicitlySelectedPluginInConfig } from "./enable.js";
 import { resolvePluginNpmProjectDir } from "./install-paths.js";
 import { clearLoadInstalledPluginIndexInstallRecordsCache } from "./installed-plugin-index-record-reader.js";
@@ -117,7 +118,6 @@ it.each([false, true])(
         const runningRegistry = createEmptyPluginRegistry();
         setActivePluginRegistry(runningRegistry);
         install.mockImplementation(async (params) => {
-          // Populate the package only after the initial metadata lookup misses it.
           fs.mkdirSync(pluginRoot, { recursive: true });
           writeJson(projectRoot, "package.json", {
             private: true,

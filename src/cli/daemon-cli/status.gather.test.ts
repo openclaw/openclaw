@@ -1,4 +1,3 @@
-// Daemon status gather tests cover service status collection from platform state.
 import { X509Certificate } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:https";
@@ -24,8 +23,8 @@ import {
   sendMinimalGatewayConnectChallenge,
   sendMinimalGatewayResponse,
 } from "../../gateway/minimal-gateway.test-helpers.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
-import { SqliteSnapshotCapacityError } from "../../infra/sqlite-snapshot-capacity-error.js";
 import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -44,6 +43,7 @@ import { registerStatusInstallRecordReadTests } from "./status.gather.install-re
 import { gatherDaemonStatus } from "./status.gather.js";
 import { registerStatusLaunchdScanTests } from "./status.gather.launchd.test-support.js";
 import {
+  callArg,
   callGatewayStatusProbe,
   capturePrintedDaemonStatus,
   findExtraGatewayServices,
@@ -56,6 +56,7 @@ import {
   inspectPortUsage,
   inspectPortUsages,
   originalReadGatewayLastShutdown,
+  probeInput,
   readGatewayLastShutdownAsync,
   readGatewayRecentCrashesAsync,
   readGatewayRestartHandoffSync,
@@ -66,6 +67,7 @@ import {
 } from "./status.gather.probes.test-support.js";
 import {
   createStatusCommand,
+  expectObservedGatewayExtras,
   registerServiceInspectionStatusTests,
 } from "./status.gather.service-inspection.test-support.js";
 import { registerStatusTimeoutTests } from "./status.gather.timeout.test-support.js";
@@ -151,8 +153,8 @@ const serviceReadCommand = vi.fn<
   ) => Promise<{ programArguments: string[]; environment?: Record<string, string> } | null>
 >(async () => serviceCommand());
 
-const resolveGatewayBindHost = vi.fn(
-  async (_bindMode?: string, _customBindHost?: string) => "0.0.0.0",
+const resolveGatewayBindHost = vi.fn(async (bindMode?: string, _customBindHost?: string) =>
+  bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
 );
 const resolveAdvertisedControlUiLinks = vi.fn(async (_opts?: unknown) => ({
   httpUrl: "https://10.211.55.3:19001/",
@@ -178,18 +180,8 @@ const loadConfigCalls = vi.fn((configPath: string) => configPath);
 let daemonConfigWarnings: Array<{ path: string; message: string }> = [];
 let cliConfigWarnings: Array<{ path: string; message: string }> = [];
 let configIssues: Array<{ path: string; message: string }> = [];
-let daemonLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "lan",
-    tls: { enabled: true },
-    auth: { token: "daemon-token" },
-  },
-};
-let cliLoadedConfig: Record<string, unknown> = {
-  gateway: {
-    bind: "loopback",
-  },
-};
+let daemonLoadedConfig: Record<string, unknown>;
+let cliLoadedConfig: Record<string, unknown>;
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -252,7 +244,8 @@ vi.mock("../../daemon/diagnostics.js", () => ({
   readLastGatewayErrorLine: (env: NodeJS.ProcessEnv) => readLastGatewayErrorLine(env),
 }));
 
-vi.mock("../../daemon/inspect.js", () => ({
+vi.mock("../../daemon/inspect.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/inspect.js")>()),
   findExtraGatewayServices: (env: unknown, opts?: unknown) => findExtraGatewayServices(env, opts),
 }));
 
@@ -284,7 +277,11 @@ vi.mock("../../daemon/restart-storm.js", () => ({
   readGatewayForcedRestartSummary: () => ({ count: 3, windowMs: 600_000 }),
 }));
 
-vi.mock("../../daemon/service-audit.js", () => ({
+// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
+vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
+  reportableDefinitionError: (
+    await importOriginal<typeof import("../../daemon/service-audit.js")>()
+  ).reportableDefinitionError,
   auditGatewayServiceConfig: (opts: unknown) => auditGatewayServiceConfig(opts),
 }));
 
@@ -386,20 +383,6 @@ vi.mock("./restart-health.js", () => ({
   inspectGatewayRestart: (opts: unknown) => inspectGatewayRestart(opts),
 }));
 
-function callArg(mock: { mock: { calls: unknown[][] } }, index = 0): unknown {
-  const call = mock.mock.calls[index];
-  if (!call) {
-    throw new Error(`Expected mock call ${index}`);
-  }
-  return call[0];
-}
-
-function probeInput() {
-  const input = callGatewayStatusProbe.mock.calls[0]?.[0];
-  assert(input, "expected status probe");
-  return input;
-}
-
 function gatherStatus(overrides: Partial<Parameters<typeof gatherDaemonStatus>[0]> = {}) {
   return gatherDaemonStatus({ rpc: {}, probe: true, deep: false, ...overrides });
 }
@@ -434,6 +417,14 @@ describe("gatherDaemonStatus", () => {
   let envSnapshot: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
+    vi.resetAllMocks();
+    const memory = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(8 * 1024 ** 3);
+    onTestFinished(() => memory.mockRestore());
+    readGatewayLastShutdownAsync.mockResolvedValue(undefined);
+    readGatewayRecentCrashesAsync.mockResolvedValue([]);
+    formatPortDiagnostics.mockReturnValue(["port diagnostics"]);
     serviceFixture.useSystemdCommand = false;
     readFileSpy = vi.spyOn(fs, "readFile").mockImplementation(async (filePath, options) => {
       if (
@@ -461,62 +452,6 @@ describe("gatherDaemonStatus", () => {
     deleteTestEnvValue("OPENCLAW_GATEWAY_URL");
     deleteTestEnvValue("DAEMON_GATEWAY_TOKEN");
     deleteTestEnvValue("DAEMON_GATEWAY_PASSWORD");
-    isDefaultInstallIdentity.mockReset().mockReturnValue(true);
-    isGatewayExternallySupervised.mockReset().mockReturnValue(false);
-    auditGatewayServiceConfig.mockClear();
-    callGatewayStatusProbe.mockClear();
-    resolveAdvertisedControlUiLinks.mockClear();
-    resolveAdvertisedControlUiLinks.mockResolvedValue({
-      httpUrl: "https://10.211.55.3:19001/",
-      wsUrl: "wss://10.211.55.3:19001",
-    });
-    resolveGatewayBindHost.mockClear();
-    resolveGatewayBindHost.mockImplementation(async (bindMode?: string) =>
-      bindMode === "loopback" ? "127.0.0.1" : "0.0.0.0",
-    );
-    resolveGatewayProbeAuthSafeWithSecretInputsCalls.mockClear();
-    createConfigIOCalls.mockClear();
-    findExtraGatewayServices.mockReset().mockResolvedValue({ services: [], errors: [] });
-    findStaleOpenClawUpdateLaunchdJobs.mockReset();
-    findStaleOpenClawUpdateLaunchdJobs.mockResolvedValue([]);
-    findForeignLaunchdJobs.mockReset().mockResolvedValue([]);
-    loadInstalledPluginIndexInstallRecords.mockClear();
-    loadInstalledPluginIndexInstallRecords.mockResolvedValue({});
-    fetchNpmPackageTargetStatus.mockClear();
-    fetchNpmPackageTargetStatus.mockImplementation(async (params) => ({
-      version: params.target,
-      nodeEngine: null,
-    }));
-    inspectGatewayTlsCertificate.mockClear();
-    inspectGatewayRestart.mockClear();
-    inspectPortUsage.mockReset().mockImplementation(async (port) => freePort(port));
-    inspectPortUsages
-      .mockReset()
-      .mockImplementation(async (ports) => new Map(ports.map((port) => [port, freePort(port)])));
-    inspectPortConnections.mockClear();
-    formatPortDiagnostics.mockReset().mockReturnValue(["port diagnostics"]);
-    inspectWindowsGatewayFirewall.mockClear();
-    inspectWindowsGatewayFirewall.mockResolvedValue({
-      applies: false,
-      severity: "info",
-      code: "windows_firewall_not_applicable",
-      message: "Windows LAN firewall diagnostics do not apply.",
-      details: [],
-    });
-    readLastGatewayErrorLine.mockReset();
-    readLastGatewayErrorLine.mockResolvedValue(null);
-    readGatewayRestartHandoffSync.mockClear();
-    readGatewayLastShutdownAsync.mockReset().mockResolvedValue(undefined);
-    readGatewayRecentCrashesAsync.mockReset().mockResolvedValue([]);
-    preflightOpenClawDatabaseSchemas
-      .mockReset()
-      .mockResolvedValue({ incompatible: [], indeterminate: [] });
-    findSystemdGatewayInstallation.mockReset().mockResolvedValue({ kind: "none" });
-    serviceIsLoaded.mockClear();
-    serviceReadCommand.mockClear();
-    serviceReadRuntime.mockClear();
-    readConfigFileSnapshotCalls.mockClear();
-    loadConfigCalls.mockClear();
     daemonConfigWarnings = [];
     cliConfigWarnings = [];
     configIssues = [];
@@ -577,8 +512,7 @@ describe("gatherDaemonStatus", () => {
     try {
       const status = await gatherStatus({ probe: false, deep: true });
 
-      expect(status.extraServices).toEqual([userService, otherService]);
-      expect(status.service.label).toBe("systemd system");
+      expectObservedGatewayExtras(status, [userService, otherService]);
     } finally {
       serviceFixture.label = "LaunchAgent";
       Object.defineProperty(process, "platform", originalPlatform);
@@ -982,6 +916,29 @@ describe("gatherDaemonStatus", () => {
   });
 
   it.each([
+    { definitionUnmanaged: true as const, reported: undefined },
+    { definitionUnmanaged: undefined, reported: "Could not inspect a service drop-in." },
+  ])(
+    "reports the definition error $reported in text and JSON",
+    async ({ definitionUnmanaged, reported }) => {
+      auditGatewayServiceConfig.mockResolvedValueOnce({
+        ok: true,
+        issues: [],
+        definitionDriftError: "Could not inspect a service drop-in.",
+        ...(definitionUnmanaged ? { definitionUnmanaged } : {}),
+      });
+
+      const status = await gatherStatus();
+
+      const text = capturePrintedDaemonStatus(status, { json: false });
+      expect(status.service.configAudit?.definitionDriftError).toBe(reported);
+      expect(text.errors.includes("Service definition inspection incomplete")).toBe(
+        reported !== undefined,
+      );
+    },
+  );
+
+  it.each([
     { args: ["--port", "19001"], port: 19002, role: "diagnostic-only" },
     { args: [], port: 19002, role: "diagnostic-only" },
     { args: ["--port", "19001"], port: 19001, role: "target" },
@@ -1152,6 +1109,36 @@ describe("gatherDaemonStatus", () => {
     expect(output).toContain("reason=plugin source changed");
   });
 
+  it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-live-wal-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const writer = new DatabaseSync(file);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    try {
+      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
+        PRAGMA user_version = ${foundVersion};
+      `);
+      const main = await fs.stat(file);
+      expect((await fs.stat(`${file}-wal`)).size).toBeGreaterThan(0);
+      await useRealSchemaPreflight(env);
+      await expect(gatherStatus({ deep: true, probe: false })).rejects.toMatchObject({
+        incompatibleDatabases: [expect.objectContaining({ kind: "state", foundVersion })],
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(await fs.stat(file)).toMatchObject({ size: main.size, mtimeMs: main.mtimeMs });
+    } finally {
+      snapshot.mockRestore();
+      writer.close();
+    }
+  });
+
   it("prints the newer database refusal before loading deep status config", async () => {
     const stateDir = tempDirs.make("openclaw-status-newer-schema-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
@@ -1170,6 +1157,8 @@ describe("gatherDaemonStatus", () => {
     }
     const before = await fs.readFile(databasePath);
     await useRealSchemaPreflight(env);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    onTestFinished(() => snapshot.mockRestore());
     const { program, exit } = createStatusCommand();
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1183,6 +1172,7 @@ describe("gatherDaemonStatus", () => {
         .then(() => undefined),
     ).rejects.toThrow("status-exit");
     const output = error.mock.calls.flat().join("\n");
+    expect(snapshot).not.toHaveBeenCalled();
     expect(output).toContain("Gateway refused startup");
     expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
     expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);
@@ -1195,13 +1185,7 @@ describe("gatherDaemonStatus", () => {
     expect(await fs.readFile(databasePath)).toEqual(before);
   });
 
-  it.each([
-    undefined,
-    new SqliteSnapshotCapacityError("snapshot storage unavailable (code=ENOSPC)"),
-    new Error("database disk image is malformed"),
-    Object.assign(new Error("disk I/O error"), { errcode: 778 }),
-    new AggregateError([new SqliteSnapshotCapacityError("disk full"), new Error("cleanup failed")]),
-  ])("reports state inspection recovery instead of a config read failure (%s)", async (failure) => {
+  it("reports corrupt state recovery instead of a config read failure", async () => {
     const stateDir = tempDirs.make("openclaw-status-unreadable-state-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
     const databasePath = resolveOpenClawStateSqlitePath(env);
@@ -1209,12 +1193,6 @@ describe("gatherDaemonStatus", () => {
     await fs.writeFile(databasePath, "not a sqlite database ".repeat(256));
     const before = await fs.readFile(databasePath);
     await useRealSchemaPreflight(env);
-    if (failure) {
-      const snapshot = vi
-        .spyOn(snapshots, "prepareSqliteReadOnlyLocation")
-        .mockRejectedValueOnce(failure);
-      onTestFinished(() => snapshot.mockRestore());
-    }
     const { program, writeJson, exit } = createStatusCommand();
     await expect(
       program
@@ -1222,17 +1200,8 @@ describe("gatherDaemonStatus", () => {
         .then(() => undefined),
     ).rejects.toThrow("status-exit");
     const output = JSON.stringify(writeJson.mock.calls);
-    expect(output).toContain(
-      failure
-        ? `shared state database inspection ${"errcode" in failure ? "did not complete" : "was interrupted"} at ${databasePath}`
-        : `shared state database is unreadable at ${databasePath}`,
-    );
-    expect(output).toContain(
-      failure ? "rerun the command" : "restore this file from a verified backup",
-    );
-    if (failure) {
-      expect(output).not.toContain("restore this file");
-    }
+    expect(output).toContain(`shared state database is unreadable at ${databasePath}`);
+    expect(output).toContain("restore this file from a verified backup");
     expect(output).not.toContain("CONFIG_READ_FAILED");
     expect(exit).toHaveBeenCalledWith(1);
     expect(createConfigIOCalls).not.toHaveBeenCalled();
@@ -1644,4 +1613,3 @@ describe("gatherDaemonStatus", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -10,22 +10,28 @@ import {
 } from "node:fs";
 import path from "node:path";
 
+const SYSTEM_PROBE_INCLUDE =
+  'require("node:url").pathToFileURL(require("node:path").resolve(process.argv[4], "../../src/daemon/launchd-system-probe.mjs"))';
+
 const POLICY_INCLUDE = 'source "${BASH_SOURCE[0]%${BASH_SOURCE[0]##*/}}./install-policy.sh"';
 
-// The source can come from a sealed archive. Never evaluate candidate shell code
-// or load its generator while assembling a privileged install-smoke payload.
 /**
  * @param {string} source
- * @param {() => string} readPolicy
+ * @param {(file: string) => string} readSource
  */
-export function assembleStandaloneInstaller(source, readPolicy) {
+export function assembleStandaloneInstaller(source, readSource) {
   if (!source.includes(POLICY_INCLUDE)) {
     return source;
   }
   if (source.indexOf(POLICY_INCLUDE) !== source.lastIndexOf(POLICY_INCLUDE)) {
     throw new Error("Installer must include shared policy exactly once");
   }
-  return source.replace(POLICY_INCLUDE, () => readPolicy().trimEnd());
+  return source
+    .replace(POLICY_INCLUDE, () => readSource("scripts/install-policy.sh").trimEnd())
+    .replace(SYSTEM_PROBE_INCLUDE, () => {
+      const probe = readSource("src/daemon/launchd-system-probe.mjs");
+      return JSON.stringify(`data:text/javascript;base64,${Buffer.from(probe).toString("base64")}`);
+    });
 }
 
 export function readStandaloneInstaller(root, name) {
@@ -33,10 +39,8 @@ export function readStandaloneInstaller(root, name) {
     throw new Error(`Unknown installer: ${name}`);
   }
   const sourceRoot = realpathSync(root);
-  const readSource = (basename) => {
-    const file = path.join(sourceRoot, "scripts", basename);
-    // Candidate checkouts are quiescent here; never follow their file or parent
-    // symlinks into host-owned data while constructing a container payload.
+  const readSource = (relativePath) => {
+    const file = path.join(sourceRoot, relativePath);
     if (realpathSync(file) !== file) {
       throw new Error(`Installer source cannot contain symlinks: ${file}`);
     }
@@ -50,7 +54,7 @@ export function readStandaloneInstaller(root, name) {
       closeSync(fd);
     }
   };
-  return assembleStandaloneInstaller(readSource(name), () => readSource("install-policy.sh"));
+  return assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
 }
 
 export function writeStandaloneInstallers(root, outputDir) {

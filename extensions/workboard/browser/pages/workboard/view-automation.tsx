@@ -84,6 +84,16 @@ function automationSchedule(job: CronJob): string {
   return t("workboard.automationStream", { command: schedule.command.join(" ") });
 }
 
+export function boardAutomationLabel(automation: BoardAutomationState): string {
+  return automation.status === "loaded"
+    ? (automation.job.displayName ?? automation.job.name)
+    : t(
+        automation.status === "loading"
+          ? "workboard.automationLoading"
+          : "workboard.automationUnavailable",
+      );
+}
+
 export function BoardAutomationHeading(props: {
   automation: BoardAutomationState | undefined;
   revision?: number;
@@ -141,14 +151,10 @@ function BoardAutomationHeadingContent(props: {
             }
           >
             <span class="workboard-heading__automation-icon" aria-hidden="true">
-              {icons.calendarClock}
+              {icons.clock}
             </span>
             <span class="workboard-heading__automation-label">
-              {t(
-                automation().status === "loading"
-                  ? "workboard.automationLoading"
-                  : "workboard.automationUnavailable",
-              )}
+              {boardAutomationLabel(automation())}
             </span>
           </span>
         }
@@ -164,10 +170,10 @@ function BoardAutomationHeadingContent(props: {
               })}
             >
               <span class="workboard-heading__automation-icon" aria-hidden="true">
-                {icons.calendarClock}
+                {icons.clock}
               </span>
               <span class="workboard-heading__automation-label">
-                {loaded().displayName ?? loaded().name}
+                {boardAutomationLabel(automation())}
               </span>
             </a>
             <div
@@ -249,20 +255,14 @@ function BoardAutomationContent(props: {
       <span class="workboard-board-draft__automation-label">{t("workboard.boardAutomation")}</span>
       <div class="workboard-board-draft__automation-row">
         <span class="workboard-board-draft__automation-icon" aria-hidden="true">
-          {icons.calendarClock}
+          {icons.clock}
         </span>
         <div class="workboard-board-draft__automation-copy">
           <Show
             when={job()}
             fallback={
               <>
-                <strong>
-                  {t(
-                    props.automation.status === "loading"
-                      ? "workboard.automationLoading"
-                      : "workboard.automationUnavailable",
-                  )}
-                </strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{props.automation.jobId}</span>
                 {props.automation.status === "unavailable" ? (
                   <small>{props.automation.error}</small>
@@ -272,7 +272,7 @@ function BoardAutomationContent(props: {
           >
             {(loaded) => (
               <>
-                <strong>{loaded().displayName ?? loaded().name}</strong>
+                <strong>{boardAutomationLabel(props.automation)}</strong>
                 <span>{automationSchedule(loaded())}</span>
                 {!loaded().enabled ? (
                   <small>{t("workboard.automationDisabled")}</small>
@@ -309,7 +309,6 @@ function BoardAutomationLink(props: {
   onNavigate?: (event: MouseEvent) => void;
 }) {
   let link!: HTMLAnchorElement;
-  // Navigation admission must precede native listeners and the browser's default action.
   onSettled(() => listen(link, "click", (event) => props.onNavigate?.(event)));
   return (
     <a

@@ -20,19 +20,17 @@ export type StructuredInputField = {
 };
 
 type StructuredInputPlan =
-  | { kind: "form"; intro: string; fields: StructuredInputField[] }
+  | { kind: "form"; intro: string; message?: string; fields: StructuredInputField[] }
   | { kind: "url"; question: AgentHarnessUserInputQuestion };
 
 export type StructuredInputCompileResult =
   | { kind: "ready"; plan: StructuredInputPlan }
   | { kind: "unsupported"; message: string };
 
-/** The existing MCP view owner supplies and retires this capability with the elicitation. */
 export type StructuredInputResourceContext = {
   viewId: string;
   uploads: boolean;
   previews: boolean;
-  /** Checks resources admitted by this exact pending form, never arbitrary URI syntax. */
   isUploadedResource: (questionId: string, uri: string) => boolean;
 };
 
@@ -42,7 +40,6 @@ export type StructuredInputCompilerOptions = {
   minimumChoiceCount?: 1 | 2;
   allowEnumNames?: boolean;
   allowImagePicker?: boolean;
-  /** OpenAI rich forms, including suggestions, thumbnails, and resource choices. */
   allowRichForms?: boolean;
   resourceContext?: StructuredInputResourceContext;
   booleanLabels?: readonly [string, string];
@@ -60,13 +57,10 @@ const MAX_SNAPSHOT_ARRAY_ITEMS = 16;
 export const STRUCTURED_INPUT_MAX_TEXT_CHARS = 65_536;
 const MAX_FIELD_NAME = 256;
 
-/** Copies only bounded, enumerable own data properties without invoking accessors. */
 export function snapshotStructuredInput(
   value: unknown,
   options?: { richForm?: boolean },
 ): StructuredInputValue | undefined {
-  // Resource preview targets contain nested tool arguments below the resource metadata.
-  // Only negotiated rich forms get this bound; ordinary/native questions retain theirs.
   const maximumDepth = options?.richForm ? 16 : MAX_SNAPSHOT_DEPTH;
   const maximumNodes = options?.richForm ? 2048 : MAX_SNAPSHOT_NODES;
   const maximumItems = options?.richForm ? 64 : MAX_SNAPSHOT_ARRAY_ITEMS;
@@ -225,7 +219,6 @@ export function readStructuredInputText(
   if (typeof value !== "string" || value.length > maximum) {
     return undefined;
   }
-  // Plain forms stay single-line; only negotiated rich forms retain paragraph formatting.
   const text = display === "plain-form" ? value.replace(/(?:\r?\n)+/gu, " ") : value;
   const visibleText = display === "rich-form" ? text.replace(/[\t\n\r]/gu, "") : text;
   return hasUnsafeVisibleCharacters(visibleText) ? undefined : text;

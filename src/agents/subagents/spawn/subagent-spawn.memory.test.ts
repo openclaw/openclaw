@@ -6,18 +6,14 @@ import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { createInitialSubagentSession } from "./subagent-spawn-session-patch.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory subagent spawn opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory subagent spawn allocated a database worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../../../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory subagent spawn opened SQLite"));
+vi.mock(
+  "node:worker_threads",
+  memoryIO.worker("Memory subagent spawn allocated a database worker"),
+);
 // mock-isolation: Keep real session writes without initializing the spawn barrel's Gateway/channel state.
 vi.mock("./subagent-spawn.runtime.js", async () => ({
   ...(await import("../../../config/sessions/session-accessor.sqlite-entry.js")),
@@ -47,7 +43,6 @@ it.each([
     const parentKey = "agent:main:dashboard:incognito-spawn-parent";
     const childKey = `agent:${targetAgentId}:dashboard:incognito-spawn-child`;
     const parent = memorySessionActorOwners.get(location("main"));
-    // The selected parent namespace must not capture another state root's matching agent.
     const foreign = memorySessionActorOwners.get(location(targetAgentId, "/synthetic/foreign"));
     const actor = await parent.acquire(
       { database: parent.identity, sessionKey: parentKey },

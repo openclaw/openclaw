@@ -77,7 +77,6 @@ it("holds each Settings view's setting IDs to namespaces the plugin owns", () =>
     ok: true,
     manifest: { controlUi: settingsOf(owned) },
   });
-  // A view published before setting IDs keeps loading and declares none.
   expect(readManifest(settingsOf(undefined), undefined, ["custom"])).toMatchObject({
     ok: true,
     manifest: { controlUi: { settingsViews: [{ channelId: "custom", settings: {} }, {}] } },
@@ -112,7 +111,12 @@ it("carries normalized built entrypoints through discovery into runtime ownershi
   useNoBundledPlugins();
   const style = "dist/control-ui/theme.css";
   const plugin = fixture(
-    { entry: `./${entry}`, styles: [`./${style}`, style], panelIcon: "./assets/panel.svg" },
+    {
+      entry: `./${entry}`,
+      styles: [`./${style}`, style],
+      panelIcon: "./assets/panel.svg",
+      navigationIcon: "./assets/nav.svg",
+    },
     ["widget", "page", "widget"],
   );
   const registry = loadOpenClawPlugins({
@@ -124,7 +128,12 @@ it("carries normalized built entrypoints through discovery into runtime ownershi
   expect(registry.plugins.find((record) => record.id === plugin.id)).toMatchObject({
     status: "loaded",
     uiCapabilities: ["page", "widget"],
-    controlUi: { entry, styles: [style], panelIcon: "assets/panel.svg" },
+    controlUi: {
+      entry,
+      styles: [style],
+      panelIcon: "assets/panel.svg",
+      navigationIcon: "assets/nav.svg",
+    },
   });
 });
 
@@ -194,6 +203,11 @@ it.each([
   { panelIcon: "https://example.com/icon.svg" },
   { panelIcon: "assets/icon.png" },
   { panelIcon: "assets\\icon.svg" },
+  { navigationIcon: "../outside.svg" },
+  { navigationIcon: "/absolute.svg" },
+  { navigationIcon: "https://example.com/icon.svg" },
+  { navigationIcon: "assets/icon.png" },
+  { navigationIcon: "" },
   { root: "/private" },
 ])("rejects unsafe or source declarations %j", (overrides) => {
   expect(readManifest({ entry, ...overrides })).toMatchObject({
