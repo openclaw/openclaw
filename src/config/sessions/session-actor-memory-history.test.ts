@@ -114,6 +114,39 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  const appendAnchor = async (events: unknown[], event: ReturnType<typeof message>) => {
+    const { storage } = await fixture(events);
+    const { message: payload, ...envelope } = event;
+    const outcome = await mutateMemory(storage, "session.metadata.append", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      event: envelope,
+      message: { messageJson: JSON.stringify(payload), cwd: "/synthetic", validateTurn: false },
+      options: {},
+    });
+    assert(outcome.kind === "committed" && outcome.value.snapshot.ok);
+    const result = outcome.value.snapshot.value.result;
+    return result && "anchor" in result ? result.anchor : undefined;
+  };
+  const plainHistory = [
+    message("first", null, "user", "First"),
+    message("second", "first", "assistant", "Second"),
+  ];
+
+  it("stamps the display seq when every visible history row is a message", async () => {
+    expect(
+      await appendAnchor(plainHistory, message("third", "second", "user", "Third")),
+    ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
+  });
+
+  it("leaves the display seq to history after a visible compaction", async () => {
+    const anchor = await appendAnchor(
+      [...plainHistory, compaction("second", "first")],
+      message("third", "compact", "user", "Third"),
+    );
+    expect(anchor).toMatchObject({ activeMessagePosition: 2 });
+    expect(anchor).not.toHaveProperty("displaySeq");
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),

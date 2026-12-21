@@ -12,11 +12,7 @@ import {
 } from "../../trajectory/runtime-store.sqlite.js";
 import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import type { TrajectoryEvent } from "../../trajectory/types.js";
-import {
-  appendTranscriptEvent,
-  appendTranscriptMessage,
-  upsertSessionEntryCore,
-} from "./session-accessor.js";
+import { appendTranscriptMessage, upsertSessionEntryCore } from "./session-accessor.js";
 import { createSessionActorMemoryConversations } from "./session-actor-memory-conversation-contract.js";
 import {
   actorLifetime as actorAuthority,
@@ -164,18 +160,6 @@ function trajectory(sessionId: string, text: string, seq: number): TrajectoryEve
   };
 }
 
-async function incognitoScope(stateDir: string, sessionId: string) {
-  const target = {
-    agentId: "main",
-    env: { OPENCLAW_STATE_DIR: `/synthetic/${stateDir}` },
-    sessionKey: `agent:main:dashboard:incognito-${sessionId}`,
-    sessionId,
-  };
-  const scope = { ...target, storePath: resolveIncognitoOpenClawAgentSqlitePath(target) };
-  await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1, incognito: true });
-  return scope;
-}
-
 describe("memory session side-data consumers", () => {
   it("reports a committed message-tool outcome publication failure after one write", async () => {
     const { scope, actor } = await fixture();
@@ -221,35 +205,19 @@ describe("memory session side-data consumers", () => {
     expect(await loadSqliteTrajectoryRuntimeEvents(scope)).toEqual([event]);
   });
 
-  it("stamps incognito display seqs only while every visible row is a message", async () => {
-    const scope = await incognitoScope("phase-e-display-seq", "display-seq");
-    const first = await appendTranscriptMessage(scope, {
-      message: { role: "user", content: "first" },
-      now: 1,
-    });
-    const second = await appendTranscriptMessage(scope, {
-      message: { role: "assistant", content: "second" },
-      now: 2,
-    });
-    expect([first?.anchor?.displaySeq, second?.anchor?.displaySeq]).toEqual([1, 2]);
-    await appendTranscriptEvent(scope, {
-      type: "compaction",
-      id: "display-seq-compaction",
-      parentId: second?.messageId ?? null,
-      summary: "summary",
-      firstKeptEntryId: first?.messageId,
-      tokensBefore: 1,
-    });
-    const after = await appendTranscriptMessage(scope, {
-      message: { role: "user", content: "after compaction" },
-      now: 3,
-    });
-    expect(after?.anchor).toMatchObject({ activeMessagePosition: 2 });
-    expect(after?.anchor).not.toHaveProperty("displaySeq");
-  });
-
   it("routes unbound production side data through the current memory owner without recreating closed sessions", async () => {
-    const scope = await incognitoScope("phase-e-side-data", "unbound-side-data");
+    const target = {
+      agentId: "main",
+      env: { OPENCLAW_STATE_DIR: "/synthetic/phase-e-side-data" },
+      sessionKey: "agent:main:dashboard:incognito-unbound-side-data",
+      sessionId: "unbound-side-data",
+    };
+    const scope = { ...target, storePath: resolveIncognitoOpenClawAgentSqlitePath(target) };
+    await upsertSessionEntryCore(scope, {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      incognito: true,
+    });
     const outcome = {
       ...scope,
       runId: "user",
