@@ -229,4 +229,30 @@ describe("CustomEditor", () => {
     editor.handleInput(":");
     expect(editor.getText()).toBe("a :heart");
   });
+
+  it("invokes onBeforeSubmit only for plain submit Enter and preserves newline continuations", () => {
+    const onBeforeSubmit = vi.fn(() => true);
+    editor.onBeforeSubmit = onBeforeSubmit;
+
+    editor.setText("hello");
+    editor.handleInput("\r");
+    expect(onBeforeSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("hello");
+
+    editor.handleInput("\x1b[13;2~");
+    editor.handleInput("line2");
+    expect(onBeforeSubmit).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("hello\nline2");
+
+    editor.handleInput("\x1b\r");
+    editor.handleInput("line3\\");
+    expect(onBeforeSubmit).toHaveBeenCalledTimes(1);
+    expect(editor.getText()).toBe("hello\nline2\nline3\\");
+
+    editor.handleInput("\r");
+    expect(onBeforeSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(editor.getText()).toBe("hello\nline2\nline3\n");
+  });
 });

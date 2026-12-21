@@ -517,3 +517,65 @@ it("waits for file ingestion derived from an OSC 5522 text paste before submitti
     content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
+
+it("includes pending OSC 5522 text in the submitted draft for both non-empty and empty editors", async (context) => {
+  const fixture = await imageFixture(context);
+  const pw1 = b64("pending-text-1");
+
+  await fixture.write("Explain: ");
+  await fixture.row((row) => row.includes("Explain:"));
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw1}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw1};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw1}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-1:pw=${pw1}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for first OSC 5522 text read request"),
+  });
+
+  await fixture.write("\r\r");
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-1\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-1:mime=${b64("text/plain")};${b64("connection refused")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
+
+  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
+  expect((first.payload as { message?: unknown }).message).toBe("Explain: connection refused");
+
+  const pw2 = b64("pending-text-2");
+  await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw2}\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:mime=${b64(".")}:pw=${pw2};${b64("text/plain")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:pw=${pw2}\u001b\\`);
+
+  await waitFor({
+    timeoutMs: 10_000,
+    read: () =>
+      fixture.run.output().includes(`\u001b]5522;type=read:id=oc-2:pw=${pw2}`) ? true : null,
+    onTimeout: () => new Error("timed out waiting for second OSC 5522 text read request"),
+  });
+
+  await fixture.write("\r");
+
+  await fixture.write(`\u001b]5522;type=read:status=OK:id=oc-2\u001b\\`);
+  await fixture.write(
+    `\u001b]5522;type=read:status=DATA:id=oc-2:mime=${b64("text/plain")};${b64("fresh paste only")}\u001b\\`,
+  );
+  await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\`);
+
+  const second = await fixture.waitForLogEntry(
+    (item) =>
+      item.method === "sendChat" &&
+      (item.payload as { message?: unknown }).message === "fresh paste only",
+    context.signal,
+  );
+  expect((second.payload as { message?: unknown }).message).toBe("fresh paste only");
+}, 30_000);

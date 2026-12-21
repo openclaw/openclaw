@@ -128,6 +128,7 @@ export class CustomEditor extends Editor {
   onCtrlT?: () => void;
   onPasteImage?: () => void;
   onBracketedPaste?: (content: string) => boolean;
+  onBeforeSubmit?: (data: string) => boolean;
   onBackspaceEmpty?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
@@ -297,6 +298,32 @@ export class CustomEditor extends Editor {
         cursor.line === lines.length - 1 && cursor.col === (lines[cursor.line]?.length ?? 0);
       if (cursorAtEnd && this.shouldSubmitAutocomplete?.(this.getText())) {
         this.setText(this.getText());
+      }
+    }
+
+    const isModifiedNewline =
+      keybindings.matches(data, "tui.input.newLine") ||
+      (data.charCodeAt(0) === 10 && data.length > 1) ||
+      data === "\x1b\r" ||
+      data === "\x1b[13;2~" ||
+      (data.length > 1 && data.includes("\x1b") && data.includes("\r")) ||
+      (data === "\n" && data.length === 1);
+    if (
+      this.onBeforeSubmit &&
+      this.onSubmit &&
+      !this.disableSubmit &&
+      internals?.isInPaste !== true &&
+      internals?.jumpMode == null &&
+      !this.isShowingAutocomplete() &&
+      !isModifiedNewline &&
+      keybindings.matches(data, "tui.input.submit")
+    ) {
+      const cursor = this.getCursor();
+      const lines = this.getLines();
+      const currentLine = lines[cursor.line] ?? "";
+      const isBackslashNewline = cursor.col > 0 && currentLine[cursor.col - 1] === "\\";
+      if (!isBackslashNewline && this.onBeforeSubmit(data)) {
+        return;
       }
     }
 

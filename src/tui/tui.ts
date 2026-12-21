@@ -726,16 +726,16 @@ async function runTuiUnlocked(
   let editor = new CustomEditor(tui, editorTheme);
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
-  const pendingDraftIngestionsByEditor = new WeakMap<
-    CustomEditor,
-    { promise: Promise<void>; clearGeneration: number }
-  >();
+  type PendingDraftIngestion = { promise: Promise<void>; clearGeneration: number };
+  const pendingDraftIngestionsByEditor = new WeakMap<CustomEditor, PendingDraftIngestion>();
+  const deferredSubmitGenerationByEditor = new WeakMap<CustomEditor, number>();
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
   const bumpEditorClearGeneration = (target: CustomEditor): void => {
     editorClearGeneration.set(target, getEditorClearGeneration(target) + 1);
     pendingDraftIngestionsByEditor.delete(target);
+    deferredSubmitGenerationByEditor.delete(target);
   };
   const trackPendingDraftIngestion = (
     target: CustomEditor,
@@ -2058,6 +2058,25 @@ async function runTuiUnlocked(
     }
     return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
   };
+  const waitForPendingDraftIngestions = async (
+    targetEditor: CustomEditor,
+    clearGeneration: number,
+    initial: PendingDraftIngestion,
+  ): Promise<boolean> => {
+    let current: PendingDraftIngestion | undefined = initial;
+    while (current && current.clearGeneration === clearGeneration) {
+      await current.promise.catch(() => undefined);
+      if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
+        return false;
+      }
+      const next = pendingDraftIngestionsByEditor.get(targetEditor);
+      if (!next || next === current || next.clearGeneration !== clearGeneration) {
+        break;
+      }
+      current = next;
+    }
+    return !exitRequested && getEditorClearGeneration(targetEditor) === clearGeneration;
+  };
   const submitAfterPendingIngestions = (value: string, snapshot?: TuiChatSubmitSnapshot) => {
     const targetEditor = editor;
     const clearGeneration = getEditorClearGeneration(targetEditor);
@@ -2068,32 +2087,21 @@ async function runTuiUnlocked(
       submitHandler(value, snapshot);
       return;
     }
-    const waitForDraftIngestions = async () => {
-      let current: typeof pendingIngestion | undefined = pendingIngestion;
-      while (current && current.clearGeneration === clearGeneration) {
-        await current.promise.catch(() => undefined);
-        if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
+    void waitForPendingDraftIngestions(targetEditor, clearGeneration, pendingIngestion).then(
+      (ready) => {
+        if (!ready) {
           return;
         }
-        const next = pendingDraftIngestionsByEditor.get(targetEditor);
-        if (!next || next === current || next.clearGeneration !== clearGeneration) {
-          break;
+        if (editor !== targetEditor) {
+          if (value) {
+            const newerDraft = targetEditor.getExpandedText();
+            targetEditor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
+          }
+          return;
         }
-        current = next;
-      }
-      if (exitRequested || getEditorClearGeneration(targetEditor) !== clearGeneration) {
-        return;
-      }
-      if (editor !== targetEditor) {
-        if (value) {
-          const newerDraft = targetEditor.getExpandedText();
-          targetEditor.setText(newerDraft ? `${value}\n${newerDraft}` : value);
-        }
-        return;
-      }
-      submitHandler(value, snapshot);
-    };
-    void waitForDraftIngestions();
+        submitHandler(value, snapshot);
+      },
+    );
   };
   const submitBurst = createSubmitBurstCoalescer({
     submit: submitAfterPendingIngestions,
@@ -2145,6 +2153,43 @@ async function runTuiUnlocked(
   function bindEditor() {
     const boundEditor = editor;
     boundEditor.onSubmit = submitBurst;
+    boundEditor.onBeforeSubmit = (data) => {
+      if (tui.hasOverlay() || tui.getFocusedComponent() !== boundEditor) {
+        return false;
+      }
+      const clearGeneration = getEditorClearGeneration(boundEditor);
+      const pendingIngestion = pendingDraftIngestionsByEditor.get(boundEditor);
+      if (
+        !pendingIngestion ||
+        pendingIngestion.clearGeneration !== clearGeneration ||
+        !shouldAwaitPendingDraftIngestion(boundEditor.getExpandedText())
+      ) {
+        return false;
+      }
+      if (deferredSubmitGenerationByEditor.get(boundEditor) === clearGeneration) {
+        return true;
+      }
+      deferredSubmitGenerationByEditor.set(boundEditor, clearGeneration);
+      void waitForPendingDraftIngestions(boundEditor, clearGeneration, pendingIngestion).then(
+        (ready) => {
+          if (deferredSubmitGenerationByEditor.get(boundEditor) === clearGeneration) {
+            deferredSubmitGenerationByEditor.delete(boundEditor);
+          }
+          if (
+            !ready ||
+            editor !== boundEditor ||
+            tui.hasOverlay() ||
+            tui.getFocusedComponent() !== boundEditor ||
+            boundEditor.isShowingAutocomplete()
+          ) {
+            return;
+          }
+          boundEditor.handleInput(data);
+          tui.requestRender();
+        },
+      );
+      return true;
+    };
     boundEditor.onPasteImage = () => {
       void pasteClipboardImage();
     };
