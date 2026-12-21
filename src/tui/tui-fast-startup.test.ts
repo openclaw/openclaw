@@ -1,8 +1,16 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import type { TuiAgentsList, TuiBackend } from "./tui-backend.js";
 import { createTuiLastSessionRestore } from "./tui-last-session-restore.js";
 import * as tuiLastSession from "./tui-last-session.js";
@@ -701,6 +709,209 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0004");
     await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
     expect(ctrl.sendChat).not.toHaveBeenCalled();
+  });
+
+  it("deduplicates concurrent preview and restore remembered-session reads", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      const describeSession = vi.fn(async () => ({
+        session: { key: "agent:main:saved", sessionId: "sess-saved" },
+      }));
+      const applySelection = vi.fn();
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => "scope:main",
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession,
+        ownsConnection: () => true,
+      });
+
+      const previewPromise = restore.preview();
+      const restorePromise = restore.restore(1, applySelection);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+
+      readGate.resolve("agent:main:saved");
+      await Promise.all([previewPromise, restorePromise]);
+
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(describeSession).toHaveBeenCalledOnce();
+      expect(state.currentSessionKey).toBe("agent:main:saved");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("warms remembered-session lookup without setting provisional label until preview runs", async () => {
+    const readGate = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockReturnValue(readGate.promise);
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:initial";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      restore.warm();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      readGate.resolve("agent:main:saved");
+      await delay(0);
+
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(true);
+
+      scopeKey = "scope:resolved-different";
+      expect(restore.hasRememberedCandidate).toBe(false);
+
+      scopeKey = "scope:initial";
+      await restore.preview();
+      expect(readSpy).toHaveBeenCalledTimes(1);
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("treats returning Home remembered key as non-candidate while preserving global alias guard", async () => {
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockImplementation(async ({ scopeKey }) =>
+        scopeKey === "scope:home" ? "agent:main:main" : "global",
+      );
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:home";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({
+          key: raw === "global" ? "agent:main:main" : raw,
+          agentId,
+        }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      await restore.preview();
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(false);
+
+      scopeKey = "scope:global";
+      await restore.preview();
+      expect(restore.provisionalSessionKey).toBeNull();
+      expect(restore.hasRememberedCandidate).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("prevents a slower stale-scope warm read from clobbering a newer resolved scope", async () => {
+    const gateA = createDeferredCore<string | null>();
+    const gateB = createDeferredCore<string | null>();
+    const readSpy = vi
+      .spyOn(tuiLastSession, "readTuiLastSessionKey")
+      .mockImplementation(({ scopeKey }) =>
+        scopeKey === "scope:a" ? gateA.promise : gateB.promise,
+      );
+    try {
+      const state = {
+        currentAgentId: "main",
+        currentSessionKey: "agent:main:main",
+        sessionGeneration: 0,
+      };
+      let scopeKey = "scope:a";
+      const restore = createTuiLastSessionRestore({
+        explicitSession: false,
+        state,
+        buildScopeKey: () => scopeKey,
+        resolveSelection: (raw, agentId) => ({ key: raw, agentId }),
+        describeSession: vi.fn(async () => ({ session: null })),
+        ownsConnection: () => true,
+      });
+
+      restore.warm();
+      scopeKey = "scope:b";
+      const previewB = restore.preview();
+      gateB.resolve("agent:main:saved-b");
+      await previewB;
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved-b");
+      expect(restore.hasRememberedCandidate).toBe(true);
+
+      gateA.resolve("agent:main:saved-a");
+      await delay(0);
+
+      expect(restore.hasRememberedCandidate).toBe(true);
+      await restore.preview();
+      expect(readSpy).toHaveBeenCalledTimes(2);
+      expect(restore.provisionalSessionKey).toBe("agent:main:saved-b");
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it("follows env.vars.OPENCLAW_CONFIG_PATH redirect in fallback config loading", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-tui-redirect-"));
+    const pointerPath = path.join(dir, "openclaw.json");
+    const targetPath = path.join(dir, "target.json");
+    await fs.writeFile(
+      pointerPath,
+      JSON.stringify({
+        env: { vars: { OPENCLAW_CONFIG_PATH: targetPath } },
+        agents: { defaults: { verboseDefault: "off" } },
+      }),
+    );
+    await fs.writeFile(
+      targetPath,
+      JSON.stringify({
+        agents: { defaults: { verboseDefault: "full" } },
+      }),
+    );
+    const ctrl = createControlledBackend();
+    clearRuntimeConfigSnapshot();
+    try {
+      await withEnvAsync({ OPENCLAW_CONFIG_PATH: undefined, OPENCLAW_STATE_DIR: dir }, async () => {
+        const runPromise = runTui({
+          backend: ctrl.backend,
+          session: "agent:main:main",
+        });
+
+        await vi.waitFor(() => {
+          expect(terminalRef.current?.started).toBe(true);
+        });
+        expect(process.env.OPENCLAW_CONFIG_PATH).toBe(targetPath);
+        expect(getRuntimeConfigSnapshot()?.agents?.defaults?.verboseDefault).toBe("full");
+
+        terminalRef.current!.emitInput("\u0004");
+        await expect(runPromise).resolves.toEqual({ exitReason: "exit" });
+      });
+    } finally {
+      clearRuntimeConfigSnapshot();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("preserves canonical multiline /stop admission while a send is pending", () => {

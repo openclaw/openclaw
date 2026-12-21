@@ -1,7 +1,12 @@
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { readTuiLastSessionKey, resolveRememberedTuiSessionKey } from "./tui-last-session.js";
 import type { TuiStateAccess } from "./tui-types.js";
+
+function isUnresolvedGlobalAlias(key: string | null | undefined): boolean {
+  const trimmed = key?.trim().toLowerCase();
+  return trimmed === "global" || parseAgentSessionKey(trimmed ?? "")?.rest === "global";
+}
 
 export function createTuiLastSessionRestore(params: {
   explicitSession: boolean;
@@ -18,25 +23,43 @@ export function createTuiLastSessionRestore(params: {
   let missingAfterRetry = false;
   let restoredDifferentSession = false;
   let provisionalSessionKey: string | null = null;
-  let remembered: { scopeKey: string; key: string | null } | undefined;
-  const resolveCandidate = async () => {
-    const agentId = state.currentAgentId;
-    const scopeKey = params.buildScopeKey();
-    if (remembered?.scopeKey !== scopeKey) {
-      const key = await readTuiLastSessionKey({ scopeKey });
-      if (superseded) {
-        return null;
-      }
-      remembered = { scopeKey, key };
-    }
-    if (!remembered.key) {
+  const rememberedByScope = new Map<string, string | null>();
+  const pendingReads = new Map<string, Promise<string | null>>();
+  const resolveRememberedSelection = (key: string | null | undefined, agentId: string) => {
+    if (!key) {
       return null;
     }
-    const selection = params.resolveSelection(remembered.key, agentId);
+    const selection = params.resolveSelection(key, agentId);
     return selection.key !== state.currentSessionKey &&
       normalizeAgentId(selection.agentId) === agentId
       ? selection.key
       : null;
+  };
+  const readRememberedKey = async (scopeKey: string): Promise<string | null> => {
+    if (rememberedByScope.has(scopeKey)) {
+      return rememberedByScope.get(scopeKey) ?? null;
+    }
+    let promise = pendingReads.get(scopeKey);
+    if (!promise) {
+      promise = readTuiLastSessionKey({ scopeKey }).finally(() => {
+        if (pendingReads.get(scopeKey) === promise) {
+          pendingReads.delete(scopeKey);
+        }
+      });
+      pendingReads.set(scopeKey, promise);
+    }
+    const key = await promise;
+    if (superseded) {
+      return null;
+    }
+    rememberedByScope.set(scopeKey, key);
+    return key;
+  };
+  const resolveCandidate = async () => {
+    const agentId = state.currentAgentId;
+    const scopeKey = params.buildScopeKey();
+    const key = await readRememberedKey(scopeKey);
+    return resolveRememberedSelection(key, agentId);
   };
   return {
     get pending() {
@@ -52,7 +75,27 @@ export function createTuiLastSessionRestore(params: {
       return restoredDifferentSession;
     },
     get hasRememberedCandidate() {
-      return !superseded && (provisionalSessionKey !== null || Boolean(remembered?.key));
+      if (superseded) {
+        return false;
+      }
+      if (provisionalSessionKey !== null) {
+        return true;
+      }
+      const key = rememberedByScope.get(params.buildScopeKey());
+      if (!key) {
+        return false;
+      }
+      return (
+        resolveRememberedSelection(key, state.currentAgentId) !== null ||
+        isUnresolvedGlobalAlias(key)
+      );
+    },
+    warm(): void {
+      if (applied || superseded) {
+        return;
+      }
+      const scopeKey = params.buildScopeKey();
+      void readRememberedKey(scopeKey).catch(() => undefined);
     },
     async preview(): Promise<void> {
       if (applied) {
@@ -70,7 +113,7 @@ export function createTuiLastSessionRestore(params: {
         ) {
           provisionalSessionKey = null;
           if (superseded) {
-            remembered = undefined;
+            rememberedByScope.clear();
           }
           return;
         }
@@ -83,7 +126,8 @@ export function createTuiLastSessionRestore(params: {
       applied = true;
       superseded = true;
       provisionalSessionKey = null;
-      remembered = undefined;
+      rememberedByScope.clear();
+      pendingReads.clear();
     },
     async restore(
       connectionGeneration: number,

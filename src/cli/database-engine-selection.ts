@@ -22,6 +22,7 @@ const OWNED_DATABASE_SELECTION = new Set([
   "gateway stability",
   "channels status",
   "agent remote",
+  "tui remote",
   "cron *",
   "automations *",
   "devices *",
@@ -109,6 +110,9 @@ export async function prepareCliDatabaseEngine(argv: string[]): Promise<boolean>
     !hasFlag(argv, "--local")
   ) {
     command = "agent remote";
+  }
+  if (invocation.primary === "tui" && !hasFlag(argv, "--local")) {
+    command = "tui remote";
   }
   if (
     ["gateway status", "daemon status"].includes(command) &&

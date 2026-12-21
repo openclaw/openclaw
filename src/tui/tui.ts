@@ -16,10 +16,15 @@ import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
+import {
+  clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { resolveCanonicalMainSessionKey } from "../config/sessions/main-session-key.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
@@ -476,12 +481,24 @@ async function runTuiUnlocked(
   previousConsoleSubsystemFilter: string[] | null,
 ): Promise<TuiResult> {
   const isLocalMode = opts.local === true || opts.backend !== undefined;
-  const config =
-    opts.config ??
-    getRuntimeConfigSnapshot() ??
-    (await (
-      await import("../config/config.js")
-    ).captureRuntimeConfigAsyncReader({ skipPluginValidation: !isLocalMode })());
+  const loadFallbackConfig = async (): Promise<OpenClawConfig> => {
+    const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
+    const readOptions = { skipPluginValidation: !isLocalMode, observe: isLocalMode };
+    let currentPath = resolveConfigPath(process.env);
+    const seenPaths = new Set([currentPath]);
+    let loaded = await captureRuntimeConfigAsyncReader(readOptions)();
+    for (;;) {
+      const redirectedPath = resolveConfigPath(process.env);
+      if (redirectedPath === currentPath || seenPaths.has(redirectedPath)) {
+        return loaded;
+      }
+      seenPaths.add(redirectedPath);
+      currentPath = redirectedPath;
+      clearRuntimeConfigSnapshot();
+      loaded = await captureRuntimeConfigAsyncReader(readOptions)();
+    }
+  };
+  const config = opts.config ?? getRuntimeConfigSnapshot() ?? (await loadFallbackConfig());
   const cliInvocation = resolveCurrentOpenClawCliInvocation([]);
   const resolveUsableCwd = () => tryProcessCwd() ?? cliInvocation.cwd;
   const initialSessionInput = (opts.session ?? "").trim();
@@ -599,14 +616,26 @@ async function runTuiUnlocked(
 
   const hasInjectedBackend = opts.backend !== undefined;
   const deferredBackendHooks: {
-    onLoaded?: () => Promise<void>;
+    onLoaded?: () => void | Promise<void>;
     onLoadError?: (error: unknown) => void;
   } = {};
+  const boundUrl = opts.boundGateway?.url?.trim();
+  const explicitUrl = opts.url?.trim();
+  const envUrl = !boundUrl ? process.env.OPENCLAW_GATEWAY_URL?.trim() : undefined;
+  const remoteUrl =
+    config.gateway?.mode === "remote" ? config.gateway?.remote?.url?.trim() : undefined;
+  const scheme = config.gateway?.tls?.enabled === true ? "wss" : "ws";
+  const initialGatewayUrl =
+    boundUrl ||
+    explicitUrl ||
+    envUrl ||
+    remoteUrl ||
+    `${scheme}://127.0.0.1:${resolveGatewayPort(config, process.env)}`;
   const client: TuiBackend =
     opts.backend ??
     createDeferredTuiBackend({
       mode: opts.local ? "local" : "gateway",
-      initialUrl: opts.local ? "local embedded" : (opts.boundGateway?.url ?? opts.url ?? "gateway"),
+      initialUrl: opts.local ? "local embedded" : initialGatewayUrl,
       load: async () => {
         if (opts.local) {
           const { EmbeddedTuiBackend } = await import("./embedded-backend.js");
@@ -818,6 +847,34 @@ async function runTuiUnlocked(
     });
   };
 
+  let databaseEngineSelectionReady: Promise<void> | undefined;
+  const ensureTuiDatabaseEngineSelection = (): Promise<void> => {
+    if (!Object.values(resolveDatabaseFamilyEngines(config)).includes("postgres")) {
+      return Promise.resolve();
+    }
+    databaseEngineSelectionReady ??= Promise.all([
+      import("../infra/database-engine/config.js"),
+      import("../infra/database-engine/context.js"),
+    ])
+      .then(
+        async ([
+          { resolveDatabaseEngineSelection },
+          { getDatabaseEngineSelection, installDatabaseEngineSelection },
+        ]) => {
+          if (!getDatabaseEngineSelection()) {
+            installDatabaseEngineSelection(
+              await resolveDatabaseEngineSelection(config, process.env),
+            );
+          }
+        },
+      )
+      .catch((error: unknown) => {
+        databaseEngineSelectionReady = undefined;
+        throw error;
+      });
+    return databaseEngineSelectionReady;
+  };
+
   const sessionMemory = createRememberSessionKeyWriter({
     buildScopeKey: buildLastSessionScopeKeyFor,
     reportFailure: (message) => {
@@ -828,7 +885,10 @@ async function runTuiUnlocked(
         tui.requestRender();
       }
     },
-    write: writeTuiLastSessionKey,
+    write: async (params) => {
+      await ensureTuiDatabaseEngineSelection();
+      await writeTuiLastSessionKey(params);
+    },
   });
 
   const sessionRestore = createTuiLastSessionRestore({
@@ -1722,6 +1782,10 @@ async function runTuiUnlocked(
       if (!isCurrent()) {
         return;
       }
+      await ensureTuiDatabaseEngineSelection();
+      if (!isCurrent()) {
+        return;
+      }
       await sessionRestore.restore(connectedGeneration, sessionActions.applySessionSelection);
       if (!isCurrent()) {
         return;
@@ -1863,20 +1927,39 @@ async function runTuiUnlocked(
       resolve();
     });
   });
-  deferredBackendHooks.onLoaded = async () => {
-    if (exitRequested) {
+  const runSessionRestorePreview = async () => {
+    if (exitRequested || !sessionRestore.pending) {
+      return;
+    }
+    try {
+      await ensureTuiDatabaseEngineSelection();
+    } catch {
+      return;
+    }
+    if (exitRequested || !sessionRestore.pending) {
       return;
     }
     await sessionRestore.preview();
-    if (exitRequested) {
+    if (exitRequested || !sessionRestore.pending) {
       return;
     }
     if (sessionRestore.hasRememberedCandidate) {
       restoreQueuedStartupSubmit("restoring previous session — queued message restored to editor");
     }
-    updateHeaderAndEditor(sessionRestore.provisionalSessionKey === null);
+    if (sessionRestore.provisionalSessionKey !== null || sessionRestore.hasRememberedCandidate) {
+      updateHeaderAndEditor(sessionRestore.provisionalSessionKey === null);
+      updateFooter();
+      tui.requestRender();
+    }
+  };
+  deferredBackendHooks.onLoaded = () => {
+    if (exitRequested) {
+      return;
+    }
+    updateHeaderAndEditor(true);
     updateFooter();
     tui.requestRender();
+    void runSessionRestorePreview();
   };
   deferredBackendHooks.onLoadError = (error) => {
     if (exitRequested) {
@@ -1888,6 +1971,9 @@ async function runTuiUnlocked(
 
   try {
     if (hasInjectedBackend && !exitRequested) {
+      try {
+        await ensureTuiDatabaseEngineSelection();
+      } catch {}
       await sessionRestore.preview();
     }
     if (!exitRequested) {
@@ -1906,6 +1992,15 @@ async function runTuiUnlocked(
             return;
           }
           client.start();
+          if (sessionRestore.pending) {
+            void ensureTuiDatabaseEngineSelection()
+              .then(() => {
+                if (!exitRequested) {
+                  sessionRestore.warm();
+                }
+              })
+              .catch(() => undefined);
+          }
           backgroundHydrationTimer = setTimeout(() => {
             backgroundHydrationTimer = null;
             if (!exitRequested) {

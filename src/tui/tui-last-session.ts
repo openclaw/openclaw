@@ -73,12 +73,16 @@ export async function writeTuiLastSessionKey(params: {
   if (!sessionKey || sessionKey === "unknown" || isHeartbeatSessionKey(sessionKey)) {
     return;
   }
-  const [{ captureOpenClawStateWorkerContext }, { executeOpenClawStateWorker }] = await Promise.all(
-    [
-      import("../state/openclaw-state-worker-context.js"),
-      import("../state/openclaw-state-worker-store.js"),
-    ],
-  );
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { executeOpenClawStateWorker },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   await executeOpenClawStateWorker(
     captureOpenClawStateWorkerContext(stateDatabaseOptions(params.stateDir)),
     {
@@ -126,11 +130,16 @@ export async function clearTuiLastSessionPointers(params: {
   }
   const retiredSessionKeys = [...params.sessionKeys];
   const options = stateDatabaseOptions(params.stateDir);
-  const [{ captureOpenClawStateWorkerContext }, { runOpenClawStateWorkerOperation }] =
-    await Promise.all([
-      import("../state/openclaw-state-worker-context.js"),
-      import("../state/openclaw-state-worker-store.js"),
-    ]);
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { runOpenClawStateWorkerOperation },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   const context = captureOpenClawStateWorkerContext(options);
   return (
     (await runOpenClawStateWorkerOperation(
