@@ -44,6 +44,17 @@ const targets = [
     threadId: "~zod/1.234",
     quote: { replyToId: "~zod/1.234", replyToIdSource: "explicit" as const },
   },
+  ...(["implicit", undefined] as const).flatMap((replyToIdSource) =>
+    [
+      { chat: "DM", to: "~nec" },
+      { chat: "club", to: "club:0v1.abcde" },
+    ].map(({ chat, to }) => ({
+      name: chat + " root with " + (replyToIdSource ?? "unmarked") + " quote",
+      to,
+      threadId: "~zod/1.234",
+      quote: { threadId: "~zod/1.234", replyToId: "~nec/5.678", replyToIdSource },
+    })),
+  ),
   { name: "DM reply", to: "~nec", threadId: "~nec/1.234" },
   { name: "club reply", to: "club:0v1.abcde", threadId: "~zod/1.234" },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
@@ -316,7 +327,18 @@ describe("tlon outbound loopback", () => {
     { to: "club:0v1.abcde", replyToId: "1234", replyToIdSource: "explicit" as const },
     { to: "~nec", threadId: "1700000" },
     { to: "~nec", threadId: "~bus/1.234" },
-    { to: "~nec", threadId: "~zod/1.234", replyToId: "~nec/1.234" },
+    {
+      to: "~nec",
+      threadId: "~zod/1.234",
+      replyToId: "~nec/1.234",
+      replyToIdSource: "explicit" as const,
+    },
+    {
+      to: "club:0v1.abcde",
+      threadId: "~zod/1.234",
+      replyToId: "~nec/1.234",
+      replyToIdSource: "explicit" as const,
+    },
     { to: "~nec", threadId: "~nec/1.234/more" },
     { to: "club:0v1.abcde", threadId: "1700000" },
   ])("refuses an invalid thread before login ($to)", async (target) => {

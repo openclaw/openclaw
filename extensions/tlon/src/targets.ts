@@ -166,18 +166,16 @@ export function resolveTlonThreadRoot(
   ownShip?: string,
   replyToIdSource?: "explicit" | "implicit",
 ) {
-  // A DM or club quote can have exactly the same ID as a thread root.
-  // Only explicit replies select a new root. Groups still prefer the quote.
-  const input =
-    target.kind === "group"
-      ? (replyTo ?? threadId)
-      : (threadId ?? (replyToIdSource === "explicit" ? replyTo : undefined));
+  // Chat quotes and roots use the same ID shape. Only explicit replies
+  // select or conflict with a chat root. Groups still prefer the quote.
+  const chatReply = replyToIdSource === "explicit" ? replyTo : undefined;
+  const input = target.kind === "group" ? (replyTo ?? threadId) : (threadId ?? chatReply);
   if (input == null) {
     return undefined;
   }
   if (target.kind !== "group") {
     const root = normalizeTlonChatPostId(input);
-    if (!root || (replyTo != null && root !== normalizeTlonChatPostId(replyTo))) {
+    if (!root || (chatReply != null && root !== normalizeTlonChatPostId(chatReply))) {
       throw new Error("Use one Tlon root post ID in the form ~author/1.234 for DMs and clubs.");
     }
     if (

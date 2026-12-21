@@ -134,9 +134,20 @@ it.each([
     ...root,
   });
   expect(route?.threadId).toBe("~nec/1.234");
+  const quoted = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
+    cfg,
+    agentId: "main",
+    ...root,
+    replyToId: "~zod/5.678",
+  });
+  expect(quoted?.threadId).toBe(root.threadId);
+  expect(quoted?.sessionKey).toBe(route?.sessionKey);
   const select = expectDefined(tlonPlugin.threading?.deliveryThreadIds?.send, "Tlon send root");
   expect(select({ to: target, replyTo: "~nec/1234" })).toBe("~nec/1.234");
   expect(operation.resolveTarget({ target: input, replyTo: "~nec/1234" })).toEqual(root);
+  expect(() => select({ to: target, threadId: root.threadId, replyTo: "~zod/5.678" })).toThrow(
+    /author/,
+  );
   for (const replyToId of ["1234", "~nec/1.234"]) {
     const quote = await tlonPlugin.messaging?.resolveOutboundSessionRoute?.({
       cfg,
