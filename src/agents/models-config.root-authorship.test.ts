@@ -283,6 +283,81 @@ async function refresh(providers: Record<string, ModelProviderConfig>, selected:
   );
 }
 
+it.each(["configured", "saved"] as const)(
+  "keeps discovered models but not serving limits on a %s regional endpoint",
+  async (source) => {
+    const regional = "https://region.example/v1";
+    metadata = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          ...catalogOwner,
+          providerEndpoints: [
+            { endpointClass: "modelstudio-native", baseUrls: [native.baseUrl, regional] },
+          ],
+        },
+      ],
+    });
+    const facts = { parameterCount: 4_000_000_000, family: "meta" };
+    const observed = {
+      headers: { "X-Region": "catalog-only" },
+      contextWindow: 524_288,
+      thinkingLevelMap: { high: "high" },
+    } as const;
+    discoverProviders.mockResolvedValue([
+      discovery({
+        ...native,
+        models: [
+          ...["listed", "unlisted", "other"].map((id) =>
+            modelDefinition(id, { ...facts, ...observed }),
+          ),
+          modelDefinition("plain", observed),
+        ],
+      }),
+    ]);
+    if (source === "saved") {
+      await replacePersistedPluginModelCatalogs({
+        agentDir,
+        pluginCatalogWrites: {
+          "plugins/catalog-owner/catalog.json": JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: { fixture: { ...native, baseUrl: regional } },
+          }),
+        },
+      });
+    }
+    const providers = {
+      fixture: {
+        ...native,
+        baseUrl: source === "saved" ? native.baseUrl : regional,
+        models: [
+          modelDefinition("listed"),
+          modelDefinition("other", { baseUrl: manualProvider.baseUrl }),
+        ],
+      },
+    };
+    await ensureModels(configForProviders(providers), agentDir, context());
+    const [plugin] = loadPersistedPluginModelCatalogsReadOnly(agentDir);
+    assert(plugin);
+    expect(plugin.contents).not.toContain("catalog-only");
+    const registry = readCatalog(providers, await fs.readFile(rootPath, "utf8"));
+    expect(registry.getError()).toBeUndefined();
+    for (const [id, expected] of [
+      ["listed", facts],
+      ["unlisted", facts],
+      ["plain", {}],
+    ] as const) {
+      const row = registry.find("fixture", id);
+      expect(row).toMatchObject({ baseUrl: regional, ...expected });
+      expect(row?.contextWindow).not.toBe(observed.contextWindow);
+      expect(row?.thinkingLevelMap).toBeUndefined();
+    }
+    const other = registry.find("fixture", "other");
+    expect(other?.baseUrl).toBe(manualProvider.baseUrl);
+    expect(other?.parameterCount).toBeUndefined();
+    expect(other?.family).toBeUndefined();
+  },
+);
+
 it.each([
   ["retained URL", manualProvider.baseUrl, native.api],
   ["inherited API", manualProvider.baseUrl, undefined],
