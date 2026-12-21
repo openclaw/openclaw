@@ -24,12 +24,28 @@ import {
 } from "./dispatch-from-config.test-support.js";
 import { buildTestCtx } from "./test-ctx.js";
 
+const dispatchLogMocks = vi.hoisted(() => ({ warn: vi.fn<(message: string) => void>() }));
+
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "auto-reply/dispatch"
+        ? { ...logger, warn: dispatchLogMocks.warn }
+        : logger;
+    },
+  };
+});
+
 beforeAll(globalBeforeAll0);
 
 describe("dispatch binding activity settlement", () => {
   beforeEach(() => {
     describe0BeforeEach0();
     mocks.tryFastAbortFromMessage.mockClear();
+    dispatchLogMocks.warn.mockClear();
   });
 
   it.each([{ scopes: ["operator.admin"] }, { scopes: ["operator.write"] }])(
@@ -306,6 +322,14 @@ describe("dispatch binding activity settlement", () => {
       expect(sessionBindingMocks.touch).toHaveBeenCalledTimes(2);
       if (!plugin) {
         expect(replyResolver).not.toHaveBeenCalled();
+      }
+      if (!plugin && change === "bindingId" && outcome === "complete") {
+        expect(dispatchLogMocks.warn).not.toHaveBeenCalled();
+      }
+      if (!plugin && change === "bindingId" && outcome === "replace-again") {
+        expect(dispatchLogMocks.warn).toHaveBeenCalledExactlyOnceWith(
+          "session refresh refused: conversation binding changed while recording activity",
+        );
       }
     },
   );
