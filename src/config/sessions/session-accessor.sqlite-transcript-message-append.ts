@@ -364,13 +364,15 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
         );
   for (const committed of commits) {
     const facts = metadata.get(committed.result.messageId);
-    const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, facts?.anchor, {
-      timestamp: committed.recordTimestamp,
-      message: committed.result.message,
-    });
-    if (anchor) {
-      committed.result.anchor = anchor;
-    }
+    stampCommittedTranscriptEntryAnchor(
+      database,
+      resolved,
+      facts?.anchor,
+      { timestamp: committed.recordTimestamp, message: committed.result.message },
+      (anchor) => {
+        committed.result.anchor = anchor;
+      },
+    );
     if (facts?.visibleTailEntryId !== undefined) {
       committed.visibleTailEntryId = facts.visibleTailEntryId;
     }
@@ -647,10 +649,6 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         entryId: messageId,
         message: persistedMessage,
       });
-  const anchor = stampCommittedTranscriptEntryAnchor(database, resolved, metadata?.anchor, {
-    timestamp: event.timestamp,
-    message: persistedMessage,
-  });
   if (pending) {
     if (pending.stageRelocation) {
       pending.stageRelocation(messageId);
@@ -658,15 +656,24 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       consumePending(pending);
     }
   }
+  const result: TranscriptMessageAppendResult<TMessage> = {
+    appended: true,
+    effectiveParentId: parentId ?? null,
+    message: persistedMessage,
+    messageId,
+  };
+  stampCommittedTranscriptEntryAnchor(
+    database,
+    resolved,
+    metadata?.anchor,
+    { timestamp: event.timestamp, message: persistedMessage },
+    (anchor) => {
+      result.anchor = anchor;
+    },
+  );
   return retainTranscriptAppendPostimage(
     {
-      result: {
-        appended: true,
-        ...(anchor ? { anchor } : {}),
-        effectiveParentId: parentId ?? null,
-        message: persistedMessage,
-        messageId,
-      },
+      result,
       recordTimestamp: event.timestamp,
       membershipChanged,
       ...(metadata?.visibleTailEntryId !== undefined

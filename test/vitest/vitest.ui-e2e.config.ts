@@ -56,6 +56,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/chat-quota-account-identity.e2e.test.ts",
   "ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-fork-seq.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-companion-private.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-diff-folding.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-session-file-names.real-gateway.e2e.test.ts",

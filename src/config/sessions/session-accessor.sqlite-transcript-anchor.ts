@@ -6,7 +6,11 @@ import {
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
-import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
+import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
+import {
+  getSqliteReadScopeRevision,
+  hasUncommittedSqliteWrites,
+} from "../../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
@@ -113,9 +117,10 @@ export function stampCommittedTranscriptEntryAnchor(
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
   committed: { timestamp?: string; message: unknown },
-): TranscriptEntryAnchor | undefined {
+  assign: (anchor: TranscriptEntryAnchor) => void,
+): void {
   if (!anchor) {
-    return undefined;
+    return;
   }
   const recordTimestampMs =
     committed.timestamp === undefined ? Number.NaN : Date.parse(committed.timestamp);
@@ -126,13 +131,24 @@ export function stampCommittedTranscriptEntryAnchor(
       : activity.afterEntryId === null
         ? null
         : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
-  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor);
-  return Object.freeze({
+  const stamped = Object.freeze({
     ...anchor,
     ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
     ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
-    ...(displaySeq !== undefined ? { displaySeq } : {}),
   });
+  assign(stamped);
+  const stampDisplaySeq = () => {
+    const displaySeq = readCommittedDisplaySeq(database, resolved, stamped);
+    if (displaySeq !== undefined) {
+      assign(Object.freeze({ ...stamped, displaySeq }));
+    }
+  };
+  if (
+    !hasUncommittedSqliteWrites(database.db) ||
+    !deferSqlitePostCommitPublication(database.db, stampDisplaySeq)
+  ) {
+    stampDisplaySeq();
+  }
 }
 
 export function isOnActivePathInProjection(
