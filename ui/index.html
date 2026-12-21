@@ -56,8 +56,8 @@
         }
         document.addEventListener("load", activateBootStyles, true);
         document.addEventListener("error", activateBootStyles, true);
-        var bootBase =
-          document.documentElement.getAttribute("data-openclaw-control-ui-base-path") || "";
+        var root = document.documentElement;
+        var bootBase = root.getAttribute("data-openclaw-control-ui-base-path") || "";
         var bootPath = location.pathname.slice(bootBase.length) || "/";
         var bootRoute = /^\/new\/?$/.test(bootPath)
           ? "new"
@@ -71,14 +71,14 @@
                     !new URLSearchParams(location.search).has("catalog")
                   ? "chat"
                   : "other";
-        document.documentElement.setAttribute("data-openclaw-boot-route", bootRoute);
-        document.documentElement.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
+        root.setAttribute("data-openclaw-boot-route", bootRoute);
+        root.toggleAttribute("data-openclaw-boot-chat", bootRoute === "chat");
         var nativeHost = window.__OPENCLAW_NATIVE_EMBED__;
         var nativeIOS =
           nativeHost &&
           nativeHost.platform === "ios" &&
           (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
-        if (nativeIOS) document.documentElement.classList.add("openclaw-native-ios");
+        if (nativeIOS) root.classList.add("openclaw-native-ios");
         var THEMES = {
           claw: 1,
           knot: 1,
@@ -92,7 +92,6 @@
           rose: 1,
           miami: 1,
         };
-        var MODES = { system: 1, light: 1, dark: 1 };
         var LEGACY = {
           dark: "claw:dark",
           light: "claw:light",
@@ -101,78 +100,76 @@
           clawdash: "dash:light",
           system: "claw:system",
         };
-        var s;
+        var s, settingsKey;
         try {
-          var keys = Object.keys(localStorage);
-          var raw;
-          for (var i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("openclaw.control.settings.v1") === 0) {
-              raw = localStorage.getItem(keys[i]);
-              if (raw) break;
-            }
+          var bootScope = location.origin.replace("http", "ws") + bootBase;
+          var selected = localStorage.getItem("openclaw.control.currentGateway.v1:" + bootScope);
+          function readSettings(scope) {
+            settingsKey = "openclaw.control.settings.v1:" + scope;
+            return JSON.parse(localStorage.getItem(settingsKey));
           }
-          s = raw ? JSON.parse(raw) : null;
-          var bootScope =
-            (location.protocol === "https:" ? "wss:" : "ws:") + "//" + location.host + bootBase;
+          if (selected) {
+            var target = new URL(selected, location.href);
+            s = readSettings(target.origin + target.pathname.replace(/\/+$/, ""));
+          }
+          if (!s) s = readSettings(bootScope);
           if (
             bootRoute === "chat" &&
             localStorage.getItem("openclaw.control.bootRecord.v1:" + bootScope)
           ) {
-            document.documentElement.setAttribute("data-openclaw-warm-frame", "holding");
+            root.setAttribute("data-openclaw-warm-frame", "holding");
             var warmDeadline = performance.now() + 450;
             function expireWarmFrame() {
-              if (document.documentElement.getAttribute("data-openclaw-warm-frame") !== "holding")
-                return;
+              if (root.getAttribute("data-openclaw-warm-frame") !== "holding") return;
               if (performance.now() >= warmDeadline)
-                document.documentElement.setAttribute("data-openclaw-warm-frame", "fallback");
+                root.setAttribute("data-openclaw-warm-frame", "fallback");
               else requestAnimationFrame(expireWarmFrame);
             }
             requestAnimationFrame(expireWarmFrame);
           }
           if (s && typeof s.navWidth === "number" && s.navWidth >= 240 && s.navWidth <= 400) {
-            document.documentElement.style.setProperty(
-              "--openclaw-boot-nav-width",
-              s.navWidth + "px",
-            );
+            root.style.setProperty("--openclaw-boot-nav-width", s.navWidth + "px");
           }
           if (s && s.chatSendShortcut === "modifier-enter") {
-            document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
+            root.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
         } catch (e) {
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          var t = nativeIOS ? "claw" : s?.theme;
+          var legacy = LEGACY[t]?.split(":");
+          var theme = Object.hasOwn(THEMES, t) ? t : legacy?.[0] || "claw";
+          var mode = nativeIOS ? "system" : s?.themeMode || legacy?.[1];
+          if (mode !== "light" && mode !== "dark") {
+            mode = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
           }
           var family = theme === "knot" ? "openknot" : theme;
-          var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (theme !== "claw" || nativeIOS) {
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var paletteName = nativeIOS ? "native-ios" : theme;
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
+          root.dataset.theme =
+            theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
+          root.dataset.themeMode = root.dataset.themeResolved = mode;
+          var custom = t === "custom" || t?.includes("/");
+          if (custom || theme !== "claw" || nativeIOS) {
+            var palette = document.createElement(custom ? "script" : "link");
             palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + paletteName;
             palette.onerror = function () {
               palette.remove();
             };
-            palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
+            if (custom) {
+              palette.id = "openclaw-boot-theme";
+              palette.themeKey = settingsKey;
+              palette.settings = s;
+              palette.src = bootBase + "/theme-boot.js";
+            } else {
+              var buildId = root.dataset.openclawControlUiBuildId;
+              var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
+              var paletteName = nativeIOS ? "native-ios" : theme;
+              palette.rel = "stylesheet";
+              palette.id = "openclaw-theme-palette-" + paletteName;
+              palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
+            }
             document.head.appendChild(palette);
           }
-          document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute("data-theme-mode", mode);
-          document.documentElement.setAttribute("data-theme-resolved", mode);
         } catch (e) {}
       })();
     </script>
@@ -190,6 +187,10 @@
       html[data-theme-mode="light"] {
         background: #f4f4f4;
         color-scheme: light;
+      }
+
+      html[data-theme^="custom"] {
+        background: var(--bg);
       }
 
       html[data-theme="openknot"] {
@@ -279,7 +280,7 @@
         color-scheme: inherit;
       }
 
-      html[data-openclaw-warm-frame="holding"],
+      html[data-openclaw-warm-frame="holding"]:not([data-theme-id]),
       html[data-openclaw-warm-frame="holding"] body {
         background: transparent !important;
       }

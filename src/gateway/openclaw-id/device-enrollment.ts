@@ -5,6 +5,7 @@ import {
   enrollmentChallengeBytes,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
@@ -38,6 +39,7 @@ export function createDeviceEnrollment(inputs: {
   recovery: Pick<OpenClawIdAuthority["clientRecovery"], "prepare" | "complete" | "deny">;
   notify(): void;
 }) {
+  const listeners = new Set<() => void>();
   const open = new Map<string, Enrollment>();
   function current(entry: Enrollment) {
     const trust = inputs.trust();
@@ -77,6 +79,7 @@ export function createDeviceEnrollment(inputs: {
   }
   return {
     pending,
+    subscribe: (listener: () => void) => registerListener(listeners, listener),
     async deny(operationId: string, code: string, guard: () => void, accountId?: string) {
       const candidate = pending(accountId, operationId);
       const entry = candidate && open.get(candidate.accountId);
@@ -253,6 +256,9 @@ export function createDeviceEnrollment(inputs: {
             request.method === "approval" ? await deviceEnrollmentCode(request) : undefined;
           entry = { id, connection, request, code };
           open.set(item.accountId, entry);
+          if (code && current(entry)) {
+            notifyListeners(listeners, undefined);
+          }
         }
         if (!current(entry) || entry.completing) {
           return;
