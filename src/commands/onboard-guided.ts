@@ -40,7 +40,6 @@ export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
   persistAccessMode?: (mode: GuidedAccessMode) => Promise<void>;
   handoffMode?: "hatch" | "chat";
   runSetupMemoryImportStep?: typeof import("../wizard/setup.memory-import.js").runSetupMemoryImportStep;
-  deferForegroundGateway?: (host: () => Promise<void>) => void;
 };
 
 async function runGuidedOnboardingFlow(
@@ -715,11 +714,5 @@ export async function runGuidedOnboarding(
   await runInteractiveOnboarding(async () => {
     state.handoff = await runGuidedOnboardingFlow(opts, runtime, deps);
   }, runtime);
-  const handoff = state.handoff;
-  const runHandoff = () => runGuidedOnboardingHandoff(handoff, opts, runtime, deps);
-  if (handoff?.next === "foreground-gateway" && deps.deferForegroundGateway) {
-    deps.deferForegroundGateway(runHandoff);
-    return;
-  }
-  await runHandoff();
+  await runGuidedOnboardingHandoff(state.handoff, opts, runtime, deps);
 }

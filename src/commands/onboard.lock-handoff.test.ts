@@ -2,15 +2,11 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { createTestRuntime } from "./test-runtime-config-helpers.js";
-
-const mocks = vi.hoisted(() => ({
-  runGuidedOnboarding: vi.fn(),
-}));
-
-vi.mock("./onboard-guided.js", () => ({ runGuidedOnboarding: mocks.runGuidedOnboarding }));
-vi.mock("./onboard-interactive-runner.js", () => ({ hasInteractiveOnboardingTty: () => true }));
+import { setupGuidedCustodianTestSuite } from "./onboard-guided.custodian.test-support.js";
+import * as guided from "./onboard-guided.js";
+import * as foreground from "./onboard-quickstart-host.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -48,28 +44,37 @@ function probeAdmissionInSeparateProcess(stateDir: string): Promise<string> {
 }
 
 describe("onboard setup lock before foreground Gateway", () => {
-  it("lets another process admit setup while the foreground Gateway is hosted", async () => {
+  const { makeRuntime, runGuidedOnboardingImpl, setupApplyResult, setupDeps } =
+    setupGuidedCustodianTestSuite();
+
+  it("protects startup from reset but admits setup while the Gateway is hosted", async () => {
     const stateDir = tempDirs.make("openclaw-onboard-lock-handoff-");
-    let duringSetup = "";
-    let duringHosting = "";
-    mocks.runGuidedOnboarding.mockImplementation(async (_opts, _runtime, deps) => {
-      duringSetup = await probeAdmissionInSeparateProcess(stateDir);
-      const hostForegroundGateway = async () => {
-        duringHosting = await probeAdmissionInSeparateProcess(stateDir);
-      };
-      if (deps?.deferForegroundGateway) {
-        deps.deferForegroundGateway(hostForegroundGateway);
-      } else {
-        await hostForegroundGateway();
-      }
+    const { runForegroundGateway: _host, ...fixtures } = setupDeps({
+      prompter: createWizardPrompter(undefined, { selectValues: ["quick", "one"] }),
+      applySetup: async () => ({
+        ...setupApplyResult(),
+        gateway: { status: "skipped", reason: "explicit" },
+      }),
     });
+    let startup = "";
+    let hosting = "";
+    using flow = vi.spyOn(guided, "runGuidedOnboarding");
+    flow.mockImplementationOnce((opts, runtime, deps) =>
+      runGuidedOnboardingImpl(opts, runtime, { ...fixtures, ...deps }),
+    );
+    using host = vi
+      .spyOn(foreground, "runQuickstartForegroundGateway")
+      .mockImplementation(async ({ onReady }) => {
+        startup = await probeAdmissionInSeparateProcess(stateDir);
+        await onReady?.();
+        hosting = await probeAdmissionInSeparateProcess(stateDir);
+      });
     const { setupWizardCommand } = await import("./onboard.js");
-
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
-      await setupWizardCommand({ acceptRisk: true }, createTestRuntime());
+      await setupWizardCommand({ acceptRisk: true }, makeRuntime());
     });
-
-    expect(duringSetup).toMatch(/^rejected:/);
-    expect(duringHosting).toBe("admitted");
+    expect(host).toHaveBeenCalledOnce();
+    expect(startup).toContain("setup is already in progress");
+    expect(hosting).toBe("admitted");
   }, 60_000);
 });
