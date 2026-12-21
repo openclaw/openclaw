@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 // @vitest-environment node
 import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
@@ -76,7 +76,7 @@ function idle<T extends Record<string, unknown>>(overrides: T) {
   return {
     chatStream: null,
     chatRunClock: null,
-    chatStreamSegments: [] as StreamReconciliationState["chatStreamSegments"],
+    chatStreamSegments: [],
     chatToolMessages: [],
     toolStreamById: new Map<string, ToolStreamEntry>(),
     toolStreamOrder: [],
@@ -138,17 +138,18 @@ it.each([
   ["other", "run"],
   ["main", "old"],
 ])("rejects a foreign clock for %s/%s", (sessionKey, runId) => {
-  const state = idle({
+  const now = vi.spyOn(Date, "now").mockReturnValue(100);
+  onTestFinished(() => now.mockRestore());
+  const state = {
+    ...idle({}),
     sessionKey: "main",
     chatRunId: "run",
     chatStream: "Checking",
     chatRunClock: { sessionKey, runId, startedAt: 10 },
-  });
-  const before = Date.now();
-  expect(visibleParts(state, visibleStreamOptions)[0].timestamp).toBeGreaterThanOrEqual(before);
+  };
+  expect(visibleParts(state, visibleStreamOptions)).toMatchObject([{ timestamp: 100 }]);
   retainPersistedStreamPrefix(state);
-  expect(state.chatStreamSegments).toMatchObject([{ runId: "run", ts: expect.any(Number) }]);
-  expect(state.chatStreamSegments[0]?.ts).toBeGreaterThanOrEqual(before);
+  expect(state.chatStreamSegments).toMatchObject([{ runId: "run", ts: 100 }]);
 });
 
 it("settles a paged steered run before unrelated input", () => {
