@@ -78,14 +78,15 @@ export function createMenuRuntime(
   const focusItem = (service: MenuService) => {
     if (
       !overlay.open ||
-      (options.focus === "retain" && (options.reveal === "caller" || options.virtualized?.()))
+      (options.focus === "retain" &&
+        (options.reveal === "caller" || options.virtualized?.() || pointerHighlight))
     ) {
       return;
     }
     const id = service.computed("highlightedId");
     const rows = items(false);
     const node = id ? rows.find((item) => item.id === id) : undefined;
-    if (node && options.focus === "retain" && !pointerHighlight) {
+    if (node && options.focus === "retain") {
       revealInScrollRegion(overlay.surface, node);
     }
     const active = service.scope.getActiveElement();
