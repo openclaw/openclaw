@@ -111,6 +111,8 @@ export {
   PreparedModelRuntimePublicationSupersededError,
 };
 
+export class PreparedModelRuntimeCatalogSupersededError extends PreparedModelRuntimePublicationSupersededError {}
+
 export function resolveConfiguredOwner(
   owners: Map<string, PreparedModelRuntimeOwner>,
   rawInput: PreparedModelRuntimeInput,
@@ -538,7 +540,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
       return;
     }
     if (captureRemoteModelCatalogStartupSnapshot() !== catalogGeneration) {
-      throw new PreparedModelRuntimePublicationSupersededError(
+      throw new PreparedModelRuntimeCatalogSupersededError(
         "Accepted model catalog changed during runtime preparation",
       );
     }

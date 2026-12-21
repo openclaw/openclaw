@@ -19,6 +19,7 @@ import {
 } from "./prepared-model-runtime.capture.js";
 import { isPreparedModelRuntimeMissingOwnerError } from "./prepared-model-runtime.errors.js";
 import {
+  PreparedModelRuntimeCatalogSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
   ownerKey,
@@ -170,7 +171,9 @@ export async function acquirePreparedModelRuntimeLeaseFromOwners(
     } catch (error) {
       if (
         !(error instanceof PreparedModelRuntimePublicationSupersededError) ||
-        (provenance !== "run" && selectedPluginGeneration) ||
+        (provenance === "ephemeral" &&
+          (selectedPluginGeneration ||
+            !(error instanceof PreparedModelRuntimeCatalogSupersededError))) ||
         (!selectedPluginGeneration &&
           (options.pluginGeneration || getPreparedModelRuntimePluginGeneration()))
       ) {
