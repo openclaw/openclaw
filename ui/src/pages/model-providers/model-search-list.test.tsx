@@ -253,6 +253,31 @@ it("sizes the no-match and error notes to their text instead of the result box",
   expect(results()).toBeNull();
 });
 
+it("keeps the result box for later no-match and error notes until the query is cleared", async () => {
+  let reply: () => Promise<unknown> = async () => ({ models: [{ name: "docker.io/ai/qwen3" }] });
+  const view = mount(async () => reply());
+  const results = () => view.container.querySelector(".model-pull-search__results");
+
+  type(view, "qwen");
+  await elapse(300);
+  await waitForSolid(() => expect(view.getByText("docker.io/ai/qwen3")).toBeTruthy());
+
+  reply = async () => {
+    throw new Error("Search isn't available on this llmman server.");
+  };
+  type(view, "gemma");
+  await elapse(300);
+  await waitForSolid(() => expect(results()?.querySelector('[role="alert"]')).toBeTruthy());
+
+  reply = async () => ({ models: [] });
+  type(view, "zzz");
+  await elapse(300);
+  await waitForSolid(() => expect(results()?.textContent).toContain("No models found."));
+
+  type(view, "");
+  await waitForSolid(() => expect(results()).toBeNull());
+});
+
 it("disables Retry with the search box while a pull runs", async () => {
   const pull = createDeferred<unknown>();
   const request = vi.fn<GatewayRequestHandler>(async (method) => {

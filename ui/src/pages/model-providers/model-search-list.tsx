@@ -36,22 +36,11 @@ export function ModelSearch(props: {
   const search = createModelSearch(() => props.gateway);
   const state = () => search.state();
   const listed = createMemo((shown?: boolean) =>
-    state().phase === "loading" ? shown === true : state().rows.length > 0,
+    state().phase === "idle" ? false : state().rows.length > 0 || shown === true,
   );
-  return (
-    <div class="model-pull-search">
-      <label class="field">
-        <input
-          type="search"
-          aria-label={t("modelProviders.pull.search")}
-          placeholder={t("modelProviders.pull.searchPlaceholder")}
-          autocomplete="off"
-          spellcheck="false"
-          disabled={props.disabled}
-          onInput={(event) => search.setQuery(event.currentTarget.value)}
-        />
-      </label>
-      <Show when={state().phase === "loading" && !listed()}>
+  const status = () => (
+    <>
+      <Show when={state().phase === "loading"}>
         <div class="model-pull-search__note muted" role="status">
           {t("modelProviders.pull.searching")}
         </div>
@@ -74,13 +63,25 @@ export function ModelSearch(props: {
           </button>
         </div>
       </Show>
+    </>
+  );
+  return (
+    <div class="model-pull-search">
+      <label class="field">
+        <input
+          type="search"
+          aria-label={t("modelProviders.pull.search")}
+          placeholder={t("modelProviders.pull.searchPlaceholder")}
+          autocomplete="off"
+          spellcheck="false"
+          disabled={props.disabled}
+          onInput={(event) => search.setQuery(event.currentTarget.value)}
+        />
+      </label>
+      <Show when={!listed()}>{status()}</Show>
       <Show when={listed()}>
         <div class="model-pull-search__results">
-          <Show when={state().phase === "loading"}>
-            <div class="model-pull-search__note muted" role="status">
-              {t("modelProviders.pull.searching")}
-            </div>
-          </Show>
+          {status()}
           <For each={state().rows}>
             {(row) => (
               <button

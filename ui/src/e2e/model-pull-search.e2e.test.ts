@@ -75,7 +75,7 @@ suite.define(() => {
     });
   }
 
-  it("lists results, then explains a server without the search route", async () => {
+  it("lists results and keeps Model still when the next search fails or finds nothing", async () => {
     await suite.withPage(
       {
         viewport: { width: 1280, height: 1000 },
@@ -108,7 +108,9 @@ suite.define(() => {
         );
         const first = card.getByRole("button", { name: /docker\.io\/ai\/qwen3:8B/ });
         await first.waitFor();
-        await capture(page, card, [search, first], "results");
+        const model = card.getByRole("textbox", { name: "Model" });
+        await capture(page, card, [search, first, model], "results");
+        const withResults = (await model.boundingBox())!.y;
 
         const gemma = { query: "gemma" };
         const afterGemma = await gateway.deferNext(SEARCH, gemma);
@@ -119,14 +121,24 @@ suite.define(() => {
           { code: "UNAVAILABLE", message: MISSING_ROUTE },
           { match: gemma },
         );
-        const alert = card.getByRole("alert").filter({ hasText: MISSING_ROUTE });
-        await alert.waitFor();
-        await capture(page, card, [alert], "missing-route");
-        const model = card.getByRole("textbox", { name: "Model" });
+        const routeAlert = card.getByRole("alert").filter({ hasText: MISSING_ROUTE });
+        await routeAlert.waitFor();
+        const afterMissingRoute = (await model.boundingBox())!.y;
+        await capture(page, card, [search, routeAlert, model], "results-then-missing-route");
+
+        const nothing = { query: "zzz" };
+        const afterNothing = await gateway.deferNext(SEARCH, nothing);
+        await search.fill("zzz");
+        await gateway.waitForRequest(SEARCH, { after: afterNothing, match: nothing });
+        await gateway.resolveDeferred(SEARCH, { models: [] }, { match: nothing });
+        await card.getByRole("status").filter({ hasText: "No models found." }).waitFor();
+        const afterEmpty = (await model.boundingBox())!.y;
+
         expect(await model.isEnabled()).toBe(true);
-        expect(await card.locator(".model-pull-search__results").count()).toBe(0);
-        const gap = (await model.boundingBox())!.y - (await search.boundingBox())!.y;
-        expect(gap, "Model sits directly under the 404 note").toBeLessThan(160);
+        expect({ afterMissingRoute, afterEmpty }).toEqual({
+          afterMissingRoute: withResults,
+          afterEmpty: withResults,
+        });
       },
     );
   });
@@ -170,8 +182,10 @@ suite.define(() => {
           { code: "UNAVAILABLE", message: MISSING_ROUTE },
           { match: gemma },
         );
-        await card.getByRole("alert").filter({ hasText: MISSING_ROUTE }).waitFor();
+        const alert = card.getByRole("alert").filter({ hasText: MISSING_ROUTE });
+        await alert.waitFor();
         const afterMissingRoute = await modelTop();
+        await capture(page, card, [search, alert], "missing-route");
 
         expect({ whileSearching, afterEmpty, whileSearchingAgain, afterMissingRoute }).toEqual({
           whileSearching,
