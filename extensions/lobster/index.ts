@@ -11,7 +11,7 @@ export default definePluginEntry({
         if (ctx.sandboxed) {
           return null;
         }
-        return createLobsterTool();
+        return createLobsterTool(api, { callerAgentId: ctx.agentId });
       },
       { optional: true, workspaceAccess: "execute" },
     );
