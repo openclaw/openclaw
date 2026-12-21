@@ -447,7 +447,7 @@ for (const scenario of [
             throw new Error("switch not durable");
           }
           persisted = stage.change.request;
-          request = JSON.parse(String(init?.body));
+          request = JSON.parse(typeof init?.body === "string" ? init.body : "");
           handover = stage.change.request.predecessor;
           posts.push(init?.body);
           if (member) {
@@ -497,7 +497,9 @@ for (const scenario of [
             return Response.json(head);
           }
           if (path.endsWith("/evidence")) {
-            const { publication, projection } = JSON.parse(String(init?.body));
+            const { publication, projection } = JSON.parse(
+              typeof init?.body === "string" ? init.body : "",
+            );
             const verified = await verifyDiscoveryProjection(
               {
                 binding: plan.binding,
@@ -536,7 +538,7 @@ for (const scenario of [
             );
           }
           if (path.endsWith("/req/challenge")) {
-            challenge = JSON.parse(String(init?.body)).request;
+            challenge = JSON.parse(typeof init?.body === "string" ? init.body : "").request;
             return new Response(null, { status: 204 });
           }
           if (path.endsWith("/req/claim") && challenge) {

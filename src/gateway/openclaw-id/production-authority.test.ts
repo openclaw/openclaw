@@ -310,11 +310,11 @@ it("lets only a local admin resume interrupted first publication after restart",
       return Response.json({ account_id: account.sub, session: "session" }, { status: 201 });
     }
     if (pathname === "/v2/claws/confirm") {
-      expect(JSON.parse(String(init?.body))).toMatchObject({ code });
+      expect(JSON.parse(typeof init?.body === "string" ? init.body : "")).toMatchObject({ code });
       return new Response(null, { status: 204 });
     }
     if (pathname === "/v2/claws") {
-      expect(JSON.parse(String(init?.body))).toMatchObject({ code });
+      expect(JSON.parse(typeof init?.body === "string" ? init.body : "")).toMatchObject({ code });
       if (!resumed) {
         throw new Error("publication interrupted");
       }

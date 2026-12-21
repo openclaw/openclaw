@@ -238,7 +238,7 @@ export class CronService implements CronServiceContract {
     const { stopWorkStartedBy } = await import("../gateway/chat-abort-stop-work.js");
     const { store, stopped } = this.state;
     if (!store || stopped || !hasCurrentCronStore(this.state)) {
-      return;
+      return undefined;
     }
     const source = captureCronServiceMutationSource(this.state);
     source.assertCurrent();

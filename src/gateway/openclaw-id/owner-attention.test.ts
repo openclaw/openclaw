@@ -159,13 +159,9 @@ describe("OpenClaw ID owner attention", () => {
       state.record = record;
       attention.observe();
       await Promise.resolve();
-      expect(onAttention.mock.calls.map(([item]) => item.kind).toSorted()).toEqual([
-        "browser-request",
-        "keys",
-        "member-join",
-        "node-join",
-        "recovery-use",
-      ]);
+      expect(
+        onAttention.mock.calls.map(([item]) => item.kind).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(["browser-request", "keys", "member-join", "node-join", "recovery-use"]);
     },
   );
 
