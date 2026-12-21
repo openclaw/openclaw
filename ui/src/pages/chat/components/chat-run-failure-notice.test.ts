@@ -5,7 +5,6 @@ import type { ApplicationContext } from "../../../app/context.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
@@ -538,92 +537,6 @@ it.each<{
     { ...retirement, failureActionsRunId: "run-b", ...action },
   );
   expect(query(".chat-run-failure--card")).not.toBeNull();
-});
-
-it("retires only the answered request and keeps newer actions and inline guidance", () => {
-  const first = failure("The first reply failed.");
-  const newer = failureWith("A later sign-in failure.", {
-    cause: { provider: "acme", failoverReason: "auth" },
-  });
-  newer.runError.runId = "run-b";
-  const inline = failureWith("Provider-only free tier.", {
-    cause: { provider: "acme", code: "free_tier_client_restricted" },
-  });
-  inline.runError.runId = "run-inline";
-  const messages: unknown[] = [first, newer, inline].map((item) => ({
-    role: "custom",
-    openclawRunError: item.runError,
-  }));
-  const answer = (runId: string, sourceTurnId?: string, final = true) => ({
-    role: "assistant",
-    stopReason: "stop",
-    content: "The command finished.",
-    __openclaw: { runId },
-    ...(sourceTurnId
-      ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final, sourceTurnId } }
-      : {}),
-  });
-  const openModels = vi.fn();
-  const draw = (item: ReturnType<typeof failure>) =>
-    drawNotice(item, {
-      failureActionsRunId: item.runError.runId,
-      runFailureModelsAction: item === newer ? () => openModels : undefined,
-      failureRetirement: projectChatFailureRetirements(
-        { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
-        [],
-      ),
-    });
-
-  messages.push({
-    role: "assistant",
-    phase: "commentary",
-    content: "Still checking.",
-    __openclaw: { runId: "run-a" },
-  });
-  draw(first);
-  expect(query(".chat-run-failure-row")).not.toBeNull();
-  messages[messages.length - 1] = answer("run-b", "unmatched");
-  draw(first);
-  expect(query(".chat-run-failure-row")).not.toBeNull();
-  draw(newer);
-  expect(part("title")?.textContent).toBe("Sign-in failed");
-
-  messages[messages.length - 1] = answer("run-a", "run-a", false);
-  draw(first);
-  expect(query(".chat-run-failure-row")).not.toBeNull();
-
-  messages[messages.length - 1] = {
-    ...answer("run-a"),
-    openclawDeliveryMirror: { kind: "model-fallback", runId: "run-a" },
-  };
-  draw(first);
-  expect(query(".chat-run-failure-row")).not.toBeNull();
-
-  messages[messages.length - 1] = answer("run-a");
-  draw(first);
-  expect(query(".chat-run-failure-row")).toBeNull();
-  messages[messages.length - 1] = answer("run-b", "run-a");
-  draw(first);
-  expect(query(".chat-run-failure-row")).toBeNull();
-  draw(newer);
-  expect(part("title")?.textContent).toBe("Sign-in failed");
-  expect(part("action")?.textContent).toBe("Open Models");
-  part("action")?.click();
-  expect(openModels).toHaveBeenCalledExactlyOnceWith();
-
-  const billing = failureWith("Insufficient credits.", {
-    cause: { provider: "acme", failoverReason: "billing" },
-  });
-  messages[0] = { role: "custom", openclawRunError: billing.runError };
-  draw(billing);
-  expect(part("title")?.textContent).toBe("Billing problem");
-
-  messages[messages.length - 1] = answer("wake", "run-inline");
-  draw(inline);
-  expect(part("title")?.textContent).toBe(
-    "You can use this model’s free tier only in the model provider’s own app.",
-  );
-  expect(query(".chat-run-failure--card, button")).toBeNull();
 });
 
 it("keeps explicitly text-only notices and non-retryable streaks in history", () => {

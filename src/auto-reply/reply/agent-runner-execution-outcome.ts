@@ -224,6 +224,7 @@ export function suppressPendingExecFailureNotice(params: AgentTurnParams, runId:
     return false;
   }
   setExecRequestOwnersUnansweredUserReply(owners, true);
+  params.opts?.onPendingContinuation?.();
   return true;
 }
 
