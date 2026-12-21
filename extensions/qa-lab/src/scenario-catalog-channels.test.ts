@@ -109,7 +109,8 @@ function runUnlinkedFanoutScenario() {
 describe("qa scenario catalog channel contracts", () => {
   it.each([1, 2])("checks the settled group progress transcript (%i calls)", async (calls) => {
     const state = createQaBusState();
-    const key = "agent:qa:qa-channel:group:group:qa-progress-empty-room";
+    const progressKey = "agent:qa:qa-channel:group:group:qa-progress-empty-room";
+    const writeKey = "agent:qa:qa-channel:group:group:qa-write-empty-room";
     let polls = 0;
     const run = runLoadedScenarioFlow("group-progress-then-empty-finalization", {
       state,
@@ -117,13 +118,18 @@ describe("qa scenario catalog channel contracts", () => {
         env: {
           cfg: {},
           gateway: {
-            call: async () => ({ sessions: [{ key, hasActiveRun: ++polls === 1 }] }),
+            call: async () => ({
+              sessions: [
+                { key: progressKey, hasActiveRun: ++polls === 1 },
+                { key: writeKey, hasActiveRun: false },
+              ],
+            }),
           },
         },
         transport: {
-          buildAgentDelivery: () => ({
+          buildAgentDelivery: ({ target }: { target: string }) => ({
             channel: "qa-channel",
-            replyTo: "group:qa-progress-empty-room",
+            replyTo: target,
           }),
           sendInbound: ({ text, conversation }: { text: string; conversation: { id: string } }) => {
             const progress = conversation.id === "qa-progress-empty-room";
@@ -142,12 +148,16 @@ describe("qa scenario catalog channel contracts", () => {
             return { id: conversation.id };
           },
         },
-        buildAgentSessionKey: () => key,
+        buildAgentSessionKey: ({ peer }: { peer: { id: string } }) =>
+          `agent:qa:qa-channel:group:${peer.id}`,
         waitForQaInboundCompletion: async () => undefined,
-        readSessionTranscriptSummary: () => ({
-          assistantToolCallCounts: { message: calls },
-          successfulToolCallCounts: { message: polls >= 2 ? calls : 0 },
-        }),
+        readSessionTranscriptSummary: (_env: unknown, key: string) =>
+          key === writeKey
+            ? { assistantToolCallCounts: { write: 1 }, successfulToolCallCounts: { write: 1 } }
+            : {
+                assistantToolCallCounts: { message: calls },
+                successfulToolCallCounts: { message: polls >= 2 ? calls : 0 },
+              },
       },
     });
     if (calls === 1) {

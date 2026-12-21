@@ -37,7 +37,7 @@ async function runFallback(reply: string) {
       createSession: async () => "agent:qa:memory-failure",
       readEffectiveTools: async () => {
         events.push("tools");
-        return new Set();
+        return new Set(["session_status"]);
       },
       runQaCli: async (_env: unknown, args: string[]) => {
         expect(offline).toBe(true);
