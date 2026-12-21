@@ -38,6 +38,7 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -222,18 +223,22 @@ export async function executePreparedReplyRun(
     ctx.CommandInterpretationSuppressed !== true &&
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
-    (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    (!inputProvenance || inputProvenance.kind === "external_user");
+  const canChangeModel =
+    sourceCanRecoverHere && preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
   const authority = opts?.operatorAuthority;
-  // Channel command permission is not Settings access. Require a linked Gateway
-  // admin in their own direct reply, and leave the Control UI's checks in place.
-  const canOfferFallbackSetting =
+  // Channel command permission alone does not establish access to the Control UI.
+  const linkedRecipient =
     sourceCanRecoverHere &&
     replyRoute.chatType === "direct" &&
-    authority?.grant.owner === true &&
-    authority.canonicalIdentity !== null &&
-    authority.channelRecoverySource !== undefined &&
-    !authority.participationCeiling &&
+    authority?.channelRecoverySource &&
+    authority.canonicalIdentity &&
+    !authority.participationCeiling
+      ? authority
+      : undefined;
+  const canOfferFallbackSetting =
+    canChangeModel &&
+    linkedRecipient?.grant.owner === true &&
     !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
@@ -242,13 +247,14 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        canViewLogs:
+          linkedRecipient && operatorScopeSatisfied("operator.read", linkedRecipient.scopes),
         askGatewayOwnerOnAuth:
-          !sourceCanRecoverHere &&
-          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+          !canChangeModel && (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
             ? true
             : undefined,
         allowedRecovery:
-          sourceCanRecoverHere &&
+          canChangeModel &&
           ctx.CommandAuthorized === true &&
           command.isAuthorizedSender &&
           shouldHandleTextCommands({ cfg, surface: noticeChannel })
