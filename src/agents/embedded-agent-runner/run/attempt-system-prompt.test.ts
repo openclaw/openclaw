@@ -568,7 +568,11 @@ describe("buildAttemptSystemPrompt", () => {
   it("distinguishes Code Mode JavaScript from a shell on initial delivery and refresh", async () => {
     const read = tool("read"),
       exec = tool("exec");
-    const fixture = await preparePermissionPrompt({ codeModeActive: true, suppliedTools: [read] });
+    const fixture = await preparePermissionPrompt({
+      codeModeActive: true,
+      suppliedTools: [read],
+      attemptOverrides: { messageChannel: "webchat" },
+    });
     const { prepared, refreshSystemPrompt } = fixture;
     const check = async (prompt: string, shell: boolean) => {
       const { payload } = await captureAnthropicRequest("transport", {
@@ -904,7 +908,6 @@ describe("buildAttemptSystemPrompt", () => {
     });
     const first = await refreshSystemPrompt(prepared.systemPromptText, [read]);
     const second = await refreshSystemPrompt(first, [read]);
-    expect(Buffer.byteLength(second) - Buffer.byteLength(first)).toBe(0);
     expect(second).toBe(first);
     expect(second).toContain(content);
     expect(second.replace(content, "")).not.toContain("openclaw:attempt:");

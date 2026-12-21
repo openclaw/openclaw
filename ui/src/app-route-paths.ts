@@ -4,16 +4,13 @@ import {
   matchControlUiCatalogSharePath,
   SESSION_UUID_SUFFIX_RE,
 } from "@openclaw/session-url-contract";
-import {
-  normalizeRouteBasePath as normalizeBasePath,
-  normalizeRoutePath as normalizePath,
-} from "@openclaw/uirouter";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { isValidWorkboardBoardId } from "@openclaw/workboard-contract";
 import {
   pluginCatalogIdFromRouteSuffix,
   pluginCatalogRouteSuffix,
 } from "../../packages/plugin-package-contract/src/catalog-route.ts";
+import { normalizeControlUiBasePath as normalizeBasePath } from "../../src/gateway/control-ui-shared.js";
 import { DEFAULT_AGENT_PANEL, isAgentsPanel, type AgentsPanel } from "./lib/agents/panels.ts";
 import type { BoardFace } from "./lib/board/settings.ts";
 import { takeGraphemes } from "./lib/graphemes.ts";
@@ -240,6 +237,10 @@ export function routePageSpec<Id extends RouteId>(
 }
 
 export { normalizeBasePath };
+
+function normalizePath(path: string): string {
+  return normalizeBasePath(path) || "/";
+}
 
 export function isApplicationEntryPath(pathname: string, basePath: string): boolean {
   const path = normalizePath(pathname);

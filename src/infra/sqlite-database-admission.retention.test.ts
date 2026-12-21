@@ -787,6 +787,77 @@ it.each([false, true])(
 const key = { name: "test.engine-admission", read: (value: unknown) => value };
 const schemaKey = { ...key, name: "test.engine-schema-admission", schemaDependent: true };
 
+it.each(["write", "read"] as const)(
+  "rereads committed rows after failed worker %s publication",
+  async (kind) => {
+    using fixture = databaseFixture("sqlite-lost-map-publication-");
+    const { database, location } = fixture;
+    const mapKey = { ...schemaKey, name: "test.committed-map", mapCapacity: 128 };
+    publishFact(database, mapKey, new Map<string, number>(kind === "write" ? [["row", 42]] : []));
+    const relay = createSqliteDatabaseAdmissionRelay(() => {});
+    const script = admissionWorker(`
+      const { publishSqliteDatabaseAdmission, getSqliteDatabaseAdmission,
+        readSqliteDatabaseWriteRevision } = await import(workerData.admission);
+      await exchange(async () => {
+        const database = openNodeSqliteDatabase(workerData.location);
+        const mapKey = { name: workerData.key, schemaDependent: true, mapCapacity: 128 };
+        if (workerData.kind === "write") {
+          database.prepare("UPDATE proof SET value = 84").run();
+        }
+        const writeRevision = readSqliteDatabaseWriteRevision(database, { requireSettled: true });
+        const value = database.prepare("SELECT value FROM proof").get().value;
+        let failure;
+        try {
+          withSqliteDatabaseAdmissionExchange(() => {
+            throw new Error("publication unavailable");
+          }, () => publishSqliteDatabaseAdmission(database, mapKey, new Map([["row", value]]), {
+            preserveExisting: workerData.kind === "read",
+            writeRevision: workerData.kind === "read" ? writeRevision : undefined,
+          }));
+        } catch (error) {
+          failure = error.message;
+        }
+        const released = new Promise((resolve) => parentPort.once("message", resolve));
+        parentPort.postMessage(failure);
+        await released;
+        const cached = getSqliteDatabaseAdmission(database, mapKey);
+        parentPort.postMessage(cached === undefined
+          ? database.prepare("SELECT value FROM proof").get().value
+          : cached.get("row"));
+        database.close();
+      });
+      workerData.port.close();
+    `);
+    const worker = new Worker(
+      script,
+      workerOptions(location, relay.port, { key: mapKey.name, kind }),
+    );
+    const exited = once(worker, "exit");
+    void exited.catch(() => {});
+    try {
+      expect(await once(worker, "message")).toEqual(["publication unavailable"]);
+      if (kind === "read") {
+        database.prepare("UPDATE proof SET value = 84").run();
+        publishFact(database, mapKey, new Map([["row", 84]]));
+      }
+      expect(
+        loadFact(
+          location,
+          mapKey,
+          () => new Map([["row", database.prepare("SELECT value FROM proof").get()?.value]]),
+        ),
+      ).toEqual(new Map([["row", 84]]));
+      const observed = once(worker, "message");
+      worker.postMessage("release", []);
+      expect(await observed).toEqual([84]);
+      expect(await exited).toEqual([0]);
+    } finally {
+      await worker.terminate();
+      await relay.finish();
+    }
+  },
+);
+
 it("borrows a legacy host admission until the host retires it", () => {
   using fixture = databaseFixture("sqlite-legacy-admission-");
   const { database, location } = fixture;

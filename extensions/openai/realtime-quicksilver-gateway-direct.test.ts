@@ -194,36 +194,46 @@ describe("GPT-Live Gateway direct transport", () => {
     }
   });
 
-  it("keeps a public provider error authoritative through reentrant transcript cleanup", async () => {
-    const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
-      onTranscript: (_role, _text, final) => {
-        if (final) {
-          void bridge.close();
-        }
-      },
-    });
-    try {
-      const { socket, connection } = await start();
-      expect(webSocketFactory).toHaveBeenCalledWith(
-        "wss://api.openai.com/v1/live/sessions",
-        expect.any(Object),
-      );
-      expect(parseSent(socket!)[0]).toMatchObject({
-        type: "session.start",
-        session: { model: "gpt-live-1", delegation: { type: "client" } },
+  it.each(["gpt-live-1", "gpt-live-1.2"])(
+    "keeps a public %s provider error authoritative through reentrant transcript cleanup",
+    async (model) => {
+      const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
+        model,
+        voice: "alloy",
+        onTranscript: (_role, _text, final) => {
+          if (final) {
+            void bridge.close();
+          }
+        },
       });
-      emitSideband(socket!, { type: "session.started", session: {} });
-      await connection;
-      transcript(socket, "Received before disconnection.", 0, 1_000);
-      closeReceipt(socket, "connection_lost");
-      expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
-      expect(socket?.closed).toBe(true);
-      expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
-      expect(logger.warn).not.toHaveBeenCalled();
-    } finally {
-      await bridge.close();
-    }
-  });
+      try {
+        const { socket, connection } = await start();
+        expect(webSocketFactory).toHaveBeenCalledWith(
+          "wss://api.openai.com/v1/live/sessions",
+          expect.any(Object),
+        );
+        expect(parseSent(socket!)[0]).toMatchObject({
+          type: "session.start",
+          session: {
+            model,
+            audio: { output: { voice: "alloy" } },
+            delegation: { type: "client" },
+            instructions: expect.not.stringContaining("fresh video"),
+          },
+        });
+        emitSideband(socket!, { type: "session.started", session: {} });
+        await connection;
+        transcript(socket, "Received before disconnection.", 0, 1_000);
+        closeReceipt(socket, "connection_lost");
+        expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
+        expect(socket?.closed).toBe(true);
+        expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
+        expect(logger.warn).not.toHaveBeenCalled();
+      } finally {
+        await bridge.close();
+      }
+    },
+  );
 
   it("keeps public capacity and transcript ownership until connection-lost finalization", async () => {
     const runAgentConsult = vi.fn(async () => ({ text: "must not start" }));

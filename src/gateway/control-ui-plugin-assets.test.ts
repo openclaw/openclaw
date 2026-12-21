@@ -8,8 +8,9 @@ import {
   PluginsControlUiCatalogSchema,
   PluginsControlUiStatusResultSchema,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -738,7 +739,7 @@ it("refuses asset disclosure after response closure during profile preparation",
       activateFixture();
       const entry = (await listControlUiPluginCatalog()).plugins[0]!;
       const profile = ensureProfileForEmail("reader@example.test");
-      const prepared = createDeferred();
+      const prepared = createTestCheckpoint();
       const resume = createDeferred();
       const prepare = userProfileCatalog.prepareUserProfileCatalog;
       const preparation = vi
@@ -761,11 +762,7 @@ it("refuses asset disclosure after response closure during profile preparation",
         basePath: "",
       });
       try {
-        await awaitGateBeforeSettlement(
-          prepared.promise,
-          operation,
-          "asset request completed before profile preparation",
-        );
+        await prepared.waitBefore(operation, "asset request completed before profile preparation");
         response.res.destroy();
         resume.resolve();
         expect(await operation).toBe(true);

@@ -552,16 +552,13 @@ describe("native scheduled command execution", () => {
         const entered = createDeferredCore();
         const release = createDeferredCore();
         const settled = createDeferredCore();
+        fixture.onScheduledResult = () => settled.resolve();
         let retained: PluginCommandContext["runtimeContext"];
         fixture.handler.mockImplementation(async (ctx) => {
           retained = ctx.runtimeContext;
           entered.resolve();
-          try {
-            await release.promise;
-            return { text: "must not appear after invalidation" };
-          } finally {
-            settled.resolve();
-          }
+          await release.promise;
+          return { text: "must not appear after invalidation" };
         });
         const running = fixture.cron.run(id, "force");
         try {

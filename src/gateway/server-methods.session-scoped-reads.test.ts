@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import { registerAgentWorkspaceAccess } from "../agents/workspace-access.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -729,12 +730,8 @@ describe("narrow session read owners", () => {
             sessions.loadSessionEntry({ agentId: "main", sessionKey: key })?.lifecycleRevision,
           ).toBeUndefined();
         }
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
-        const io = prepareRead(method, async () => {
-          entered.resolve();
-          await release.promise;
-        });
+        const enteredGate = createEnteredGate();
+        const io = prepareRead(method, enteredGate.wait);
         const respond = vi.fn();
         const request = dispatchRead(method, {
           client: reader,
@@ -743,7 +740,7 @@ describe("narrow session read owners", () => {
         });
         const outcome = Promise.allSettled([request]);
         try {
-          await Promise.race([entered.promise, request]);
+          await Promise.race([enteredGate.entered, request]);
           expect(io).toHaveBeenCalledOnce();
           expect(respond).not.toHaveBeenCalled();
           await seed({
@@ -766,7 +763,7 @@ describe("narrow session read owners", () => {
                       : { visibility: "draft" }),
           });
         } finally {
-          release.resolve();
+          enteredGate.release();
           await outcome;
           io.mockRestore();
         }

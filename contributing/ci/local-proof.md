@@ -332,6 +332,12 @@ the worker inventory reuses its fresh current analysis for comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
+For per-file count ratchets, `--prune` lowers existing allowances and removes
+entries that reach zero. Counts inherited from the base commit can pass the
+local comparison without becoming new allowances. CI still reports the excess
+against the saved limits. If the base commit predates the baseline, pruning
+initializes it only when the working tree also lacks the file.
+
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
 do not compare identities and are excluded; adjacent comparisons between IDs
@@ -429,7 +435,19 @@ the reported source, tooling and dependency inputs before comparing separate run
 
 ### Config baseline count ratchet
 
-`pnpm config:docs:check` rejects undocumented config-surface growth and corrupt or stale count snapshots. When a reviewed product change intentionally adds schema paths, run `pnpm config:docs:gen`, inspect the core/channel/plugin count deltas and generated SHA-256 files, and commit the conscious baseline bump with the schema, help, labels, migration, and tests. Do not hand-edit the counts file to bypass the ratchet.
+Run `pnpm config:docs:gen` to refresh the schema hashes and lower the core,
+channel and plugin budgets where entries disappeared. If a count grows, the
+command keeps its existing ceiling, reports the increase and exits with an
+error. Review the added paths before raising a budget.
+
+For an approved increase to 5,647 plugin entries, for example, run
+`pnpm config:docs:gen --accept-growth=plugin:5647`. Repeat the flag for each
+approved increase in the same command. Each count must match the measured
+total. Explain the increase in the PR and commit the generated counts and
+hashes with the schema, help, labels, migration and tests.
+
+Run `pnpm config:docs:check` to verify the result. If the counts file is missing
+or invalid, restore it from version control before regenerating.
 
 Config authors must also tier new leaves for Settings. Add `advanced: false` or
 `advanced: true` at the leaf, or place the key beneath an ancestor whose tier

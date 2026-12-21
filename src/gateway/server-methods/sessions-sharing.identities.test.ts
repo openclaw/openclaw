@@ -7,6 +7,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionMemberPermissionLevel } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import * as combinedStore from "../../config/sessions/combined-store-gateway.native.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -570,7 +571,7 @@ it("keeps the original session bound after its membership read", () =>
     const manager = preparedClient("admin");
     manager.connect.scopes = ["operator.admin"];
     const { invoke, requestContext } = await sharingSession(sessionKey, manager);
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const prepare = sharingPreparation.prepareSessionMutationFacts;
     vi.spyOn(sharingPreparation, "prepareSessionMutationFacts").mockImplementationOnce(
@@ -584,11 +585,7 @@ it("keeps the original session bound after its membership read", () =>
     const pending = invoke("session.members.remove", { identityId: "guest" });
     const outcome = pending.catch((error: unknown) => error);
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "sharing skipped its membership read",
-      );
+      await entered.waitBefore(pending, "sharing skipped its membership read");
       replaceSessionEntrySync(scope, { sessionId: "replacement", updatedAt: Date.now() });
       addSessionMember(scope, { identityId: "guest", addedBy: "replacement-owner" });
     } finally {

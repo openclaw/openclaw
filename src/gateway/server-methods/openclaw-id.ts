@@ -9,7 +9,7 @@ import {
   type OpenClawIdSignIn,
   type OpenClawIdSignInRefusal,
 } from "../openclaw-id/account-sign-in.js";
-import type { AuthorityRefusal } from "../openclaw-id/authority-result.js";
+import { OpenClawIdSetupError, type AuthorityRefusal } from "../openclaw-id/authority-result.js";
 import {
   resolveOpenClawIdClientChannel,
   resolveOpenClawIdClientPeerKey,
@@ -237,7 +237,17 @@ async function handleAccount(opts: GatewayRequestHandlerOptions, action: string)
         await accountSignIn.complete({
           state: params.state,
           code: params.code,
-          onVerifiedAccount: (account) => service.recordVerifiedAccount(account),
+          onVerifiedAccount: async (account) => {
+            const setup = await service.localSetup();
+            if (!setup) {
+              return service.recordVerifiedAccount(account);
+            }
+            const connection = opts.client?.connectionSignal;
+            if (connection) {
+              readGatewayRequestMutationAuthority(opts).assertCurrent();
+              setup.signedIn(connection, account);
+            }
+          },
         }),
       );
       return;
@@ -579,16 +589,36 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     const config = opts.context.getRuntimeConfig().gateway?.openclawId;
-    const ownerCheck = await service.prepareOwnerClientCheck(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    const services = {
+      issuerUrl: config?.issuerUrl ?? null,
+      discoveryUrl: config?.discoveryUrl ?? null,
+      loaderDomain: config?.loaderDomain ?? null,
+      clientId: config?.clientId ?? null,
+    };
+    const unavailable = await service.unavailableV2Status();
+    if (unavailable) {
+      const { protocol, upgrade } = await service.protocolStatus();
+      opts.respond(true, {
+        protocol,
+        upgrade: channel === "local_operator" ? upgrade : null,
+        pendingSetup: null,
+        status: unavailable,
+        link: { version: 2, linked: false },
+        channel: channel ?? null,
+        remoteAccessSetup: null,
+        accountSignIn: null,
+        owner: false,
+        connection: { kind: "none" },
+        services,
+      });
+      return;
+    }
+    const peerKey = resolveOpenClawIdClientPeerKey(opts.client);
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, peerKey);
     const ownerDeviceCount = ownerCheck() ? await service.ownerDeviceCount() : undefined;
-    const connection = await service.connectionIdentity(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
-    const link = await service.linkSummary(resolveOpenClawIdClientChannel(opts.client));
+    const connection = await service.connectionIdentity(channel, peerKey);
+    const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
     const setup =
       remoteAccessSetup === "personal_admin" && link.linked && !ownerCheck()
@@ -599,23 +629,61 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const principal = opts.client?.internal?.openclawIdPrincipal;
     const owner =
       ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
+    const localAdmin =
+      ownerCheck() &&
+      channel === "local_operator" &&
+      !principal &&
+      !opts.client?.internal?.remoteIngressPrincipal &&
+      opts.client?.connect?.scopes?.includes("operator.admin") === true;
+    const { protocol, upgrade } = await service.protocolStatus(localAdmin);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
+      protocol,
+      upgrade: owner ? upgrade : null,
+      pendingSetup: !link.linked && localAdmin ? service.pendingSetup() : null,
       status: service.status(),
       link,
-      channel: resolveOpenClawIdClientChannel(opts.client) ?? null,
+      channel: channel ?? null,
       accountSignIn: resolveOpenClawIdSignInRoute(opts.client),
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
       connection,
-      services: {
-        issuerUrl: config?.issuerUrl ?? null,
-        discoveryUrl: config?.discoveryUrl ?? null,
-        loaderDomain: config?.loaderDomain ?? null,
-        clientId: config?.clientId ?? null,
-      },
+      services,
     });
+  },
+
+  "openclawId.formerPeople": async (opts) => {
+    const service = requireService(opts);
+    if (!service) {
+      return;
+    }
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    if (channel !== "local_operator") {
+      refuse(opts, { code: "not_local_operator", detail: "Reconnect people on this computer" });
+      return;
+    }
+    const params = opts.params;
+    if (
+      !isRecord(params) ||
+      Object.keys(params).some((key) => key !== "dismiss") ||
+      (params.dismiss !== undefined && typeof params.dismiss !== "boolean")
+    ) {
+      refuse(opts, { code: "malformed", detail: "Expected an optional boolean dismiss flag" });
+      return;
+    }
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, undefined);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    const { assertCurrent } = readGatewayRequestMutationAuthority(opts);
+    const snapshot = await service.formerPeople(params.dismiss === true, assertCurrent);
+    if (!ownerCheck()) {
+      refuse(opts, { code: "not_owner", detail: "Only a local owner can reconnect people" });
+      return;
+    }
+    opts.respond(true, snapshot);
   },
 
   "openclawId.people": async (opts) => {
@@ -651,6 +719,48 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
     const params = isRecord(opts.params) ? opts.params : {};
     if (typeof params.action === "string" && params.action.startsWith("account_")) {
       await handleAccount(opts, params.action);
+      return;
+    }
+    if (typeof params.action === "string" && params.action.startsWith("setup_")) {
+      const connection = opts.client?.connectionSignal;
+      if (!connection || resolveOpenClawIdClientChannel(opts.client) !== "local_operator") {
+        refuse(opts, { code: "not_local_operator", detail: "Set up OpenClaw ID on this computer" });
+        return;
+      }
+      try {
+        const setup = await service.localSetup();
+        const result = await setup?.run(
+          connection,
+          params,
+          readGatewayRequestMutationAuthority(opts).assertCurrent,
+        );
+        if (result) {
+          opts.respond(true, result);
+          return;
+        }
+      } catch (error) {
+        const failure = error instanceof OpenClawIdSetupError ? error : null;
+        opts.context.logGateway.warn(
+          `openclaw-id: setup failed (${failure?.code ?? "setup_unavailable"})`,
+        );
+        if (failure) {
+          refuse(opts, { code: failure.code, detail: failure.message });
+          return;
+        }
+        opts.respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "OpenClaw ID setup could not finish. Check Discovery and the local sign-in.",
+          ),
+        );
+        return;
+      }
+      refuse(opts, {
+        code: "setup_refused",
+        detail: "Sign in locally and approve the current OpenClaw ID setup",
+      });
       return;
     }
     if (params.action === "device_mail") {

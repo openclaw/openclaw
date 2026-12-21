@@ -183,6 +183,7 @@ export function createSessionPatchGroupWriter(params: {
       entries,
       patchDiffBaselines,
     ) => {
+      params.store.onCommittedEntries?.(entries, patchDiffBaselines);
       for (const replacement of projected?.replacements ?? []) {
         const entry = entries.get(replacement.sessionKey);
         const receipt = projected?.archiveReceipts?.get(replacement.sessionKey);

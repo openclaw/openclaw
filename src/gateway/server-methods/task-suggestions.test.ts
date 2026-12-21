@@ -11,7 +11,6 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
-import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
@@ -20,6 +19,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import {
   abandonTaskSuggestionAcceptance,
   beginTaskSuggestionAcceptance,
@@ -64,14 +64,13 @@ const it = test.extend<{ state: OpenClawTestState }>({
   ],
 });
 type TaskOperatorRole = "none" | "view" | "suggest" | "restricted";
-const taskRoleConfig = (role: TaskOperatorRole): OpenClawConfig => {
-  const guest: GatewayOperatorRoleDefinition = {
+const taskRoleConfig = (role: TaskOperatorRole): OpenClawConfig => ({
+  gateway: gatewayWithRole("guest", {
     sessions: { others: role === "restricted" ? "write" : role },
     agents: role === "restricted" ? ["allowed"] : "*",
     scopes: ["operator.read", "operator.write"],
-  };
-  return { gateway: { roles: { default: "guest", definitions: { guest } } } };
-};
+  }),
+});
 
 function taskRoleClient(profileId: string, admin = false): GatewayClient {
   const client = operatorClient();

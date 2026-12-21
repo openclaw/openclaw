@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -303,6 +304,18 @@ export async function prepareChatHistorySessionRead({
   const readTranscriptOwner = async () => {
     if (!requestedSessionId) {
       return true;
+    }
+    const memory = captureSessionActorTranscriptRead(
+      {
+        agentId: sessionAgentId,
+        sessionId: requestedSessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      },
+      signal,
+    );
+    if (memory) {
+      return !memory.missing && memory.target.sessionKey === canonicalKey;
     }
     const transcript = await readSessionHistoryPageInWorker(
       {

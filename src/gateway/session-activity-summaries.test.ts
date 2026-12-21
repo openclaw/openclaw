@@ -61,6 +61,8 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
+import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
@@ -233,19 +235,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
     cfg = {
       ...cfg,
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              sessions: { others: "none" },
-              scopes: ["operator.read", "operator.write"],
-              modelPolicy: { allow },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("member", {
+        agents: "*",
+        sessions: { others: "none" },
+        scopes: ["operator.read", "operator.write"],
+        modelPolicy: { allow },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     prepare.mockResolvedValue({ ...prepared, useUtilityModel: true });
@@ -544,6 +539,97 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       }
     },
   );
+
+  it("fences access-loss recap Stop to the admitted session lifecycle", async () => {
+    const { profile } = await operatorRecaps(["test/utility"]);
+    const revision = "lifecycle-1";
+    await seedConversation(scope, "The irrigation checklist is complete.", {
+      lifecycleRevision: revision,
+      createdActor: { type: "human", source: "profile", id: profile.id },
+    });
+    const { completion, start } = holdCompletion();
+    const work = new AsyncWorkScope();
+    await work.track(start);
+    const request = complete.mock.calls[0]![0];
+    const authority = request.operatorAuthority!;
+    expect(authority.profileId).toBe(profile.id);
+    expect(request.abortSignal?.aborted).toBe(false);
+    const context = sessionSharingTestContext(vi.fn(), cfg);
+    context.sessionActivitySummaries = service;
+    const stopMatching = vi.spyOn(service, "stopMatching");
+    const session = { ...scope, storePath: currentStore() };
+    const fence = {
+      lifecycleRevision: revision,
+      assertCurrent: () => expect(read()?.lifecycleRevision).toBe(revision),
+    };
+
+    await stopWorkStartedBy(context, {
+      profileId: profile.id,
+      session,
+      sessionLifecycleFence: fence,
+      lostWriteAccess: (initiator) => !initiator.grant.owner,
+      stopReason: "access-removed",
+    });
+    expect(stopMatching).toHaveBeenCalledTimes(1);
+    expect(request.abortSignal?.aborted).toBe(true);
+    const match = stopMatching.mock.calls[0]![0];
+    const admitted = { ...session, lifecycleRevision: revision };
+    expect(match(admitted, authority)).toBe(true);
+    expect(match({ ...admitted, lifecycleRevision: "recap-revision-2" }, authority)).toBe(false);
+    expect(match({ ...admitted, lifecycleRevision: undefined }, authority)).toBe(false);
+    expect(match({ ...admitted, sessionId: "another-session" }, authority)).toBe(false);
+    expect(match({ ...admitted, storePath: "/another/store" }, authority)).toBe(false);
+    expect(match(admitted, { ...authority, profileId: "another-profile" })).toBe(false);
+    expect(match(admitted, { ...authority, grant: { ...authority.grant, owner: true } })).toBe(
+      false,
+    );
+
+    completion.resolve(result("Revoked recap must not be stored."));
+    await work.drain();
+    expect(read()?.activitySummary).toBeUndefined();
+
+    // Global access-loss Stop has no incarnation fence and retains its released behavior.
+    await stopWorkStartedBy(context, { profileId: profile.id, stopReason: "access-removed" });
+    expect(stopMatching).toHaveBeenCalledTimes(2);
+    expect(
+      stopMatching.mock.calls[1]![0]({ ...admitted, lifecycleRevision: "other" }, authority),
+    ).toBe(true);
+  });
+
+  it("does not stop an older recap when an audience Stop selects the replacement lifecycle", async () => {
+    const { profile } = await operatorRecaps(["test/utility"]);
+    await seedConversation(scope, "The irrigation checklist is complete.", {
+      lifecycleRevision: "lifecycle-1",
+      createdActor: { type: "human", source: "profile", id: profile.id },
+    });
+    const { completion, start } = holdCompletion();
+    const work = new AsyncWorkScope();
+    await work.track(start);
+    const request = complete.mock.calls[0]![0];
+    expect(request.abortSignal?.aborted).toBe(false);
+    await patchSessionEntryCore(scope, () => ({
+      lifecycleRevision: "recap-after-reset",
+      activitySummary: undefined,
+    }));
+    expect(read()?.lifecycleRevision).toBe("recap-after-reset");
+    const context = sessionSharingTestContext(vi.fn(), cfg);
+    context.sessionActivitySummaries = service;
+
+    await stopWorkStartedBy(context, {
+      profileId: profile.id,
+      session: { ...scope, storePath: currentStore() },
+      sessionLifecycleFence: {
+        lifecycleRevision: "recap-after-reset",
+        assertCurrent: () => expect(read()?.lifecycleRevision).toBe("recap-after-reset"),
+      },
+      lostWriteAccess: (initiator) => !initiator.grant.owner,
+      stopReason: "access-removed",
+    });
+    expect(request.abortSignal?.aborted).toBe(false);
+    completion.resolve(result("An old recap must not be stored after reset."));
+    await work.drain();
+    expect(read()?.activitySummary).toBeUndefined();
+  });
 
   it("keeps a background recap running through channel /stop", async () => {
     const { profile } = await operatorRecaps(["test/utility"]);

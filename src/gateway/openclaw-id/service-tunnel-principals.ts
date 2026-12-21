@@ -118,7 +118,9 @@ export function createTunnelPrincipalPublisher(params: {
       });
       setOpenClawIdOwnerAccountResolver(() =>
         params.enabled()
-          ? (params.current()?.current()?.discovery.owner_account_id ?? undefined)
+          ? (params.current()?.current()?.client_trust?.publicBinding?.accountId ??
+            params.current()?.current()?.discovery.owner_account_id ??
+            undefined)
           : undefined,
       );
     },

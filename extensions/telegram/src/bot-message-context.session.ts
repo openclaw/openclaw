@@ -193,6 +193,7 @@ export async function buildTelegramInboundContextPayload(
     executableSource,
     stickerCacheHit,
     audioTranscribedMediaIndex,
+    Transcript,
     commandAuthorized,
     locationData,
     originatingTo: telegramTo,
@@ -622,6 +623,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      Transcript,
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
