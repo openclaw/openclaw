@@ -195,6 +195,8 @@ it.each([
 it.each([
   { refused: "opus", fresh: "claude-opus-5-5" },
   { refused: "claude-opus-5-5", fresh: "opus" },
+  { refused: "claude-opus-5-5[1m]", fresh: "opus" },
+  { refused: "opus", fresh: "claude-opus-5-5[1m]" },
 ])("holds Opus refused as $refused when a fresh chat names $fresh", async ({ refused, fresh }) => {
   const { readStore, runTurn } = createAccounts();
 
