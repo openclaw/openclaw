@@ -267,6 +267,7 @@ describe("runGuidedOnboarding", () => {
       runtime,
       // Provider setup gets a step prompter that can go back to the provider picker.
       prompter: expect.objectContaining({ disableBackNavigation: expect.any(Function) }),
+      beforePersistentEffect: expect.any(Function),
       onCommitStarted: expect.any(Function),
     });
     expect(prompter.text).not.toHaveBeenCalled();

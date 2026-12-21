@@ -157,7 +157,7 @@ describe("guided provider catalog", () => {
     );
   });
 
-  it("returns to the provider picker when back is pressed on the provider's first question", async () => {
+  it("allows back on the first provider question but not after saving a sign-in", async () => {
     const activate = vi.fn<Parameters<typeof runManualStage>[0]["activate"]>();
     activate
       .mockImplementationOnce(async ({ prompter: stepPrompter }) => {
@@ -167,13 +167,13 @@ describe("guided provider catalog", () => {
         await stepPrompter.text({ message: "Paste the sign-in page address" });
         throw new Error("unreachable");
       })
-      .mockResolvedValueOnce({
-        ok: true,
-        lines: ["Connected"],
-        latencyMs: 1,
-        modelRef: "fixture/default",
+      .mockImplementationOnce(async ({ beforePersistentEffect, prompter: stepPrompter }) => {
+        await beforePersistentEffect?.();
+        await stepPrompter?.confirm({ message: "Activate this saved sign-in?" });
+        return { ok: true, lines: ["Connected"], latencyMs: 1, modelRef: "fixture/default" };
       });
     const prompter = createWizardPrompter({}, { selectValues: ["fixture", "fixture"] });
+    vi.mocked(prompter.confirm).mockResolvedValue(true);
     vi.mocked(prompter.text).mockImplementation(async ({ navigation }) => {
       if (navigation?.canGoBack) {
         throw new WizardNavigationError("back");
@@ -200,6 +200,9 @@ describe("guided provider catalog", () => {
     ).resolves.toContain("Connected");
     expect(activate).toHaveBeenCalledTimes(2);
     expect(prompter.select).toHaveBeenCalledTimes(2);
+    expect(prompter.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ navigation: expect.objectContaining({ canGoBack: false }) }),
+    );
     expect(prompter.note).not.toHaveBeenCalled();
   });
 });

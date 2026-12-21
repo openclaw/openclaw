@@ -118,7 +118,7 @@ export async function runManualStage(params: {
     // Back on the provider's first question returns to the provider picker.
     const outcome = await runWizardStepWithBackFromFirstPrompt(
       params.prompter,
-      async (stepPrompter) =>
+      async (stepPrompter, lockBack) =>
         await withConsoleSubsystemsSuppressed(() =>
           params.activate({
             kind: candidate?.kind ?? "provider-auth",
@@ -128,6 +128,7 @@ export async function runManualStage(params: {
             surface: "cli",
             runtime: params.runtime,
             prompter: stepPrompter,
+            beforePersistentEffect: lockBack,
           }),
         ),
     );
