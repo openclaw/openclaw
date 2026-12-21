@@ -20,6 +20,7 @@ export function replaceGooglePartWithText(part: Record<string, unknown>, text: s
 export function serializeGoogleRequest(
   request: GoogleGenerateContentRequest,
   videoSlots: Record<string, unknown>[],
+  historicalAudio?: WeakSet<object>,
 ): string {
   let body = JSON.stringify(request);
   for (const slot of videoSlots.toReversed()) {
@@ -33,24 +34,19 @@ export function serializeGoogleRequest(
   if (bytes < GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
     return body;
   }
-  return fitGoogleAudioHistory(request, bytes);
+  return fitGoogleAudioHistory(request, bytes, historicalAudio);
 }
 
 function fitGoogleAudioHistory(
   request: GoogleGenerateContentRequest,
   initialBytes: number,
+  historicalAudio?: WeakSet<object>,
 ): string {
   let bytes = initialBytes;
   const turns = Array.isArray(request.contents) ? request.contents : [];
-  const completed = turns.findLastIndex(
-    (turn) =>
-      turn.role === "model" &&
-      Array.isArray(turn.parts) &&
-      !turn.parts.some((part) => isRecord(part) && part.functionCall),
-  );
   const omission = "(audio omitted: recording history limit reached)";
   const replacementBytes = Buffer.byteLength(JSON.stringify({ text: omission }));
-  for (const [index, turn] of turns.entries()) {
+  for (const turn of turns) {
     if (turn.role !== "user" || !Array.isArray(turn.parts)) {
       continue;
     }
@@ -63,7 +59,7 @@ function fitGoogleAudioHistory(
       ) {
         continue;
       }
-      if (index >= completed) {
+      if (!historicalAudio?.has(part)) {
         throw new Error(
           "Google's request size limit includes encoded audio and chat history. Send fewer or shorter recordings, or start a new chat.",
         );

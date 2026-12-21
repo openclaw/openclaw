@@ -1,7 +1,12 @@
 import type { Part } from "@google/genai";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
-import type { ProviderContext, ProviderModel, VideoContent } from "../provider-types.js";
+import {
+  isMediaUserMessage,
+  type ProviderContext,
+  type ProviderModel,
+  type VideoContent,
+} from "../provider-types.js";
 import {
   coerceTransportToolCallArguments,
   sanitizeTransportPayloadText,
@@ -64,9 +69,13 @@ export function projectGoogleMessages(params: {
   tools?: Tool[];
   replay: "signed-parts" | "managed";
   requiresToolCallSignature: boolean;
+  historicalAudio?: WeakSet<object>;
   videoPart?: (video: VideoContent) => GoogleContentPart;
 }): GoogleContent[] {
   const { model, messages: transformedMessages } = params;
+  const activeUser = params.historicalAudio
+    ? transformedMessages.findLast(isMediaUserMessage)
+    : undefined;
   const managed = params.replay === "managed";
   const sanitizeText = managed ? sanitizeTransportPayloadText : sanitizeSurrogates;
   const signature = managed ? sanitizeGeminiThoughtSignature : resolveThoughtSignature;
@@ -108,12 +117,11 @@ export function projectGoogleMessages(params: {
             params.videoPart?.(item) ?? { text: "(video omitted: native video slot unavailable)" }
           );
         }
-        return {
-          inlineData: {
-            mimeType: item.mimeType,
-            data: item.data,
-          },
-        };
+        const part = { inlineData: { mimeType: item.mimeType, data: item.data } };
+        if (item.type === "audio" && activeUser && msg !== activeUser && isMediaUserMessage(msg)) {
+          params.historicalAudio?.add(part);
+        }
+        return part;
       });
       const visibleParts =
         managed && !model.input.includes("image")

@@ -878,9 +878,10 @@ describe("google transport stream", () => {
     },
   );
 
-  it.each([true, false])(
-    "budgets encoded audio without splitting the current Google turn (history: %s)",
-    async (history) => {
+  it.each(["history", "consecutive", "batch", "tool continuation"] as const)(
+    "budgets encoded audio without splitting the current Google turn (%s)",
+    async (scenario) => {
+      const history = scenario === "history" || scenario === "consecutive";
       mockGoogleTextResponse();
       const clip = (byte: number, mib: number) => ({
         type: "audio" as const,
@@ -907,6 +908,38 @@ describe("google transport stream", () => {
             { role: "user", timestamp: 2, content: [prompt, current] },
           ]
         : [{ role: "user", timestamp: 0, content: [prompt, first, current] }];
+      if (scenario === "consecutive") {
+        messages.splice(1, 1);
+      }
+      if (scenario === "tool continuation") {
+        messages.push(
+          {
+            role: "assistant",
+            provider: "google",
+            model: "fixture",
+            api: "google-generative-ai",
+            timestamp: 3,
+            stopReason: "toolUse",
+            usage: createZeroUsageFixture(),
+            content: [{ type: "toolCall", id: "tool_1", name: "lookup", arguments: {} }],
+          },
+          {
+            role: "toolResult",
+            toolCallId: "tool_1",
+            toolName: "lookup",
+            timestamp: 4,
+            isError: false,
+            content: [{ type: "text", text: "ok" }],
+          },
+          { role: "user", timestamp: 5, runtimeContextCarrier: true, content: "runtime notice" },
+          {
+            role: "user",
+            timestamp: 6,
+            operatorMessage: { turnScoped: true },
+            content: "operator notice",
+          },
+        );
+      }
       const result = await runGeminiStreamResult({
         model: buildGeminiModel({
           provider: "clawrouter",

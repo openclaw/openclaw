@@ -12,6 +12,20 @@ export const PROVIDER_DEFERRED_TOOL_NAMES: unique symbol = Symbol("providerDefer
 export { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE };
 export const NATIVE_HISTORICAL_TOOL_CALL: unique symbol = Symbol("nativeHistoricalToolCall");
 
+export function isMediaUserMessage(message: {
+  role: string;
+  runtimeContextCarrier?: unknown;
+  runtimeContext?: unknown;
+  operatorMessage?: unknown;
+}): boolean {
+  return (
+    message.role === "user" &&
+    !message.runtimeContextCarrier &&
+    !message.runtimeContext &&
+    !message.operatorMessage
+  );
+}
+
 export function acceptsAudioBlocks(api: string | undefined): boolean {
   return (
     api === "openai-responses" ||
