@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { formatCliCommand } from "../cli/command-format.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { assertServiceInspectionFallbackAllowed } from "./service-inspection-error.js";
 import { GatewayServiceAuthorityError } from "./service-update-authority.js";
 import { resolveSystemdUserTransport } from "./systemd-user-transport.js";
@@ -12,6 +13,8 @@ type ContainerHost = {
 const PODMAN_CONTAINER_ENV = "/run/.containerenv";
 const DISTROBOX_PROFILE = "/etc/profile.d/distrobox_profile.sh";
 const HOST_ROOT = "/run/host";
+export const CONTAINER_SERVICE_DOCS_URL =
+  "https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx";
 
 function readToolboxName(): string | undefined {
   try {
@@ -42,14 +45,18 @@ function endpointSocket(entry: string): string | undefined {
   }
 }
 
+function assertInspectionFallbackAllowed(error: unknown) {
+  if (error instanceof GatewayServiceAuthorityError) {
+    throw error;
+  }
+  assertServiceInspectionFallbackAllowed(error);
+}
+
 async function probeTransport(env: NodeJS.ProcessEnv) {
   try {
     return await resolveSystemdUserTransport(env);
   } catch (error) {
-    if (error instanceof GatewayServiceAuthorityError) {
-      throw error;
-    }
-    assertServiceInspectionFallbackAllowed(error);
+    assertInspectionFallbackAllowed(error);
     return undefined;
   }
 }
@@ -115,21 +122,43 @@ export async function resolveContainerHostServiceBlock(params: {
   }
   const env = params.env ?? process.env;
   const host = detectServiceContainer(env);
-  if (!host || (await params.isInstalled?.()) || !(await reachesHostUserManager(env))) {
+  if (!host) {
     return undefined;
   }
   const noun = params.service === "gateway" ? "Gateway" : "Node";
-  const name = host.name ? ` "${host.name}"` : "";
+  const container = `the ${host.tool} container${host.name ? ` "${host.name}"` : ""}`;
+  const runHint =
+    params.service === "gateway"
+      ? `Run the Gateway in the container instead: ${formatCliCommand("openclaw gateway run", env)}`
+      : `Run the node in the container instead, with the same Gateway connection options: ${formatCliCommand("openclaw node run", env)}`;
+  const docsHint = `See ${CONTAINER_SERVICE_DOCS_URL}`;
+  let installed: boolean | undefined;
+  let inspectionFailure: { error: unknown } | undefined;
+  try {
+    installed = await params.isInstalled?.();
+  } catch (error) {
+    assertInspectionFallbackAllowed(error);
+    inspectionFailure = { error };
+  }
+  if (installed || !(await reachesHostUserManager(env))) {
+    return undefined;
+  }
+  if (inspectionFailure) {
+    return {
+      message:
+        `${noun} install skipped: OpenClaw is running inside ${container}, which shares the host's systemd user manager, ` +
+        `and couldn't check whether a ${noun} service is already installed.`,
+      hints: [`Details: ${formatErrorMessage(inspectionFailure.error)}`, runHint, docsHint],
+    };
+  }
   return {
     message:
-      `${noun} install blocked: OpenClaw is running inside the ${host.tool} container${name}. ` +
+      `${noun} install blocked: OpenClaw is running inside ${container}. ` +
       "This container shares the host's systemd user manager, so the service would run on the host, outside the container.",
     hints: [
-      params.service === "gateway"
-        ? `Run the Gateway in the container instead: ${formatCliCommand("openclaw gateway run", env)}`
-        : `Run the node in the container instead, with the same Gateway connection options: ${formatCliCommand("openclaw node run", env)}`,
+      runHint,
       "To run it as a service, install OpenClaw on the host and install the service there.",
-      "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+      docsHint,
     ],
   };
 }

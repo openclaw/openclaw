@@ -240,18 +240,50 @@ describe("resolveContainerHostServiceBlock", () => {
     new ServiceOwnershipRefusalError("systemd-manager-changed"),
     new GatewayServiceAuthorityError(new Error("service update stopped")),
     new CommandProcessCleanupError(),
-  ])("propagates $name during route selection and endpoint discovery", async (error) => {
-    resolveSystemdUserTransport.mockRejectedValueOnce(error);
-    await expect(block(distroboxTestEnv)).rejects.toBe(error);
+  ])(
+    "propagates $name during service inspection, route selection and endpoint discovery",
+    async (error) => {
+      await expect(
+        block(distroboxTestEnv, {
+          isInstalled: async () => {
+            throw error;
+          },
+        }),
+      ).rejects.toBe(error);
 
-    const env = {
-      ...distroboxTestEnv,
-      DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
+      resolveSystemdUserTransport.mockRejectedValueOnce(error);
+      await expect(block(distroboxTestEnv)).rejects.toBe(error);
+
+      const env = {
+        ...distroboxTestEnv,
+        DBUS_SESSION_BUS_ADDRESS: `${boxSessionBusAddress};${hostUserBusAddress}`,
+      };
+      resolveSystemdUserTransport
+        .mockResolvedValueOnce(await selectTestTransport(env))
+        .mockRejectedValueOnce(error);
+      await expect(block(env)).rejects.toBe(error);
+    },
+  );
+
+  it("reports an inconclusive existing-service check only where the host's manager answers", async () => {
+    const isInstalled = async () => {
+      throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
     };
-    resolveSystemdUserTransport
-      .mockResolvedValueOnce(await selectTestTransport(env))
-      .mockRejectedValueOnce(error);
-    await expect(block(env)).rejects.toBe(error);
+
+    const result = await block(distroboxTestEnv, { isInstalled });
+
+    expect(result?.message).toBe(
+      'Gateway install skipped: OpenClaw is running inside the distrobox container "dev-box", ' +
+        "which shares the host's systemd user manager, and couldn't check whether a Gateway service is already installed.",
+    );
+    expect(result?.hints).toEqual([
+      "Details: EACCES: permission denied",
+      "Run the Gateway in the container instead: openclaw gateway run",
+      "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+    ]);
+
+    setHostUserRuntime("private");
+    expect(await block(distroboxTestEnv, { isInstalled })).toBeUndefined();
   });
 
   it("allows installs when no user manager route is selected or only the machine route answers", async () => {
