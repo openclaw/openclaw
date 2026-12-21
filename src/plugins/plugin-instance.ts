@@ -470,8 +470,6 @@ export class PluginInstance {
     const lease = this.calls.get(token);
     const prepared =
       lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
-    // A child lease admitted while its parent call is still active descends
-    // from that admission: it keeps the parent's selected registry and frame.
     const descendant = lease !== undefined && this.activeCall(current) !== undefined;
     const fresh =
       call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
@@ -483,7 +481,6 @@ export class PluginInstance {
       throw new PluginInstanceUnavailableError(record.id);
     }
     if (redirected && lease) {
-      // Admitted reentry must inherit the registry this call was redirected to.
       lease.registry = registry;
     }
     if (held) {
