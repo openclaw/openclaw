@@ -349,7 +349,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     params.execOverrides.mode = resolveSessionPermissionExecMode({ mode: params.permissionMode });
   }
   const admittedEntry = runInput.sessionAdmission?.entry;
-  const entry = admittedEntry?.sessionId === sessionId ? admittedEntry : undefined;
+  const entry =
+    admittedEntry?.sessionId === sessionId ? admittedEntry : params.prefixWarmup?.sessionEntry;
   const promptAdditions =
     !runtime.pluginHarnessOwnsTransport &&
     params.sessionPersistence === "detached" &&
@@ -461,6 +462,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runCleanupSettlement: params.runCleanupSettlement,
     joinObservation: params.joinObservation,
     onMemoryFlushModelProgress: params.onMemoryFlushModelProgress,
+    prefixWarmup: params.prefixWarmup,
     permissionChange: input.permissionChange,
     admittedRunContext: params.admittedRunContext,
     startedAtMs: runInput.startedAtMs,

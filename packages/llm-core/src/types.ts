@@ -74,6 +74,8 @@ export interface StreamOptions {
   cacheRetentionDefault?: CacheRetention;
   promptCacheTtl?: "30m" | "12h";
   cachePrewarm?: true;
+  /** A speculative prompt warm-up: sent only to the local server process the host itself started. */
+  localPrefixWarmup?: true;
   sessionId?: string;
   requestId?: string;
   promptCacheKey?: string;

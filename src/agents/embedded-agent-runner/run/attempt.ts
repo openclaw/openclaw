@@ -48,6 +48,7 @@ import { prepareEmbeddedAttemptBootstrap } from "./attempt-bootstrap-prepare.js"
 import { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import { runEmbeddedAttemptExecutionPhase } from "./attempt-execution-phase.js";
 import { createEmbeddedAttemptExternalAbortController } from "./attempt-finalize.js";
+import { holdEmbeddedAttemptLocalModel } from "./attempt-local-model-hold.js";
 import { createEmbeddedAttemptPreparation } from "./attempt-preparation.js";
 import { createPromptBuildToolPolicy } from "./attempt-prompt-support.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
@@ -87,6 +88,7 @@ export async function runEmbeddedAttempt(
     model: input.modelId,
     cyberAccessProgram: input.cyberAccessProgram,
   });
+  const releaseLocalModel = holdEmbeddedAttemptLocalModel(input);
   try {
     const attempt = modelExecution
       ? {
@@ -119,6 +121,7 @@ export async function runEmbeddedAttempt(
   } finally {
     input.continuation = undefined;
     modelExecution?.release();
+    releaseLocalModel();
   }
 }
 
@@ -233,6 +236,7 @@ async function runEmbeddedAttemptOwned(
           assertActiveRun?.();
         },
         includeCodeModeSkills: true,
+        applySkillEnvironment: !params.prefixWarmup,
         attempt: params,
         effectiveWorkspace,
         sandbox,
@@ -529,6 +533,17 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      if (params.prefixWarmup) {
+        const session = preparedSessionRuntime.agentSession.activeSession;
+        await session.prompt(params.prompt, { expandPromptTemplates: false });
+        const reply = session.messages.at(-1);
+        if (reply?.role === "assistant" && reply.stopReason === "error") {
+          throw new Error(reply.errorMessage);
+        }
+        params.prefixWarmup.onSent();
+        params.abortSignal?.throwIfAborted();
+        throw new Error("prompt warm-up ended without its owner stopping the run");
+      }
       executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,

@@ -3,7 +3,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
 import type { Model } from "openclaw/plugin-sdk/llm";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-request-body.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
@@ -17,6 +17,7 @@ import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import {
+  attachModelProviderLocalService,
   buildGuardedModelFetch,
   buildProviderRequestDispatcherPolicyMock,
   ensureModelProviderLocalServiceMock,
@@ -42,6 +43,14 @@ const streaming: RequestInit = {
   body: '{"stream":true}',
 };
 const localModel = { ...model, provider: "local", baseUrl: "http://127.0.0.1:18000/v1" };
+const listens = ["--host", "127.0.0.1", "--port", "18000"];
+/** A model whose llama-server this Gateway starts with `args`. */
+function llama(args = listens, extra: { healthUrl?: string } = {}, baseUrl = localModel.baseUrl) {
+  return attachModelProviderLocalService(
+    { ...localModel, baseUrl },
+    { command: "/opt/llama/llama-server", args, ...extra },
+  );
+}
 const privateOrigin = "http://10.0.0.5:1234";
 const nat64Origin = "http://[64:ff9b:1::8.8.8.8]:1234";
 
@@ -236,6 +245,87 @@ describe("buildGuardedModelFetch", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  const notOwn = "the endpoint is not the managed server's own on this computer";
+  const notListened = "the endpoint is not the address and port the server's command line";
+  const proxied = "a proxy would carry it";
+  const elsewhere = "http://127.0.0.1:18001/v1/models";
+  const configuredProxy = () =>
+    buildProviderRequestDispatcherPolicyMock.mockReturnValue({ mode: "explicit-proxy" } as never);
+  it.each<[string, Model, string, (() => unknown)?, string?]>([
+    ["a cloud provider", model, "the model has no managed local server"],
+    ["another origin", llama(listens, { healthUrl: elsewhere }), notOwn, undefined, elsewhere],
+    ["a health URL elsewhere", llama(listens, { healthUrl: "http://[::1]:1/" }), notOwn],
+    ["a remote host", llama(["--host", "10.0.0.5"], {}, privateOrigin), notOwn],
+    ["another port", llama(["--host", "127.0.0.1", "--port", "1"]), notListened],
+    ["another host", llama(["--host", "0.0.0.0", "--port", "18000"]), notListened],
+    ["a default port", llama(["--host", "127.0.0.1"]), notListened],
+    ["a port named twice", llama([...listens, "--port=1"]), notListened],
+    ["a host named twice", llama(["--host=10.0.0.5", ...listens]), notListened],
+    ["a server not its own or busy", llama(), "this Gateway's own server is not running idle"],
+    ["a configured proxy", llama(), proxied, configuredProxy],
+    ["an env proxy", llama(), proxied, () => shouldUseEnvHttpProxyForUrlMock.mockReturnValue(true)],
+  ])("sends no prompt warm-up to or through %s", async (_, target, error, setup, url) => {
+    onTestFinished(() => void vi.unstubAllEnvs());
+    setup?.();
+    const send = buildGuardedModelFetch(target, undefined, { localPrefixWarmup: true });
+    await expect(send(url ?? `${target.baseUrl}/x`)).rejects.toThrow(`not sent: ${error}`);
+    expect(fetchWithSsrFGuardMock).not.toHaveBeenCalled();
+    expect(ensureModelProviderLocalServiceMock).toHaveBeenCalledTimes(
+      error.endsWith("idle") ? 1 : 0,
+    );
+  });
+
+  it.each([
+    ["gateway-only", undefined],
+    ["proxy", "A direct loopback connection is required"],
+    ["block", "blocked by proxy.loopbackMode"],
+  ])(
+    "leaves a warm-up under the managed proxy's %s mode to the loopback guard",
+    async (mode, no) => {
+      onTestFinished(() => void vi.unstubAllEnvs());
+      vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+      vi.stubEnv("OPENCLAW_PROXY_LOOPBACK_MODE", mode);
+      const guard = await vi.importActual<typeof import("../infra/net/fetch-guard.js")>(
+        "../infra/net/fetch-guard.js",
+      );
+      const sent = vi.fn(async () => new Response("ok"));
+      fetchWithSsrFGuardMock.mockImplementation((params) =>
+        guard.fetchConfiguredLocalOriginWithSsrFGuard({ ...params, fetchImpl: sent }),
+      );
+      ensureModelProviderLocalServiceMock.mockResolvedValue({ release: vi.fn() });
+      resolveProviderRequestPolicyConfigMock.mockReturnValue({ allowPrivateNetwork: true });
+      const target = llama();
+      const send = buildGuardedModelFetch(target, undefined, { localPrefixWarmup: true });
+      const reply = send(`${target.baseUrl}/x`);
+      await (no
+        ? expect(reply).rejects.toThrow(no)
+        : expect(reply).resolves.toBeInstanceOf(Response));
+      expect(sent).toHaveBeenCalledTimes(no ? 0 : 1);
+    },
+  );
+
+  it("sends a warm-up over direct loopback, unredirected and uncaptured, under a lease it can abort", async () => {
+    const target = llama();
+    const caller = new AbortController();
+    const send = (options?: { localPrefixWarmup: true }) =>
+      buildGuardedModelFetch(target, undefined, options)(target.baseUrl, { signal: caller.signal });
+    fetchWithSsrFGuardMock.mockImplementation(async () => ({ response: new Response("ok") }));
+    ensureModelProviderLocalServiceMock.mockResolvedValue({ release: vi.fn() });
+    await send({ localPrefixWarmup: true });
+    await send({ localPrefixWarmup: true });
+    await send();
+    const [warmup, second, ordinary] = fetchWithSsrFGuardMock.mock.calls.map(([params]) => params);
+    const direct = { requireDirectLoopback: true, configuredLocalOriginBaseUrl: target.baseUrl };
+    expect(warmup).toMatchObject({ maxRedirects: 0, capture: false, ...direct });
+    expect(ordinary).not.toHaveProperty("maxRedirects");
+    expect(ordinary).not.toHaveProperty("requireDirectLoopback");
+    expect(ordinary.capture).toMatchObject({ meta: { provider: "local" } });
+    ensureModelProviderLocalServiceMock.mock.calls[0]?.[3].abort();
+    expect([warmup.init.signal.aborted, second.init.signal.aborted]).toEqual([true, false]);
+    caller.abort();
+    expect(second.init.signal.aborted).toBe(true);
+  });
+
   it.each([
     ["caps model metadata", undefined, false, MAX_TIMER_TIMEOUT_MS],
     ["combines an explicit timeout with caller abort", 750, true, 750],
@@ -257,6 +347,7 @@ describe("buildGuardedModelFetch", () => {
       target,
       undefined,
       caller ? combinedController.signal : timeoutController.signal,
+      undefined,
     );
     expect(latestGuardedFetchParams().timeoutMs).toBe(expected);
     expect(latestGuardedFetchParams().signal).toBe(signal);

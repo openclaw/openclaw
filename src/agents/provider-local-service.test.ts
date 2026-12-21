@@ -6,7 +6,6 @@ import net from "node:net";
 import path from "node:path";
 import { setTimeout as waitForProcessTick } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
-import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -34,6 +33,7 @@ import {
   getManagedProviderLocalServiceDiagnosticsForTest,
   stopManagedProviderLocalServices,
 } from "./provider-local-service.js";
+import { withSpawnReadyHealthProbe } from "./provider-local-service.spawn-probe.test-support.js";
 import {
   createProviderLocalServiceTestFixture,
   ONE_SHOT_HOST_READY_KIND,
@@ -155,44 +155,6 @@ async function waitForProbeFailure(url: string): Promise<void> {
   await expect
     .poll(async () => !(await fetch(url).catch(() => null)), { timeout: 2_000, interval: 50 })
     .toBe(true);
-}
-
-async function withSpawnReadyHealthProbe<T>(run: () => Promise<T>): Promise<T> {
-  const realFetch = globalThis.fetch;
-  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    try {
-      return await realFetch(input, init);
-    } catch (initialError) {
-      const requestUrl = input instanceof Request ? input.url : input.toString();
-      const spawned = getManagedProviderLocalServiceDiagnosticsForTest().some(
-        (diagnostics) => diagnostics.healthUrl === requestUrl && diagnostics.pid !== undefined,
-      );
-      if (!spawned || init?.signal?.aborted) {
-        throw initialError;
-      }
-
-      const deadline = Date.now() + 1_000;
-      let latestError = initialError;
-      while (Date.now() < deadline) {
-        await waitForProcessTick(5);
-        try {
-          return await realFetch(input, init);
-        } catch (error) {
-          latestError = error;
-          if (init?.signal?.aborted) {
-            break;
-          }
-        }
-      }
-      throw latestError;
-    }
-  });
-
-  try {
-    return await run();
-  } finally {
-    fetchSpy.mockRestore();
-  }
 }
 
 describe("provider local service", () => {
@@ -329,24 +291,21 @@ describe("provider local service", () => {
     );
   });
 
-  it("caps oversized local service idle stop timers", async () => {
-    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+  it("keeps a service with an oversized idle stop time running", async () => {
     const port = await fixture.claimPort();
+    const healthUrl = `http://127.0.0.1:${port}/v1/models`;
     const model = serviceModel(
       port,
       "local-huge-idle",
       localService(port, { idleStopMs: Number.MAX_SAFE_INTEGER }),
     );
+    const lease = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
 
-    try {
-      const lease = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    expectDefined(lease, "Expected local service lease").release();
 
-      expectDefined(lease, "Expected local service lease").release();
-
-      expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), MAX_TIMER_TIMEOUT_MS);
-    } finally {
-      setTimeoutSpy.mockRestore();
-    }
+    // Node fires a timer longer than its maximum delay after 1 ms.
+    await waitForProcessTick(100);
+    expect((await fetch(healthUrl)).ok).toBe(true);
   });
 
   it("sends provider request headers on local service health probes", async () => {
@@ -1104,6 +1063,65 @@ describe("provider local service", () => {
       childPid ??= await readPidFile(pidPath).catch(() => undefined);
       killPidIfAlive(childPid);
       await closeServer(server);
+    }
+  });
+
+  it("stops a prompt warm-up when a request takes a lease while it holds one", async () => {
+    const port = await fixture.claimPort();
+    const reconcile = vi.fn(async () => undefined);
+    const model = attachModelProviderRuntimePluginHandle(
+      serviceModel(port, "local-warmup", localService(port, { idleStopMs: 60_000 })),
+      { plugin: { reconcileLocalService: reconcile } } as never,
+    );
+    const start = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    expectDefined(start, "Expected start lease").release();
+    const abort = vi.fn();
+    const warmup = await ensureModelProviderLocalService(model, undefined, undefined, { abort });
+    expect(warmup).toBeDefined();
+    // Only the start reconciled the server: a warm-up changes nothing on it.
+    expect(reconcile).toHaveBeenCalledOnce();
+    const request = await ensureModelProviderLocalService(model);
+    expect(abort).toHaveBeenCalledOnce();
+    [warmup, request].forEach((lease) => lease?.release());
+    (await ensureModelProviderLocalService(model))?.release();
+    expect(abort).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "no process runs",
+    "a lease is out",
+    "the server runs outside this Gateway",
+    "its process fails its health check",
+    "its health check redirects",
+  ])("gives a prompt warm-up no lease and starts nothing when %s", async (state) => {
+    const external = state.endsWith("Gateway")
+      ? http.createServer((_, res) => res.end())
+      : undefined;
+    const later = state.endsWith("check") ? 503 : state.endsWith("redirects") ? 307 : 200;
+    const unhealthy = later !== 200;
+    const port = external ? await listen(external) : await fixture.claimPort();
+    const starts = path.join(tempDirs.make("openclaw-local-service-"), "starts.txt");
+    // Answers the start's check; an unhealthy server fails or redirects every later one.
+    const script = `let n=0;require("node:fs").appendFileSync(${JSON.stringify(starts)},"s");require("node:http").createServer((q,s)=>{if(q.url!=="/ok"&&++n>1){s.statusCode=${later};s.setHeader("location","/ok")}s.end("ok")}).listen(${port},"127.0.0.1");`;
+    const model = serviceModel(port, "local-warmup", scriptService(port, script));
+    const held =
+      state === "no process runs"
+        ? undefined
+        : await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    if (external || unhealthy) {
+      held?.release();
+    }
+    try {
+      const warmup = ensureModelProviderLocalService(model, undefined, undefined, {
+        abort: vi.fn(),
+      });
+      await expect(warmup).resolves.toBeUndefined();
+      const started = await fs.readFile(starts, "utf8").catch(() => "");
+      expect(started).toBe(state === "a lease is out" || unhealthy ? "s" : "");
+    } finally {
+      held?.release();
+      external?.closeAllConnections();
+      await (external && closeServer(external));
     }
   });
 });

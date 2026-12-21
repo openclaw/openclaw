@@ -17,7 +17,7 @@ title: "Local model services"
 4. On a failed check, OpenClaw reuses its live managed process if another request still holds a lease on that process and no startup or stop is in progress. Otherwise, it restarts an unhealthy managed process or spawns `command` with `args`.
 5. OpenClaw polls the health endpoint until `readyTimeoutMs` expires.
 6. The request goes through the normal model or embedding transport.
-7. If OpenClaw started the process and `idleStopMs` is set, it stops the process after the last in-flight request has been idle that long.
+7. If OpenClaw started the process, it stops it after the unload time has passed with no requests or agent replies using it (see [Unloading idle models](#unloading-idle-models)).
 
 OpenClaw does not install launchd, systemd, Docker, or any daemon for this. The server is a plain child process of whichever OpenClaw process first needed it.
 
@@ -71,6 +71,107 @@ Do not copy a generated command path between machines. Run llama.cpp setup on
 each Gateway host so OpenClaw selects and verifies the matching platform build.
 See [llama.cpp Provider](/plugins/llama-cpp).
 
+Setup leaves `idleStopMs` unset so `models.localModels` applies. An existing
+`idleStopMs` from an earlier setup is kept and still takes precedence.
+
+## Unloading idle models
+
+```json5
+{
+  models: {
+    localModels: {
+      // Load a chat's model when the chat opens. Default: true for both.
+      preloadOnChatOpen: { pluggedIn: true, onBattery: true },
+      // 0 never unloads. Defaults: pluggedIn 0, onBattery 600000 (10 minutes).
+      unloadAfterMs: { pluggedIn: 0, onBattery: 600000 },
+    },
+  },
+}
+```
+
+- The timer starts once no request or agent reply is using the server. A reply
+  holds its model across tool calls, but not while it waits for an approval.
+- A provider's `localService.idleStopMs` overrides this setting for that provider.
+- Setting and power-source changes apply to idle servers within a minute, and
+  time asleep counts.
+- Power source comes from `/sys/class/power_supply` on Linux, `pmset` on macOS,
+  and the AC line status on Windows. Unknown counts as plugged in.
+
+With `preloadOnChatOpen` on, OpenClaw loads a chat's model before you send
+anything: when you open the chat, come back to it (its tab or window shows
+again), focus the window that shows it, or choose a model for a chat that's on
+screen. The Control UI's New chat page does the same when it shows, when you
+come back to it or focus its window, and when you choose a model or agent there,
+with the model you picked or the agent's default, unless the new chat would run
+on another computer or in a hosted environment. OpenClaw starts the
+model's server; the load itself sends it no chat request. A server that loads its model at
+start, such as `llama-server -m`, is then ready. When the server is a llama.cpp
+router (`--models-preset`, as llama.cpp setup writes it) on this computer's
+loopback address, OpenClaw also asks it to load the chat's model
+(`POST /models/load`), then waits until the router reports the model loaded
+(`GET /props?model=`). The two requests together get as long as the server's
+start may take (`localService.readyTimeoutMs`), counted from the load request.
+OpenClaw doesn't read or change the router's preset or any model file for this. A message you send while that model loads
+waits for the same load. Other servers that load a model only when a request
+names it start without the model.
+
+The unload countdown starts once the server
+is ready, and for the router once the model is loaded; a load that the router
+refuses or that fails does not count as loaded.
+
+After the New chat page's preload has loaded the model on a llama.cpp server
+that this Gateway started, OpenClaw sends that server one request with the
+tools and system prompt it expects the new chat's first message to carry, a
+one-character user turn and a limit of one output token, and discards the
+answer. Your first message then reuses that part of the server's prompt cache.
+The request is a guess: the server reuses only the part that matches your
+message's own prompt, which OpenClaw builds and sends the same way with or
+without it. The request goes only to the server process this Gateway started,
+on this computer's loopback address, stores no chat, transcript or usage, and
+stops when a message for that server starts. OpenClaw sends none when preparing
+it would do more than read: when a plugin hook would see the request, when the
+agent's workspace folder doesn't exist yet, when the chat would run in a
+sandbox, or when an MCP or LSP server is configured.
+
+OpenClaw finds the model as the chat's next reply would: the model picked for
+the chat, else the one its parent chat picked, else the agent's default. It
+preloads it when that reply would use a server OpenClaw manages on this
+computer, and skips:
+
+- chats whose replies run in ACP or another harness, such as Codex, including
+  the harness you pick with a model on the New chat page;
+- a model that your operator role can't use (`gateway.roles` model policy), as
+  your messages couldn't use it either;
+- a chat with no model of its own while `channels.modelByChannel` has a route
+  for the channel its next reply comes from (the Control UI's, or the channel
+  the chat delivers to), because the route can choose another model;
+- chats in a device folder or a cloud repository workspace, and every chat
+  while `cloudWorkers` is configured;
+- a model chosen automatically, such as a fallback after an error;
+- providers that send an API key, other credentials or headers, or set a
+  `request` option other than `allowPrivateNetwork` (`auth`, `tls`, `proxy`);
+  the no-auth marker `apiKey: "custom-local"` sends no key and preloads;
+- a model with its own `baseUrl`;
+- a provider with `request.allowPrivateNetwork: false`, because the chat's own
+  requests can't reach a server on this computer then;
+- a provider whose health check (`localService.healthUrl`, or the server's
+  `/models` without one) is not on this computer's loopback address;
+- a model that the llama.cpp router's preset doesn't list yet, such as one added
+  to the provider after setup: a preload never changes the preset, so the model
+  loads with its first message.
+
+The preload's health checks and its requests to the router follow no redirect,
+and a redirect counts as a failure. A running server that fails its health
+check keeps running, and the preload loads nothing into it. One preload
+runs at a time; the newest chat shown meanwhile is preloaded after it if a
+client still shows it then, and the chats shown before that one are skipped.
+If you leave the New chat page or hide its tab while its preload waits, that
+preload is skipped; one that has already started keeps running. A chat that waits for its preload uses
+the settings of the moment its preload starts, so turning `preloadOnChatOpen`
+off meanwhile skips it. A preload stops when the Gateway starts to close. A
+server that is already running restarts its unload countdown, and the router is
+asked for the model again.
+
 ## Config shape
 
 ```json5
@@ -122,7 +223,7 @@ During `memory_search`, managed embedding startup uses `readyTimeoutMs` instead 
 | `env`            | no       | Environment variables merged over the OpenClaw process environment.                                                                  |
 | `healthUrl`      | no       | Readiness URL. Defaults to `baseUrl` with `/models` appended (`http://127.0.0.1:8000/v1` becomes `http://127.0.0.1:8000/v1/models`). |
 | `readyTimeoutMs` | no       | Startup readiness deadline. Default: `120000`.                                                                                       |
-| `idleStopMs`     | no       | Idle shutdown delay for an OpenClaw-started process. `0` or omitted keeps it alive until OpenClaw exits.                             |
+| `idleStopMs`     | no       | Idle shutdown delay for an OpenClaw-started process. `0` keeps it alive until OpenClaw exits. Omitted: `models.localModels` decides. |
 
 ## llmman example
 

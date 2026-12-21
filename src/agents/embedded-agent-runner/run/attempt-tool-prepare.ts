@@ -474,6 +474,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
             resolveWebSearchRoute().kind === "managed";
         },
         ...toolFacts,
+        unstoredSessionEntry: attempt.prefixWarmup?.sessionEntry,
         githubPublicationConfigurationAware:
           !isRawModelRun && attempt.operation !== "settled-tool-finalization" ? true : undefined,
         abortSignal,

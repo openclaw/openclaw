@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { configureAiTransportHost, getAiTransportHost } from "../host.js";
+import { streamSimpleOpenAICompletions } from "../providers/openai-completions.js";
 import type { Context, SimpleStreamOptions } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
 import {
@@ -62,6 +64,43 @@ const readUsage = {
   total_tokens: 1001,
   prompt_tokens_details: { cached_tokens: 990 },
 };
+
+it("sends a local prefix warm-up only through the managed Chat Completions fetch and drops its reply", async () => {
+  const options = { apiKey: "test-key", localPrefixWarmup: true, streaming: false } as const;
+  const tool = {
+    name: "count",
+    description: "Count",
+    parameters: { type: "object", properties: {} },
+  };
+  const context = { ...replyContext(), tools: [tool] } as Context;
+  const unmanaged = makeCompletionsModel({ baseUrl: "http://127.0.0.1:9/v1" });
+  const direct = await collectStream(streamSimpleOpenAICompletions(unmanaged, context, options));
+  expect(direct.result.errorMessage).toBe("A local prefix warm-up needs the managed transport");
+  const host = getAiTransportHost();
+  const sent: unknown[] = [];
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: (_model, _timeout, fetchOptions) => async (input, init) => {
+      sent.push(new Request(input, init).url, fetchOptions);
+      const call = { id: "call-1", type: "function", function: { name: "count", arguments: "{}" } };
+      const message = { role: "assistant", content: "A", tool_calls: [call] };
+      return Response.json({ choices: [{ index: 0, message }], usage: readUsage });
+    },
+  });
+  try {
+    const native = makeCompletionsModel({ reasoning: true });
+    const stream = createOpenAICompletionsTransportStreamFn()(native, context, options);
+    const { events, result } = await collectStream(stream);
+    expect(result).toMatchObject({ content: [], stopReason: "stop" });
+    expect(events.map((event) => event.type)).toEqual(["start", "done"]);
+  } finally {
+    configureAiTransportHost(host);
+  }
+  expect(sent).toEqual([
+    "https://api.openai.com/v1/chat/completions",
+    expect.objectContaining({ localPrefixWarmup: true }),
+  ]);
+});
 
 it("prewarms with a one-token output cap, also over a cap replayed by onPayload", async () => {
   const { request, result } = await send(

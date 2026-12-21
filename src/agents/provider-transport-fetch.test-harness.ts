@@ -74,6 +74,7 @@ const {
 vi.mock("../infra/net/fetch-guard.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/net/fetch-guard.js")>()),
   fetchWithSsrFGuard: fetchWithSsrFGuardMock,
+  fetchConfiguredLocalOriginWithSsrFGuard: fetchWithSsrFGuardMock,
   withTrustedEnvProxyGuardedFetchMode: withTrustedEnvProxyGuardedFetchModeMock,
 }));
 
@@ -82,7 +83,8 @@ vi.mock("../infra/net/proxy-env.js", async (importOriginal) => ({
   shouldUseEnvHttpProxyForUrl: shouldUseEnvHttpProxyForUrlMock,
 }));
 
-vi.mock("./provider-local-service.js", () => ({
+vi.mock("./provider-local-service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./provider-local-service.js")>()),
   ensureModelProviderLocalService: ensureModelProviderLocalServiceMock,
 }));
 
@@ -95,7 +97,9 @@ vi.mock("./provider-request-config.js", () => ({
 }));
 
 const { buildGuardedModelFetch } = await import("./provider-transport-fetch.js");
+const { attachModelProviderLocalService } = await import("./provider-local-service.js");
 export {
+  attachModelProviderLocalService,
   buildGuardedModelFetch,
   buildProviderRequestDispatcherPolicyMock,
   ensureModelProviderLocalServiceMock,

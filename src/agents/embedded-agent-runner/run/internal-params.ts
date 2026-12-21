@@ -75,6 +75,12 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;
   disableToolSearch?: true;
+  /**
+   * A prompt warm-up: the attempt sends its tools and system prompt with a stub user turn as a
+   * one-token cache prewarm, calls `onSent`, and never starts a turn. `sessionEntry` is the row
+   * its chat would get: the tools that read the stored row read it instead.
+   */
+  prefixWarmup?: { onSent: () => void; sessionEntry: InternalSessionEntry };
   sessionReadScopeKey?: string;
   requestedRouteResolution?: ModelFallbackRouteResolution;
   onCompactionRequestBudget?: (
@@ -118,6 +124,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "prefixWarmup"
     | "beforeRecoveryCompaction"
   > & {
     resumeAfterEngineCompaction?: true;

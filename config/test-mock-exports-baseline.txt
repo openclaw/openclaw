@@ -1601,7 +1601,6 @@
 ["src/agents/provider-auth-aliases.test.ts","../plugins/plugin-metadata-snapshot.js","0372ba17b08ee83a25d613f8bf34fbb8b050e30e5dba7b1a03fd61728665eee7",1]
 ["src/agents/provider-auth-aliases.test.ts","../plugins/provider-runtime.js","04079a77318ca366326f32c76622c3776268d9bb8fe6a86998df903a1fe07189",1]
 ["src/agents/provider-stream.lifecycle.test.ts","../plugins/provider-runtime.js","2686ed92be611b6a955ae8dbe6b3cd25c17ccd349b62a8f15e1c0d9c366e2bdd",1]
-["src/agents/provider-transport-fetch.test-harness.ts","./provider-local-service.js","be31ff6f18dbd741d5ff203c85791722674fab77938b0aaccc73f2a2a5591c30",1]
 ["src/agents/provider-transport-fetch.test-harness.ts","./provider-request-config.js","24d35f7885cfc6b423329ded55bdb3c7f48fc417872f195362ecc0a2a49fb05b",1]
 ["src/agents/runtime-plan/build.test.ts","../../plugins/provider-hook-runtime.js","74233f37abbcf27cfd092412662f193407bfdd8a137859b7c8a874c4c4bcc7dd",1]
 ["src/agents/runtime-plan/prepare-auth.ambient-credential.test.ts","../../plugins/provider-runtime.js","4df1a3a9e25853b4c93bc1150917fd820f13d54fc42a163ebd16f26931d159f7",1]

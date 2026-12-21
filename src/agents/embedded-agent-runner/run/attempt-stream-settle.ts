@@ -91,6 +91,7 @@ import {
 } from "./compaction-retry-aggregate-timeout.js";
 import { selectCompactionTimeoutSnapshot } from "./compaction-timeout.js";
 import { materializeProviderContext } from "./images.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
 import { wrapStreamFnWithProviderReviewContinuation } from "./provider-review-continuation.js";
@@ -372,7 +373,7 @@ export async function settleEmbeddedAttemptStream(input: {
 
 export async function prepareEmbeddedAttemptTransport(input: {
   assertCronRootCurrent?: () => void;
-  attempt: EmbeddedRunAttemptParams;
+  attempt: EmbeddedRunAttemptParams & Pick<EmbeddedRunAttemptInternalParams, "prefixWarmup">;
   session: AgentSession;
   settingsManager: SettingsManager;
   providerThinkingLevel: ProviderThinkLevel | undefined;
@@ -643,8 +644,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       ...(attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
         : {}),
-      ...(attempt.sessionForkRequest?.cachePrewarm ? { cachePrewarm: true as const } : {}),
+      ...(attempt.sessionForkRequest?.cachePrewarm || attempt.prefixWarmup
+        ? { cachePrewarm: true as const }
+        : {}),
     };
+    if (attempt.prefixWarmup && model.api !== "openai-completions") {
+      throw new Error(`A prompt warm-up cannot use the ${model.api} API`);
+    }
     return withGuardedFetchBeforeRequest(assertAccessCurrent, () =>
       boundaryStreamFn(model, context, providerOptions),
     );
@@ -827,6 +833,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
     const providerOptions = { ...options, openclawThinkingExplicit: attempt.thinkingExplicit };
     return configuredStream(model, context, providerOptions);
   });
+  if (attempt.prefixWarmup) {
+    const send = session.agent.streamFn;
+    session.agent.streamFn = (model, context, options) =>
+      send(model, context, { ...options, localPrefixWarmup: true });
+  }
   return {
     supportsNativeAudio,
     serverToolClearingEnabled,

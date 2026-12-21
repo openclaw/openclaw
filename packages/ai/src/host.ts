@@ -114,6 +114,8 @@ type AnthropicInlineContentNormalizer = (
 ) => Promise<AiInlineContentBlock[]>;
 
 export type ModelFetchOptions = {
+  /** StreamOptions.localPrefixWarmup: the host fails the request unsent unless its checks hold. */
+  localPrefixWarmup?: true;
   sanitizeSse?: boolean;
   onSseComment?: () => void;
   formatJsonSseData?: (data: string) => string;

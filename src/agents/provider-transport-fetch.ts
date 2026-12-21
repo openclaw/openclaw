@@ -11,6 +11,7 @@ import {
   parseStrictFiniteNumber,
 } from "@openclaw/normalization-core/number-coercion";
 import {
+  fetchConfiguredLocalOriginWithSsrFGuard,
   isManagedProxyActive,
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
@@ -42,8 +43,15 @@ import {
   getLocalServiceDiagnosticTail,
 } from "./provider-local-service-diagnostics.js";
 import { withLocalServiceResponseDiagnostics } from "./provider-local-service-response.js";
-import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
-import { ensureModelProviderLocalService } from "./provider-local-service.js";
+import {
+  isLoopbackProviderBaseUrl,
+  type ProviderLocalServiceLease,
+} from "./provider-local-service-target.js";
+import {
+  ensureModelProviderLocalService,
+  getModelProviderLocalService,
+  resolveHealthUrl,
+} from "./provider-local-service.js";
 import {
   resolveProviderTransportSsrFPolicy,
   withModelProviderNetworkRemediation,
@@ -252,6 +260,39 @@ function buildManagedResponse(
   return new Response(wrappedBody, response);
 }
 
+/**
+ * Why a prompt warm-up may not go to `url`; undefined when `url` is, on this computer, the
+ * address and port the model's own managed server is started to listen on. A cloud, remote or
+ * user-run endpoint, a proxy in front of the server, or a server left to its default listener
+ * is not shown to be that process.
+ */
+function describePrefixWarmupRouteMismatch(model: Model, url: string): string | undefined {
+  const service = getModelProviderLocalService(model);
+  if (!service) {
+    return "the model has no managed local server";
+  }
+  const endpoint = URL.parse(url);
+  if (
+    !endpoint ||
+    endpoint.origin !== URL.parse(model.baseUrl)?.origin ||
+    endpoint.origin !== URL.parse(resolveHealthUrl(service, model.baseUrl))?.origin ||
+    !isLoopbackProviderBaseUrl(endpoint.origin)
+  ) {
+    return "the endpoint is not the managed server's own on this computer";
+  }
+  const args = service.args ?? [];
+  const names = (option: string, expected: string) => {
+    const values = args.flatMap((arg, index) =>
+      arg.split("=")[0] === option ? [arg === option && args[index + 1]] : [],
+    );
+    return values.length === 1 && values[0] === expected;
+  };
+  const port = endpoint.port || (endpoint.protocol === "https:" ? "443" : "80");
+  return names("--port", port) && names("--host", endpoint.hostname.replace(/^\[|\]$/g, ""))
+    ? undefined
+    : "the endpoint is not the address and port the server's command line listens on";
+}
+
 function resolveModelRequestPolicy(model: Model) {
   const debugProxy = resolveEnabledDebugProxySettings();
   const usesHttps = URL.parse(model.baseUrl)?.protocol === "https:";
@@ -337,9 +378,18 @@ export function buildGuardedModelFetch(
         signal: request.signal,
         ...(request.body ? ({ duplex: "half" } as const) : {}),
       } satisfies RequestInit & { duplex?: "half" });
-    const baseInit =
+    const requestBaseInit =
       requestInit ??
       (swappedEgress.headers && init ? { ...init, headers: swappedEgress.headers } : init);
+    const warmupStop = options?.localPrefixWarmup ? new AbortController() : undefined;
+    const baseInit = warmupStop
+      ? {
+          ...requestBaseInit,
+          signal: AbortSignal.any(
+            [warmupStop.signal, requestBaseInit?.signal].filter((signal) => signal != null),
+          ),
+        }
+      : requestBaseInit;
     const baseSignal = baseInit?.signal ?? undefined;
     const timeoutSignal =
       requestTimeoutMs === undefined
@@ -352,13 +402,16 @@ export function buildGuardedModelFetch(
     const guardedFetchOptions = {
       url,
       init: baseInit,
-      capture: {
-        meta: {
-          provider: model.provider,
-          api: model.api,
-          model: model.id,
-        },
-      },
+      capture: warmupStop
+        ? (false as const)
+        : {
+            meta: {
+              provider: model.provider,
+              api: model.api,
+              model: model.id,
+            },
+          },
+      ...(warmupStop ? { maxRedirects: 0 } : {}),
       dispatcherPolicy,
       ...(proxyEnv ? { proxyEnv } : {}),
       timeoutMs: requestTimeoutMs,
@@ -381,11 +434,23 @@ export function buildGuardedModelFetch(
         `policy=${policy ? "custom" : "default"}${diagnosticContext}`,
     );
     try {
+      if (warmupStop) {
+        const refusal =
+          describePrefixWarmupRouteMismatch(model, url) ??
+          (dispatcherPolicy || useEnvProxy ? "a proxy would carry it" : undefined);
+        if (refusal) {
+          throw new Error(`Prompt warm-up not sent: ${refusal}`);
+        }
+      }
       localServiceLease = await ensureModelProviderLocalService(
         model,
         rawHeaders,
         localServiceSignal,
+        warmupStop && { abort: () => warmupStop.abort() },
       );
+      if (warmupStop && !localServiceLease) {
+        throw new Error("Prompt warm-up not sent: this Gateway's own server is not running idle");
+      }
       const wait = waitForOrdinaryProviderSend(
         model,
         rawHeaders,
@@ -395,11 +460,17 @@ export function buildGuardedModelFetch(
       if (wait) {
         await wait;
       }
-      result = await fetchWithProviderHttpGuard(
-        useEnvProxy
-          ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
-          : guardedFetchOptions,
-      );
+      result = warmupStop
+        ? await fetchConfiguredLocalOriginWithSsrFGuard({
+            ...guardedFetchOptions,
+            configuredLocalOriginBaseUrl: model.baseUrl,
+            requireDirectLoopback: true,
+          })
+        : await fetchWithProviderHttpGuard(
+            useEnvProxy
+              ? withTrustedEnvProxyGuardedFetchMode(guardedFetchOptions)
+              : guardedFetchOptions,
+          );
     } catch (error) {
       const remediatedError = withModelProviderNetworkRemediation(
         await attachLocalServiceDiagnostics(error, localServiceLease, localServiceSignal),

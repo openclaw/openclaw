@@ -80,6 +80,7 @@ import {
 } from "./incognito-control-view.tsx";
 import { restoredInstantThreadPage } from "./instant-thread-restore.ts";
 import type { NewSessionRouteData } from "./location.ts";
+import { createNewChatShownSignal } from "./new-chat-shown.ts";
 import {
   NewSessionPageOwner,
   type NewSessionPageProps,
@@ -434,6 +435,23 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
       preparation.dispose();
       if (owner.titlePreparation === preparation) {
         owner.titlePreparation = undefined;
+      }
+    };
+  });
+  onSettled(() => {
+    const shown = createNewChatShownSignal(() => ({
+      context: owner.context,
+      data: owner.data,
+      place: owner.place,
+      submission: owner.submission,
+      ready: owner.readyToShowNewChat(),
+    }));
+    owner.newChatShown = shown;
+    shown.synchronize();
+    return () => {
+      shown.dispose();
+      if (owner.newChatShown === shown) {
+        owner.newChatShown = undefined;
       }
     };
   });

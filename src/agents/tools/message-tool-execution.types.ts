@@ -12,6 +12,8 @@ import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 export type MessageToolOptions = {
+  /** The row of a chat that is not stored yet: read in place of the session store. */
+  unstoredSessionEntry?: import("../../config/sessions/types.js").SessionEntry;
   onAvailability?: (available: boolean) => void;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "telegramPostingRestrictions">;

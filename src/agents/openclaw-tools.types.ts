@@ -72,6 +72,7 @@ export type OpenClawSharedToolsOptions = {
   fixedToolListing?: boolean;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;
+  unstoredSessionEntry?: import("./tools/message-tool-execution.types.js").MessageToolOptions["unstoredSessionEntry"];
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;

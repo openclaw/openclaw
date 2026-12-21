@@ -12,9 +12,18 @@ import {
   modelProviderErrorMessage,
   runModelProviderApiKeyMutation,
   runModelProviderDefaultsMutation,
+  runModelProviderGlobalMutation,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
+import type { DefaultsDraft } from "./data.ts";
+import {
+  applyLocalModelChange,
+  localModelPatch,
+  readLocalModelSettings,
+  readProviderUnloadOverrides,
+  type LocalModelChange,
+} from "./local-models.ts";
 import { openModelProviderChat } from "./login-start-chat.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { profileIdentity } from "./profiles-view.tsx";
@@ -325,6 +334,66 @@ export function createModelProviderConfigActions(deps: {
     }
   }
 
+  function stageDefaults(
+    configured: DefaultsDraft,
+    patch: Partial<DefaultsDraft>,
+    field: ModelDefaultsSaveField = "defaults",
+  ) {
+    state.defaultsDraft = {
+      ...(state.defaultsDraft ?? configured),
+      ...patch,
+    };
+    setMessage("defaults", null);
+    void saveDefaults(field);
+  }
+
+  // A pending write lapses with its connection; agent switches keep it (the setting is global).
+  function pendingLocalModelChange(): LocalModelChange | null {
+    const pending = state.localModelChange;
+    return pending && gateway.isCurrent(pending.scope) ? pending.change : null;
+  }
+
+  async function changeLocalModel(change: LocalModelChange) {
+    const scope = gateway.capture();
+    if (!scope || pendingLocalModelChange()) {
+      return;
+    }
+    state.localModelChange = { change, scope };
+    setMessage("localModels", null);
+    await runModelProviderGlobalMutation(
+      context,
+      gateway,
+      {
+        busy: Boolean(state.busy.localModels),
+        isCurrentAgent: () => pendingLocalModelChange() === change,
+        setBusy: (busy) => setBusy("localModels", busy),
+        setMessage: (message) => setMessage("localModels", message),
+      },
+      { raw: localModelPatch(change), note: t("modelProviders.notes.localModels") },
+    );
+    if (state.localModelChange?.change === change) {
+      state.localModelChange = null;
+    }
+  }
+
+  function localModelsView(page: {
+    defaultsMutationBlockedReason: string | null;
+    configBusy: boolean;
+  }) {
+    const config = mutations.configObject();
+    const saving = pendingLocalModelChange();
+    return {
+      settings: applyLocalModelChange(readLocalModelSettings(config), saving),
+      providerOverrides: readProviderUnloadOverrides(config),
+      saving,
+      pending: config === null,
+      disabled: page.defaultsMutationBlockedReason !== null || page.configBusy,
+      title: page.defaultsMutationBlockedReason,
+      message: state.messages.localModels,
+      onChange: (change: LocalModelChange) => void changeLocalModel(change),
+    };
+  }
+
   const addProviderActions = {
     onAddProviderToggle: () => {
       state.addProvider = null;
@@ -379,5 +448,5 @@ export function createModelProviderConfigActions(deps: {
     },
   };
 
-  return { closeKeyEditor, mutateApiKey, saveDefaults, addProviderActions };
+  return { closeKeyEditor, mutateApiKey, stageDefaults, localModelsView, addProviderActions };
 }
