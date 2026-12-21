@@ -17,6 +17,14 @@ import { makeBootRoster, makeLocation, makeRoutingGateway } from "./bootstrap.te
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 
+const savedSelection = vi.hoisted(() =>
+  vi.fn((_gatewayUrl: string) => ({ sessionKey: "main", lastActiveSessionKey: "main" })),
+);
+vi.mock("./settings.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./settings.ts")>()),
+  loadGatewaySessionSelection: savedSelection,
+}));
+
 function gateway(snapshot: object) {
   return makeRoutingGateway(snapshot).gateway;
 }
@@ -141,6 +149,32 @@ describe("resolveInitialApplicationLocation", () => {
       agentId: "main",
       allowMissing: true,
     });
+  });
+
+  it("waits for the replacement connection when Home confirmation loses its socket", async () => {
+    const replacement = vi.fn(async () => ({ ok: false }));
+    const routing = makeRoutingGateway({});
+    const request = vi.fn(async () => {
+      routing.publish({ phase: "reconnecting" });
+      throw new Error("gateway closed");
+    });
+    routing.publish({
+      client: createTestGatewayClient(request),
+      hello: { auth: { sessionCap: "invited" } },
+    });
+    const pending = resolveLocation({
+      gateway: routing.gateway,
+      agentsList: () => makeBootRoster(),
+    });
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    routing.publish({
+      phase: "connected",
+      client: createTestGatewayClient(replacement),
+      hello: { auth: { sessionCap: "invited" } },
+    });
+
+    await expect(pending).resolves.toEqual(makeLocation("/new", "?agent=main"));
+    expect(replacement).toHaveBeenCalledOnce();
   });
 
   it("keeps an unrestricted operator's Home landing without a visibility lookup", async () => {
@@ -332,5 +366,22 @@ describe("resolveBootstrapModelCatalogTarget", () => {
 
     expect(target(false)).toEqual(agentScope);
     expect(target(true)).toMatchObject({ sessionKey: expect.stringMatching(/main$/u) });
+  });
+
+  it.each([
+    ["a saved custom Home", "/"],
+    ["an explicit custom Home link", "/chat/research/workspace"],
+  ])("recognizes %s as Home", (_, pathname) => {
+    savedSelection.mockReturnValueOnce({
+      sessionKey: "agent:research:workspace",
+      lastActiveSessionKey: "agent:research:workspace",
+    });
+    const target = (visible: boolean) =>
+      resolveBootstrapModelCatalogTarget(makeLocation(pathname), "", "ws://gateway.test", {
+        visible,
+        mainKey: "workspace",
+      });
+
+    expect(target(false)).toEqual({ agentId: "research" });
   });
 });
