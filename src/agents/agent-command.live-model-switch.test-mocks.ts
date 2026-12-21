@@ -70,7 +70,6 @@ export function createTestAgentScope(
     entryMatchesAutoFallbackPrimaryProbe: () => true,
     hasLegacyAutoFallbackWithoutOrigin: (entry: unknown) =>
       params.hasLegacyAutoFallbackWithoutOriginMock(entry),
-    hasSessionAutoModelFallbackProvenance: () => false,
     listAgentEntries: () => [],
     listAgentIds: () => ["default"],
     markAutoFallbackPrimaryProbe: vi.fn(),
