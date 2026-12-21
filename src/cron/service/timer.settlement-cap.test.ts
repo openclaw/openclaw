@@ -174,7 +174,10 @@ it.each(["restart", "timeout", "cancellation"] as const)(
       } else if (cause === "timeout") {
         await vi.advanceTimersByTimeAsync(1_000);
       } else {
-        expect(requestActiveCronJobCancellation(f.job.id, "cancelled")).toBe(true);
+        const signal = f.runner.mock.calls[0]![0].abortSignal;
+        expect(signal?.aborted).toBe(false);
+        requestActiveCronJobCancellation(f.job.id, "cancelled");
+        expect(signal?.aborted).toBe(true);
       }
       await timer;
       expect(f.receipt()).toBeDefined();
@@ -257,7 +260,10 @@ it.each(["clean", "reported", "reported before return", "settlement cap"] as con
     const timer = onTimer(f.state);
     try {
       await f.started.promise;
-      expect(requestActiveCronJobCancellation(f.job.id, "cancelled")).toBe(true);
+      const signal = f.runner.mock.calls[0]![0].abortSignal;
+      expect(signal?.aborted).toBe(false);
+      requestActiveCronJobCancellation(f.job.id, "cancelled");
+      expect(signal?.aborted).toBe(true);
       await timer;
       expect(f.receipt()).toBeDefined();
       f.state.deps.scheduler.beginClose();
