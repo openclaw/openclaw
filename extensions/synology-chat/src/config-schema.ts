@@ -8,11 +8,14 @@ const dmPolicy = z
   .enum(["allowlist", "open", "disabled"], { error: SYNOLOGY_CHAT_ALLOWLIST_GUIDANCE })
   .optional();
 
+const joinIntro = z.never({ error: "Synology Chat does not support joinIntro." }).optional();
+
 export const SynologyChatChannelConfigSchema = buildChannelConfigSchema(
   z
     .object({
       dmPolicy,
-      accounts: z.record(z.string(), z.object({ dmPolicy }).passthrough()).optional(),
+      joinIntro,
+      accounts: z.record(z.string(), z.object({ dmPolicy, joinIntro }).passthrough()).optional(),
       webhookUrl: z.string().optional(),
       dangerouslyAllowNameMatching: z.boolean().optional(),
       dangerouslyAllowInheritedWebhookPath: z.boolean().optional(),

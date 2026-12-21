@@ -6,6 +6,13 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
   const path = "channels.synology-chat";
   const channel = asOptionalObjectRecord(config.channels?.["synology-chat"]);
   const changes: string[] = [];
+  function removeJoinIntro(settings: Record<string, unknown> | undefined, scope: string) {
+    if (settings && Object.hasOwn(settings, "joinIntro")) {
+      delete settings.joinIntro;
+      changes.push(`${scope}.joinIntro: removed unsupported Synology Chat setting.`);
+    }
+  }
+  removeJoinIntro(channel, path);
   if (channel?.dmPolicy === "pairing") {
     channel.dmPolicy = "allowlist";
     changes.push(
@@ -14,6 +21,7 @@ export function normalizeCompatibilityConfig({ cfg }: { cfg: OpenClawConfig }) {
   }
   for (const [id, value] of Object.entries(asOptionalObjectRecord(channel?.accounts) ?? {})) {
     const account = asOptionalObjectRecord(value);
+    removeJoinIntro(account, `${path}.accounts.${id}`);
     if (account?.dmPolicy === "pairing") {
       account.dmPolicy = "allowlist";
       changes.push(

@@ -59,6 +59,38 @@ beforeEach(() => {
 });
 
 describe("synology-chat core", () => {
+  it.each([true, false, "", "  ", null, 1, [], {}].map((joinIntro) => ({ joinIntro })))(
+    "rejects unsupported joinIntro $joinIntro",
+    ({ joinIntro }) => {
+      const result = SynologyChatChannelConfigSchema.runtime?.safeParse({
+        joinIntro,
+        accounts: { default: { joinIntro }, work: { joinIntro } },
+      });
+      expect(result).toMatchObject({
+        success: false,
+        issues: expect.arrayContaining(
+          [
+            ["joinIntro"],
+            ["accounts", "default", "joinIntro"],
+            ["accounts", "work", "joinIntro"],
+          ].map((path) => expect.objectContaining({ path })),
+        ),
+      });
+    },
+  );
+
+  it("preserves unrelated settings without adding joinIntro", () => {
+    const input = {
+      botName: "NAS",
+      join_intro: true,
+      accounts: { work: { enabled: false, JoinIntro: false } },
+    };
+    expect(SynologyChatChannelConfigSchema.runtime?.safeParse(input)).toEqual({
+      success: true,
+      data: input,
+    });
+  });
+
   it.each([
     [{ dmPolicy: "pairing" }, ["dmPolicy"]],
     [{ accounts: { work: { dmPolicy: "pairing" } } }, ["accounts", "work", "dmPolicy"]],

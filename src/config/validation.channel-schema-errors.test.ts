@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
 import { collectRawBundledChannelConfigIssues } from "./validation-channel-rules.js";
-import { validateConfigObjectRawWithPlugins } from "./validation.js";
+import {
+  validateConfigObjectWithPlugins,
+  validateConfigObjectRawWithPlugins,
+} from "./validation.js";
 
 const malformedSchema = {
   type: "object",
@@ -34,6 +37,26 @@ function validate(origin: PluginManifestRecord["origin"]) {
 }
 
 describe("channel schema error ownership", () => {
+  it.each([
+    ["synology-chat", { joinIntro: true }, false],
+    ["synology-chat", { accounts: { work: { joinIntro: false } } }, false],
+    ["buzz", { joinIntro: true }, false],
+    ["discord", { joinIntro: true }, true],
+  ] as const)("validates joinIntro by channel for %s %j", (id, input, ok) => {
+    const result = validateConfigObjectWithPlugins({ channels: { [id]: input } });
+    expect(result.ok).toBe(ok);
+    if (!result.ok) {
+      expect(result.issues).toContainEqual(
+        expect.objectContaining({
+          path:
+            id === "buzz"
+              ? "channels.buzz"
+              : "channels." + id + ("accounts" in input ? ".accounts.work" : "") + ".joinIntro",
+        }),
+      );
+    }
+  });
+
   it("reports how to replace unsupported Synology Chat pairing at each config path", () => {
     const issues = collectRawBundledChannelConfigIssues({
       channels: {

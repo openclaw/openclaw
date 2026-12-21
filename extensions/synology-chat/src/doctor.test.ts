@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { describe, expect, it } from "vitest";
+import { normalizeCompatibilityConfig } from "./doctor-contract.js";
 import { synologyChatDoctor } from "./doctor.js";
 
 async function collectWarnings(cfg: OpenClawConfig): Promise<string[]> {
@@ -12,6 +13,25 @@ async function collectWarnings(cfg: OpenClawConfig): Promise<string[]> {
 }
 
 describe("synologyChatDoctor", () => {
+  it("removes stale joinIntro settings once without changing other fields", () => {
+    const cfg = {
+      channels: {
+        "synology-chat": {
+          joinIntro: true,
+          botName: "NAS",
+          accounts: { work: { joinIntro: false, enabled: false } },
+        },
+      },
+    };
+    const repair = normalizeCompatibilityConfig({ cfg });
+    expect(repair.config.channels?.["synology-chat"]).toEqual({
+      botName: "NAS",
+      accounts: { work: { enabled: false } },
+    });
+    expect(repair.changes).toHaveLength(2);
+    expect(normalizeCompatibilityConfig({ cfg: repair.config }).changes).toEqual([]);
+  });
+
   it("repairs pairing at both scopes without changing allowlists or supported policies", async () => {
     const cfg = {
       channels: {
