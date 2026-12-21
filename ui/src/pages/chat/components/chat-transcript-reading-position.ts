@@ -272,11 +272,11 @@ export class TranscriptReadingPosition {
     }
     const remaining =
       this.growth?.playState === "running"
-        ? Number.parseFloat(getComputedStyle(column).translate.split(" ")[1] ?? "0")
+        ? Number.parseFloat(getComputedStyle(column).top) || 0
         : 0;
     this.growth?.cancel();
     this.growth = column.animate(
-      [{ translate: `0 ${Math.min(120, remaining + delta * 0.85)}px` }, { translate: "0 0" }],
+      [{ top: `${Math.min(120, remaining + delta * 0.85)}px` }, { top: "0px" }],
       { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" },
     );
   }
