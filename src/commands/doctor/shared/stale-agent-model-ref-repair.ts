@@ -55,20 +55,25 @@ function providerFromModelRef(ref: string): string | undefined {
   return normalizeProviderId(trimmed.slice(0, slash)) || undefined;
 }
 
-function collectPluginProviderIds(
-  cfg: OpenClawConfig,
-  options: RepairOptions,
-): { providerIds?: Set<string>; snapshot?: PluginMetadataSnapshot; warnings: string[] } {
+function resolveRepairSnapshot(cfg: OpenClawConfig, options: RepairOptions) {
   const defaultAgentId = tryResolveDefaultAgentId(cfg);
   const workspaceDir = defaultAgentId ? resolveAgentWorkspaceDir(cfg, defaultAgentId) : undefined;
-  const snapshot =
+  return (
     options.pluginMetadataSnapshot ??
     resolvePluginMetadataSnapshot({
       config: cfg,
       workspaceDir: workspaceDir ?? undefined,
       env: options.env ?? process.env,
       allowWorkspaceScopedCurrent: true,
-    });
+    })
+  );
+}
+
+function collectPluginProviderIds(
+  cfg: OpenClawConfig,
+  options: RepairOptions,
+): { providerIds?: Set<string>; snapshot?: PluginMetadataSnapshot; warnings: string[] } {
+  const snapshot = resolveRepairSnapshot(cfg, options);
   if (hasIncompletePluginDiscovery(snapshot.diagnostics)) {
     return {
       warnings: [
@@ -287,21 +292,29 @@ export function repairStaleAgentModelRefs(
     agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
   };
   const harnessAgentId = tryResolveDefaultAgentId(cfg);
-  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) =>
-    (isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime)) || provider === runtime) &&
-    resolveAgentHarnessOwnerPluginIds({
+  let harnessSnapshot = pluginProviders.snapshot;
+  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) => {
+    if (
+      provider !== runtime &&
+      !isDefaultAgentRuntimeId(normalizeOptionalAgentRuntimeId(runtime))
+    ) {
+      return false;
+    }
+    const snapshot = (harnessSnapshot ??= resolveRepairSnapshot(cfg, options));
+    return resolveAgentHarnessOwnerPluginIds({
       runtime: provider,
       provider,
       config: cfg,
       workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
-      metadataSnapshot: pluginProviders.snapshot,
+      metadataSnapshot: snapshot,
     }).some(
       (id) =>
         runtime === provider ||
-        pluginProviders.snapshot?.plugins.some(
+        snapshot.plugins.some(
           (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
         ),
     );
+  };
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
     if (!provider || available.has(provider)) {
