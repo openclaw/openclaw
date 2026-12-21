@@ -59,19 +59,36 @@ suite.define(() => {
       source: { kind: "node", nodeId: "exact-node" },
       target: { id: "node:exact-node", type: "node", status: "available", desktop: true },
     },
+    {
+      child: true,
+      unavailable: "permission",
+      source: { kind: "environment", environmentId: workerDesktopEnvironment.id },
+      target: workerDesktopEnvironment,
+    },
+    {
+      child: false,
+      unavailable: "method",
+      source: { kind: "environment", environmentId: workerDesktopEnvironment.id },
+      target: workerDesktopEnvironment,
+    },
   ] satisfies {
     child: boolean;
+    unavailable?: "permission" | "method";
     source: DesktopSource;
     target: { id: string; type: string; status: string; desktop: boolean };
   }[])(
-    "keeps a required desktop step pending across viewing, manual control, and reconnect (%j)",
-    async ({ child, source, target }) => {
+    "keeps the desktop step pending until explicit submission (%j)",
+    async ({ child, source, target, unavailable }) => {
       return suite.withPage(
         { viewport: { height: 900, width: 1440 }, locale: "en-US", serviceWorkers: "block" },
         async ({ page }) => {
           const gateway = await installMockGateway(page, {
+            operatorScopes:
+              unavailable === "permission"
+                ? ["operator.read", "operator.write", "operator.questions"]
+                : undefined,
             featureMethods: [
-              "desktop.observe",
+              ...(unavailable === "method" ? [] : ["desktop.observe"]),
               "desktop.release",
               "environments.list",
               "environments.status",
@@ -138,7 +155,7 @@ suite.define(() => {
               page,
               question.locator(".chat-question-panel"),
               [question.getByText(request.questions[0]!.question, { exact: true })],
-              { animations: "disabled" },
+              { animations: "disabled", elements: [question.locator(".chat-question-panel")] },
             );
             await writeFile(
               path.join(
@@ -147,6 +164,35 @@ suite.define(() => {
               ),
               frame.png,
             );
+            if (unavailable) {
+              await writeFile(
+                path.join(
+                  suite.artifactDir,
+                  `desktop-${unavailable}-${process.env.OPENCLAW_DESKTOP_PROOF_STAGE ?? "after"}.png`,
+                ),
+                frame.elements[0]!.png,
+              );
+            }
+          }
+          if (unavailable) {
+            const open = button(question, "Open desktop");
+            expect(await open.isDisabled()).toBe(true);
+            expect(await question.textContent()).toContain(
+              "Desktop viewing is unavailable for this connection.",
+            );
+            await open.dispatchEvent("click");
+            expect(await page.evaluate(() => window.openclawControlUi?.snapshot().sessionKey)).toBe(
+              mainSessionKey,
+            );
+            expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+            expect(await gateway.getRequests("question.resolve")).toHaveLength(0);
+            await question.getByRole("radio", { name: /Stop this task/ }).click();
+            await button(question, "Submit").click();
+            await expectResolution(gateway, {
+              id: request.id,
+              answers: { answers: { required_action: ["Stop this task"] } },
+            });
+            return;
           }
           await button(question, "Open desktop").click();
           if (child) {
