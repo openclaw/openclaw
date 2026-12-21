@@ -68,7 +68,10 @@ export function createServiceUnlink<Removal>(deps: {
 
     pendingHosts: pendingUnlinkHosts,
 
-    stop: (): void => sender?.stop(),
+    stop(): void {
+      sender?.stop();
+      sender = undefined;
+    },
 
     preview: async (channel: Channel | undefined): Promise<UnlinkPreview | AuthorityRefusal> => {
       if (channel !== "local_operator") {
