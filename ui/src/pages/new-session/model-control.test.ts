@@ -520,6 +520,24 @@ describe("configured defaults", () => {
     expect(control.modelForSubmission()).toBe(initialModel);
   });
 
+  it.each([false, true])(
+    "checks the linked model's account before Send (reversed: %s)",
+    async (reversed) => {
+      const rows = [
+        testModel("fixture", "Voice", { available: false, unavailableReason: "missing-auth" }),
+        testModel("fixture", "voice", { available: true }),
+      ];
+      const { control, context } = setup(reversed ? rows.toReversed() : rows);
+      control.load(context, "main", true, { agent, initialModel: "fixture/Voice" });
+      await control.metadataRead;
+      expect(control.modelForSubmission()).toBe("fixture/Voice");
+      expect(control.modelSelectionBlockedReason(agent)).toContain("No account is available");
+      control.selectModel("fixture/voice");
+      expect(control.modelForSubmission()).toBe("fixture/voice");
+      expect(control.modelSelectionBlockedReason(agent)).toBeUndefined();
+    },
+  );
+
   it("keeps the linked model when only effort changed before a defaults refresh", async () => {
     const initialModel = "openai/OTHER-MODEL";
     const { control, context } = setup(

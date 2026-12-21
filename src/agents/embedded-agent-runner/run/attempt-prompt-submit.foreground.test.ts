@@ -7,7 +7,13 @@ import { memorySessionActorOwners } from "../../../config/sessions/session-actor
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import type { Context } from "../../../llm/types.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { excludeUnsentRecording } from "../../../sessions/user-turn-transcript-updates.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../../sessions/user-turn-transcript.test-support.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -384,6 +390,57 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
     admission.close();
   }
 });
+
+it.each([false, true])(
+  "keeps a recording bound until the foreground provider responds (received response: %s)",
+  async (responded) => {
+    await withOpenClawTestState({ label: "recording-dispatch" }, async ({ workspaceDir }) => {
+      const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+      const recorder = createUserTurnTranscriptRecorder({
+        target,
+        message: {
+          role: "user",
+          content: "transcript prompt",
+          timestamp: 1,
+          idempotencyKey: "recording:user",
+          __openclaw: {
+            media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+            chatSendRuntime: { recordingRevision: "selected" },
+          },
+        },
+      });
+      await recorder.persistApproved();
+      const { activeSession } = createSession();
+      const onResponse = vi.fn();
+      const failure = new Error(responded ? "Rate limited" : "connect ECONNREFUSED");
+      activeSession.agent.streamFn = async (model, _context, options) => {
+        if (responded) {
+          await options?.onResponse?.({ status: 429, headers: {} }, model);
+        }
+        throw failure;
+      };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+          activeSession,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [] }, { onResponse });
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(onResponse).toHaveBeenCalledTimes(responded ? 1 : 0);
+      const recording = readUnsentRecording(recorder);
+      expect(recording?.revision).toBe(responded ? undefined : "selected");
+      if (recording) {
+        await excludeUnsentRecording(recorder, recording.revision, () => {});
+      }
+      const [saved] = await readTranscriptMessages(target);
+      expect(saved?.excludeFromContext).toBe(responded ? undefined : true);
+    });
+  },
+);
 
 describe("provider retry and cold history", () => {
   const provider = { id: "fixture", label: "Fixture", auth: [] };

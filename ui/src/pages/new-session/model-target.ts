@@ -19,7 +19,6 @@ import {
 import {
   chatModelUnavailableMessage,
   isChatFastModeProviderSupported,
-  resolveChatModelUnavailableReason,
 } from "../../lib/chat/model-select-state.ts";
 import {
   normalizeThinkingOptionValue,
@@ -213,23 +212,6 @@ export function resolveDraftModelTarget(
   };
 }
 
-function resolveDraftModelUnavailableReason(
-  params: Parameters<typeof resolveDraftModelSelectionBlockedReason>[0],
-): ModelCatalogEntry["unavailableReason"] {
-  const { metadata, agent } = params;
-  if (!metadata.hasSnapshot || metadata.status === "offline") {
-    return undefined;
-  }
-  const policy = metadata.modelSelectionPolicy;
-  const model =
-    params.model ||
-    (policy?.restricted ? (policy.defaultModel ?? undefined) : agent?.model?.primary);
-  return params.agentRuntime
-    ? resolveDraftModelTarget(model, undefined, metadata.catalog, params.agentRuntime)?.entry
-        ?.unavailableReason
-    : resolveChatModelUnavailableReason(model, undefined, metadata.catalog);
-}
-
 export function isDraftAccountModelAvailable(
   account: { model: string; provider: string },
   catalog: ModelCatalogEntry[],
@@ -275,20 +257,24 @@ export function resolveDraftModelSelectionBlockedReason(params: {
   const entry =
     model || agentRuntime
       ? resolveDraftModelTarget(model, undefined, metadata.catalog, agentRuntime)?.entry
-      : undefined;
+      : resolveDraftDefaultModelTarget({
+          agent: params.agent,
+          catalog: metadata.catalog,
+          modelSelectionPolicy: metadata.modelSelectionPolicy,
+        })?.entry;
   if (agentRuntime && metadata.hasSnapshot && !entry) {
     return t("chat.modelControls.modelsUnavailable");
   }
   if (model && entry?.manualSelectionAllowed === false) {
     return t("chat.modelControls.modelsUnavailable");
   }
+  const unavailable =
+    metadata.hasSnapshot && metadata.status !== "offline" && entry?.available === false
+      ? chatModelUnavailableMessage(entry.unavailableReason)
+      : undefined;
   if (agentRuntime && entry?.available === false) {
-    return (
-      chatModelUnavailableMessage(resolveDraftModelUnavailableReason(params)) ??
-      t("chat.modelControls.modelsUnavailable")
-    );
+    return unavailable ?? t("chat.modelControls.modelsUnavailable");
   }
-  const unavailable = chatModelUnavailableMessage(resolveDraftModelUnavailableReason(params));
   if (params.accountSelected) {
     if (metadata.status === "error") {
       return t("chat.modelControls.modelsUnavailable");

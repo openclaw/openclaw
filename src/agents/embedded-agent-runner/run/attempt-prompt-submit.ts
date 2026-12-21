@@ -5,6 +5,7 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
@@ -271,6 +272,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             }
             assertRequestCurrent();
           }
+          let requestOptions = options;
           if (foregroundRequest) {
             if (!attemptDispatched && input.contextHandoff) {
               emitContextHandoff({
@@ -281,10 +283,21 @@ export async function submitEmbeddedAttemptPrompt(input: {
               });
             }
             attemptDispatched = true;
-            projectionRecorder?.markSentToProvider?.();
+            const recording = readUnsentRecording(projectionRecorder);
+            if (recording) {
+              requestOptions = {
+                ...options,
+                onResponse: (response, responseModel) => {
+                  recording.recorder.markSentToProvider?.();
+                  return options?.onResponse?.(response, responseModel);
+                },
+              };
+            } else {
+              projectionRecorder?.markSentToProvider?.();
+            }
           }
           input.startProviderRequestPreparation?.();
-          const stream = await baseStreamFn(model, context, options);
+          const stream = await baseStreamFn(model, context, requestOptions);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
