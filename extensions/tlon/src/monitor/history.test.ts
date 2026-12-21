@@ -49,3 +49,33 @@ it.each(["page", "full", "other"])(
     expect(scry).toHaveBeenCalledTimes(kind === "page" ? 1 : 2);
   },
 );
+
+it.each(["array", "map", "wrong root", "no replies", "sealed"])(
+  "checks the root before using top-level %s replies on a full post",
+  async (kind) => {
+    const row = { memo: { author: "~bus", sent: 88, content: [{ inline: ["previous"] }] } };
+    const conflicting = { "r-reply": { set: { ...row, seal: { parent: "1.235" } } } };
+    const replies = kind === "array" ? [row, conflicting] : { "1.101": row, "1.102": conflicting };
+    const scry = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("page unavailable"))
+      .mockResolvedValueOnce({
+        seal: {
+          id: kind === "wrong root" ? "1235" : "1.234",
+          meta: { replyCount: kind === "no replies" ? 0 : 2 },
+          ...(kind === "sealed" ? { replies: {} } : {}),
+        },
+        replies,
+      });
+    const entries = await fetchThreadHistory({ scry }, "chat/~host/general", "1234");
+    expect(scry).toHaveBeenNthCalledWith(
+      2,
+      "/channels/v4/chat/~host/general/posts/post/id/1.234.json",
+    );
+    expect(entries).toEqual(
+      kind === "array" || kind === "map"
+        ? [{ author: "~bus", content: "previous", timestamp: 88 }]
+        : [],
+    );
+  },
+);

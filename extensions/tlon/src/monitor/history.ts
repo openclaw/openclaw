@@ -101,9 +101,15 @@ export function createChannelHistoryCache() {
 function readThreadPost(data: unknown, root: string) {
   const post = asRecord(data);
   const seal = asRecord(post?.seal);
-  return normalizeTlonPostId(seal?.id) === root
-    ? { essay: asRecord(post?.essay), replies: seal?.replies }
-    : undefined;
+  if (normalizeTlonPostId(seal?.id) !== root) {
+    return undefined;
+  }
+  // v2026.12.16 also read full posts with a top-level collection. Only
+  // use it under the verified root and its positive reply count.
+  const count = asRecord(seal?.meta)?.replyCount;
+  const replies =
+    seal?.replies ?? (typeof count === "number" && count > 0 ? post?.replies : undefined);
+  return { essay: asRecord(post?.essay), replies };
 }
 
 export async function fetchThreadRootAuthor(
@@ -113,7 +119,9 @@ export async function fetchThreadRootAuthor(
   runtime?: RuntimeEnv,
 ): Promise<string | null> {
   const target = threadTarget(channelNest, parentId);
-  if (!target) return null;
+  if (!target) {
+    return null;
+  }
   try {
     const post = readThreadPost(await api.scry(`${target.path}.json`), target.root);
     return readTlonShip(post?.essay?.author) || null;
@@ -130,7 +138,9 @@ export async function fetchThreadHistory(
   runtime?: RuntimeEnv,
 ): Promise<TlonHistoryEntry[]> {
   const target = threadTarget(channelNest, parentId);
-  if (!target) return [];
+  if (!target) {
+    return [];
+  }
   const { root, path } = target;
   let rows: unknown;
   try {
@@ -148,7 +158,9 @@ export async function fetchThreadHistory(
   return replies.flatMap((item) => {
     const record = asRecord(item);
     const reply = asRecord(asRecord(record?.["r-reply"])?.set) ?? record;
-    if (!matchesTlonReplyParent(asRecord(reply?.seal), root)) return [];
+    if (!matchesTlonReplyParent(asRecord(reply?.seal), root)) {
+      return [];
+    }
     const entry = createHistoryEntryFromMemo({ memo: asRecord(reply?.memo) ?? reply });
     return entry.content ? [entry] : [];
   });

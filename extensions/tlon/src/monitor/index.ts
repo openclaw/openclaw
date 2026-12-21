@@ -498,15 +498,15 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     const humanDelay = resolveHumanDelayConfig(cfg, route.agentId);
 
     const prepareReplyPayload = (input: ReplyPayload): ReplyPayload => {
-      const transport =
-        channelNest &&
-        resolveTlonReplyTransport({
-          threadId: parentId,
-          currentMessageId: messageId,
-          replyToId: input.replyToId,
-          replyToIsExplicit: hasExplicitReplyTarget(input),
-          replyToCurrent: input.replyToCurrent,
-        });
+      const transport = channelNest
+        ? resolveTlonReplyTransport({
+            threadId: parentId,
+            currentMessageId: messageId,
+            replyToId: input.replyToId,
+            replyToIsExplicit: hasExplicitReplyTarget(input),
+            replyToCurrent: input.replyToCurrent,
+          })
+        : undefined;
       // Explicit replies from a top-level turn have no inherited thread.
       // Store the same post ID in the queue and the participation check as on the receipt.
       const selected = transport?.replyToId ?? input.replyToId;
