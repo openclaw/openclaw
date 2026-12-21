@@ -401,7 +401,7 @@ export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefres
   if (state.chatLoading && getChatRefreshSendTarget(state)?.leaf === undefined) {
     return undefined;
   }
-  return target.refreshing && (target.leaf === undefined || history !== target.history)
+  return target.refreshing && (target.leaf == null || history !== target.history)
     ? displayedSendLeaf(state)
     : target.leaf;
 }

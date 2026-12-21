@@ -11,6 +11,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
@@ -216,13 +217,14 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
-  it.each(["branch", "session", "branch after idle submit"] as const)(
+  it.each(["branch", "session", "branch after idle submit", "first confirmed leaf"] as const)(
     "keeps the submitted target when history changes the %s during the input yield",
     async (change) => {
+      const empty = change === "first confirmed leaf";
       const initial = idleChatHistory();
       initial.sessionInfo.sessionId = "original";
-      initial.sessionInfo.activeLeafEntryId = "displayed";
-      const refresh = createDeferred<typeof initial>();
+      initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
+      const refresh = createDeferred<ChatHistoryResult>();
       const host = makeChatHost({
         requestHandlers: {
           "chat.history": vi.fn().mockResolvedValueOnce(initial).mockReturnValue(refresh.promise),
@@ -237,7 +239,7 @@ describe("chat submission handoff", () => {
         const read =
           loading ?? loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
         refresh.resolve({
-          messages: [],
+          messages: empty ? [{ role: "assistant", content: "First reply" }] : [],
           sessionInfo: {
             ...initial.sessionInfo,
             sessionId: change === "session" ? "replacement" : "original",
@@ -254,7 +256,7 @@ describe("chat submission handoff", () => {
       } else {
         expect(findChatSendPayload(host)).toMatchObject({
           sessionId: "original",
-          expectedLeafEntryId: "displayed",
+          expectedLeafEntryId: empty ? "other-branch" : "displayed",
         });
       }
     },

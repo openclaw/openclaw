@@ -186,8 +186,9 @@ it.each([1, 2])(
         });
       }
       transport.resolve();
-      await vi.dynamicImportSettled();
+      await expect(sending).resolves.toBe(true);
       expect(host.chatLoading).toBe(true);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
       expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: "previous" });
     } finally {
       transport.resolve();
