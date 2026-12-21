@@ -6,6 +6,7 @@ import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
 import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
+import { captureCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
@@ -243,23 +244,48 @@ export async function finalizeCompletedCronRunOutcomes(
           continue;
         }
         const settlement = trackAsyncWork(async () => {
-          await receiptSettlement;
+          const cancelledJob =
+            !outcome.hadPotentialSideEffects &&
+            outcome.errorClassification?.kind === "aborted" &&
+            !outcome.interruptedByRestart
+              ? result.upsertedJobs.find((job) => job.id === outcome.jobId)
+              : undefined;
+          const revision = cancelledJob && captureCronJobConfigRevision(cancelledJob);
+          const settled = await receiptSettlement;
+          const lateEffectForRevision =
+            settled?.hadPotentialSideEffects && typeof revision === "string" ? revision : undefined;
           const receiptInput = {
             ...input,
             snapshot: {
               ...input.snapshot,
               receiptOnly: true,
+              lateEffectForRevision,
               outcomes: [{ ...input.snapshot.outcomes[index]!, executionPending: false }],
             },
           };
-          await retryContendedFinalization(
-            () =>
-              executeOpenClawStateWorker(context, {
-                type: "cron.finalizeRuns",
-                input: receiptInput,
-              }),
-            canRetry,
-          );
+          const finishReceipt = () =>
+            retryContendedFinalization(
+              () =>
+                executeOpenClawStateWorker(context, {
+                  type: "cron.finalizeRuns",
+                  input: receiptInput,
+                }),
+              canRetry,
+            );
+          if (lateEffectForRevision) {
+            const notifications = await locked(state, async () => {
+              const revisionBeforeWrite = getCronJobsStoreRevision(storeKey);
+              const { outcome: late } = await finishReceipt();
+              if (late.changed) {
+                applyCronRuntimeRowsToState(state, late.upsertedJobs, [], { publish: false });
+                noteLoadedCronStoreCommit(state, revisionBeforeWrite);
+              }
+              return late.notifications;
+            });
+            void runPostPersistCronNotifications(state, notifications);
+          } else {
+            await finishReceipt();
+          }
           wakeCronRunQueues(state);
         }).catch((error: unknown) => {
           state.deps.log.warn(

@@ -2,13 +2,17 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { firstCronActiveTimeInRange } from "../active-hours.js";
-import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
+import {
+  finalizeCronFailureNotifications,
+  resolveFailureAlert,
+} from "../service/failure-alerts.js";
 import {
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
@@ -174,6 +178,25 @@ export function finalizeCronRunsInWorker(
               continue;
             }
             if (policy.receiptOnly) {
+              if (
+                policy.lateEffectForRevision &&
+                receipt &&
+                storedJob &&
+                !pendingReceiptId &&
+                storedJob.state.lastRunAtMs === completed.startedAt &&
+                captureCronJobConfigRevision(storedJob) === policy.lateEffectForRevision
+              ) {
+                finalizeCronFailureNotifications(state, {
+                  job: storedJob,
+                  alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
+                  result: { ...completed, hadPotentialSideEffects: true },
+                  completionStatus: completed.completionStatus,
+                  previousAlertNotDelivered:
+                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  deferredNotifications: outcome.notifications,
+                });
+                outcome.upsertedJobs.push(storedJob);
+              }
               continue;
             }
             const currentJob = completed.activeJobMarker?.jobRemoved ? undefined : storedJob;
