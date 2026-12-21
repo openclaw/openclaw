@@ -8,6 +8,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import {
   bindSessionPendingInputMentionInvitation,
+  readRedeliveredPendingInputMedia,
   readSessionPendingInputRequesterOrigin,
   readWithdrawnSessionPendingInputId,
 } from "../config/sessions/session-accessor.pending-inputs.js";
@@ -134,6 +135,7 @@ export function createUserTurnTranscriptRecorder(
   let pendingInput: Awaited<ReturnType<typeof stageUserTurnPendingInput>>;
   let acceptedPendingInputRunId: string | undefined;
   let acceptedPendingInputId: string | undefined;
+  let acceptedPendingInputMedia: ReturnType<typeof readRedeliveredPendingInputMedia>;
   let staging: Promise<boolean> | undefined;
   const processing = createUserTurnProcessingCompletion(
     () => pendingInput,
@@ -577,12 +579,14 @@ export function createUserTurnTranscriptRecorder(
           const adopt = (receipt: NonNullable<typeof pendingInput>) => {
             acceptedPendingInputRunId ??= runId;
             acceptedPendingInputId ??= receipt.inputId;
+            acceptedPendingInputMedia = readRedeliveredPendingInputMedia(receipt);
             adoptPendingInput(receipt);
           };
           pendingInput = await stageUserTurnPendingInput(recorder, target, {
             ...options,
             runId,
             reattachInputId: acceptedPendingInputId,
+            reattachMedia: acceptedPendingInputMedia,
             requestFingerprint: params.pendingInputRequestFingerprint,
             reclaimCancelledSourceTurn: params.reclaimCancelledSourceTurn,
             trackCompletion: params.trackInputCompletion,

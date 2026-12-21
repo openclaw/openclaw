@@ -112,6 +112,10 @@ export function readSessionPendingInputRequesterOrigin(
   return owner.requesterOrigin;
 }
 
+export function readRedeliveredPendingInputMedia(receipt: SessionPendingInputReceipt) {
+  return receiptOwners.get(receipt)?.redeliveredMedia;
+}
+
 export function readWithdrawnSessionPendingInputId(
   receipt: SessionPendingInputReceipt | undefined,
 ): string | undefined {
@@ -244,6 +248,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   trackCompletion?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   sourceMedia?: {
     identities: unknown[];
@@ -478,6 +483,14 @@ async function stagePreparedPendingInput(
       existing.consumed_event_id == null
         ? existing
         : undefined;
+    // The row keeps the original download. Only the same queued owner can resume
+    // with the locations it accepted on redelivery; verify the bytes again below.
+    const reattachMedia =
+      existing?.state === "queued" &&
+      existing.run_id === options.runId &&
+      existing.input_id === options.reattachInputId
+        ? options.reattachMedia
+        : undefined;
     let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
     if (
       options.reclaimCancelledSourceTurn &&
@@ -488,14 +501,15 @@ async function stagePreparedPendingInput(
         cancelledSourceTurn ||
         (existing?.run_id === options.runId &&
           isDeepStrictEqual(
-            parseSessionPendingInputMessage(existing.message_json)["__openclaw"]?.media,
+            parseSessionPendingInputMessage(existing.message_json, reattachMedia)["__openclaw"]
+              ?.media,
             message["__openclaw"]?.media,
           )))
     ) {
       const sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
       if (fresh || sourceHash === existing?.request_hash) {
         requestHash = sourceHash;
-        if (cancelledSourceTurn) {
+        if (cancelledSourceTurn || reattachMedia) {
           redeliveredMedia = options.sourceMedia.locations;
         }
       }
