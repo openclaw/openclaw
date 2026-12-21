@@ -1,3 +1,4 @@
+import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { REMEMBER_EXCERPT_MAX_BYTES, RememberInput, RememberItem } from "./remember-contract.js";
@@ -73,6 +74,15 @@ function identifiers(text: string) {
   return tokens.filter((token) => /\p{L}/u.test(token) && /\p{N}/u.test(token));
 }
 
+function containsPassage(source: string, passage: string) {
+  return (
+    passage.length > 0 &&
+    new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(passage)}(?![\\p{L}\\p{N}_-])`, "u").test(
+      source,
+    )
+  );
+}
+
 export const memoryNoteExtraction = {
   maxBytes: REMEMBER_EXCERPT_MAX_BYTES,
   systemPrompt:
@@ -88,42 +98,41 @@ export const memoryNoteExtraction = {
     if (!value.items.length && value.noDurableFacts?.trim()) {
       return { noDurableFacts: value.noDurableFacts };
     }
-    const sourceIds = new Set(identifiers(source));
     const passages = new Map<string, MemoryImportLearning>();
     for (const { excerpt, ...item } of value.items) {
       const text = item.text.trim();
-      const ids = identifiers(text);
       const evidence =
-        source.includes(text) &&
-        ids.every((id) => sourceIds.has(id)) &&
-        !Object.keys(item.sourceRelativeDates ?? {}).length
+        !Object.keys(item.sourceRelativeDates ?? {}).length && containsPassage(source, text)
           ? text
           : excerpt.trim();
-      if (!text || !evidence || !source.includes(evidence)) {
+      if (!text || !containsPassage(source, evidence)) {
         continue;
       }
-      const supported = identifiers(evidence);
-      if (supported.some((id) => !sourceIds.has(id))) {
-        continue;
-      }
-      const changedId = ids.some((id) => !supported.includes(id));
-      if (changedId && (!supported.length || !Check(RememberItem.properties.text, evidence))) {
-        continue;
-      }
-      const body = changedId ? evidence : text;
       const batch: MemoryImportLearning = passages.get(evidence) ?? {
         excerpt: evidence,
         items: [],
       };
-      if (!batch.items.some((other) => other.text === body)) {
-        batch.items.push({ ...item, text: body });
-      }
+      batch.items.push({ ...item, text });
       passages.set(evidence, batch);
     }
-    if (!passages.size) {
+    const verified: MemoryImportLearning[] = [];
+    for (const { excerpt, items } of passages.values()) {
+      const supported = new Set(identifiers(excerpt));
+      const valid = items.filter((item) => identifiers(item.text).every((id) => supported.has(id)));
+      if (
+        supported.size === 1 &&
+        !valid.some((item) => identifiers(item.text).length) &&
+        Check(RememberItem.properties.text, excerpt)
+      ) {
+        verified.push({ excerpt, items: [{ ...items[0]!, text: excerpt }] });
+      } else if (valid.length) {
+        verified.push({ excerpt, items: valid });
+      }
+    }
+    if (!verified.length) {
       throw new Error("Couldn’t verify the source of the suggested facts.");
     }
-    return Array.from(passages.values());
+    return verified;
   },
 };
 const file = Type.Object(

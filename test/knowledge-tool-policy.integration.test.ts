@@ -35,6 +35,7 @@ import { createAgentHarnessHostCapabilities } from "../src/agents/harness/host-c
 import { admissionFixture } from "../src/agents/harness/host-capability.shard.test-support.js";
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
+import { IsolatedCompletionError } from "../src/agents/isolated-completion-error.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
 import * as toolFactory from "../src/agents/openclaw-tools.js";
@@ -160,9 +161,9 @@ it("continues the selected import after a failed read and model reply, then retr
   const sources = ["daily-notes"] as const;
   await mkdir(path.join(workspace, "memory"), { recursive: true });
   const notes = [
-    "The label is Cedar. The office is in Oslo.",
+    "Cedar owns F7 and the launch is in Oslo.",
     "The label is Rowan.",
-    "# Labels\nThe label is Birch-42.\nPrivate unrelated entry.",
+    "# Labels\nOld label: Birch-4.\nThe label is Birch-42.\nPrivate unrelated entry.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -179,12 +180,14 @@ it("continues the selected import after a failed read and model reply, then retr
       const items =
         note === notes[0]
           ? [
-              { kind: "fact", text: "Cedar is the label.", excerpt: "The label is Cedar." },
-              { kind: "fact", text: "Oslo has the office.", excerpt: "The office is in Oslo." },
+              { kind: "event", text: "F8 launches in Oslo.", excerpt: note },
+              { kind: "fact", text: "Cedar owns project F7.", excerpt: note },
+              { kind: "decision", text: "F7 launches in Oslo.", excerpt: note },
             ]
           : [
               { kind: "fact", text: "The label is Birch-4", excerpt: label },
               { kind: "decision", text: "Use Birch-43.", excerpt: label },
+              { kind: "event", text: "A label was assigned.", excerpt: label },
               { kind: "event", text: "Use Birch-44.", excerpt: "Use Birch-44." },
             ];
       return {
@@ -223,11 +226,14 @@ it("continues the selected import after a failed read and model reply, then retr
       timeoutMs: 10000,
     });
   };
+  const unsupported = new IsolatedCompletionError("unsupported", "Unsupported runtime");
+  complete.mockRejectedValueOnce(unsupported);
+  await expect(run(false)).rejects.toBe(unsupported);
   expect(await run(true)).toMatch(/needs attention.*Processed 1 file.*2 files/);
   expect(seen).toEqual(notes.slice(1));
   const { hits } = await f.ui("grep", { query: "Birch", kind: "claim" });
   expect(hits).toHaveLength(1);
-  expect(hits[0].record.title).toContain("Birch-42");
+  expect(hits[0].record.title).toBe("The label is Birch-42.");
   const detail = await f.ui("record_detail", { id: hits[0].record.id, includeEvidence: true });
   expect(detail.evidence[0].sha256).toBe(
     createHash("sha256").update("The label is Birch-42.").digest("hex"),
@@ -237,8 +243,11 @@ it("continues the selected import after a failed read and model reply, then retr
     /done.*Processed 1 file.*Checked 1 file.*Already imported: 1 file/,
   );
   expect(seen.slice(2)).toEqual(notes.slice(0, 2));
-  expect((await f.ui("grep", { query: "Cedar", kind: "claim" })).hits).toHaveLength(1);
-  expect((await f.ui("grep", { query: "Oslo", kind: "claim" })).hits).toHaveLength(1);
+  const claims = (await f.ui("grep", { query: "F7", kind: "claim" })).hits;
+  expect(claims).toHaveLength(2);
+  for (const title of ["Cedar owns project F7.", "F7 launches in Oslo."]) {
+    expect(claims).toContainEqual(expect.objectContaining({ record: expect.objectContaining({ title }) }));
+  }
 });
 
 it("copies whole saved rows on the first import and leaves published rows alone on repeat", async () => {

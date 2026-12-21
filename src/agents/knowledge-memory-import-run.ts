@@ -4,6 +4,7 @@ import { extractTextFromChatContent } from "../shared/chat-content.js";
 import type { JsonSchemaObject } from "../shared/json-schema.types.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
 import { runIsolatedCompletion } from "./isolated-completion.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -141,8 +142,11 @@ export async function runMemoryImport(
           result: pending ?? review,
         });
       }
-    } catch {
+    } catch (error) {
       current();
+      if (error instanceof IsolatedCompletionError && error.code === "unsupported") {
+        throw error;
+      }
     }
   }
   if (savedMemories) {
