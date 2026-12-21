@@ -18,7 +18,6 @@ import {
 import {
   captureChatComposerMemoryFallbackOwnership,
   clearChatComposerMemoryFallback,
-  ownsChatComposerMemoryFallback,
   retainChatComposerMemoryFallback,
 } from "./chat-composer-memory-fallback.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -201,18 +200,6 @@ function clearOwnedCommandComposerFallback(
   return fallbackHost ? clearChatComposerMemoryFallback(fallbackHost, ownership) : false;
 }
 
-function commandComposerFallbackRetainsAttachments(
-  host: ChatHost,
-  recovery: ChatCommandComposerRecovery,
-): boolean {
-  const ownership = recovery.composer?.fallbackOwnership;
-  const owner = recovery.owner ? recovery.owner.resolveOwner() : host;
-  const fallbackHost = owner && chatCommandRecoveryHost(owner);
-  return Boolean(
-    ownership && fallbackHost && ownsChatComposerMemoryFallback(fallbackHost, ownership),
-  );
-}
-
 function composerRetainsSubmittedAttachments(
   host: ChatHost,
   submittedAttachments?: readonly ChatAttachment[],
@@ -242,21 +229,13 @@ function restoreFailedCommandComposer(
   if (!composer) {
     return true;
   }
-  if (!submittedCommandConnectionIsCurrent(host, recovery)) {
-    return (
-      composer.previousAttachments.length === 0 ||
-      commandComposerFallbackRetainsAttachments(host, recovery)
-    );
-  }
   const owner = recovery.owner ? recovery.owner.resolveOwner() : host;
-  if (!owner) {
+  if (
+    !owner ||
+    owner.client !== recovery.client ||
+    !submittedCommandConnectionIsCurrent(host, recovery)
+  ) {
     return false;
-  }
-  if (owner.client !== recovery.client) {
-    return (
-      composer.previousAttachments.length === 0 ||
-      commandComposerFallbackRetainsAttachments(host, recovery)
-    );
   }
   const fallbackHost = chatCommandRecoveryHost(owner);
   if (
@@ -275,17 +254,6 @@ function restoreFailedCommandComposer(
     composer.fallbackOwnership = ownership;
     return composer.previousAttachments.length === 0 || ownership !== undefined;
   }
-  if (
-    owner.chatAttachments.length > 0 &&
-    !composerRetainsSubmittedAttachments(
-      owner,
-      composer.previousAttachments,
-      composer.retainedAttachments,
-    )
-  ) {
-    clearOwnedCommandComposerFallback(host, recovery);
-    return composer.previousAttachments.length === 0;
-  }
   const restorePlan = strictComposerRestore(owner, composer);
   restorePlan.apply();
   const retained = composer.previousAttachments.length === 0 || restorePlan.attachments;
@@ -301,13 +269,12 @@ export function settleChatCommandComposer(
   completed: boolean,
   attachments: readonly ChatAttachment[] | undefined,
 ): void {
-  if (completed && submittedCommandConnectionIsCurrent(host, recovery)) {
+  if (completed) {
     clearOwnedCommandComposerFallback(host, recovery);
+  } else if (restoreFailedCommandComposer(host, recovery)) {
+    return;
   }
-  const retained = completed
-    ? commandComposerFallbackRetainsAttachments(host, recovery)
-    : restoreFailedCommandComposer(host, recovery);
-  if (!retained) {
+  if (attachments?.length) {
     const owner = recovery.owner?.resolveOwner();
     const retainedAttachments: ChatAttachment[][] = [];
     for (const candidate of owner && owner !== host ? [host, owner] : [host]) {
@@ -318,9 +285,9 @@ export function settleChatCommandComposer(
         retainedAttachments.push(fallback.attachments);
       }
     }
-    const stagedIds = recovery.owner?.retainedAttachmentIds(attachments ?? []);
+    const stagedIds = recovery.owner?.retainedAttachmentIds(attachments);
     releaseDisplacedChatAttachmentPayloads(
-      attachments?.filter((attachment) => !stagedIds?.has(attachment.id)) ?? [],
+      attachments.filter((attachment) => !stagedIds?.has(attachment.id)),
       retainedAttachments,
     );
   }
