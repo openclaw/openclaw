@@ -135,7 +135,7 @@ function truncateValue(value: unknown, isLogFile: boolean): string {
     return str;
   }
   if (isLogFile && typeof value === "string") {
-    const tail = sliceUtf16Safe(splitTail(str).tail, -25);
+    const tail = sliceUtf16Safe(splitTail(str, 2).tail, -25);
     return truncateUtf16Safe(str, maxLen - tail.length - 1) + "…" + tail;
   }
   return truncateUtf16Safe(str, maxLen - 3) + "...";

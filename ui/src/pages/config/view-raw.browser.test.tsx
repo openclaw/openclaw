@@ -78,6 +78,13 @@ describe("config raw editing and redaction", () => {
       '"/var/log/open…weekly-summary-south.log"',
     );
 
+    rerender({
+      originalRaw: raw("/var/log/openclaw/instances/blue/openclaw.log"),
+      raw: raw("/var/log/openclaw/instances/green/openclaw.log"),
+    });
+    expect(text(container, ".config-diff__from")).toContain('blue/openclaw.log"');
+    expect(text(container, ".config-diff__to")).toContain('green/openclaw.log"');
+
     rerender({ originalRaw: raw("old.log"), raw: raw("new.log") });
     expectDiff(container, "logging.file", '"old.log"', '"new.log"');
   });
