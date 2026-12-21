@@ -13,11 +13,17 @@ import ai.openclaw.app.ui.AppDialog
 import ai.openclaw.app.ui.design.ClawAgentAvatar
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.agentAvatarSource
+import ai.openclaw.app.voice.AndroidAudioInputSession
+import ai.openclaw.app.voice.AudioInputDeviceOption
 import ai.openclaw.app.voice.LiveCameraSession
+import ai.openclaw.app.voice.audioInputDeviceKey
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.view.ViewGroup
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -94,6 +100,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.IOException
@@ -351,9 +358,23 @@ internal fun LiveCameraDialog(
             session?.let { owner ->
               AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                factory = {
+                factory = { context ->
+                  val preferredKey = viewModel.preferredAudioInputDevice.value
+                  val audioManager = preferredKey?.let { context.getSystemService(AudioManager::class.java) }
                   LiveCameraWebView(
-                    context = it,
+                    context = context,
+                    preferredAudioInputLabels =
+                      if (preferredKey != null && audioManager != null) {
+                        preferredWebRtcAudioInputLabels(
+                          preferredKey,
+                          AndroidAudioInputSession.listAvailableDevices(context),
+                          audioManager.availableCommunicationDevices.map { route ->
+                            AudioInputDeviceOption(audioInputDeviceKey(route), route.productName.toString().trim(), route.type)
+                          },
+                        )
+                      } else {
+                        emptyList()
+                      },
                     isCurrent = owner::isCurrent,
                     cameraAllowed = { cameraLease != null },
                     onMessage = cameraMessage@{ message ->
@@ -505,10 +526,43 @@ internal fun rememberLiveCallPermissionLauncher(
   return { launcher.launch(arrayOf(permission)) }
 }
 
+internal fun preferredWebRtcAudioInputLabels(
+  preferredKey: String?,
+  available: List<AudioInputDeviceOption>,
+  communicationRoutes: List<AudioInputDeviceOption>,
+): List<String> {
+  val selected = available.singleOrNull { it.key == preferredKey } ?: return emptyList()
+
+  fun communicationLabel(type: Int): String? =
+    when (type) {
+      AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "Wired headset"
+      AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth headset"
+      AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB audio"
+      else -> null
+    }
+
+  fun labels(device: AudioInputDeviceOption): List<String> {
+    // Chromium's Speakerphone selects playback too, so it is never a microphone hint.
+    val productName = device.productName.trim().takeIf { it.isNotBlank() && it != Build.MODEL && !it.equals("Speakerphone", ignoreCase = true) }
+    val communicationLabel =
+      communicationLabel(device.type)?.takeIf { label ->
+        communicationRoutes.filter { communicationLabel(it.type) == label }.singleOrNull()?.key == device.key
+      }
+    val builtInFallback = "Internal microphone".takeIf { productName == null && device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
+    return listOfNotNull(productName, communicationLabel, builtInFallback).distinct()
+  }
+  // WebView exposes labels, not Android's stable device keys. Do not guess between
+  // devices that Chromium can expose under the same product or communication label.
+  return labels(selected).filter { label ->
+    available.none { other -> other.key != selected.key && labels(other).any { it.equals(label, ignoreCase = true) } }
+  }
+}
+
 // Compose supplies call authority and permission callbacks; this view is never inflated from XML.
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
 private class LiveCameraWebView(
   context: Context,
+  private val preferredAudioInputLabels: List<String>,
   private val isCurrent: () -> Boolean,
   private val cameraAllowed: () -> Boolean,
   onMessage: (JSONObject) -> Unit,
@@ -583,7 +637,7 @@ private class LiveCameraWebView(
   }
 
   fun setAudio(state: MainViewModel.TalkAudioState) {
-    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.setAudio(${state.microphoneMuted}, ${state.playbackEnabled})", null)
+    if (!released && isCurrent()) evaluateJavascript("OpenClawCamera.setAudio(${state.microphoneMuted}, ${state.playbackEnabled}, ${JSONArray(preferredAudioInputLabels)})", null)
   }
 
   fun release() {

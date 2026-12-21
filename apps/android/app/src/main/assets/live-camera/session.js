@@ -81,16 +81,49 @@
     audio.srcObject = null;
   }
 
-  async function start() {
-    try {
-      microphone = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: false,
-      });
-      if (stopped) {
-        microphone.getTracks().forEach((track) => track.stop());
+  async function openMicrophone(deviceId) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true, noiseSuppression: true, autoGainControl: true,
+        ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+      },
+      video: false,
+    });
+    if (stopped) {
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    microphone = stream;
+    const [track] = stream.getAudioTracks();
+    track.enabled = !microphoneMuted;
+    return track;
+  }
+
+  async function selectMicrophone(labels) {
+    // WebView exposes labels only after permission. Never attach the discovery stream to the peer.
+    const initial = await openMicrophone();
+    if (!initial || !labels.length) return initial;
+    let devices;
+    try { devices = await navigator.mediaDevices.enumerateDevices(); } catch { return initial; }
+    if (stopped) return;
+    for (const label of labels) {
+      const matches = devices.filter((device) =>
+        device.kind === "audioinput" && device.deviceId && device.deviceId !== "default" && device.label.trim() === label,
+      );
+      if (matches.length !== 1) continue;
+      initial.stop();
+      try { return await openMicrophone(matches[0].deviceId); } catch {
+        if (!stopped) return openMicrophone();
         return;
       }
+    }
+    return initial;
+  }
+
+  async function start(preferredLabels) {
+    try {
+      const input = await selectMicrophone(preferredLabels);
+      if (!input || stopped) return;
       peer = new RTCPeerConnection();
       peer.ontrack = (event) => { audio.srcObject = new MediaStream([event.track]); };
       peer.onconnectionstatechange = () => {
@@ -102,10 +135,20 @@
           emit({ type: "connection-error" });
         }
       };
-      microphone.getAudioTracks().forEach((track) => {
-        track.enabled = !microphoneMuted;
-        peer.addTrack(track, microphone);
-      });
+      const sender = peer.addTrack(input, microphone);
+      input.onended = async function restoreMicrophone() {
+        if (stopped) return;
+        try {
+          const fallback = await openMicrophone();
+          if (!fallback || stopped) return;
+          fallback.onended = restoreMicrophone;
+          await sender.replaceTrack(fallback);
+        } catch {
+          if (stopped) return;
+          stop();
+          emit({ type: "connection-error" });
+        }
+      };
       const video = peer.addTransceiver("video", { direction: "sendonly" });
       videoTransceiver = video;
       const codecs = RTCRtpSender.getCapabilities("video").codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
@@ -142,14 +185,14 @@
         }
       } catch { stop(); emit({ type: "connection-error" }); }
     },
-    setAudio(muted, playbackEnabled) {
+    setAudio(muted, playbackEnabled, preferredLabels = []) {
       if (stopped) return;
       microphoneMuted = muted;
       audio.muted = !playbackEnabled;
       microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; });
       if (!started) {
         started = true;
-        void start();
+        void start(preferredLabels);
       }
     },
     share: () => shareCamera(),

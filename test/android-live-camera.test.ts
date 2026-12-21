@@ -11,7 +11,7 @@ const source = readFileSync(
 type Track = { stopped: boolean; stop(): void };
 type CameraConstraints = { facingMode: { exact?: string; ideal?: string } };
 type Camera = {
-  setAudio(muted: boolean, playbackEnabled: boolean): void;
+  setAudio(muted: boolean, playbackEnabled: boolean, labels?: string[]): void;
   answer(sdp: string): Promise<void>;
   share(): Promise<void>;
   switchCamera(): Promise<void>;
@@ -29,7 +29,13 @@ type Camera = {
 async function openMedia(
   direction = "sendonly",
   { rejectSwitch = false, initialFacing }: { rejectSwitch?: boolean; initialFacing?: string } = {},
-  initialAudio = { muted: false, playbackEnabled: true },
+  initialAudio: {
+    muted: boolean;
+    playbackEnabled: boolean;
+    labels?: string[];
+    devices?: string[];
+    rejectPreferred?: boolean;
+  } = { muted: false, playbackEnabled: true },
 ) {
   const cameraConstraints: CameraConstraints[] = [];
   const messages: { type: string; camera?: boolean }[] = [];
@@ -44,13 +50,18 @@ async function openMedia(
       this.playCount += 1;
     },
   };
-  const microphone = {
+  const requestedInputs: (string | undefined)[] = [];
+  const sentInputs: string[] = [];
+  type AudioTrack = Track & { id: string; enabled: boolean; onended?: () => Promise<void> };
+  const microphone: AudioTrack = {
+    id: "default",
     stopped: false,
     stop() {
       this.stopped = true;
     },
     enabled: true,
   };
+  const inputs: AudioTrack[] = [];
   let offered!: () => void;
   let failed!: (error: Error) => void;
   const offer = new Promise<void>((resolve, reject) => {
@@ -82,6 +93,13 @@ async function openMedia(
     }
     addTrack(track: typeof microphone) {
       attachedMicrophones.push(track.enabled);
+      sentInputs.push(track.id);
+      return {
+        async replaceTrack(next: AudioTrack) {
+          sentInputs.push(next.id);
+          attachedMicrophones.push(next.enabled);
+        },
+      };
     }
     addTransceiver() {
       const video = {
@@ -142,9 +160,28 @@ async function openMedia(
     RTCRtpSender: { getCapabilities: () => ({ codecs: [{ mimeType: "video/H264" }] }) },
     navigator: {
       mediaDevices: {
-        async getUserMedia(constraints: { audio?: boolean; video: CameraConstraints }) {
+        async enumerateDevices() {
+          return (initialAudio.devices ?? []).map((label, i) => ({
+            label,
+            kind: "audioinput",
+            deviceId: "web-" + i,
+          }));
+        },
+        async getUserMedia(constraints: {
+          audio?: { deviceId?: { exact: string } };
+          video: CameraConstraints;
+        }) {
           if (constraints.audio) {
-            return { getTracks: () => [microphone], getAudioTracks: () => [microphone] };
+            const id = constraints.audio.deviceId?.exact;
+            requestedInputs.push(id);
+            if (id && initialAudio.rejectPreferred) {
+              throw new Error("Route rejected");
+            }
+            const input = inputs.length
+              ? { ...microphone, id: id ?? "default", stopped: false }
+              : microphone;
+            inputs.push(input);
+            return { getTracks: () => [input], getAudioTracks: () => [input] };
           }
           cameraConstraints.push(constraints.video);
           if (rejectSwitch && constraints.video.facingMode.exact) {
@@ -183,10 +220,17 @@ async function openMedia(
   });
   assert.ok(window.OpenClawCamera);
   assert.equal(messages[0]?.type, "ready");
-  window.OpenClawCamera.setAudio(initialAudio.muted, initialAudio.playbackEnabled);
+  window.OpenClawCamera.setAudio(
+    initialAudio.muted,
+    initialAudio.playbackEnabled,
+    initialAudio.labels,
+  );
   await offer;
   return {
     camera: window.OpenClawCamera,
+    requestedInputs,
+    sentInputs,
+    inputs,
     attachedMicrophones,
     attachedPlayback,
     audio: players[0]!,
@@ -296,4 +340,48 @@ test("saved speaker mute applies before incoming audio attaches", async () => {
   assert.equal(media.microphone.enabled, false);
   assert.equal(media.audio.muted, false);
   media.camera.stop();
+});
+
+test("WebRTC attaches only the selected input and retains mute when it disconnects", async () => {
+  const media = await openMedia(
+    "sendonly",
+    {},
+    {
+      muted: true,
+      playbackEnabled: true,
+      labels: ["Desk mic", "USB audio"],
+      devices: ["USB audio", "Desk mic"],
+    },
+  );
+  assert.deepEqual(media.sentInputs, ["web-1"]);
+  assert.equal(media.inputs[0]?.stopped, true);
+  await media.inputs[1]?.onended?.();
+  assert.deepEqual(media.sentInputs, ["web-1", "default"]);
+  media.camera.setAudio(false, true);
+  await media.inputs[2]?.onended?.();
+  assert.deepEqual(media.sentInputs, ["web-1", "default", "default"]);
+  assert.deepEqual(media.attachedMicrophones, [false, false, true]);
+  media.camera.stop();
+});
+
+test("WebRTC keeps automatic input when the device is missing, ambiguous or rejected", async () => {
+  for (const devices of [[], ["USB audio", "USB audio"], ["USB audio"]]) {
+    const media = await openMedia(
+      "sendonly",
+      {},
+      {
+        muted: false,
+        playbackEnabled: true,
+        labels: ["USB audio"],
+        devices,
+        rejectPreferred: true,
+      },
+    );
+    assert.deepEqual(media.sentInputs, ["default"]);
+    assert.deepEqual(
+      media.requestedInputs,
+      devices.length === 1 ? [undefined, "web-0", undefined] : [undefined],
+    );
+    media.camera.stop();
+  }
 });
