@@ -18,7 +18,11 @@ import { restoreRecordingIntent } from "./attachment-restoration.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
-import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  resetChatHistoryProjection,
+  setChatError,
+} from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
@@ -165,6 +169,25 @@ export function restoreChatEditorDraft(
   return { draft: result.editorText ?? "", attachments, editorAttachmentsIncomplete: incomplete };
 }
 
+function beginChatBranchChange(state: ChatState, isCurrent: () => boolean) {
+  const changes = (chatHistoryRequests(state).branchChanges ??= new Set());
+  const ready = Promise.withResolvers<boolean>();
+  const change = { isCurrent, ready: ready.promise };
+  changes.add(change);
+  return (history?: ReturnType<typeof loadChatHistory>) => {
+    if (changes.delete(change)) {
+      ready.resolve(
+        history
+          ? history.then(
+              (result) => Boolean(result) && isCurrent(),
+              () => false,
+            )
+          : false,
+      );
+    }
+  };
+}
+
 export async function rewindChatHistory(
   state: RewindChatHistoryState,
   entryId: string,
@@ -187,6 +210,7 @@ export async function rewindChatHistory(
   const composerSignature = readComposer();
   const attachmentReadSignal = attachmentReads.readSignal;
   const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
+  const finishChange = beginChatBranchChange(state, viewIsCurrent);
   try {
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
@@ -203,7 +227,9 @@ export async function rewindChatHistory(
         .map((entry) => entry.message);
       clearRetainedReconnectReply(state);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
-      await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
+      const history = loadChatHistory(state);
+      finishChange(history);
+      await Promise.all([history, refreshChatBranches(state)]);
     };
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       await reload();
@@ -241,6 +267,8 @@ export async function rewindChatHistory(
       scheduleChatScroll(state);
     }
     return null;
+  } finally {
+    finishChange();
   }
 }
 
@@ -252,6 +280,7 @@ export async function switchChatHistoryBranch(
     return false;
   }
   const { sessionKey, agentParams, viewMatches, viewIsCurrent } = captureChatHistoryView(state);
+  const finishChange = beginChatBranchChange(state, viewIsCurrent);
   try {
     await state.sessions.switchBranch(sessionKey, leafEntryId, agentParams);
     clearCachedChatMessagesForSession(state, sessionKey, agentParams.agentId, "cache-eviction");
@@ -260,7 +289,9 @@ export async function switchChatHistoryBranch(
     }
     clearRetainedReconnectReply(state);
     resetChatHistoryProjection(state, agentParams.agentId);
-    await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
+    const history = loadChatHistory(state);
+    finishChange(history);
+    await Promise.all([history, refreshChatBranches(state)]);
     return viewIsCurrent();
   } catch (error) {
     if (viewIsCurrent()) {
@@ -268,5 +299,7 @@ export async function switchChatHistoryBranch(
       scheduleChatScroll(state);
     }
     return false;
+  } finally {
+    finishChange();
   }
 }

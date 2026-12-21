@@ -5,6 +5,7 @@ import { createDeferred } from "../../../test/helpers/promise.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import type { ApplicationOverlaySnapshot } from "../app/overlays-types.ts";
+import * as sessionRename from "../lib/session-rename.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import * as sessionKeys from "../lib/sessions/session-key.ts";
 import { admitSidebarBootScope } from "../pages/chat/session-snapshot-prewarm.ts";
@@ -30,10 +31,13 @@ import { settleLitElement } from "../test-helpers/lit-settle.ts";
 import { sidebarBootSnapshot } from "../test-helpers/sidebar-boot-snapshot.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import * as sidebarAgentSessionRows from "./app-sidebar-agent-session-rows.ts";
+import { readSidebarBrandPresentation } from "./app-sidebar-render.tsx";
 import { memoizedSidebarCatalogRows } from "./app-sidebar-session-catalog-row.ts";
 import { projectSidebarSessionCatalogs } from "./app-sidebar-session-catalogs.ts";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
+import * as sessionParent from "./app-sidebar-session-parent.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
+import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 import * as sessionLeadingIndicator from "./session-leading-indicator.ts";
 import { setSessionsGrouping } from "./session-organizer-menu.runtime.ts";
@@ -249,6 +253,156 @@ it("retains membership across reorders and drops agents replaced by duplicate ca
   expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(["main", "recent"]));
   owner.sidebarSnapshot = null;
   expect(owner.rosterSessionSource?.collapsedAgentIds).toEqual(new Set(live.agentIds));
+});
+
+it("reads one unread snapshot per chip scan and falls back only when missing", async () => {
+  const { sidebar } = await mount([
+    session("reply", { key: "agent:work:reply", agentId: "work", unread: true }),
+  ]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = null;
+  const agents = [{ id: "MAIN" }, { id: "other" }, { id: "WORK" }];
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  expect(owner.otherAgentsHaveUnread([{ id: "MAIN" }])).toBe(false);
+  expect(snapshot).not.toHaveBeenCalled();
+
+  const check = (ids: string[] | undefined, expected: boolean) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.otherAgentsHaveUnread(agents)).toBe(expected);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+  };
+  check(undefined, true);
+  check([], false);
+  check(["main", "unlisted"], false);
+  check(["work"], true);
+  check(undefined, true);
+});
+
+it("reveals the live roster scope without resolving chip identities", async () => {
+  const { sidebar } = await mountRoster();
+  sidebar.sidebarAgentsMode = "roster";
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  await settleRoster(sidebar);
+  const menu = sidebar.querySelector<HTMLElement>(".sidebar-agent-menu")!;
+  const all = vi.fn();
+  const working = vi.fn();
+  menu.querySelector<HTMLElement>('[data-value="scope:all"]')!.scrollIntoView = all;
+  menu.querySelector<HTMLElement>('[data-value="agent:working"]')!.scrollIntoView = working;
+  const { agentIdentity, agents, agentSelection } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(all).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({
+    agents: [{ id: "working" }, { id: "system", kind: "system" }],
+  });
+  agentSelection.set("working");
+  menu.dispatchEvent(new Event("overlay-after-show"));
+  expect(working).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("prefetches menu identities without reading the loaded identities", async () => {
+  const { sidebar } = await mountRoster();
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const { agentIdentity, agents } = owner.sessionDataContext;
+  const entries = vi.spyOn(agentIdentity, "entries");
+  const ensure = vi.spyOn(agentIdentity, "ensure");
+
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["main", "recent", "working"]);
+  expect(entries).not.toHaveBeenCalled();
+
+  agents.state.agentsList = makeBootRoster({ agents: [{ id: "work" }, { id: "main" }] });
+  ensure.mockClear();
+  owner.prepareRender();
+  expect(ensure).toHaveBeenCalledExactlyOnceWith(["work", "main"]);
+  expect(entries).not.toHaveBeenCalled();
+  owner.sidebarMenus.closeAgentMenu();
+  await settleRoster(sidebar);
+});
+
+it("shares one unread snapshot across the open agent menu and chip", async () => {
+  const { sidebar, sessions } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  owner.sessionData.sessionsAgentId = "main";
+  const display = owner.activeChipAgent();
+  const agents = [{ id: "MAIN" }, { id: "work" }, { id: "other" }];
+  const chip = vi.spyOn(owner, "activeChipAgent").mockReturnValue({ ...display, agents });
+  const snapshot = vi.spyOn(owner.sessionData, "chipUnreadAgentIds", "get");
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  const check = (ids: string[] | undefined, changed: boolean, reads = 1) => {
+    snapshot.mockClear().mockReturnValue(ids);
+    expect(owner.shouldPublishSessionData()).toBe(changed);
+    expect(snapshot).toHaveBeenCalledTimes(reads);
+  };
+  check(["work"], true);
+  check(["work"], false);
+  check(["other"], true);
+  check([], true);
+  const rows = ["one", "two"].map((name) =>
+    session(name, { key: `agent:work:${name}`, agentId: "work", unread: true }),
+  );
+  const work = { ...sessions.sessions.state.result!, sessions: rows, count: 2 };
+  owner.sessionData.sessionResultsByAgent = { work };
+  check(undefined, true);
+  owner.sessionData.sessionResultsByAgent = {
+    work: { ...work, sessions: rows.slice(1), count: 1 },
+  };
+  check(undefined, true);
+  check(["work"], false);
+  check([], true);
+  chip.mockReturnValue({ ...display, agents: [] });
+  check([], true, 0);
+  check([], false, 0);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
+});
+
+it("skips chip resolution for the workspace brand and resumes it in chip mode", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const workspace = readSidebarBrandPresentation(owner);
+  expect(workspace.agentId).toBeUndefined();
+  expect(workspace.name).toBe("OpenClaw");
+  expect(display).not.toHaveBeenCalled();
+
+  await update(sidebar, { sidebarAgentsMode: "chip" });
+  display.mockClear();
+  expect(readSidebarBrandPresentation(owner).agentId).toBe("main");
+  expect(display).toHaveBeenCalledTimes(1);
+});
+
+it("reads display agents once for a chip or open menu and otherwise skips the lookup", async () => {
+  const { sidebar } = await mount([session("ordinary")]);
+  const owner = getAppSidebarOwner(sidebar.hostElement)!;
+  const display = vi.spyOn(owner, "activeChipAgent");
+  const identities = vi.spyOn(owner.sessionDataContext.agentIdentity, "entries");
+  const replay = (reads: number) => {
+    owner.shouldPublishSessionData();
+    display.mockClear();
+    expect(owner.shouldPublishSessionData()).toBe(false);
+    expect(display).toHaveBeenCalledTimes(reads);
+  };
+
+  replay(1);
+  await update(sidebar, { sidebarAgentsMode: "roster" });
+  replay(0);
+  owner.sidebarMenus.toggleAgentMenu(sidebar.hostElement);
+  replay(1);
+  identities.mockReturnValue([{ agentId: "work", name: "Work" }]);
+  expect(owner.shouldPublishSessionData()).toBe(true);
+  expect(owner.shouldPublishSessionData()).toBe(false);
+  sidebar.sidebarAgentsMode = "chip";
+  replay(1);
+  owner.sidebarMenus.closeAgentMenu();
+  await settleLitElement(sidebar);
 });
 
 it("shares one navigation read across roster Homes per publication", async () => {
@@ -1049,6 +1203,247 @@ describe("sidebar projection memo", () => {
     expect(attention("approval")).toBeNull();
   });
 
+  it("re-projects one row per change and rebuilds only its ancestors under interleaved changes", async () => {
+    const parent = session("parent", { updatedAt: 90, childSessions: [key("child")] });
+    const child = session("child", {
+      updatedAt: 80,
+      parentSessionKey: parent.key,
+      spawnedBy: parent.key,
+    });
+    let rows = [
+      parent,
+      child,
+      ...Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 70 - index }),
+      ),
+    ];
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    const nodes = () => {
+      const byKey = new Map<string, SidebarRecentSession>();
+      const visit = (node: SidebarRecentSession) => {
+        byKey.set(node.key, node);
+        node.children.forEach(visit);
+      };
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).forEach(visit);
+      return byKey;
+    };
+    const projections = vi.spyOn(sessionRename, "resolveSessionRenameValue");
+    const change = async (changes: Record<string, Partial<GatewaySessionRow>>) => {
+      rows = rows.map((row) => {
+        const fields = changes[row.key.slice("agent:main:".length)];
+        return fields ? { ...row, ...fields } : row;
+      });
+      const before = nodes();
+      projections.mockClear();
+      await update(sidebar, () => publish(rows));
+      const after = nodes();
+      expect([...after.keys()].toSorted()).toEqual([...before.keys()].toSorted());
+      return {
+        projected: projections.mock.calls.map(([row]) => row.key).toSorted(),
+        rebuilt: [...after]
+          .filter(([nodeKey, node]) => before.get(nodeKey) !== node)
+          .map(([nodeKey]) => nodeKey),
+        order: sidebar
+          .selectedAgentSessionRows(sidebar.getSessionNavigationState())
+          .map((node) => node.key),
+      };
+    };
+
+    const status = await change({ "row-5": { status: "running", hasActiveRun: true } });
+    expect(status.projected).toEqual([key("row-5")]);
+    expect(status.rebuilt).toEqual([key("row-5")]);
+
+    const reorder = await change({ "row-30": { updatedAt: 100 } });
+    expect(reorder.projected).toEqual([key("row-30")]);
+    expect(reorder.rebuilt).toEqual([key("row-30")]);
+    expect(reorder.order[0]).toBe(key("row-30"));
+
+    const nested = await change({ child: { unread: true } });
+    expect(nested.projected).toEqual([key("child")]);
+    expect(nested.rebuilt.toSorted()).toEqual([key("child"), key("parent")]);
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(1);
+
+    const interleaved = await change({
+      "row-2": { label: "Renamed row" },
+      child: { unread: false },
+      "row-9": { updatedAt: 101 },
+    });
+    expect(interleaved.projected).toEqual([key("child"), key("row-2"), key("row-9")]);
+    expect(interleaved.rebuilt.toSorted()).toEqual([
+      key("child"),
+      key("parent"),
+      key("row-2"),
+      key("row-9"),
+    ]);
+    expect(interleaved.order.slice(0, 2)).toEqual([key("row-9"), key("row-30")]);
+    expect(nodes().get(key("row-2"))?.label).toBe("Renamed row");
+    expect(nodes().get(key("parent"))?.unreadChildCount).toBe(0);
+  });
+
+  it("keeps the row structure across presentation and order changes and rebuilds it once per global change", async () => {
+    const parent = session("parent", { updatedAt: 90, childSessions: [key("child")] });
+    const child = session("child", {
+      updatedAt: 80,
+      parentSessionKey: parent.key,
+      spawnedBy: parent.key,
+    });
+    let rows = [
+      parent,
+      child,
+      ...Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index}`, { updatedAt: 70 - index }),
+      ),
+    ];
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    // Only the structural pass promotes main-session children to roots.
+    const passes = vi.spyOn(sessionParent, "collectPromotedMainChildRows");
+    const roots = () =>
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).map((node) => node.key);
+    const change = async (changes: Record<string, Partial<GatewaySessionRow>>) => {
+      rows = rows.map((row) => {
+        const fields = changes[row.key.slice("agent:main:".length)];
+        return fields ? { ...row, ...fields } : row;
+      });
+      passes.mockClear();
+      await update(sidebar, () => publish(rows));
+      return passes.mock.calls.length;
+    };
+    const byActivity = () =>
+      rows
+        .filter((row) => row.key !== child.key)
+        .toSorted((a, b) => b.updatedAt! - a.updatedAt! || a.key.localeCompare(b.key))
+        .map((row) => row.key);
+
+    expect(await change({ "row-5": { status: "running", hasActiveRun: true } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    expect(await change({ "row-30": { updatedAt: 100 }, child: { updatedAt: 95 } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+    expect(roots()[0]).toBe(key("row-30"));
+
+    expect(await change({ "row-9": { updatedAt: 1 }, "row-3": { updatedAt: 101 } })).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    expect(await change({ "row-7": { archived: true } })).toBe(1);
+    expect(roots()).not.toContain(key("row-7"));
+
+    passes.mockClear();
+    await update(sidebar, { sessionsStatusFilter: "all" });
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(roots()).toContain(key("row-7"));
+    passes.mockClear();
+    await update(sidebar, { sessionsShowCron: true });
+    expect(passes).toHaveBeenCalledTimes(1);
+    expect(await change({ "row-1": { unread: true } })).toBe(0);
+  });
+
+  it("rebuilds the structure after a snooze deadline that passed during the build", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(999);
+    const structure = new sidebarAgentSessionRows.SidebarAgentRowsStructure();
+    const rows = [session("snoozed", { snoozedUntil: 1_000 })];
+    const builds = vi.fn(() => {
+      vi.setSystemTime(1_001);
+      return {
+        roots: [],
+        rowsByKey: new Map(),
+        childKeysByParent: new Map(),
+        isChildSessionVisible: () => true,
+        liveHiddenState: () => 0,
+        mainSessionKeys: new Set<string>(),
+        selectedFallback: undefined,
+        sortedFrom: 0,
+        sortedTo: 0,
+      };
+    });
+    structure.read([], [["rows", rows]], () => 0, builds);
+    structure.read([], [["rows", rows]], () => 0, builds);
+    expect(builds).toHaveBeenCalledTimes(2);
+  });
+
+  it("rebuilds the structure when sources that shared a row replace it differently", () => {
+    const structure = new sidebarAgentSessionRows.SidebarAgentRowsStructure();
+    const row = session("shared", { updatedAt: 10 });
+    const builds = vi.fn(() => ({
+      roots: [],
+      rowsByKey: new Map(),
+      childKeysByParent: new Map(),
+      isChildSessionVisible: () => true,
+      liveHiddenState: () => 0,
+      mainSessionKeys: new Set<string>(),
+      selectedFallback: undefined,
+      sortedFrom: 0,
+      sortedTo: 0,
+    }));
+    const read = (rows: GatewaySessionRow[], child: GatewaySessionRow[]) =>
+      structure.read(
+        [],
+        [
+          ["rows", rows],
+          [`child:${key("parent")}`, child],
+        ],
+        () => 0,
+        builds,
+      );
+    read([row], [row]);
+    const fresh = { ...row, updatedAt: 20 };
+    read([fresh], [fresh]);
+    expect(builds).toHaveBeenCalledTimes(1);
+    read([fresh], [{ ...fresh, updatedAt: 30 }]);
+    expect(builds).toHaveBeenCalledTimes(2);
+    const roster = { ...fresh, updatedAt: 40 };
+    read([roster], [{ ...fresh, updatedAt: 41 }]);
+    expect(builds).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the structure across a refresh with fresh row objects and rechecks Gateway-timed snoozes", async () => {
+    let rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 70 - index }),
+    );
+    rows[2] = { ...rows[2]!, snoozedUntil: 500 };
+    const { sidebar, publish } = await mount(rows);
+    await update(sidebar, () => sidebar.setSessionSortMode("updated"));
+    let gatewayTime = 100;
+    vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "gatewayTimeForSavedPin").mockImplementation(
+      (row) => (row.snoozedUntil === undefined ? undefined : gatewayTime),
+    );
+    const passes = vi.spyOn(sessionParent, "collectPromotedMainChildRows");
+    const roots = () =>
+      sidebar.selectedAgentSessionRows(sidebar.getSessionNavigationState()).map((node) => node.key);
+    const refresh = async (changes: Record<string, Partial<GatewaySessionRow>> = {}) => {
+      rows = rows.map((row) => ({ ...row, ...changes[row.key.slice("agent:main:".length)] }));
+      passes.mockClear();
+      await update(sidebar, () => publish(rows));
+      return passes.mock.calls.length;
+    };
+    const byActivity = () =>
+      rows
+        .filter((row) => row.key !== key("row-2") || gatewayTime >= 500)
+        .toSorted((a, b) => b.updatedAt! - a.updatedAt!)
+        .map((row) => row.key);
+    await refresh();
+    expect(roots()).toEqual(byActivity());
+
+    expect(
+      await refresh({
+        "row-4": { updatedAt: 100 },
+        "row-20": { updatedAt: 99 },
+        "row-0": { updatedAt: 0 },
+      }),
+    ).toBe(0);
+    expect(roots()).toEqual(byActivity());
+
+    gatewayTime = 200;
+    expect(await refresh({ "row-9": { unread: true } })).toBe(0);
+    expect(roots()).not.toContain(key("row-2"));
+
+    gatewayTime = 600;
+    expect(await refresh({ "row-9": { unread: false } })).toBe(1);
+    expect(roots()).toEqual(byActivity());
+  });
+
   it("replaces held running subtitles at their deadline after reparenting without a full row projection", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(10_000);
@@ -1072,9 +1467,11 @@ describe("sidebar projection memo", () => {
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
     await vi.advanceTimersByTimeAsync(500);
+    const resolveAttention = vi.spyOn(sidebar.attention, "resolve");
     narrate("Second activity");
     await settleLitElement(sidebar);
     expect(row(target.key)?.textContent).toContain("First activity");
+    expect(resolveAttention).not.toHaveBeenCalled();
     const parent = sidebar.hostElement.parentElement!;
     sidebar.hostElement.remove();
     parent.append(sidebar.hostElement);

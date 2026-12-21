@@ -507,7 +507,7 @@ Above the composer, choose **Steer** on a queued message, the pencil to edit, or
 
 ## Delivery and Gateway API
 
-- Messages show **Sending…** until acknowledged, **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages that start a turn appear at full brightness right away. A follow-up sent during a turn stays dimmed until the agent receives it. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` is rebuilt from the durable transcript and strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

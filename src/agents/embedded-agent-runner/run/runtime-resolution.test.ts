@@ -402,6 +402,55 @@ describe("resolveInitialThinkLevel", () => {
     ).toBe("ultra");
   });
 
+  it.each([
+    { provider: "google", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google-vertex", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-hydrogen", expected: "high" },
+    { provider: "google", modelId: "gemini-helium", expected: "high" },
+    { provider: "google-vertex", modelId: "gemini-helium", expected: "high" },
+    { provider: "google-gemini-cli", modelId: "gemini-helium", expected: "high" },
+    { provider: "google", modelId: "gemini-4-neon", expected: "medium" },
+    { provider: "google-vertex", modelId: "gemini-4-neon", expected: "medium" },
+    { provider: "google-gemini-cli", modelId: "gemini-4-neon", expected: "medium" },
+  ] as const)(
+    "defaults standalone $provider/$modelId runs to $expected thinking",
+    ({ provider, modelId, expected }) => {
+      const model = {
+        provider,
+        id: modelId,
+        name: modelId,
+        api:
+          provider === "google-vertex"
+            ? ("google-vertex" as const)
+            : ("google-interactions" as const),
+        reasoning: true,
+      };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        provider,
+        modelId,
+        wireModelId: modelId,
+        runtime: "openclaw",
+      });
+      expect(
+        resolveInitialThinkLevel({
+          provider,
+          modelId,
+          model,
+          agentRuntime: "openclaw",
+        }),
+      ).toBe(expected);
+      expect(
+        resolveInitialThinkLevel({
+          provider,
+          modelId,
+          model,
+          agentRuntime: "openclaw",
+          preparedModelProfile,
+        }),
+      ).toBe(expected);
+    },
+  );
+
   it("loads persisted adaptive config and session records cleanly across Google families", async () => {
     const manifest = loadPluginManifest(path.resolve("extensions/google"));
     if (!manifest.ok) {
@@ -453,9 +502,15 @@ describe("resolveInitialThinkLevel", () => {
         },
         {
           modelId: "gemini-4-hydrogen",
-          expectedAdmitted: "medium",
-          expectedInteractions: { thinking_summaries: "auto", thinking_level: "medium" },
-          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "MEDIUM" },
+          expectedAdmitted: "high",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "high" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "HIGH" },
+        },
+        {
+          modelId: "gemini-helium",
+          expectedAdmitted: "high",
+          expectedInteractions: { thinking_summaries: "auto", thinking_level: "high" },
+          expectedGenerateContent: { includeThoughts: true, thinkingLevel: "HIGH" },
         },
         {
           modelId: "gemini-2.5-flash",

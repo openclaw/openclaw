@@ -908,7 +908,6 @@ describe("buildAttemptSystemPrompt", () => {
     });
     const first = await refreshSystemPrompt(prepared.systemPromptText, [read]);
     const second = await refreshSystemPrompt(first, [read]);
-    expect(Buffer.byteLength(second) - Buffer.byteLength(first)).toBe(0);
     expect(second).toBe(first);
     expect(second).toContain(content);
     expect(second.replace(content, "")).not.toContain("openclaw:attempt:");

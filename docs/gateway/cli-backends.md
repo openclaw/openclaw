@@ -278,7 +278,7 @@ imageMode: "repeat"
 
 Without `imageArg`, OpenClaw writes images to temp files and appends their paths to the prompt.
 
-Images come from the current turn's attachments and explicit references, including reply-to media. A Claude CLI fork on the Gateway host can receive up to eight saved images from the spawning message. With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
+Images come from the current turn's attachments and explicit references, including reply-to media. A Claude CLI fork on the Gateway host can receive up to eight saved images from the spawning message and stopped turns with a partial reply. When the limit is reached, the spawning request's images take priority. With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
 
 ## Inputs and outputs
 

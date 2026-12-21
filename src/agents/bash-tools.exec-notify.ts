@@ -6,7 +6,6 @@ import {
 import type {
   SessionEventOptions,
   SessionEventOutcome,
-  SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
@@ -47,6 +46,7 @@ import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-pr
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
+  getExecYieldResume,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -55,6 +55,7 @@ import {
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
   settleNotifyOnExit,
+  tail,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
@@ -114,17 +115,10 @@ export function prepareExecExitNotification(
   );
 }
 
-type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
-const execYieldResumes = new Map<string, ExecYieldResume>();
+export { openExecYieldResume } from "./bash-process-registry.js";
 
-type ExecChat = { agentId: string; sessionKey: string };
-const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
 const sessionKind = (sessionKey: string | undefined) =>
   isIncognitoSessionKey(sessionKey) ? "incognito" : "normal";
-const processChat = (session: ProcessSession) =>
-  session.sessionKey && session.agentId
-    ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
-    : undefined;
 
 function notificationOwners(session: ProcessSession) {
   return session.wakeOwners ?? readExecRequestOwners(session);
@@ -144,44 +138,13 @@ export async function awaitExecsForYield(
     if (write) {
       writes.push(write);
     }
-    const chat = processChat(session);
-    if (chat) {
-      execYieldResumes.get(chat)?.awaited.add(session);
-    }
+    getExecYieldResume(session)?.awaited.add(session);
   }
   await Promise.all(writes);
 }
 
-export function openExecYieldResume(chat: ExecChat) {
-  const key = execChatKey(chat);
-  const state: ExecYieldResume = { awaited: new Set(), exits: [] };
-  execYieldResumes.set(key, state);
-  return {
-    async next(signal?: AbortSignal): Promise<string | undefined> {
-      for (;;) {
-        if (state.exits.length > 0) {
-          return state.exits.splice(0).join("\n\n");
-        }
-        if (state.awaited.size === 0 || signal?.aborted) {
-          return undefined;
-        }
-        await new Promise<void>((resolve) => {
-          state.changed = resolve;
-          signal?.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }
-    },
-    [Symbol.dispose]() {
-      if (execYieldResumes.get(key) === state) {
-        execYieldResumes.delete(key);
-      }
-    },
-  };
-}
-
 const EXEC_STALL_QUIET_MS = 15 * 60_000;
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
-const execStallNotices = new WeakMap<ProcessSession, SessionEventReceipt | null>();
 
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
   const sessionKey = session.sessionKey?.trim();
@@ -196,7 +159,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   const check = () => {
     execStallDeadlines.delete(session);
     if (
-      execStallNotices.has(session) ||
+      session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
       session.resumesYieldedRun !== undefined ||
@@ -211,7 +174,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
-    execStallNotices.set(session, null);
+    session.stallNotice = null;
     notifyExecStall(session, sessionKey, quietMs);
   };
   schedule(EXEC_STALL_QUIET_MS);
@@ -254,9 +217,9 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
           ),
           "individual",
         );
-        execStallNotices.set(session, notice);
+        session.stallNotice = notice;
         void notice.settled.then((outcome) => {
-          execStallNotices.set(session, null);
+          session.stallNotice = null;
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -278,19 +241,18 @@ export async function maybeNotifyOnExit(
   subagentSession: boolean,
   resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
 ) {
-  const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
-  const stall = execStallNotices.get(session);
+  const stall = session.stallNotice;
   if (stall) {
-    execStallNotices.set(session, null);
+    session.stallNotice = null;
     try {
       stall.cancel();
     } catch {
       logWarn("exec: could not withdraw a pending stall notice on command exit");
     }
   }
-  const resume = chat ? execYieldResumes.get(chat) : undefined;
+  const resume = getExecYieldResume(session);
   if (!resume?.awaited.has(session)) {
     return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
   }
@@ -345,12 +307,10 @@ function prepareExecExitWake(
     logSkipped("stopped by request");
     return undefined;
   }
-  const tail = session.tail;
-  const output = tail.trim();
   if (
     status === "completed" &&
     session.exitCode === 0 &&
-    !output &&
+    !session.hasNonWhitespaceOutput &&
     session.notifyOnExitEmptySuccess !== true
   ) {
     return undefined;
@@ -358,9 +318,17 @@ function prepareExecExitWake(
   const header = `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s"
   })`;
+  const recent = session.tail;
+  const output = recent.trim();
   let summary = output ? `${header}:\n${output}` : `${header} with no output.`;
-  if (output && session.totalOutputChars > tail.length) {
-    const preview = `${header}, last ${tail.length} of ${session.totalOutputChars} output chars`;
+  if (!output && session.hasNonWhitespaceOutput) {
+    const earlier = tail(session.aggregated.trimEnd()).trimStart();
+    const log = session.outputFile
+      ? renderExecOutputFile(session.outputFile)
+      : renderExecDroppedOutputNote(session).trimEnd() || "Use process log for the full output.";
+    summary = [header, earlier, log].filter(Boolean).join("\n");
+  } else if (output && session.totalOutputChars > recent.length) {
+    const preview = `${header}, last ${recent.length} of ${session.totalOutputChars} output chars`;
     if (session.outputFile) {
       summary = `${preview}:\n${output}\n${renderExecOutputFile(session.outputFile)}`;
     } else {

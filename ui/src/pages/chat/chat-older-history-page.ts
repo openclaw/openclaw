@@ -47,6 +47,10 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import {
+  prunePersistedAssistantStreamSegments,
+  reconcileNativeToolPreambles,
+} from "./stream-segment-pruning.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { yieldChatTask } from "./yield-chat-task.ts";
 
@@ -307,12 +311,18 @@ async function applyOlderHistoryPage({
   const { next, visible } = page;
   const previousCount = state.chatMessages.length;
   publishChatSessionProjectionMessages(state, next);
-  const grew = state.chatMessages.length > previousCount;
+  const added = state.chatMessages.length - previousCount;
+  for (let i = 0; i < added && state.chatStreamSegments.length; i++) {
+    prunePersistedAssistantStreamSegments(state, state.chatMessages[i]);
+  }
+  if (added > 0 && state.chatRunId) {
+    reconcileNativeToolPreambles(state, state.chatRunId);
+  }
   state.chatHistoryPagination = nextPagination;
   commitCurrentChatHistorySnapshot(state);
   scheduleChatScroll(state, false);
   return {
-    prepended: grew || nextPagination.hasMore,
+    prepended: added > 0 || nextPagination.hasMore,
     visible,
     stage: nextPagination.hasMore && readerIntent,
   };

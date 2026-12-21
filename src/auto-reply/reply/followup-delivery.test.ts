@@ -1138,12 +1138,18 @@ describe("deliverFollowupDecision", () => {
     deliveryState.runtimeError.mockReset();
     deliveryState.routeReply.mockResolvedValue(result);
     const defaults = createDefaults(onBlockReply);
-    await deliverDecision({
+    const onObservedReplyDelivery = vi.fn();
+    const delivery = await deliverDecision({
       decision: { kind: "deliver", payloads: [{ text: "reply" }] },
       defaults: { ...defaults, opts: dispatcher ? defaults.opts : undefined },
       runId: "run-1",
+      onObservedReplyDelivery,
     });
     expect(onBlockReply).not.toHaveBeenCalled();
+    if (result.delivered) {
+      expect(delivery.kind).toBe("pending");
+      expect(onObservedReplyDelivery).toHaveBeenCalledExactlyOnceWith(false);
+    }
     if (!dispatcher) {
       expect(deliveryState.runtimeError).toHaveBeenCalledWith(
         expect.stringContaining("route-reply failed: offline"),

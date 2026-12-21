@@ -145,21 +145,19 @@ export async function executePreparedCliRun(
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
   const preparedSessionId = resolveCliSessionId(context.reusableCliSession);
+  const resumesPreparedSession = useResume && cliSessionIdToUse === preparedSessionId;
+  const binding = params.cliSessionBinding;
   const preparedResume =
-    useResume &&
-    cliSessionIdToUse === preparedSessionId &&
+    resumesPreparedSession &&
     (params.forkCliSessionOnResume
-      ? params.cliSessionBinding?.forkNextResume &&
-        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
-      : !params.cliSessionBinding?.forkNextResume);
+      ? binding?.forkNextResume && params.cliSessionResumeAt === binding.resumeCheckpointId
+      : !binding?.forkNextResume);
   const preparedFresh = !cliSessionIdToUse && !preparedSessionId;
   const historyImages = cliSessionIdToUse ? undefined : context.historyImages;
-  const binding = params.cliSessionBinding;
   const retryResumeContext =
     context.resumeContext &&
     context.cliHistoryAdmission?.replaysHistory &&
-    useResume &&
-    cliSessionIdToUse === preparedSessionId &&
+    resumesPreparedSession &&
     params.forkCliSessionOnResume &&
     binding &&
     !binding.forkNextResume &&

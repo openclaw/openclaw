@@ -1048,6 +1048,7 @@ src/gateway/worker-environments/store-validation.ts
 src/gateway/worker-environments/store-write.ts
 src/gateway/worker-environments/workspace-accepted-publication.ts
 src/gateway/worker-environments/workspace-actual-manifest.ts
+src/gateway/worker-environments/workspace-file-read-policy.ts
 src/gateway/worker-environments/workspace-git-input.ts
 src/gateway/worker-environments/workspace-hash-memo.ts
 src/gateway/worker-environments/workspace-inventory-computation.runtime.ts
@@ -2532,6 +2533,7 @@ src/state/openclaw-state-schema-inspection.ts
 src/state/openclaw-state-schema-legacy.ts
 src/state/openclaw-state-schema-preflight.ts
 src/state/openclaw-state-schema-publication.ts
+src/state/openclaw-state-schema-snapshot.worker.ts
 src/state/openclaw-state-schema.sql
 src/state/openclaw-state-schema.ts
 src/state/openclaw-state-worker-context.capture.ts
@@ -3218,6 +3220,7 @@ src/commands/doctor-update-rehearsal-paths.ts
 src/commands/doctor/shared/update-phase.ts
 src/infra/session-sqlite-migration-artifact.ts
 src/infra/session-sqlite-migration-issues.ts
+src/infra/session-sqlite-migration-json.ts
 src/infra/session-sqlite-migration-manifest.ts
 src/infra/update-displaced-database-receipt.ts
 src/infra/update-run-reader.ts

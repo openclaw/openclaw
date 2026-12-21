@@ -6,6 +6,7 @@ import {
   createControlUiE2eContextOptions,
   tooltipTitleText,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { bounds } from "./new-session-page.scenario.test-support.ts";
 import {
   pollText,
   pollEnabled,
@@ -85,7 +86,7 @@ suite.define(() => {
               .map(([id, label, available, authorized]) =>
                 deviceEnvironment(`node:${id}`, label, {
                   workerSlots: { total: 2, available },
-                  capabilities: [command],
+                  capabilities: [command, "system.run"],
                   invocableCommands: authorized ? [command] : [],
                   requiredNodeCommand: {
                     command,
@@ -94,10 +95,12 @@ suite.define(() => {
                 }),
               )
               .concat(
-                deviceEnvironment("node:ssh:Cedar", "Cedar", {
-                  sessionHost: false,
-                  capabilities: ["ssh", "system.run"],
-                }),
+                ["Cedar", "Cedar Lab", "Cedar-Lab"].map((label) =>
+                  deviceEnvironment("node:ssh:" + encodeURIComponent(label), label, {
+                    sessionHost: false,
+                    capabilities: ["ssh", "system.run"],
+                  }),
+                ),
               ),
             profiles: [],
           },
@@ -132,7 +135,7 @@ suite.define(() => {
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
       const ssh = where.locator('[data-value="device:ssh:Cedar"]');
-      expect(await ssh.isEnabled()).toBe(true);
+      expect(await ssh.count()).toBe(0);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
@@ -157,6 +160,38 @@ suite.define(() => {
       await pollDisabled(device).toBe(true);
       await pollEnabled(restrictedDevice).toBe(true);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
+      await page.setViewportSize({ width: 400, height: 900 });
+      await page.reload();
+      const composer = page.locator(".new-session-page__composer textarea");
+      const editBefore = async (draft: string, suffix: string) => {
+        await composer.fill(draft);
+        await composer.evaluate((input: HTMLTextAreaElement, tail) => {
+          const caret = input.value.indexOf(tail);
+          input.setSelectionRange(caret, caret);
+        }, suffix);
+        await composer.dispatchEvent("select");
+      };
+      await editBefore("Check disk space on /devices Cedar Lab tomorrow", "ices");
+      await page.getByRole("option", { name: /\/devices/ }).click();
+      const choices = page.getByRole("listbox", { name: "Command arguments" });
+      const machine = choices.getByRole("option", { name: "Cedar", exact: true });
+      await machine.waitFor();
+      const optionIds = await choices
+        .getByRole("option")
+        .evaluateAll((rows) => rows.map((row) => row.id));
+      expect(optionIds).toHaveLength(3);
+      expect.soft(new Set(optionIds).size).toBe(3);
+      const menu = await bounds(choices);
+      expect(menu.y + menu.height).toBeLessThanOrEqual((await bounds(composer)).y);
+      await machine.click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar” tomorrow");
+      await editBefore("Check disk space on /devices Cedar Lab tomorrow", "dar");
+      await choices.getByRole("option", { name: "Cedar Lab", exact: true }).click();
+      await expect
+        .poll(() => composer.inputValue())
+        .toBe("Check disk space on SSH machine “Cedar Lab” tomorrow");
     });
   });
 
@@ -211,9 +246,7 @@ suite.define(() => {
       expect(await row("alpha-device").isEnabled()).toBe(true);
       const details = (id: string) =>
         row(id).locator("xpath=ancestor::openclaw-tooltip[1]").locator('[slot="content"]');
-      const ssh = row("ssh:Cedar");
-      expect(await ssh.isDisabled()).toBe(true);
-      expect(await tooltipTitleText(ssh)).toContain("Ask an admin to allow the required command");
+      expect(await row("ssh:Cedar").count()).toBe(0);
       await row("alpha-device").hover();
       await pollText(details("alpha-device")).toContain("macOS");
       expect(await details("alpha-device").textContent()).toContain("2 of 4 session slots in use");

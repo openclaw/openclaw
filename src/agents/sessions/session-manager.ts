@@ -26,6 +26,7 @@ import {
 } from "../../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
+import { freezeTranscriptEvents } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   withOwnedSessionTranscriptWriterFence,
@@ -77,7 +78,10 @@ import type {
   SessionManagerPersistenceTarget,
   SessionManagerTranscriptCohort,
 } from "./session-manager-view-types.js";
-import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
+import {
+  sessionManagerReadTranscriptBranch,
+  sessionManagerSealModelContext,
+} from "./session-manager-view-types.js";
 import {
   appendSessionTranscriptNote,
   withSessionManagerWrite,
@@ -282,13 +286,13 @@ export class SessionManager extends SessionManagerBranching {
       const assertNavigation = this.captureTranscriptNavigationAssertion();
       const target = this.persistenceTarget;
       if (!target) {
-        const detachedView = this.cloneTranscriptView();
+        const { pendingWritableTranscriptEntries: _preparedOwnership, ...detachedView } =
+          this.cloneTranscriptView();
         const assertPrepared = () => {
           assertNavigation();
-          if (
-            this.persistenceTarget ||
-            !isDeepStrictEqual(this.captureTranscriptView(), detachedView)
-          ) {
+          const { pendingWritableTranscriptEntries: _currentOwnership, ...currentView } =
+            this.captureTranscriptView();
+          if (this.persistenceTarget || !isDeepStrictEqual(currentView, detachedView)) {
             throw new Error("Session transcript changed before rewrite publication");
           }
         };
@@ -597,14 +601,13 @@ export class SessionManager extends SessionManagerBranching {
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
         if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
-          manager.preparedInitialContext = {
-            branch: projectSessionModelContextEntries(
-              branch,
-              manager.pendingWritableTranscriptEntries,
-            ),
-            writeToken,
-            view: manager.captureTranscriptView(),
-          };
+          const projectedBranch = projectSessionModelContextEntries(
+            branch,
+            manager.pendingWritableTranscriptEntries,
+          );
+          const { historyGuardSnapshot: _historyGuardSnapshot, ...view } =
+            manager.captureTranscriptView();
+          manager.preparedInitialContext = { branch: projectedBranch, writeToken, view };
         }
         return manager;
       },
@@ -630,7 +633,7 @@ export class SessionManager extends SessionManagerBranching {
 
   private static detachBounded(source: SessionManager) {
     const detached = SessionManager.fromSelectedEntries(
-      [source.getHeader(), ...source.getBranch()],
+      freezeTranscriptEvents([source.getHeader(), ...source[sessionManagerReadTranscriptBranch]()]),
       source.getCwd(),
     );
     detached.cacheTtlProjectionPrefixes = source.cacheTtlProjectionPrefixes;
@@ -679,11 +682,14 @@ export class SessionManager extends SessionManagerBranching {
       through?: TranscriptEntryAnchor;
       limits?: SessionModelContextLimits;
       forkRead?: "token-pressure";
+      [sessionManagerSealModelContext]?: true;
     } = {},
   ): Promise<SessionManager> {
     return readSessionManagerModelContextAsync(target, options, (context) => {
       const manager = SessionManager.fromSelectedEntries(
-        context.events,
+        options[sessionManagerSealModelContext]
+          ? freezeTranscriptEvents(context.events)
+          : context.events,
         options.cwd,
         context.version,
       );

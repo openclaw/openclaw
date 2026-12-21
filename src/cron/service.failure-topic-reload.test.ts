@@ -204,6 +204,22 @@ const cases: TopicCase[] = [
     expected: { to: b, threadId: 77 },
   },
   {
+    name: "switch failure alerts from a webhook to the report chat",
+    initial: {
+      delivery: primary,
+      failureAlert: { mode: "webhook", to: "https://example.invalid/notify" },
+    },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+  },
+  {
+    name: "switch an inherited webhook to the report chat",
+    initial: { delivery: primary, failureAlert: { to: "https://example.invalid/notify" } },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+  },
+  {
     name: "switch to a webhook and back without retargeting the failure topic",
     initial: inherited,
     patch: { delivery: { mode: "webhook", to: "https://example.invalid/notify" } },
@@ -396,6 +412,32 @@ it("does not create report delivery when clearing an owned alert account", async
         .soft(resolveCronOperatorExecutionRevision(job))
         .toBe(resolveCronOperatorExecutionRevision(preview));
     }
+  } finally {
+    cron.stop();
+  }
+});
+
+it("keeps an owned account-only alert direct when a declaration moves the report", async () => {
+  const { storePath } = await makeStorePath();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+  const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => undefined);
+  const cron = new CronService(
+    cronTestDeps({
+      storePath,
+      cronConfig: { failureAlert: { enabled: true, after: 1 } },
+      runIsolatedAgentJob: async () => ({ status: "error", error: "timeout" }),
+      sendCronFailureAlert: send,
+      runCronFailureRepair: repair,
+    }),
+  );
+  try {
+    await cron.start();
+    const input = cronTestInput({ ...alertAccount, declarationKey: "moved-report" });
+    const job = await cron.add(input);
+    await cron.add({ ...input, delivery: { mode: "announce", ...move.delivery } });
+    await cron.run(job.id, "force");
+    expect(repair).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
   } finally {
     cron.stop();
   }

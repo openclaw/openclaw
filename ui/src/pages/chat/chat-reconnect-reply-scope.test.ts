@@ -1,6 +1,6 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
+import { prioritizeChatReconnect } from "../../app/connection-bootstrap-reconnect.test-support.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
@@ -39,14 +39,7 @@ it.each([
     hasActiveRun: true,
     activeRunIds: ["roster-run"],
   };
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(host.sessionKey);
-  coordinator.setForegroundPane(host, {
-    sessionKey: host.sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
+  const coordinator = prioritizeChatReconnect(host, client, {
     replyRunId: () => reconnectChatRunId(host, row),
     replyScope: () => ({
       ownerKey: outboxOwnerKey(host),
@@ -54,7 +47,6 @@ it.each([
       rosterSessionId: row.sessionId ?? null,
     }),
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   coordinator.synchronize({ client, connected: true });
   expect(reconnectChatRunId(host, row)).toBe("roster-run");
@@ -114,18 +106,10 @@ it("does not revive a retained run when the roster replaces its physical session
     hasActiveRun: true,
     activeRunIds: ["old-run"],
   };
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(host.sessionKey);
-  coordinator.setForegroundPane(host, {
-    sessionKey: host.sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
+  const coordinator = prioritizeChatReconnect(host, client, {
     replyRunId: () => reconnectChatRunId(host, row),
     replyScope: () => ({ ownerKey: outboxOwnerKey(host), sessionId: row.sessionId }),
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   coordinator.synchronize({ client, connected: true });
   expect(readRetainedReconnectReply(host)?.runId).toBe("old-run");
@@ -156,17 +140,10 @@ it("retains a legacy folded route when a consumed input receipt retires its row"
   expect(host.chatQueue[0]?.routingSessionKey).toBeUndefined();
   expect(host.chatQueue[0]?.sessionKey).toBe(sessionKey.toLowerCase());
   const client = host.client!;
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(sessionKey);
-  coordinator.setForegroundPane(host, {
+  const coordinator = prioritizeChatReconnect(host, client, {
     sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
     replyRunId: () => "restored-run",
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   coordinator.synchronize({ client, connected: true });
   applyChatPendingInputs(
@@ -199,17 +176,10 @@ it("does not retain a recorded route from a case-distinct sibling", async () => 
   admitAndSubscribe(host);
   const stored = listStoredChatOutboxes(host)[0]!;
   const client = host.client!;
-  const coordinator = createConnectionBootstrapCoordinator();
-  onTestFinished(() => coordinator.reset());
-  coordinator.setForegroundRoute(visible);
-  coordinator.setForegroundPane(host, {
+  const coordinator = prioritizeChatReconnect(host, client, {
     sessionKey: visible,
-    client,
-    ready: true,
-    replyHost: host,
     replyRunId: () => "restored-run",
   });
-  coordinator.prioritizeReconnect(client);
   host.connected = true;
   coordinator.synchronize({ client, connected: true });
   await retireDeliveredQueuedUserTurn(host, "restored-run", stored, { inputConsumed: true });
@@ -244,21 +214,14 @@ it.each(["captured live route", "legacy folded route"] as const)(
       sessionId: "physical-session",
     });
     const client = host.client!;
-    const coordinator = createConnectionBootstrapCoordinator();
-    onTestFinished(() => coordinator.reset());
-    coordinator.setForegroundRoute(sessionKey);
-    coordinator.setForegroundPane(host, {
+    const coordinator = prioritizeChatReconnect(host, client, {
       sessionKey,
-      client,
-      ready: true,
-      replyHost: host,
       replyRunId: () => "restored-run",
       replyScope: () => ({
         ownerKey: outboxOwnerKey(host),
         sessionId: host.currentSessionId ?? null,
       }),
     });
-    coordinator.prioritizeReconnect(client);
     host.connected = true;
     coordinator.synchronize({ client, connected: true });
     expect(

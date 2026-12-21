@@ -116,6 +116,14 @@ export type GitWorkerEffects = GitWorktreeEffects &
       input: { workspace?: "patch" | "recovery" | "apply" };
       output: string;
     };
+    "compute.acquire": {
+      input: { requested: number };
+      output: { grantId: number; granted: number };
+    };
+    "compute.release": {
+      input: { grantId: number };
+      output: undefined;
+    };
   };
 export type GitWorkerEffect = {
   [K in keyof GitWorkerEffects]: { type: K; input: GitWorkerEffects[K]["input"] };

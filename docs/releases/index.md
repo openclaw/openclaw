@@ -17,6 +17,9 @@ who contributed, with links to the source changes.
   <Card title="v2026.12.18" href="/releases/2026.12.18">
     See which messages will send after you stop a reply, correct a saved fact in your own words, and check dictation settings before you speak.
   </Card>
+  <Card title="v2026.12.17" href="/releases/2026.12.17">
+    Patch fixes for interrupted chats, message delivery, updates and model settings.
+  </Card>
   <Card title="v2026.12.16" href="/releases/2026.12.16">
     Fixes for missing replies, interrupted automations, and unexpected model changes, plus Google transcription for calls.
   </Card>
