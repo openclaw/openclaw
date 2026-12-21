@@ -394,7 +394,9 @@ for (const restart of [false, true]) {
     const first = enrollment.pending()!;
     const second = enrollment.pending("member")!;
     expect(second.operationId).toBe(items[1]!.operationId);
-    expect(await enrollment.approve(first.operationId, first.code, () => {})).toBe(true);
+    expect(await enrollment.approve(first.operationId, first.code, () => {})).toEqual({
+      ok: true,
+    });
     expect((await readStoredClaw())?.client_trust?.subjects[1]).toMatchObject({
       devices: [],
       pending: null,
@@ -418,6 +420,68 @@ for (const restart of [false, true]) {
     expect(items[1].operationId).not.toBe(second.operationId);
   });
 }
+
+it("commits an owner approval given before the new device confirms its code", async ({ state }) => {
+  state.applyEnv();
+  const f = await setup();
+  const accounts = new WeakMap<object, string>();
+  f.source.authenticatedAccount = (connection) => accounts.get(connection) ?? null;
+  const { signer: device } = await createBrowserDevice(nativeMlDsa87);
+  const items: Awaited<ReturnType<EnrollRelay["listEnrollments"]>> = [
+    {
+      requestId: "first",
+      accountId: "owner",
+      method: "approval",
+      keys: device.keys,
+      peerKey: peer(73),
+    },
+  ];
+  let proof: unknown = null;
+  const proofRead = vi.fn(async () => proof);
+  const relay: EnrollRelay = {
+    listEnrollments: async () => items,
+    postChallenge: async (_claw, _holder, _id, request) => {
+      items[0]!.operationId = request.operationId;
+    },
+    readProof: proofRead,
+    postResult: async () => {},
+  };
+  const signer = {
+    gatewayKey: f.host.publicKey,
+    gatewayKeyId: await gatewayKeyId(f.host.publicKey),
+    sign: async (bytes: Bytes) => base64urlToBytes(await f.host.sign(bytes)),
+  };
+  const enrollment = createDeviceEnrollment({
+    relay,
+    account: (connection, account) => accounts.set(connection, account),
+    holder: () => "holder",
+    signer: () => signer,
+    trust: () => f.authority.current()?.client_trust,
+    recovery: f.authority.clientRecovery,
+    notify() {},
+  });
+  await enrollment.serve(new AbortController().signal);
+  const { operationId, code } = enrollment.pending()!;
+  let settled = false;
+  const approval = enrollment
+    .approve(operationId, code, () => {})
+    .finally(() => {
+      settled = true;
+    });
+  await vi.waitFor(() => expect(proofRead).toHaveBeenCalled());
+  expect(settled).toBe(false);
+  const owner = () =>
+    f.authority
+      .current()!
+      .client_trust!.subjects.find((s) => s.registration.accountId === "owner")!;
+  expect(owner().devices).toHaveLength(0);
+  proof = await proveDeviceEnrollment(owner().pending!, device);
+  expect(await approval).toEqual({ ok: true });
+  expect(owner()).toMatchObject({
+    devices: [expect.objectContaining({ operationId, peerKey: peer(73) })],
+    pending: null,
+  });
+});
 
 it("denies only the matching new member device and retires the challenge across restart", async ({
   state,
@@ -2594,16 +2658,30 @@ it("requires live owner approval for the signed peer and reports success only af
     const { operationId } = challenge;
     const code = await deviceEnrollmentCode(challenge);
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
-    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    const leaving = new AbortController();
+    const waiting = api.enrollment.approve(operationId, code, () => {}, leaving.signal);
+    await vi.waitFor(() => expect(api.enrollment.pending()).toBeNull());
     expect(api.status()?.revision).toBe(2);
+    leaving.abort();
+    await expect(waiting).rejects.toThrow();
+    expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
     deviceProof = await proveDeviceEnrollment(challenge, second);
     expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
     await poll();
     expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
     const different = `${code.startsWith("A") ? "B" : "A"}${code.slice(1)}`;
-    expect(await api.enrollment.approve(operationId, different, () => {})).toBe(false);
-    expect(await api.enrollment.approve(operationId, code.replace("-", "_"), () => {})).toBe(false);
-    expect(await api.enrollment.approve("other", code, () => {})).toBe(false);
+    expect(await api.enrollment.approve(operationId, different, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
+    expect(await api.enrollment.approve(operationId, code.replace("-", "_"), () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
+    expect(await api.enrollment.approve("other", code, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
     await expect(
       api.enrollment.approve(operationId, code, () => {
         throw new Error("Disconnected");
@@ -2646,7 +2724,10 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
     expect(await approve(true)).toEqual([true, { ok: true }]);
     expect(incumbent.isCurrent()).toBe(true);
-    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    expect(await api.enrollment.approve(operationId, code, () => {})).toEqual({
+      ok: false,
+      refused: "no_matching_request",
+    });
     await poll();
     expect(result).toBeUndefined();
     await service.publish();

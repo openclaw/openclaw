@@ -41,11 +41,12 @@ import {
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { prepareSessionUtilityRoute } from "./session-utility-route.js";
 import type { SessionListRowContext } from "./session-utils-contracts.js";
-import { deriveSessionTitle, type SessionChildLink } from "./session-utils-core.js";
+import { deriveSessionTitle } from "./session-utils-core.js";
 import {
   resolveGatewaySessionDisplayName,
   resolveGatewaySessionKind,
 } from "./session-utils-display.js";
+import type { ProjectedSessionRowChildLinks } from "./session-utils-projection.js";
 import { readSessionRowInputs } from "./session-utils-row.js";
 import { parseGroupKey } from "./session-utils-store.js";
 
@@ -400,7 +401,7 @@ export function readResidentSessionRow(
     gatewayContext: Parameters<typeof readSessionRowFacts>[0]["context"];
     physicalPaths: Parameters<typeof readSessionRowFacts>[0]["physicalPaths"];
     placementFactsReader?: Parameters<typeof readSessionRowFacts>[0]["placementFactsReader"];
-    links: readonly SessionChildLink[];
+    links: ProjectedSessionRowChildLinks;
     readSourceEntry: (key: string) => records.Row["storedEntry"];
     databaseFacts?: records.PreparedSessionRowDatabaseFacts;
     repositoryWorkspace?: Readonly<SessionRepositoryWorkspaceRecord> | null;

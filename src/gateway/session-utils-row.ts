@@ -79,7 +79,6 @@ import {
   resolveEstimatedSessionCostUsd,
   prepareGatewaySessionBackgroundProcessScope,
   readStoreChildSessionLinks,
-  type SessionChildLink,
   resolveSessionChildController,
 } from "./session-utils-core.js";
 import {
@@ -93,6 +92,8 @@ import {
   buildSessionListRowMetadataContext,
   projectSessionRowChildLinks,
   resolveTranscriptUsageFallbacks,
+  reuseSessionRowChildLinks,
+  type ProjectedSessionRowChildLinks,
 } from "./session-utils-projection.js";
 import { parseGroupKey } from "./session-utils-store.js";
 import type { GatewaySessionRow, SessionListModelCatalog } from "./session-utils.types.js";
@@ -123,7 +124,7 @@ export function readSessionRowInputs(params: {
     GatewaySessionRow,
     "derivedTitle" | "lastMessagePreview" | "lastAssistantMessage"
   >;
-  childLinks?: readonly SessionChildLink[];
+  childLinks?: ProjectedSessionRowChildLinks;
   excludedChildKeys?: ReadonlySet<string>;
   rowContext?: SessionListRowContext;
   configuredAgentIds?: ReadonlySet<string>;
@@ -284,11 +285,13 @@ export function readSessionRowInputs(params: {
       includeSwarmSummary: params.rowContext !== undefined,
       childLinks:
         params.childLinks ??
-        readStoreChildSessionLinks({
-          store,
-          key,
-          subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
-        }),
+        projectSessionRowChildLinks(
+          readStoreChildSessionLinks({
+            store,
+            key,
+            subagentRunsByChildSessionKey: rowContext.subagentRunsByChildSessionKey,
+          }),
+        ),
       usageByFallbackModel,
       freshSessionTotalTokens,
       estimatedCostUsd: lightweight
@@ -577,10 +580,10 @@ export function materializeSessionRow(
       estimatedCostUsd: input.estimatedCostUsd,
       subagentRunInputs: input.subagentRunInputs,
       childLinks:
-        input.childLinks === previous?.source.childLinks
-          ? previous?.source.childLinks
+        !input.childLinks || input.childLinks === previous?.source.childLinks
+          ? input.childLinks
           : freezeTrustedJsonSnapshot(
-              projectSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
+              reuseSessionRowChildLinks(input.childLinks, previous?.source.childLinks),
             ),
     }),
   });
