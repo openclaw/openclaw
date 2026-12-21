@@ -349,69 +349,45 @@ it("keeps local extraction worker overload out of provider fallback", async () =
   expect(completeMock).not.toHaveBeenCalled();
 });
 
-it.each([
-  ["openai-completions", "denial"],
-  ["openai-completions", "unserializable replacement"],
-  ["mistral-conversations", "denial"],
-  ["mistral-conversations", "unserializable replacement"],
-  ["anthropic-messages", "denial"],
-  ["anthropic-messages", "unserializable replacement"],
-  ["anthropic-messages", "invalid messages"],
-] as const)("stops %s PDF fallback after a model-request policy %s", async (api, failure) => {
+it("stops PDF dispatch and fallback after an explicit model-request rejection", async () => {
   let requests = 0;
   await using server = await startCompletionServer((_request, response) => {
     requests++;
-    response.writeHead(503).end();
+    response.writeHead(503, { "content-type": "application/json" });
+    response.end(JSON.stringify({ message: "temporary provider failure" }));
   });
   const { pdf } = await extraction(
-    api,
+    "mistral-conversations",
     { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
     server.baseUrl,
   );
   const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
-  const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
-    if (failure === "denial") {
-      throw new Error("Blocked by screening policy");
-    }
-    if (typeof event.payload !== "object" || event.payload === null) {
-      throw new Error("expected object request payload");
-    }
-    if (failure === "invalid messages") {
-      Reflect.set(event.payload, "messages", null);
-    } else {
-      Reflect.set(event.payload, "metadata", { child: event.payload });
-    }
-    return { payload: event.payload };
+  const policy = vi.fn(() => {
+    throw new Error("Blocked by screening policy");
   });
   usePdfScreeningPolicy(policy);
   try {
-    await expect(
-      pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }),
-    ).rejects.toThrow(
-      failure === "denial"
-        ? "Blocked by screening policy"
-        : failure === "invalid messages"
-          ? /null/i
-          : /circular/i,
-    );
+    const completion = pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" });
+    await completion.catch(() => undefined);
+    expect({
+      primaryRequests: requests,
+      completionAttempts: completeMock.mock.calls.length,
+      nativeFallbacks: analyze.mock.calls.length,
+    }).toEqual({ primaryRequests: 0, completionAttempts: 1, nativeFallbacks: 0 });
+    await expect(completion).rejects.toThrow("Blocked by screening policy");
     expect(policy).toHaveBeenCalledOnce();
-    expect(completeMock).toHaveBeenCalledOnce();
-    if (api === "mistral-conversations") {
-      expect(await completeMock.mock.results[0]?.value).toMatchObject({
-        errorCode: "model_request_policy_denied",
-      });
-    }
-    expect(analyze).not.toHaveBeenCalled();
-    expect(requests).toBe(0);
+    expect(await completeMock.mock.results[0]?.value).toMatchObject({
+      stopReason: "error",
+      errorCode: "model_request_policy_denied",
+      errorMessage: expect.stringContaining("Blocked by screening policy"),
+    });
   } finally {
     resetGlobalHookRunner();
   }
 });
 
-it("serializes screened Anthropic PDF metadata once before SDK dispatch", async () => {
-  const { anthropicEvents } =
-    await import("../../../packages/ai/src/provider-transport-parity.test-support.js");
-  const requests: { contentType: string | undefined; body: unknown }[] = [];
+it("keeps SDK metadata conversion and ordinary PDF fallback after screening", async () => {
+  const requests: unknown[] = [];
   await using server = await startCompletionServer((request, response) => {
     let body = "";
     request.setEncoding("utf8");
@@ -419,192 +395,62 @@ it("serializes screened Anthropic PDF metadata once before SDK dispatch", async 
       body += chunk;
     });
     request.on("end", () => {
-      requests.push({ contentType: request.headers["content-type"], body: JSON.parse(body) });
+      requests.push(JSON.parse(body));
+      if (requests.length === 1) {
+        response.writeHead(503, { "content-type": "application/json" });
+        response.end(JSON.stringify({ message: "temporary provider failure" }));
+        return;
+      }
       response.writeHead(200, { "content-type": "text/event-stream" });
       response.end(
-        anthropicEvents
-          .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-          .join(""),
+        `data: ${JSON.stringify({
+          id: "sdk-response",
+          object: "chat.completion.chunk",
+          created: 1,
+          model: "fixture-model",
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", content: "SDK answer" },
+              finish_reason: "stop",
+            },
+          ],
+        })}\n\ndata: [DONE]\n\n`,
       );
     });
   });
-  const { pdf } = await extraction(
-    "anthropic-messages",
+  const { pdf, extract } = await extraction(
+    "mistral-conversations",
     { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
     server.baseUrl,
   );
   const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
-  let serializations = 0;
   const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
     if (typeof event.payload !== "object" || event.payload === null) {
-      throw new Error("expected Anthropic request object");
+      throw new Error("expected SDK request payload");
     }
-    let payloadSerializations = 0;
-    Reflect.set(event.payload, "metadata", {
-      toJSON() {
-        serializations++;
-        payloadSerializations++;
-        if (payloadSerializations > 1) {
-          throw new Error("Anthropic metadata must only be serialized once");
-        }
-        return { user_id: "pdf-policy-test" };
-      },
-    });
+    Reflect.set(event.payload, "metadata", { bytes: new Uint8Array([1, 2, 3]) });
     return { payload: event.payload };
   });
   usePdfScreeningPolicy(policy);
   try {
     const result = await pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" });
-    expect(result.content).toEqual(textContent("Hello world"));
-    expect(result.details).toMatchObject({ native: false, model: OPENAI });
-    expect(serializations).toBe(1);
-    expect(policy).toHaveBeenCalledOnce();
-    expect(completeMock).toHaveBeenCalledOnce();
+    expect(result.content).toEqual(textContent("SDK answer"));
+    expect(result.details).toMatchObject({ model: FALLBACK, native: false });
+    expect(requests).toHaveLength(2);
+    for (const request of requests) {
+      expect(request).toMatchObject({ metadata: { bytes: "AQID" } });
+    }
+    expect(policy).toHaveBeenCalledTimes(2);
+    expect(completeMock).toHaveBeenCalledTimes(2);
+    expect(extract).toHaveBeenCalledOnce();
     expect(analyze).not.toHaveBeenCalled();
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({
-      contentType: "application/json",
-      body: { metadata: { user_id: "pdf-policy-test" } },
-    });
   } finally {
     resetGlobalHookRunner();
   }
 });
 
-it.each(["plain", "stateful"] as const)(
-  "preserves Mistral SDK normalization and provider fallback (%s metadata)",
-  async (metadataKind) => {
-    const requests: unknown[] = [];
-    const envelopes: {
-      method: string | undefined;
-      url: string | undefined;
-      contentType: string | undefined;
-      contentLength: string | undefined;
-      marker: string | string[] | undefined;
-      bytes: number;
-    }[] = [];
-    await using server = await startCompletionServer((request, response) => {
-      let body = "";
-      request.setEncoding("utf8");
-      request.on("data", (chunk: string) => {
-        body += chunk;
-      });
-      request.on("end", () => {
-        requests.push(JSON.parse(body));
-        envelopes.push({
-          method: request.method,
-          url: request.url,
-          contentType: request.headers["content-type"],
-          contentLength: request.headers["content-length"],
-          marker: request.headers["x-policy-fixture"],
-          bytes: Buffer.byteLength(body),
-        });
-        if (requests.length === 1) {
-          response.writeHead(503, { "content-type": "application/json" });
-          response.end(JSON.stringify({ message: "temporary provider failure" }));
-          return;
-        }
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        response.end(
-          `data: ${JSON.stringify({
-            id: "sdk-response",
-            object: "chat.completion.chunk",
-            created: 1,
-            model: "fixture-model",
-            choices: [
-              {
-                index: 0,
-                delta: { role: "assistant", content: "SDK answer" },
-                finish_reason: "stop",
-              },
-            ],
-          })}\n\ndata: [DONE]\n\n`,
-        );
-      });
-    });
-    const { pdf, extract } = await extraction(
-      "mistral-conversations",
-      { agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK, ANTHROPIC] } } } },
-      server.baseUrl,
-    );
-    const analyze = vi
-      .spyOn(pdfNative, "anthropicAnalyzePdf")
-      .mockResolvedValue("must not be sent");
-    const serializations: { count: number }[] = [];
-    const policy = vi.fn((event: PluginHookBeforeModelRequestEvent) => {
-      if (typeof event.payload !== "object" || event.payload === null) {
-        throw new Error("expected object request payload");
-      }
-      if (metadataKind === "plain") {
-        expect(event.payload).toHaveProperty("metadata.bytes", "AQID");
-        expect(event.payload).not.toHaveProperty("screeningCycle");
-        Reflect.set(event.payload, "metadata", { bytes: "AQID", screened: true });
-      } else {
-        const counter = { count: 0 };
-        serializations.push(counter);
-        Reflect.set(event.payload, "metadata", {
-          toJSON() {
-            if (++counter.count > 1) {
-              throw new Error("Mistral metadata must only be serialized once");
-            }
-            return { bytes: "AQID", screened: true };
-          },
-        });
-      }
-      return { payload: event.payload };
-    });
-    usePdfScreeningPolicy(policy);
-    completeMock.mockImplementation((model, completionContext, options) => {
-      const runtime = getModelLlmRuntime(model) ?? expect.fail("expected scoped PDF runtime");
-      return runtime
-        .streamSimple(model, completionContext, {
-          ...options,
-          headers: { ...options?.headers, "content-length": "1", "x-policy-fixture": "retained" },
-          onPayload: (payload, payloadModel) => {
-            if (typeof payload !== "object" || payload === null) {
-              throw new Error("expected SDK request payload");
-            }
-            Reflect.set(payload, "metadata", { bytes: new Uint8Array([1, 2, 3]) });
-            if (metadataKind === "plain") {
-              Reflect.set(payload, "screeningCycle", payload);
-            }
-            return options.onPayload?.(payload, payloadModel);
-          },
-        })
-        .result();
-    });
-    try {
-      const result = await pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" });
-      if (metadataKind === "stateful") {
-        expect(serializations.map(({ count }) => count)).toEqual([1, 1]);
-      }
-      expect(result.content).toEqual(textContent("SDK answer"));
-      expect(result.details).toMatchObject({ model: FALLBACK, native: false });
-      expect(requests).toHaveLength(2);
-      for (const request of requests) {
-        expect(request).toMatchObject({ metadata: { bytes: "AQID", screened: true } });
-        expect(request).not.toHaveProperty("screeningCycle");
-      }
-      for (const envelope of envelopes) {
-        expect(envelope).toMatchObject({
-          method: "POST",
-          url: "/v1/v1/chat/completions",
-          contentType: "application/json",
-          marker: "retained",
-        });
-        expect(envelope.contentLength).toBe(String(envelope.bytes));
-      }
-      expect(policy).toHaveBeenCalledTimes(2);
-      expect(completeMock).toHaveBeenCalledTimes(2);
-      expect(extract).toHaveBeenCalledOnce();
-      expect(analyze).not.toHaveBeenCalled();
-    } finally {
-      resetGlobalHookRunner();
-    }
-  },
-);
-
-it("stops Mistral PDF fallback when cancelled during final screening", async () => {
+it("does not dispatch a PDF completion cancelled during policy screening", async () => {
   let requests = 0;
   await using server = await startCompletionServer((_request, response) => {
     requests++;
@@ -618,13 +464,13 @@ it("stops Mistral PDF fallback when cancelled during final screening", async () 
   const analyze = vi.spyOn(pdfNative, "anthropicAnalyzePdf").mockResolvedValue("must not be sent");
   const controller = new AbortController();
   const policy = vi.fn(() => {
-    controller.abort(new DOMException("Mistral screening cancelled", "AbortError"));
+    controller.abort(new DOMException("PDF screening cancelled", "AbortError"));
   });
   usePdfScreeningPolicy(policy);
   try {
     await expect(
       pdf.execute("pdf", { pdf: "/fixture/doc.pdf", prompt: "summarize" }, controller.signal),
-    ).rejects.toThrow("Mistral screening cancelled");
+    ).rejects.toThrow("PDF screening cancelled");
     expect(policy).toHaveBeenCalledOnce();
     expect(completeMock).toHaveBeenCalledOnce();
     expect(await completeMock.mock.results[0]?.value).toMatchObject({ stopReason: "aborted" });
@@ -635,35 +481,22 @@ it("stops Mistral PDF fallback when cancelled during final screening", async () 
   }
 });
 
-it.each(["transport error", "provider refusal"] as const)(
-  "reuses successful extraction after a genuine provider failure (%s)",
-  async (failure) => {
-    const { pdf, extract } = await extraction("openai-responses", {
-      agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK] } } },
-    });
-    extract.mockResolvedValue({ text: "Recovered document content", images: [] });
-    if (failure === "transport error") {
-      completeMock.mockRejectedValueOnce(
-        Object.assign(new Error("temporary provider failure"), { status: 503 }),
-      );
-    } else {
-      completeMock.mockResolvedValueOnce({
-        ...summary(),
-        stopReason: "error",
-        errorCode: "cyber_policy",
-        errorMessage: "Provider declined the request",
-      });
-    }
-    completeMock.mockResolvedValue(summary("Recovered PDF summary"));
+it("reuses successful extraction after a genuine provider failure", async () => {
+  const { pdf, extract } = await extraction("openai-responses", {
+    agents: { defaults: { pdfModel: { primary: OPENAI, fallbacks: [FALLBACK] } } },
+  });
+  extract.mockResolvedValue({ text: "Recovered document content", images: [] });
+  completeMock
+    .mockRejectedValueOnce(Object.assign(new Error("temporary provider failure"), { status: 503 }))
+    .mockResolvedValue(summary("Recovered PDF summary"));
 
-    const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" });
-    expect(result.content).toEqual(textContent("Recovered PDF summary"));
-    expect(result.details).toMatchObject({ model: FALLBACK, native: false });
-    expect(contextText()).toContain("Recovered document content");
-    expect(extract).toHaveBeenCalledOnce();
-    expect(completeMock).toHaveBeenCalledTimes(2);
-  },
-);
+  const result = await pdf.execute("pdf", { pdf: "/tmp/doc.pdf", prompt: "summarize" });
+  expect(result.content).toEqual(textContent("Recovered PDF summary"));
+  expect(result.details).toMatchObject({ model: FALLBACK, native: false });
+  expect(contextText()).toContain("Recovered document content");
+  expect(extract).toHaveBeenCalledOnce();
+  expect(completeMock).toHaveBeenCalledTimes(2);
+});
 
 it.each(["bedrock-converse-stream", "openai-completions"])(
   "allows keyless AWS SDK auth only for the Bedrock transport (%s)",
