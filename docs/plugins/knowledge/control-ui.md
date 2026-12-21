@@ -24,6 +24,9 @@ does not need the **Custom plugin UI** Labs setting.
 Open **Knowledge** from the Control UI sidebar.
 
 - **Recent** and **Browse** list records; **Search** runs keyword retrieval.
+- **Browse** counts current pages, claims, and connections. It opens **Pages** when
+  pages exist, or **Claims** when claims are saved without pages. Choosing a view
+  keeps that choice when you reload or return to Browse.
 - **Scribes** lists, starts, and controls [scribes](/plugins/knowledge/scribes).
 - Entity pages show a **Timeline** derived from records (one row per dated
   source, with that source's note about the entity and its claim count), linked
