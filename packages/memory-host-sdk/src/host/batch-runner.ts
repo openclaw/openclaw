@@ -12,6 +12,7 @@ import { splitBatchRequestsByLimits } from "./batch-utils.js";
 import { runWithConcurrency } from "./concurrency.js";
 
 export type EmbeddingBatchExecutionParams = {
+  signal?: AbortSignal;
   wait: boolean;
   pollIntervalMs: number;
   timeoutMs: number;
@@ -53,6 +54,7 @@ function resolveEmbeddingBatchPollIntervalMs(params: {
 
 export async function runEmbeddingBatchGroups<TRequest>(params: {
   requests: TRequest[];
+  signal?: AbortSignal;
   maxRequests: number;
   maxJsonlBytes?: number;
   wait: EmbeddingBatchExecutionParams["wait"];
@@ -65,6 +67,7 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   onSplitGroup?: (args: EmbeddingBatchSplitArgs<TRequest>) => void;
   runGroup: (args: EmbeddingBatchGroupRunArgs<TRequest>) => Promise<void>;
 }): Promise<Map<string, number[]>> {
+  params.signal?.throwIfAborted();
   if (params.requests.length === 0) {
     return new Map();
   }
@@ -75,6 +78,7 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
   const byCustomId = new Map<string, number[]>();
   const pollIntervalMs = resolveEmbeddingBatchPollIntervalMs(params);
   const runGroup = async (group: TRequest[], groupIndex: number, depth = 0): Promise<void> => {
+    params.signal?.throwIfAborted();
     try {
       await params.runGroup({
         group,
@@ -84,7 +88,9 @@ export async function runEmbeddingBatchGroups<TRequest>(params: {
         pollIntervalMs,
         timeoutMs: params.timeoutMs,
       });
+      params.signal?.throwIfAborted();
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (group.length <= 1 || !params.shouldSplitGroupOnError?.(error, group)) {
         throw error;
       }
@@ -127,6 +133,7 @@ export function buildEmbeddingBatchGroupOptions<TRequest>(
   const pollIntervalMs = resolveEmbeddingBatchPollIntervalMs(params);
   return {
     requests: params.requests,
+    signal: params.signal,
     maxRequests: options.maxRequests,
     maxJsonlBytes: options.maxJsonlBytes,
     wait: params.wait,

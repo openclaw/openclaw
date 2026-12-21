@@ -141,7 +141,7 @@ turning checks back on resumes discovery and any enabled automatic-update policy
 This does not change your separate feature-statistics preference.
 Recorded failures on that page include typed **Check status** and **Retry
 update** actions when the connected Gateway supports them. See [Update
-troubleshooting](/install/update-troubleshooting) for reason codes, guided
+troubleshooting](/cli/update/repair-and-recovery) for reason codes, guided
 recovery, CLI fallbacks, and diagnostics to collect.
 For a `dev` git install, opening this page refreshes the tracked upstream and
 shows whether the checkout is current, ahead, diverged, unavailable, or a
@@ -209,8 +209,9 @@ are not recovered afterward.
 An admin can use **Hold 1 h** once to postpone the campaign and shift its hard
 deadline, or choose **Update Gateway** from the sidebar update card or
 **Update Gateway…** in **Settings → Updates**. For a `dev` git install, the campaign installs the exact
-commit it announced. The displayed list previews up to five commits from that
-fixed target and does not move if upstream `main` advances during the countdown.
+commit it announced. If upstream `main` advances while the campaign waits, the
+campaign keeps its commit and its hard deadline; newer commits wait for the next
+campaign. The displayed list previews up to five commits from that fixed target.
 
 ### Owed plugin steps
 

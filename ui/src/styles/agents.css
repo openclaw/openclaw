@@ -386,10 +386,6 @@
   overflow: hidden;
 }
 
-.oc-dialog__header.md-preview-dialog__header {
-  grid-template-columns: minmax(0, 1fr) auto;
-}
-
 .md-preview-dialog__title {
   overflow-wrap: anywhere;
 }
@@ -1001,7 +997,6 @@ a.agent-tools-runtime-chip:hover {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-
 
 .agents-panel-body {
   display: grid;

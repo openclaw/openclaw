@@ -1,10 +1,7 @@
-import { writeFile } from "node:fs/promises";
-import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { UiSettings } from "../app/settings.ts";
 import { openChatDashboardMenu, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
-import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
@@ -18,21 +15,34 @@ const key = "agent:main:dashboard:9a1b2c3d-1234-4567-8901-234567890abc";
 const sessionId = "dashboard-presentation-session";
 const defaultAction = '[data-value="dashboard-default"]';
 const defaultStatus = '[data-menu-status="dashboard-default"]';
-async function openDashboard(page: Page) {
+const review = {
+  id: "synthetic-dashboard-review",
+  runId: "synthetic-paused-run",
+  canContinue: true,
+  explanation: "Synthetic review finding.",
+  continuationMessage: "Continue only after review.",
+};
+
+function dashboardRow(providerReview?: typeof review) {
+  return {
+    key,
+    agentId: "main",
+    sessionId,
+    kind: "direct" as const,
+    label: "Shared dashboard",
+    displayName: "Shared dashboard",
+    boardFace: "dashboard" as const,
+    boardPresentation: "split" as const,
+    updatedAt: Date.now(),
+    snapshotAt: Date.now(),
+    ...(providerReview && { providerReview, status: "failed" as const, lastRunId: review.runId }),
+  };
+}
+
+async function openDashboard(page: Page, providerReview?: typeof review) {
   const gateway = await installMockGateway(page, {
     sessionKey: key,
-    sessions: [
-      {
-        key,
-        agentId: "main",
-        sessionId,
-        kind: "direct",
-        displayName: "Shared dashboard",
-        boardFace: "dashboard",
-        boardPresentation: "split",
-        updatedAt: Date.now(),
-      },
-    ],
+    sessions: [dashboardRow(providerReview)],
     operatorScopes: ["operator.read", "operator.write"],
     featureMethods: [
       "board.get",
@@ -95,33 +105,92 @@ async function presentationOverride(page: Page) {
 
 suite.define(() => {
   it("keeps a rejected dashboard default save retryable", async () => {
-    await suite.withPage({ viewport: { width: 1440, height: 900 } }, async ({ page }) => {
-      const gateway = await openDashboard(page);
-      const patchCount = await gateway.deferNext("sessions.patch");
-      await selectChatLayoutAction(page, "Use current view as default");
-      await gateway.waitForRequest("sessions.patch", { after: patchCount });
-      await gateway.resolveDeferred("sessions.patch", {
-        __mockError: { code: "UNAVAILABLE", message: "Synthetic dashboard save refusal" },
-      });
-      const toast = page.locator('openclaw-toast-host [role="alert"]').filter({
-        hasText: "OpenClaw couldn’t confirm the dashboard default was saved.",
-      });
-      await toast.waitFor();
-      const frame = await takeControlUiScreenshotFrame(page, page.locator(".shell"), [toast], {
-        animations: "disabled",
-        elements: [toast],
-      });
-      await writeFile(path.join(suite.artifactDir, "dashboard-default-failure.png"), frame.png);
-      await writeFile(
-        path.join(suite.artifactDir, "dashboard-default-failure-crop.png"),
-        frame.elements[0]!.png,
-      );
-      expect(await toast.locator("details, summary").count()).toBe(0);
-      expect(await toast.textContent()).not.toContain("Synthetic dashboard save refusal");
-      await toast.getByRole("button", { name: "Dismiss" }).click();
-      await saveDefault(page, gateway);
-    });
+    await suite.withPage(
+      { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
+      async ({ page }) => {
+        await page.clock.install();
+        const gateway = await openDashboard(page);
+        const patchCount = await gateway.deferNext("sessions.patch");
+        await selectChatLayoutAction(page, "Use current view as default");
+        await gateway.waitForRequest("sessions.patch", { after: patchCount });
+        await gateway.resolveDeferred("sessions.patch", {
+          __mockError: {
+            code: "UNAVAILABLE",
+            message: "Synthetic dashboard save refusal",
+            details: { reference: "synthetic-default-diagnostic" },
+          },
+        });
+        const notice = page.locator('.chat-topbar-notices [role="alert"]').filter({
+          hasText: "Synthetic dashboard save refusal",
+        });
+        await notice.waitFor();
+        const failureToast = page.locator('openclaw-toast-host [role="alert"]');
+        expect(await failureToast.count()).toBe(0);
+        expect(await notice.count()).toBe(1);
+        await page.mouse.move(2, 898);
+        await page.clock.runFor(10_500);
+        await notice.waitFor({ state: "visible" });
+        await notice.locator("details > summary").press("Enter");
+        await notice.getByText("synthetic-default-diagnostic", { exact: false }).waitFor();
+        expect(await notice.getByRole("button", { name: "Copy error", exact: true }).count()).toBe(
+          1,
+        );
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(1);
+        await saveDefault(page, gateway);
+        await notice.waitFor({ state: "hidden" });
+        expect(await failureToast.count()).toBe(0);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(2);
+      },
+    );
   });
+
+  it.each(["before-save", "while-pending"] as const)(
+    "keeps dashboard rejection details visible during provider review (%s)",
+    async (timing) => {
+      await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+        const gateway = await openDashboard(page, timing === "before-save" ? review : undefined);
+        const reviewButton = page.getByRole("button", { name: "Review findings", exact: true });
+        if (timing === "before-save") {
+          await reviewButton.waitFor();
+        }
+        const match = { boardFace: "dashboard", boardPresentation: "expanded" };
+        const after = await gateway.deferNext("sessions.patch", match);
+        await selectChatLayoutAction(page, "Use current view as default");
+        const pending = await gateway.waitForRequest("sessions.patch", { after, match });
+        expect(pending.params).toMatchObject({ key, expectedSessionId: sessionId, ...match });
+        if (timing === "while-pending") {
+          const paused = dashboardRow(review);
+          await gateway.setSessionsListResponse({ sessions: [paused] });
+          await gateway.emitGatewayEvent("sessions.changed", {
+            sessionKey: key,
+            agentId: "main",
+            session: paused,
+          });
+          await reviewButton.waitFor();
+        }
+        await gateway.rejectDeferred("sessions.patch", {
+          code: "UNAVAILABLE",
+          message: "Synthetic paused dashboard refusal",
+          details: { reference: "synthetic-paused-dashboard-reference" },
+        });
+        const notice = page.locator('.chat-topbar-notices [role="alert"]').filter({
+          hasText: "Synthetic paused dashboard refusal",
+        });
+        await notice.waitFor({ timeout: 5000 });
+        expect(await notice.count()).toBe(1);
+        expect(await page.locator('openclaw-toast-host [role="alert"]').count()).toBe(0);
+        await notice.locator("details > summary").press("Enter");
+        await notice.getByText("synthetic-paused-dashboard-reference", { exact: false }).waitFor();
+        expect(
+          await notice.getByRole("button", { name: "Copy error", exact: true }).isVisible(),
+        ).toBe(true);
+        await notice.getByRole("button", { name: "Dismiss error", exact: true }).click();
+        await notice.waitFor({ state: "hidden" });
+        expect(await reviewButton.isVisible()).toBe(true);
+        expect(await gateway.getRequests("sessions.providerReview.continue")).toHaveLength(0);
+      });
+    },
+  );
 
   it("offers the same Dashboard options action on mobile without persisting deep-link intent", async () => {
     await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {

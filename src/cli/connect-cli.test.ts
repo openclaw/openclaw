@@ -6,7 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import type { NodeHostConfig, NodeHostGatewayConfig } from "../node-host/config.js";
-import { encodePairingSetupCode } from "../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerConnectCli } from "./connect-cli.js";
 
@@ -61,7 +61,7 @@ function setupCode(): string {
   return encodePairingSetupCode(payload);
 }
 
-function joinResponse(contentType = "application/json", finalUrl?: string) {
+function joinResponse(contentType: string, finalUrl?: string) {
   const release = vi.fn().mockResolvedValue(undefined);
   mocks.fetchWithSsrFGuard.mockResolvedValueOnce({
     response: new Response(JSON.stringify(payload), { headers: { "content-type": contentType } }),

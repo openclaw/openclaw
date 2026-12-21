@@ -28,7 +28,7 @@ import {
 } from "../node-host/gateway-cloudflare-access.js";
 import { loadResumableNodeHostGateway, runNodeHost } from "../node-host/runner.js";
 import { isDevicePairingJoinCode } from "../pairing/join-code.js";
-import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code.js";
+import { decodePairingSetupCode, encodePairingSetupCode } from "../pairing/setup-code-payload.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { formatCliCommand } from "./command-format.js";

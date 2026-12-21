@@ -20,6 +20,8 @@ function createChatComposerState(): ChatComposerState {
     queuedSubmit: null,
   });
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
+  const [recallRevision, notifyRecall] = createSignal(0);
+  let pendingRecall: number | null = null;
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
     goalPending: createSignal<ChatGoalDraftMode | null>(null),
@@ -30,7 +32,14 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
-    pendingRecallRevision: null,
+    get pendingRecallRevision() {
+      recallRevision();
+      return pendingRecall;
+    },
+    set pendingRecallRevision(revision) {
+      pendingRecall = revision;
+      notifyRecall((value) => value + 1);
+    },
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,

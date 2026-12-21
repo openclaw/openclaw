@@ -115,6 +115,7 @@ export abstract class CodexTurnProjection {
   protected promptErrorSource: AttemptFailureSource | null = null;
   protected providerRefusal: CodexProviderRefusal | undefined;
   protected synthesizedMissingToolResultError: string | null = null;
+  locallyReleasedYieldCallId?: string;
   protected aborted = false;
   protected contextTokens: number | undefined;
   protected contextTokensSource: "runtime" | "runtime-configured" | "resolved" | undefined;
@@ -152,6 +153,7 @@ export abstract class CodexTurnProjection {
           prepareAgentRunTerminalReply({ rawText: text }).terminalReply.disposition === "visible",
       );
     const synthesized = this.toolTranscriptProjection.synthesizeMissingToolResults({
+      locallyReleasedYieldCallId: this.locallyReleasedYieldCallId,
       synthesize:
         !this.completedTurn ||
         this.completedTurn.status !== "completed" ||
@@ -407,10 +409,7 @@ export abstract class CodexTurnProjection {
       Boolean(toolTelemetry.successfulCronAdds || toolTelemetry.acceptedSessionSpawns?.length) ||
       this.generatedMediaProjection.hasGeneratedMedia() ||
       this.toolProgressProjection.hasPotentialSideEffects;
-    const mediaDelivery = this.generatedMediaProjection.projectDelivery({
-      ...toolTelemetry,
-      silentReply: preparedTerminalReply.terminalReply.disposition === "silent",
-    });
+    const mediaDelivery = this.generatedMediaProjection.projectDelivery(toolTelemetry);
     const sentMediaUrls = new Set(
       mediaDelivery.messagingToolSentMediaUrls.map((url) => url.trim()),
     );

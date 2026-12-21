@@ -107,6 +107,11 @@ export async function prepareWorkerTurnAttachments(params: {
   check();
   const facts =
     heldFacts ?? (message ? readPersistedMediaFacts(message) : undefined) ?? turn.media ?? [];
+  if (facts.some((fact) => fact.nativeAudio)) {
+    throw new Error(
+      "This worker cannot send recordings to the model. Send the clip in a Gateway chat instead.",
+    );
+  }
   const files: Array<{ name: string; buffer: Buffer }> = [];
   const seen = new Set<string>();
   const videoLimit = chatVideoUploadLimit(turn.config ?? {});

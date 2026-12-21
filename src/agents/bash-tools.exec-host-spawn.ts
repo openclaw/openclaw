@@ -14,6 +14,7 @@ export async function prepareHostExecSpawn(params: {
   execCommand?: string;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   pathPrepend?: string[];
   githubProfileDir?: string;
   usePty: boolean;
@@ -21,12 +22,14 @@ export async function prepareHostExecSpawn(params: {
   return await runWithMainThreadTask("exec:spawn-prepare", async () => {
     const { shell, args: shellArgs } = await getShellConfig();
     const env = omitGatewayCredentialEnv(params.env);
+    let shellPathBaseline = params.shellPathBaseline;
     let commandWithPathPrepend = params.execCommand ?? params.command;
     const githubBinDir = params.githubProfileDir ? getGatewayAgentGitHubBinDir() : undefined;
     const pathPrepend = githubBinDir
       ? [githubBinDir, ...(params.pathPrepend ?? [])]
       : params.pathPrepend;
     if (process.platform !== "win32" && pathPrepend && pathPrepend.length > 0) {
+      shellPathBaseline = removePathPrepend(shellPathBaseline, pathPrepend);
       const pathKey = findPathKey(env);
       const currentPath = env[pathKey];
       if (currentPath) {
@@ -48,6 +51,7 @@ export async function prepareHostExecSpawn(params: {
       shellArgs,
       cwd: params.workdir,
       env,
+      shellPathBaseline,
     });
     const shellArgv = [shell, ...shellArgs, carryShellScript(shell, commandWithShellSnapshot, env)];
     return {

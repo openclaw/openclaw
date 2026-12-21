@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { git, gitIdentity } from "../../agents/worktrees/git-fixture.test-support.js";
 import * as packageMetadata from "../../infra/update-check-package-target.js";
 import * as updateCheck from "../../infra/update-check.js";
 import { prepareUpdateFailureReport } from "../../infra/update-failure-report-prepare.js";
@@ -23,7 +24,10 @@ import * as commandRun from "./update-command-run.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 import { updateCommand } from "./update-command.js";
 
-vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
+vi.mock(import("../../version.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  VERSION: "2026.9.7",
+}));
 
 const { fixture } = installFreshUpdateFixture();
 
@@ -385,3 +389,70 @@ it.each([
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   },
 );
+
+it.each(["stable", "beta"])("rejects --sha before looking up the %s package", async (channel) => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  await expect(
+    updateCommand({ dryRun: true, json: true, channel, sha: "a".repeat(40) }),
+  ).rejects.toThrow(`--sha cannot be used with --channel ${channel}`);
+  expect(updateCheck.resolveNpmChannelTag).not.toHaveBeenCalled();
+  expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+});
+
+it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  await git(fixture.root, "add", "package.json");
+  await git(fixture.root, ...gitIdentity, "commit", "-qm", "older release");
+  const sha = await git(fixture.root, "rev-parse", "HEAD");
+  const manifest = path.join(fixture.root, "package.json");
+  fs.writeFileSync(manifest, JSON.stringify({ name: "openclaw", version: "2026.11.1" }));
+  await git(fixture.root, ...gitIdentity, "commit", "-qam", "newer checkout");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(installationIdentity, "readGitPinInstallation").mockResolvedValue({
+    root: fixture.root,
+    version: "2026.10.1",
+  });
+  for (const restart of [false, true]) {
+    await updateCommand({ dryRun: true, json: true, restart, sha });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      currentVersion: "2026.10.1",
+      targetVersion: "2026.9.3",
+      downgradeRisk: true,
+    });
+  }
+  const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
+  await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
+  const tag = await git(fixture.root, "rev-parse", "refs/tags/older");
+  for (const object of [tree, tag]) {
+    await updateCommand({ dryRun: true, json: true, restart: false, sha: object });
+    expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+      targetVersion: null,
+      failures: [{ reason: "target-metadata-preflight" }],
+    });
+  }
+});
+
+it("includes database schema and invalid config refusals in JSON dry-run failures", async () => {
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
+    version: "2026.9.3",
+    schemaVersions: { state: 1, agent: 1 },
+  });
+  openOpenClawStateDatabase();
+  await updateCommand({ dryRun: true, json: true, restart: false, tag: "v2026.9.3" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    notes: expect.arrayContaining([expect.stringContaining("has schema")]),
+    failures: [expect.objectContaining({ reason: "database-schema-preflight" })],
+  });
+  fs.mkdirSync(path.dirname(process.env.OPENCLAW_CONFIG_PATH!), { recursive: true });
+  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{");
+  await updateCommand({ dryRun: true, json: true, restart: false, tag: "v2026.9.3" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    failures: [expect.objectContaining({ reason: "invalid-config" })],
+  });
+});

@@ -16,6 +16,8 @@ export const CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM = "bootstrapProfile";
 export const CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT = "owner";
 export type ControlUiBootstrapProfileHint = typeof CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT;
 
+export const CONTROL_UI_ROLE_REFRESH_CAP = "operator-role-refresh";
+
 export const CONTROL_UI_OPERATOR_SCOPES = [
   "operator.admin",
   "operator.read",
@@ -76,6 +78,7 @@ export type ControlUiBootstrapConfig = {
   allowExternalEmbedUrls?: boolean;
   automaticallyFetchFavicons?: boolean;
   chatBubblesEnabled?: boolean;
+  audioRecordingsEnabled?: boolean;
   openclawIdEnabled?: boolean;
   composerPredictionsEnabled?: boolean;
   seamColor?: string;
@@ -90,4 +93,6 @@ export type ControlUiBootstrapConfig = {
   pluginAssetsRequireAuth?: boolean;
   pluginFrameGrants?: ControlUiPluginFrameGrantAck[];
   pluginControlUiModules?: PluginControlUiModule[];
+  /** Present only when `diagnostics.otel.controlUi` is effective; absent means no browser telemetry. */
+  browserTelemetry?: { sampleRate: number };
 };

@@ -11,6 +11,7 @@ import {
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionRequest } from "./hydration-family.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import {
@@ -68,6 +69,244 @@ function recordAgents(sessions: Sessions) {
 describe("session selection hydration", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it("drops a previous profile's admitted drawer read when the new profile is hidden", async () => {
+    const old = createDeferred<SessionsListResult>();
+    let reads = 0;
+    const result = sessionsResult([row("agent:main:new-profile")]);
+    const request = listRequest(() => (++reads === 1 ? old.promise : result));
+    const client = createTestGatewayClient((method) => request(method));
+    const h = createGatewayHarness(client, undefined, { selfUser: { id: "first" } });
+    const sessions = createSessionCapability(
+      h.gateway,
+      { state: { selectedId: "main" }, subscribe: () => () => {} },
+      { initialRosterVisible: false },
+    );
+    onTestFinished(() => sessions.dispose());
+    h.publish(true);
+    sessions.setNavigationRosterVisible(true);
+    expect(reads).toBe(1);
+    sessions.setNavigationRosterVisible(false);
+    h.update({ selfUser: { id: "second" } });
+    old.resolve(sessionsResult([row("agent:main:old-profile")]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sessions.state.result).toBeNull();
+    expect(sessions.presentation.result).toBeNull();
+    sessions.setNavigationRosterVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expectRoster(sessions, "main", result);
+    expect(reads).toBe(2);
+  });
+  it.each([
+    { warm: false, opened: "after hello" },
+    { warm: true, opened: "after hello" },
+    { warm: false, opened: "offline" },
+    { warm: true, opened: "offline" },
+    { warm: false, opened: "cancelled offline" },
+  ])(
+    "admits one drawer read during a reconnect reply (previous roster: $warm, opened: $opened)",
+    async ({ warm, opened }) => {
+      const coordinator = createConnectionBootstrapCoordinator();
+      const result = sessionsResult([row("agent:main:active")]);
+      const read = vi.fn(() => result);
+      const h = createSubscriptionHydrationHarness(listRequest(read), "main", {
+        connectionBootstrap: coordinator,
+        initialRosterVisible: warm,
+      });
+      onTestFinished(() => h.sessions.dispose());
+      onTestFinished(() => coordinator.reset());
+      onTestFinished(
+        h.gateway.subscribe(({ client, phase }) =>
+          coordinator.synchronize({ client, connected: phase === "connected" }),
+        ),
+      );
+      h.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(Number(warm));
+      h.disconnect();
+      const open = () => {
+        h.sessions.setNavigationRosterVisible(false);
+        h.sessions.setNavigationRosterVisible(true);
+      };
+      if (opened !== "after hello") {
+        open();
+        if (opened === "cancelled offline") {
+          h.sessions.setNavigationRosterVisible(false);
+        }
+      }
+      const pane = {};
+      const sessionKey = "agent:main:main";
+      let run: string | undefined = "foreground";
+      coordinator.setForegroundRoute(sessionKey);
+      coordinator.setForegroundPane(pane, {
+        sessionKey,
+        client: h.client,
+        ready: true,
+        replyRunId: () => run,
+      });
+      coordinator.prioritizeReconnect(h.client);
+      h.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      if (opened !== "offline") {
+        expect(read).toHaveBeenCalledTimes(Number(warm));
+        open();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
+      expectRoster(h.sessions, "main", result);
+      run = undefined;
+      coordinator.reconcileReply(pane);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
+    },
+  );
+  it("only releases reconnect reads for the matching terminal session and run", async () => {
+    const coordinator = createConnectionBootstrapCoordinator();
+    const sessionKey = "agent:main:current";
+    const read = vi.fn(() => sessionsResult([row(sessionKey)]));
+    const h = createSubscriptionHydrationHarness(listRequest(read), "main", {
+      connectionBootstrap: coordinator,
+    });
+    onTestFinished(() => h.sessions.dispose());
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(
+      {},
+      {
+        sessionKey,
+        client: h.client,
+        ready: true,
+        replyRunId: () => "active",
+      },
+    );
+    coordinator.prioritizeReconnect(h.client);
+    coordinator.synchronize({ client: h.client, connected: true });
+    h.connect();
+    const terminal = {
+      sessionKeys: [sessionKey],
+      runId: "active",
+      status: "done" as const,
+      endedAt: 2,
+    };
+    h.sessions.reconcileRunTerminal({ ...terminal, sessionKeys: ["agent:main:other"] });
+    h.sessions.reconcileRunTerminal({ ...terminal, runId: "another" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "queued" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "running" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+    h.sessions.reconcileRunTerminal(terminal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledOnce();
+  });
+  it("rehydrates an observed archive without opening the navigation roster", async () => {
+    const archived = row("agent:main:archived", 1, { archived: true });
+    const reads: unknown[] = [];
+    const request = listRequest((params) => {
+      reads.push(params?.archived);
+      return sessionsResult([archived]);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
+    onTestFinished(() => h.sessions.dispose());
+    const scope = { agentId: "main", archivedFilter: "archived" } as const;
+    onTestFinished(h.sessions.subscribeList(scope, () => {}));
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true]);
+    h.disconnect();
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true]);
+    expect(h.sessions.listSnapshot(scope).result?.sessions).toEqual([archived]);
+    expect(h.sessions.state.result).toBeNull();
+  });
+  it("recovers observed archive membership when the drawer closes before reconnect admission", async () => {
+    const coordinator = createConnectionBootstrapCoordinator();
+    const archived = row("agent:main:archived", 1, { archived: true });
+    const active = row("agent:main:active");
+    const reads: unknown[] = [];
+    const request = listRequest((params) => {
+      reads.push(params?.archived);
+      return sessionsResult(params?.archived ? [archived] : [active], reads.length);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", {
+      connectionBootstrap: coordinator,
+      initialRosterVisible: false,
+    });
+    onTestFinished(() => h.sessions.dispose());
+    onTestFinished(() => coordinator.reset());
+    onTestFinished(
+      h.gateway.subscribe(({ client, phase }) =>
+        coordinator.synchronize({ client, connected: phase === "connected" }),
+      ),
+    );
+    const scope = { agentId: "main", archivedFilter: "archived" } as const;
+    onTestFinished(h.sessions.subscribeList(scope, () => {}));
+    h.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true]);
+
+    h.disconnect();
+    h.sessions.setNavigationRosterVisible(true);
+    coordinator.setForegroundRoute("agent:main:main");
+    h.connect();
+    h.sessions.setNavigationRosterVisible(false);
+    coordinator.setForegroundPane(
+      {},
+      { sessionKey: "agent:main:main", client: h.client, ready: true },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true]);
+    expect(h.sessions.listSnapshot(scope).result).toMatchObject({ ts: 2, sessions: [archived] });
+    expect(h.sessions.state.result).toBeNull();
+
+    h.sessions.setNavigationRosterVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toEqual([true, true, undefined]);
+    expectRoster(h.sessions, "main", sessionsResult([active]));
+  });
+  it("parks hidden roster reads without retiring an in-flight window or an explicit consumer", async () => {
+    const pending = createDeferred<SessionsListResult>();
+    const agents: string[] = [];
+    const request = listRequest((params) => {
+      const agentId = params?.agentId;
+      if (typeof agentId !== "string") {
+        throw new Error("Session query has no agent owner");
+      }
+      agents.push(agentId);
+      return agents.length === 1
+        ? pending.promise
+        : sessionsResult([row(`agent:${agentId}:active`)]);
+    });
+    const h = createSubscriptionHydrationHarness(request, "main", { initialRosterVisible: false });
+    onTestFinished(() => h.sessions.dispose());
+    h.connect();
+    h.disconnect();
+    h.connect();
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(agents).toEqual([]);
+    h.sessions.setNavigationRosterVisible(true);
+    h.sessions.setNavigationRosterVisible(false);
+    h.sessions.setNavigationRosterVisible(true);
+    expect(agents).toEqual(["main"]);
+    h.sessions.setNavigationRosterVisible(false);
+    h.selection.set("writer");
+    pending.resolve(sessionsResult([row("agent:main:retired")]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.sessions.state.result?.sessions ?? []).toEqual([]);
+    expect(agents).toEqual(["main"]);
+    const release = h.sessions.subscribeList({ agentId: "writer" }, () => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expectRoster(h.sessions, "writer", sessionsResult([row("agent:writer:active")]));
+    h.sessions.setNavigationRosterVisible(true);
+    h.sessions.setNavigationRosterVisible(false);
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(agents).toEqual(["main", "writer", "writer"]);
+    release();
+    h.sessions.invalidate();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(agents).toHaveLength(3);
+  });
   it.each([
     { finalAgent: "main" },
     { finalAgent: "research" },
@@ -144,11 +383,7 @@ describe("session selection hydration", () => {
         if (remembered === "after") {
           superseded = sessions.refreshReplacement().then(() => undefined);
         }
-        emitEvent({
-          type: "event",
-          event: "sessions.changed",
-          payload: { agentId: "writer", reason: "create" },
-        });
+        emitEvent(gatewayEventFrame("sessions.changed", { agentId: "writer", reason: "create" }));
         await vi.advanceTimersByTimeAsync(5_000);
         if (recover) {
           subscription.resolve({ subscribed: false });

@@ -14,6 +14,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
@@ -104,6 +105,25 @@ function holdStoreRead(afterRead = false) {
   );
   return { entered, release };
 }
+
+it("projects cold rows without scheduling reads for missing parent stores", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const query = { agentId: "main", key: "agent:main:child" };
+    seedRow(query, {
+      sessionId: "child",
+      updatedAt: 1,
+      label: "Child",
+      parentSessionKey: "agent:retired:parent",
+    });
+    const run = vi.spyOn(sessionStoreLane.pool, "run");
+    using projection = await createTestProjection({ cfg, modelCatalog: [] });
+    expect(projection.snapshot(query).row?.label).toBe("Child");
+    expect(run.mock.calls.map(([, options]) => options?.diagnosticOperation)).not.toContain(
+      "session-target-prepare",
+    );
+  }));
 
 it.for(["publication", "source", "dispose"] as const)(
   "fences cold store admission across a delayed worker reply: %s",

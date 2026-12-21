@@ -17,14 +17,14 @@ import {
 import {
   getSessionCacheValue,
   MAX_CACHED_CHAT_SESSIONS,
-  setSessionCacheValue,
-} from "./session-cache.ts";
-import {
   MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   MAX_CACHED_CHAT_WEIGHT,
-  type ChatCacheObserver,
-  type ChatMessageCache,
-  type ChatSessionSnapshot,
+  setSessionCacheValue,
+} from "./session-cache.ts";
+import type {
+  ChatCacheObserver,
+  ChatMessageCache,
+  ChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import {
   accessSidebarSnapshot,
@@ -258,6 +258,14 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   private connected = false;
   private pending = new Map<string, PendingSessionState>();
   private readonly hydratedSnapshots = new Map<string, WeakRef<ChatSessionSnapshot>>();
+  // One stored snapshot read ahead of an open, so the opening pane can paint it in its mount frame.
+  private warmed:
+    | {
+        sessionKey: string;
+        promise: Promise<ChatSessionSnapshot | null>;
+        snapshot?: ChatSessionSnapshot | null;
+      }
+    | undefined;
   private readonly readScopes = new Map<string, { readers: number }>();
   private readonly savedAtBySession = new Map<string, number>();
   private savedAtSeed: Promise<void> | null = null;
@@ -373,7 +381,35 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
   }
 
+  // Shared by the hover warm, the intent prefetch and pane hydration, so one open costs one
+  // stored read. Reads the record itself: another tab's writes never reach this tab's saved-at index.
+  warm(sessionKey: string): Promise<ChatSessionSnapshot | null> {
+    if (this.warmed?.sessionKey !== sessionKey) {
+      const warmed: NonNullable<SessionSnapshotStore["warmed"]> = {
+        sessionKey,
+        promise: this.read(sessionKey)
+          .then((snapshot) => {
+            if (this.warmed === warmed) {
+              warmed.snapshot = snapshot;
+            }
+            return snapshot;
+          })
+          .catch(() => null),
+      };
+      this.warmed = warmed;
+    }
+    return this.warmed.promise;
+  }
+
   readReady(sessionKey: string): ChatSessionSnapshot | undefined {
+    const warmed = this.warmed;
+    // A read still in flight stays for the pane's asynchronous hydration to adopt.
+    if (warmed?.sessionKey === sessionKey && warmed.snapshot !== undefined) {
+      this.warmed = undefined;
+      if (warmed.snapshot) {
+        return warmed.snapshot;
+      }
+    }
     const entry = peekPrewarmedChatSnapshot();
     const snapshot = entry?.prepared?.snapshot;
     if (entry?.cacheKey !== sessionKey || entry.cancelled || !snapshot) {
@@ -385,6 +421,11 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   async read(sessionKey: string): Promise<ChatSessionSnapshot | null> {
+    const warmed = this.warmed;
+    if (warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+      return warmed.promise;
+    }
     const scope = this.captureReadScope(sessionKey);
     try {
       const prewarm = consumePrewarmedChatSnapshot(sessionKey);
@@ -418,6 +459,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     }
     discardPrewarmedChatSnapshot(sessionKey);
     this.readScopes.delete(sessionKey);
+    if (this.warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+    }
     if (getSessionCacheValue(this.hydratedSnapshots, sessionKey)?.deref() === snapshot) {
       return;
     }
@@ -435,6 +479,9 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.readScopes.delete(sessionKey);
     this.pending.delete(sessionKey);
     this.hydratedSnapshots.delete(sessionKey);
+    if (this.warmed?.sessionKey === sessionKey) {
+      this.warmed = undefined;
+    }
     this.savedAtBySession.delete(sessionKey);
     this.memoryCache?.delete(sessionKey);
   }
@@ -527,6 +574,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     this.cancelScheduledWrite = null;
     this.pending.clear();
     this.hydratedSnapshots.clear();
+    this.warmed = undefined;
     this.readScopes.clear();
     this.savedAtBySession.clear();
     this.memoryCache?.clear();

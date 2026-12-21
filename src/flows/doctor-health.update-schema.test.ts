@@ -143,7 +143,8 @@ it.each([
       original = readRows(db);
     }
     const runtime = createDoctorRuntime();
-    const doctor = runDoctorHealthFlow(runtime, repairOptions);
+    // `openclaw doctor --fix` always requests a check (quick by default).
+    const doctor = runDoctorHealthFlow(runtime, { ...repairOptions, integrityCheck: "quick" });
     if (damage === "orphan") {
       await doctor;
       expect(readDatabase(shared).version).toBe(OPENCLAW_STATE_SCHEMA_VERSION);

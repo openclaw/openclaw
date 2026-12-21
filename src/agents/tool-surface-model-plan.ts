@@ -1,8 +1,21 @@
+import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
-import { isCodeModeEngagedForModel, resolveCodeModeConfig } from "./code-mode.js";
-import { toolSearchDefaultsSchema } from "./model-profile.js";
-import { BASE_TOOL_SEARCH_PROFILE, resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
+import {
+  type CodeModeConfigScope,
+  type CodeModeLimitAdjustment,
+  isCodeModeEngagedForModel,
+  resolveCodeModeConfig,
+} from "./code-mode-runtime.js";
+import { resolveModelProfileSelection } from "./model-profile-selection.js";
+import { profileCodeModeDefaultsSchema, profileToolSearchDefaultsSchema } from "./model-profile.js";
+import {
+  BASE_CODE_MODE_PROFILE,
+  BASE_TOOL_SEARCH_PROFILE,
+  resolveBuiltInModelProfile,
+} from "./model-profiles/built-in.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
   copyToolSearchConfig,
@@ -14,7 +27,10 @@ import {
   type AgentToolSurfacePlanParams,
 } from "./tool-surface-plan.js";
 
-const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
+type CodeModeOrigin =
+  | AgentProfileV2Origin
+  | { kind: "configuration"; scope: CodeModeConfigScope }
+  | { kind: "runtime-override" };
 
 export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) {
   const restrictions = params.toolsAllow
@@ -25,17 +41,24 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.some(
       (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
     );
-  const codeModeConfig = resolveCodeModeConfig(
-    params.config,
-    params.agentId,
-    params.modelProvider && params.modelId
-      ? { provider: params.modelProvider, modelId: params.modelId }
-      : undefined,
-  );
-  codeModeConfig.enabled = params.codeModeOverride ?? codeModeConfig.enabled;
-  const { runtimeConfig, selectedToolConfig } = selectAgentToolSurfaceRuntimeConfig(
+  const runtimeConfig = selectLiveRuntimeConfig(params.config);
+  const modelProfile = params.runtimePlan
+    ? params.runtimePlan.modelProfile
+    : resolveBuiltInModelProfile(
+        {
+          providerId: params.modelProvider,
+          canonicalModelId: params.modelId,
+          wireModelId: params.model?.id,
+          runtime: "embedded",
+          task: "chat",
+        },
+        resolveModelProfileSelection(runtimeConfig, params.agentId),
+      );
+  const selectedToolConfig = selectAgentToolSurfaceRuntimeConfig(
     params,
     completionPrivateMessageOnly,
+    runtimeConfig,
+    modelProfile?.toolCatalog?.mode === "compact",
   );
   const isMemoryFlushRun = params.trigger === "memory";
   const disablesToolSearch =
@@ -47,15 +70,33 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
       }
     : selectedToolConfig;
-  const modelProfile = params.runtimePlan
-    ? params.runtimePlan.modelProfile
-    : resolveBuiltInModelProfile({
-        providerId: params.modelProvider,
-        canonicalModelId: params.modelId,
-        wireModelId: params.model?.id,
-        runtime: "embedded",
-        task: "chat",
-      });
+  const codeModeOrigins: Partial<Record<keyof CodeModeConfig, CodeModeOrigin>> = {};
+  const codeModeLimitAdjustments: CodeModeLimitAdjustment[] = [];
+  const codeModeConfig = resolveCodeModeConfig(
+    params.config,
+    params.agentId,
+    params.modelProvider && params.modelId
+      ? { provider: params.modelProvider, modelId: params.modelId }
+      : undefined,
+    params.runtimePlan && modelProfile?.codeMode
+      ? profileCodeModeDefaultsSchema.parse(modelProfile.codeMode.defaults)
+      : modelProfile?.codeMode?.defaults,
+    {
+      source(field, source) {
+        codeModeOrigins[field] =
+          source === "profile"
+            ? modelProfile?.codeMode?.origins[field]
+            : source === "base"
+              ? BASE_CODE_MODE_PROFILE.origins[field]
+              : { kind: "configuration", scope: source };
+      },
+      adjustment: (adjustment) => codeModeLimitAdjustments.push(adjustment),
+    },
+  );
+  if (params.codeModeOverride !== undefined) {
+    codeModeConfig.enabled = params.codeModeOverride;
+    codeModeOrigins.enabled = { kind: "runtime-override" };
+  }
   const toolSearch = modelProfile?.toolSearch ?? BASE_TOOL_SEARCH_PROFILE;
   const toolSearchDefaults =
     params.runtimePlan && modelProfile?.toolSearch
@@ -69,13 +110,11 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   );
   const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
   const authored = typeof setting === "object" ? setting : undefined;
-  const settingOrigin = {
-    kind: disablesToolSearch
-      ? "runtime-override"
-      : selectedToolConfig !== runtimeConfig
-        ? "model-default"
-        : "configuration",
-  } as const;
+  const settingOrigin = disablesToolSearch
+    ? { kind: "runtime-override" as const }
+    : selectedToolConfig !== runtimeConfig
+      ? (modelProfile?.toolCatalog?.origin ?? { kind: "model-default" as const })
+      : { kind: "configuration" as const };
   const toolSearchOrigins = {
     enabled: setting === undefined ? toolSearch.origins.enabled : settingOrigin,
     mode: authored?.mode === undefined ? toolSearch.origins.mode : settingOrigin,
@@ -100,7 +139,9 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
-    codeModeConfig,
+    codeModeConfig: Object.freeze(codeModeConfig),
+    codeModeOrigins,
+    codeModeLimitAdjustments,
     codeModeControlsEnabled,
     toolSearchControlsEnabled,
     toolSearchConfig,

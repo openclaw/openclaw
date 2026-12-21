@@ -17,6 +17,7 @@ const SOURCE = `SELECT s.applied_seq,
     (SELECT json_object('tokens', sum(total_tokens), 'cost', round(sum(total_cost), 9),
         'messages', sum(messages_total), 'user', sum(messages_user),
         'latency', sum(latency_count), 'latencySum', sum(latency_sum),
+        'unmeasured', sum(cache_unmeasured_input),
         'missing', sum(missing_cost_entries))
       FROM session_usage_quarters q WHERE q.source_id = s.source_id) AS totals,
     (SELECT json_group_array(json_array(quarter_time, first_offset_ms, last_offset_ms,
@@ -89,6 +90,35 @@ async function withUsageSession(
     await run({ turn, refresh, source, db, scope });
   });
 }
+
+it("persists omitted cache reads separately from measured zero on append and refresh", async () => {
+  await withUsageSession(async ({ turn, refresh, scope, source }) => {
+    await turn(100, 0.01);
+    await refresh();
+    expect(source().totals.unmeasured).toBe(0);
+    const now = Date.now();
+    const reply = usageMessage(1000, now);
+    const { cacheRead: _omitted, ...usage } = reply.usage;
+    await persistSessionTranscriptTurn(scope, {
+      updateMode: "none",
+      messages: [
+        {
+          message: {
+            ...reply,
+            model: "fallback",
+            usage: { ...usage, input: 900, cacheWrite: 100 },
+          },
+          now,
+        },
+      ],
+    });
+    const written = source();
+    expect(written.applied_seq).toBe(written.max_seq);
+    expect(written.totals).toMatchObject({ tokens: 1100, unmeasured: 1000 });
+    await refresh();
+    expect(source()).toEqual(written);
+  });
+});
 
 it("counts each turn once in its append transaction and keeps those rows through refresh", async () => {
   await withUsageSession(async ({ turn, refresh, source }) => {

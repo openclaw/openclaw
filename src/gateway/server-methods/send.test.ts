@@ -595,6 +595,7 @@ describe("gateway send conversation ownership", () => {
     );
     expect(firstRespondCall(respond)[2]).toMatchObject({
       code: ErrorCodes.UNAVAILABLE,
+      message: "connect ECONNREFUSED",
       details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
     });
     expect(firstRespondCall(respond)[2]?.retryable).toBeUndefined();
@@ -736,6 +737,18 @@ describe("gateway send conversation ownership", () => {
     if (error === "target not found") {
       expect(response[3]?.channel).toBe("slack");
     }
+  });
+
+  it("rejects a disabled channel before resolving a default send target", async () => {
+    const context = makeContext(() => ({ channels: { slack: { enabled: false } } }));
+    const { respond } = await runSend({}, null, context);
+    expect(firstRespondCall(respond)[2]).toMatchObject({
+      code: ErrorCodes.INVALID_REQUEST,
+      message:
+        "Channel slack is disabled. Choose an enabled channel or ask the operator to enable this one.",
+    });
+    expect(mocks.resolveOutboundTarget).not.toHaveBeenCalled();
+    expect(mocks.deliverOutboundPayloads).not.toHaveBeenCalled();
   });
 
   it("includes optional poll delivery identifiers in the gateway payload", async () => {

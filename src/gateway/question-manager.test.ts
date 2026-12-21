@@ -201,6 +201,26 @@ describe("QuestionManager", () => {
     },
   );
 
+  it("checks the exact pending record without settling it or refreshing the requester", () => {
+    const isRequesterActive = vi.fn(() => true);
+    const expired = manager.request({ questions, timeoutMs: 10, isRequesterActive });
+    expect(manager.isPending(expired)).toBe(true);
+    clock.setTime(expired.expiresAtMs);
+    expect(manager.isPending(expired)).toBe(false);
+    expect(manager.observe(expired.id)?.record).toBe(expired);
+    expect(isRequesterActive).toHaveBeenCalledTimes(1);
+
+    const cancelled = manager.request({ questions, timeoutMs: 100 });
+    manager.cancel(cancelled.id);
+    expect(manager.isPending(cancelled)).toBe(false);
+
+    const retired = manager.request({ id: "reused", questions, timeoutMs: 100 });
+    manager.reset();
+    const successor = manager.request({ id: retired.id, questions, timeoutMs: 100 });
+    expect(manager.isPending(retired)).toBe(false);
+    expect(manager.isPending(successor)).toBe(true);
+  });
+
   it("keeps secret classification immutable and observes without settling expiry", () => {
     const secret = { ...questions[0]!, isSecret: true };
     const onResolved = vi.fn();

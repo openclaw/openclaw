@@ -3,6 +3,13 @@
 **Status: v1-draft.** Nothing here is a stable or shipped contract. Field names, codes and
 paths can still change; every change lands in this package first, with its tests.
 
+The [v2 proposal](v2-proposal.md) describes the planned cutover, including
+[portable installations and active registration](v2-proposal.md#portable-identity-and-active-registration),
+[reset approval](v2-proposal.md#proposed-reset-and-interruption-behavior) and
+[account Unlink](v2-proposal.md#account-unlink). The package exports
+[browser device proofs](v2-proposal.md#browser-device-identity-decision) separately;
+v1 callers do not use them.
+
 This package is the shared contract for the OpenClaw ID remote access work (Linear
 initiative I-8). Gateway core, the tunnel child, the Discovery Worker and the loader build
 against it. It runs unchanged in Node (>= 24), browsers and Workers: WebCrypto only, no
@@ -24,6 +31,8 @@ endpoint key held by the tunnel child, sidecar -> tunnel child process, DERP -> 
 
 ## Invariants every consumer relies on
 
+These invariants describe the v1 draft.
+
 1. **The Gateway is the membership authority. Discovery is a mirror and a mailbox.** Nothing
    Discovery stores or returns is trusted because Discovery returned it: every
    security-relevant fact is a signed statement that the consumer verifies against its own
@@ -37,9 +46,9 @@ endpoint key held by the tunnel child, sidecar -> tunnel child process, DERP -> 
 4. **Approvals travel directly.** Membership changes and invite approvals reach the Gateway
    over the tunnel or direct loopback, never through the mailbox. The mailbox carries only
    requests and root-signed statements (kit enrollment, revocation).
-5. **Only the machine replaces a claw's root.** R is pinned at linking, only by the local
-   operator on direct loopback. Owner reset on the machine replaces it, vouched for by the
-   Gateway key K_gw; a client never moves its pin to the new root, it is set up again
+5. **V1 reset requires the machine and owning account.** R is pinned at linking by the
+   local operator. The previous K_gw signs reset evidence; publication requires a new K_gw
+   and the owning account's code. Clients never advance a pin across a root change
    (enrollment.md, "Owner reset"). Certificates have no expiry unless one is entered
    explicitly (enrollment.md).
 

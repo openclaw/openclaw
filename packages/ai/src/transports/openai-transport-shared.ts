@@ -13,6 +13,7 @@ import type { ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getAiTransportHost } from "../host.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
+import { resolveOpenAICacheSplit } from "../providers/openai-cache-split.js";
 import { clampOpenAIPromptCacheKey } from "../providers/openai-prompt-cache.js";
 import { headersToRecord } from "../utils/headers.js";
 import { notifyProviderHttpResponse } from "./transport-stream-shared.js";
@@ -230,6 +231,7 @@ function appendOpenAICompletionsReasoningDelta(
 export function readOpenAICompletionsReasoningBatch(
   delta: Record<string, unknown>,
   visibleReasoningDetailTypes: ReadonlySet<string>,
+  keepEveryAlias = false,
 ): OpenAICompletionsReasoningBatch {
   let deltas: OpenAICompletionsContentDelta[] | undefined;
   const mirroredThinking: string[] = [];
@@ -272,7 +274,9 @@ export function readOpenAICompletionsReasoningBatch(
           signature: field,
           text: value,
         });
-        break;
+        if (!keepEveryAlias) {
+          break;
+        }
       }
     }
   }
@@ -291,6 +295,7 @@ type OpenAIModeCompatInput = Omit<OpenAICompletionsCompat, "thinkingFormat"> & {
   thinkingFormat?: string;
   requiresStringContent?: boolean;
   strictMessageKeys?: boolean;
+  toolSchemaProfile?: string;
   unsupportedToolSchemaKeywords?: unknown;
   omitEmptyArrayItems?: unknown;
   visibleReasoningDetailTypes?: string[];
@@ -336,18 +341,23 @@ export function parseOpenAICompletionsUsage(
     prompt_tokens_details?: { cache_creation_input_tokens?: number };
   },
   model: Model,
-  options?: { includeReasoningTokens?: boolean },
+  options?: {
+    includeReasoningTokens?: boolean;
+    /** The lifetime the request's Anthropic cache markers asked for; labels the cache write. */
+    cacheWriteTtl?: "5m" | "1h";
+  },
 ): MutableAssistantOutput["usage"] {
-  const reportedCacheRead =
-    rawUsage.prompt_tokens_details?.cached_tokens ??
-    rawUsage.prompt_cache_hit_tokens ??
-    rawUsage.cached_tokens;
-  const reportedCacheWrite =
-    rawUsage.prompt_tokens_details?.cache_write_tokens ??
-    rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
-    rawUsage.cache_creation_input_tokens;
-  const cacheRead = reportedCacheRead ?? 0;
-  const cacheWrite = reportedCacheWrite ?? 0;
+  const { cacheRead, cacheWrite, cacheTelemetry } = resolveOpenAICacheSplit({
+    read:
+      rawUsage.prompt_tokens_details?.cached_tokens ??
+      rawUsage.prompt_cache_hit_tokens ??
+      rawUsage.cached_tokens,
+    write:
+      rawUsage.prompt_tokens_details?.cache_write_tokens ??
+      rawUsage.prompt_tokens_details?.cache_creation_input_tokens ??
+      rawUsage.cache_creation_input_tokens,
+    prompt: rawUsage.prompt_tokens,
+  });
   const input = Math.max(0, (rawUsage.prompt_tokens || 0) - cacheRead - cacheWrite);
   const output = rawUsage.completion_tokens || 0;
   const reasoningTokens = asFiniteNumber(rawUsage.completion_tokens_details?.reasoning_tokens);
@@ -366,12 +376,9 @@ export function parseOpenAICompletionsUsage(
     output,
     cacheRead,
     cacheWrite,
-    cacheTelemetry: {
-      state:
-        reportedCacheRead !== undefined || reportedCacheWrite !== undefined
-          ? "available"
-          : "unavailable",
-    },
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "5m" ? { cacheWrite5m: cacheWrite } : {}),
+    ...(cacheWrite > 0 && options?.cacheWriteTtl === "1h" ? { cacheWrite1h: cacheWrite } : {}),
+    ...(cacheTelemetry ? { cacheTelemetry } : {}),
     ...(options?.includeReasoningTokens !== false && reasoningTokens !== undefined
       ? { reasoningTokens }
       : {}),

@@ -228,8 +228,27 @@ it("lists a refused agent's repair reason beside a healthy preview", () =>
     }
   }));
 
+it("previews webhook and opt-out jobs in one batch", () =>
+  withCurrentOrigin({ delivery: { mode: "none" } }, async () => {
+    const payload: CronJob["payload"] = {
+      kind: "command",
+      argv: [process.execPath, "-e", "process.exit(0)"],
+    };
+    const jobs = [
+      makeCronJob({
+        id: "webhook",
+        payload,
+        delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
+      }),
+      makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
+    ];
+    expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toEqual({
+      webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
+      none: { label: "not requested", detail: "not requested" },
+    });
+  }));
+
 it.each([
-  [{ mode: "none" }, 1, "not requested", "not requested"],
   [
     { mode: "none", channel: "telegram", to: "recipient", accountId: "ops", threadId: 42 },
     1,

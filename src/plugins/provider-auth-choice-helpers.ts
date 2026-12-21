@@ -9,6 +9,7 @@ import {
 import { listAgentEntries, toAgentEntriesRecord } from "../agents/agent-scope-config.js";
 import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
   normalizeAgentModelSelectionForConfig,
@@ -256,7 +257,7 @@ function normalizeAgentModelPolicyForWrite(value: unknown): unknown {
   };
 }
 
-function normalizeProviderCatalogModelIdsForWrite(
+function normalizeProviderCatalogModelsForWrite(
   provider: string,
   providerConfig: ModelProviderConfig,
 ): ModelProviderConfig {
@@ -265,7 +266,8 @@ function normalizeProviderCatalogModelIdsForWrite(
     return providerConfig;
   }
 
-  const nextModels = mapArrayIfChanged(models, (model) => {
+  const nextModels = mapArrayIfChanged(models, (row) => {
+    const model = modelForConfigWrite(provider, row);
     const trimmed = model.id.trim();
     const nextId = trimmed ? normalizeConfiguredProviderCatalogModelId(provider, trimmed) : trimmed;
     return nextId === model.id ? model : Object.assign({}, model, { id: nextId });
@@ -283,7 +285,7 @@ function normalizeModelProviderConfigsForWrite(cfg: OpenClawConfig): OpenClawCon
   let mutated = false;
   const nextProviders = { ...providers };
   for (const [provider, providerConfig] of Object.entries(providers)) {
-    const normalizedProviderConfig = normalizeProviderCatalogModelIdsForWrite(
+    const normalizedProviderConfig = normalizeProviderCatalogModelsForWrite(
       provider,
       normalizeProviderConfigForConfigDefaults({ provider, providerConfig }),
     );

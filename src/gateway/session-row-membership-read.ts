@@ -1,8 +1,5 @@
 import { listAgentIds } from "../agents/agent-scope-config.js";
-import {
-  prepareCombinedSessionStoreForGatewayAsync,
-  prepareCombinedSessionStoreLineage,
-} from "../config/sessions/combined-store-gateway-read.js";
+import { prepareCombinedSessionStoreForGatewayAsync } from "../config/sessions/combined-store-gateway-read.js";
 import { mergeCombinedSessionStore } from "../config/sessions/combined-store-gateway.js";
 import type {
   CombinedSessionStoreScopeTargets,
@@ -13,7 +10,6 @@ import type { CapturedSessionEntryReadSource } from "../config/sessions/session-
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
-import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   assertExistingDatabaseIdentity,
@@ -374,14 +370,6 @@ export function createSessionRowEntryReadAccess(
                 owners[index]!.assertCurrent();
                 assertExistingDatabaseIdentity(target.storePath, file.key, file.birthtime);
               }
-              const readEntries = (target: SessionStoreTarget) =>
-                entries.get(target.storePath) ?? [];
-              const lineage = await prepareCombinedSessionStoreLineage(
-                cfg,
-                preparedStore,
-                readEntries,
-                discovery,
-              );
               return consume(
                 () =>
                   mergeCombinedSessionStore(
@@ -398,9 +386,7 @@ export function createSessionRowEntryReadAccess(
                       },
                     },
                     preparedStore,
-                    readEntries,
-                    lineage,
-                    lineage.readIncognitoEntries,
+                    (target) => entries.get(target.storePath) ?? [],
                   ),
                 scopes!,
               );

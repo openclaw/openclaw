@@ -152,7 +152,7 @@ export function readChatPaneRouteMutationAccess(
 
 export function createChatPanePendingInputControls(
   access: ReturnType<typeof readChatPaneMutationAccess>,
-  session: Pick<GatewaySessionRow, "sharingRole"> | undefined,
+  session: Pick<GatewaySessionRow, "sharingRole" | "invitedAccess"> | undefined,
   options: { nativeConversation: boolean; participationBlocked: boolean },
 ) {
   const canParticipate =
@@ -161,7 +161,8 @@ export function createChatPanePendingInputControls(
     !options.participationBlocked;
   return {
     canDismissPendingInputs: canParticipate && access.pendingInputDismiss.allowed,
-    canSteerNow: canParticipate && access.pendingInputSteer.allowed,
+    canSteerNow:
+      canParticipate && !invitedSessionAccess(session) && access.pendingInputSteer.allowed,
   };
 }
 
@@ -183,6 +184,7 @@ export function renderChatPaneComposerControls(params: {
     component: typeof ChatPaneModelControl;
   };
   permissionPicker: ChatPermissionPickerProps;
+  openFailureModelPicker?: () => void;
 } {
   const {
     state,
@@ -288,7 +290,25 @@ export function renderChatPaneComposerControls(params: {
       : (savedComposer ?? undefined);
   const permissionSnapshot = cachedSessionStatePending ? savedComposer : undefined;
   const snapshotReason = snapshot ? t("chat.modelControls.refreshingSettings") : undefined;
+  const canOpenFailureModelPicker = () =>
+    Boolean(
+      state.client &&
+      !snapshot &&
+      !cachedSessionStatePending &&
+      !modelCatalogState.retired &&
+      selectedChatSessionRow(state)?.modelSelectionLocked !== true &&
+      !state.chatModelSwitchPromises[sessionKey] &&
+      canPatch({ model: null }),
+    );
   return {
+    openFailureModelPicker:
+      modelAccess.allowed && canOpenFailureModelPicker()
+        ? () => {
+            if (canOpenFailureModelPicker()) {
+              state.chatModelPickerOpenSessionKey = sessionKey;
+            }
+          }
+        : undefined,
     composerControls: {
       component: ChatPaneModelControl,
       model: {
@@ -341,6 +361,7 @@ export function renderChatPaneComposerControls(params: {
         modelSelectionTarget: state.sessionsResult?.defaults.modelSelectionTarget,
         modelPickerOpen: state.chatModelPickerOpenSessionKey === state.sessionKey,
         modelSwitching: Boolean(state.chatModelSwitchPromises[state.sessionKey]),
+        modelSettingsPending: state.sessions.isModelPatchPending(state.sessionKey),
         modelMutationDisabledReason:
           snapshotReason ?? (modelAccess.allowed ? undefined : modelAccess.reason),
         effortMutationDisabledReason:

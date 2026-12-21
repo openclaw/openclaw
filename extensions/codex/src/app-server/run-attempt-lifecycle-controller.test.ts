@@ -1,5 +1,10 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
+import {
+  buildEmptyToolTelemetry,
+  createProjector,
+  registerCodexEventProjectorTestLifecycle,
+} from "./event-projector.test-harness.js";
 import { CODEX_OPENCLAW_DIRECT_DYNAMIC_TOOL_NAMESPACE } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import {
@@ -59,6 +64,69 @@ describe("buildCodexLifecycleTerminalMeta", () => {
       stopReason: "stop",
     });
   });
+});
+
+describe("nested yield settlement", () => {
+  registerCodexEventProjectorTestLifecycle();
+
+  it.each([
+    [0, false],
+    [0, true],
+    [1, false],
+    [1, true],
+  ] as const)(
+    "preserves the accepted yield at position %i beside a failed yield (reversed results: %s)",
+    async (accepted, reverse) => {
+      const projector = await createProjector();
+      const telemetry = buildEmptyToolTelemetry();
+      await using harness = createTerminalReleaseHarness({
+        projector,
+        telemetry,
+        yieldDetected: true,
+      });
+      await harness.notifyRawItem({
+        type: "custom_tool_call",
+        name: "exec",
+        call_id: "cell",
+        input: "await Promise.all([tools.sessions_yield({}), tools.sessions_yield({})])",
+      });
+      await harness.finishResponse();
+      const calls = [0, 1].map((index) => ({
+        threadId: scope.threadId,
+        turnId: scope.turnId,
+        tool: "sessions_yield",
+        callId: `exec-1111111${index}-2222-4333-8444-555555555555`,
+        arguments: {},
+      }));
+      for (const call of calls) {
+        harness.pendingOpenClawDynamicToolCompletionIds.add(call.callId);
+        projector.recordDynamicToolCall(call);
+      }
+      const results = reverse ? calls.toReversed() : calls;
+      for (const call of results) {
+        const success = call === calls[accepted];
+        const response = { success, terminate: success, contentItems: [] };
+        projector.recordDynamicToolResult({ ...call, ...response });
+        harness.pendingOpenClawDynamicToolCompletionIds.delete(call.callId);
+        harness.controller.recordDynamicToolResult({ call, response, durationMs: 1 });
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+      }
+      expect(harness.resolveCompletion).toHaveBeenCalledOnce();
+      const result = projector.buildResult(telemetry, { yieldDetected: true });
+      expect(result.terminal).toMatchObject({ kind: "ok" });
+      expect(
+        result.messagesSnapshot.filter((message) => message.role === "toolResult"),
+      ).toMatchObject([
+        ...results.map((call) => ({ toolCallId: call.callId, isError: call !== calls[accepted] })),
+        {
+          toolCallId: "cell",
+          details: { status: "interrupted", reason: "sessions_yield" },
+          __openclaw: { toolOutput: { outcome: "unknown" } },
+        },
+      ]);
+    },
+  );
 });
 
 describe("Codex terminal dynamic-tool release", () => {

@@ -73,28 +73,22 @@ function createBackend(overrides: CliBackendOverrides): CliBackendPlugin {
     : { ...base, ...overrides, ownsNativeCompaction: false };
 }
 
-function runtimeEntry(
-  overrides: CliBackendOverrides = {},
-  pluginId = "acme-plugin",
-): RuntimeBackendEntry {
-  return { ...createBackend(overrides), pluginId } as RuntimeBackendEntry;
+function runtimeEntry(overrides: CliBackendOverrides = {}): RuntimeBackendEntry {
+  return { ...createBackend(overrides), pluginId: "acme-plugin" } as RuntimeBackendEntry;
 }
 
-function setupEntry(
-  overrides: CliBackendOverrides = {},
-  pluginId = "acme-plugin",
-): SetupBackendEntry {
+function setupEntry(overrides: CliBackendOverrides = {}): SetupBackendEntry {
   return {
-    pluginId,
+    pluginId: "acme-plugin",
     source: "test",
     backend: createBackend(overrides),
   } as SetupBackendEntry;
 }
 
-function requireBackend(provider = "acme-cli", cfg?: OpenClawConfig) {
-  const resolved = resolveCliBackendConfig(provider, cfg);
+function requireBackend() {
+  const resolved = resolveCliBackendConfig("acme-cli");
   if (!resolved) {
-    throw new Error(`Expected CLI backend ${provider}`);
+    throw new Error("Expected CLI backend acme-cli");
   }
   return resolved;
 }

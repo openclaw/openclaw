@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as doctorMaintenance from "../commands/doctor-maintenance.js";
+import { createDoctorMaintenanceFixture } from "../commands/doctor-maintenance.test-support.js";
 import * as retainedRuntime from "../commands/doctor-retained-runtime.js";
 import * as nocow from "../commands/doctor-sqlite-nocow.js";
 import { readConfigFileSnapshot } from "../config/config.js";
@@ -30,6 +31,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { claimOpenClawAgentDatabaseLease } from "../state/openclaw-agent-db-lease.js";
 import { closeOpenClawStateDatabaseByPath } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeDoctorGatewayConfig } from "./doctor-health-contribution-runners.gateway.js";
 import { runDoctorHealthFlow } from "./doctor-health.js";
 const { mocks, createDoctorRuntime, withDoctorState } =
@@ -60,19 +62,7 @@ vi.mock("node:child_process", async (importOriginal) => {
   return { ...actual, execFile: snapshotProcesses.execFile };
 });
 
-const maintenance = vi.hoisted(() => ({
-  signal: new AbortController().signal,
-  serviceUpdateVerdict: undefined,
-  warnings: [],
-  failureFacts: [],
-  databaseWrites: undefined,
-  run: <T>(operation: () => T): T => operation(),
-  finish: vi.fn(),
-  releaseState: vi.fn(),
-  repairSqliteNoCow: vi.fn(),
-  enableSqliteReclamation: vi.fn(),
-  release: vi.fn(),
-}));
+const maintenance = vi.mocked(createDoctorMaintenanceFixture(), true);
 const resultWriter = await vi.importActual<typeof import("../infra/update-doctor-result.js")>(
   "../infra/update-doctor-result.js",
 );
@@ -81,10 +71,7 @@ beforeEach(() => {
     resultWriter.writeUpdatePostInstallDoctorResult,
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("Doctor refused-migration maintenance outcome", () => {
   it.each([false, true])(
@@ -194,9 +181,12 @@ describe("Doctor refused-migration maintenance outcome", () => {
         retainedRuntime.cleanupRetainedUpdateRuntimesBeforeMaintenance,
       ).mockRejectedValueOnce(cleanupFailure);
       const runtime = createDoctorRuntime();
-      await runDoctorHealthFlow(runtime, repairOptions);
+      await runDoctorHealthFlow(runtime, { ...repairOptions, integrityCheck: "quick" });
       expect(runtime.error).toHaveBeenCalledWith(cleanupFailure.message);
-      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledOnce();
+      // The flow hands the caller's live integrity scope to maintenance unchanged.
+      expect(doctorMaintenance.beginDoctorMaintenance).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ integrityCheck: "quick" }),
+      );
       expect(mocks.runContributions).toHaveBeenCalledOnce();
       expect(maintenance.finish).toHaveBeenCalledOnce();
     });
@@ -269,7 +259,9 @@ describe("Doctor refused-migration maintenance outcome", () => {
           });
           const first = await readConfigFileSnapshot();
           maintenance.finish.mockImplementationOnce(async (_cfg, writeConfig) => {
-            expect(writeConfig).toBeTypeOf("function");
+            if (typeof writeConfig !== "function") {
+              throw new Error("Maintenance must supply the config writer");
+            }
             if (outcome === "conflict") {
               fs.appendFileSync(state.configPath, "\n// operator-only raw drift\n");
             } else if (outcome === "missing-receipt") {

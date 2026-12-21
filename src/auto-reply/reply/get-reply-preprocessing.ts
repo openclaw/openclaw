@@ -15,6 +15,12 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import {
+  createExactToolMatcher,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+} from "../../shared/tool-grant.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -84,6 +90,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
 }
 
 export async function applyLinkUnderstandingIfNeeded(params: {
+  onPreparedLinks?: (select: (edited: string) => string) => void;
   ctx: MsgContext;
   cfg: OpenClawConfig;
   signal?: AbortSignal;
@@ -148,7 +155,7 @@ export async function canReadReplyAttachmentPaths(params: {
   modelProvider: string;
   modelId: string;
   operatorProfileId?: string;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
 }): Promise<boolean> {
   const {
     cfg,
@@ -165,6 +172,9 @@ export async function canReadReplyAttachmentPaths(params: {
     operatorProfileId,
     toolsAllow,
   } = params;
+  if (isExactToolGrant(toolsAllow) && !createExactToolMatcher(toolsAllow)("read")) {
+    return false;
+  }
   const sandboxed = (
     await resolveSandboxRuntimeStatusAsync({
       cfg,
@@ -208,7 +218,7 @@ export async function canReadReplyAttachmentPaths(params: {
       modelProvider,
       modelId,
       workspaceDir,
-      runtimeToolAllowlist: toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(toolsAllow),
       inheritRuntimeToolAllowlist: true,
       inputProvenance: sessionCtx.InputProvenance,
     });

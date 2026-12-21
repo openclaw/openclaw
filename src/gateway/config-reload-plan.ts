@@ -1,9 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { listBundledChannelIds } from "../channels/plugins/bundled-ids.js";
 import { type ChannelId, listChannelPlugins } from "../channels/plugins/index.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
+import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.js";
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
@@ -34,10 +35,12 @@ export type GatewayReloadPlan = {
     waitForDrain?: boolean;
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
+    reloadGroups?: readonly (readonly string[])[];
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
   disposeMcpRuntimes: boolean;
+  reconcileTailscaleSandbox: boolean;
   restartChannelAccounts?: Map<ChannelKind, Set<string>>;
   noopPaths: string[];
 };
@@ -50,6 +53,7 @@ const RELOAD_ACTIONS = [
   "restartCron",
   "reloadPlugins",
   "disposeMcpRuntimes",
+  "reconcileTailscaleSandbox",
 ] as const;
 type ReloadAction = (typeof RELOAD_ACTIONS)[number];
 
@@ -192,11 +196,14 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.controlUi.experimental.customPlugins",
       "gateway.controlUi.experimental.templates",
       "gateway.controlUi.experimental.chatBubbles",
+      "gateway.controlUi.experimental.audioRecordings",
+      "gateway.controlUi.experimental.composerPredictions",
       "gateway.controlUi.allowedOrigins",
       "gateway.controlUi.dangerouslyAllowHostHeaderOriginFallback",
       "gateway.nodes.browser",
       "gateway.nodes.pairing",
       "gateway.nodes.commands",
+      "gateway.nodes.ssh",
       "gateway.nodes.pluginTools.enabled",
       "gateway.nodes.allowSkills",
       "gateway.push.apns.relay",
@@ -210,7 +217,6 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.auth.trustedProxy",
       "diagnostics.enabled",
       "discovery.mdns.mode",
-      "mcp.apps.sandboxOrigin",
       "agents.defaults",
       "models",
       "desktop.host",
@@ -219,6 +225,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
     ],
     kind: "hot",
   },
+  { prefixes: ["mcp.apps.sandboxOrigin"], kind: "hot", actions: ["reconcileTailscaleSandbox"] },
   { prefixes: ["hooks.gmail"], kind: "hot", actions: ["restartGmailWatcher", "reloadHooks"] },
   {
     prefixes: ["hooks.internal", "agents.defaults.workspace"],
@@ -551,6 +558,12 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
         noopPaths.push(`plugins.installs.${id}.${key}`);
       }
     }
+    if (
+      prevRecord.spec !== nextRecord.spec &&
+      artifactKey(prevRecord) === artifactKey(nextRecord)
+    ) {
+      noopPaths.push(`plugins.installs.${id}.spec`);
+    }
   }
 
   return { noopPaths, forceChangedPaths };
@@ -613,9 +626,19 @@ export function buildGatewayReloadPlan(
     restartChannels: new Set(),
     restartServices: new Set(),
     disposeMcpRuntimes: false,
+    reconcileTailscaleSandbox: false,
     restartChannelAccounts,
     noopPaths: [],
   };
+
+  const { enabled: _previousEnabled, ...previousOpenClawId } =
+    options.previousConfig?.gateway?.openclawId ?? {};
+  const { enabled: _candidateEnabled, ...candidateOpenClawId } =
+    options.candidateConfig?.gateway?.openclawId ?? {};
+  const openClawIdSettingsChanged =
+    !options.previousConfig ||
+    !options.candidateConfig ||
+    !isDeepStrictEqual(previousOpenClawId, candidateOpenClawId);
 
   for (const path of changedPaths) {
     if (
@@ -634,7 +657,13 @@ export function buildGatewayReloadPlan(
       continue;
     }
     const rule = matchRule(path);
-    const kind = rule?.kind ?? "restart";
+    const restartOpenClawId =
+      matchesReloadPrefix(path, "gateway.openclawId") &&
+      (path === "gateway.openclawId.protocol" ||
+        (path !== "gateway.openclawId.enabled" &&
+          options.candidateConfig?.gateway?.openclawId?.enabled === true &&
+          openClawIdSettingsChanged));
+    const kind = restartOpenClawId ? "restart" : (rule?.kind ?? "restart");
     const isCredentialRotation =
       rule &&
       AUTH_CREDENTIAL_PATHS.includes(rule.prefix) &&

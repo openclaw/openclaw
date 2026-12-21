@@ -145,7 +145,6 @@ export function createStandaloneSourceGraph({
         continue;
       }
       const dependencyDirectory = path.join(directory, "node_modules");
-      // The common hoist and root fallback already have contextual ancestors.
       if (
         sharesDependencies &&
         (dependencyDirectory === sharedDependencyDirectory || directory === sourceRoot)
@@ -201,8 +200,6 @@ export function createStandaloneSourceGraph({
     for (const { source, relative } of entry.inputs) {
       linkInput(source, path.join(directory, relative));
     }
-    // Each package has an isolated destination: these type-resolution links can
-    // never become parents of another package's materialized runtime sources.
     for (const [name, source] of entry.dependencies) {
       const target = path.join(directory, "node_modules", name);
       fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -216,7 +213,6 @@ export function createStandaloneSourceGraph({
       const sharedRoot = path.join(sourcePrefix, "type-inputs");
       const folders = new Map();
       const omitted = new Set(["dist", ".git", ".artifacts"]);
-      // Package-boundary configs refer to generated declarations, never their runtime output.
       const linkDeclarations = (source, target, preserveDependencies = false) => {
         for (const entry of fs.readdirSync(source, { withFileTypes: true })) {
           const childSource = path.join(source, entry.name);
@@ -302,13 +298,10 @@ export function createStandaloneSourceGraph({
       if (fs.existsSync(pluginDeclarations)) {
         const target = path.join(sharedRoot, LOCAL_PLUGIN_ROOT);
         fs.mkdirSync(target, { recursive: true });
-        // Private declarations retain the producing plugin's third-party type scope.
         linkDeclarations(pluginDeclarations, target, true);
         typeInputRoots.push({ name: LOCAL_PLUGIN_ROOT, target });
       }
     }
-    // Type-only imports bypass onResolve. Share their unchanged inputs while
-    // retaining a distinct contextual path for runtime transforms in onLoad.
     for (const { name, target } of typeInputRoots) {
       const filename = path.join(directory, name);
       fs.mkdirSync(path.dirname(filename), { recursive: true });
@@ -334,8 +327,6 @@ export function createStandaloneSourceGraph({
       tsconfig: config.tsconfig,
       cwd: config.cwd,
     };
-    // A plugin name does not identify its captured closure (e.g. a plugin root).
-    // Keep exact configuration objects separate, even when their scalar options match.
     const identity = standaloneSourceContextIdentity(sourceRoot, description);
     const id = `${contexts.size}-${createHash("sha256").update(serialized(identity)).digest("hex").slice(0, 12)}`;
     let context = contexts.get(id);
@@ -369,7 +360,6 @@ export function createStandaloneSourceGraph({
       for (const name of fs.readdirSync(sourceRoot)) {
         if (name === "package.json") {
           const sourcePackage = JSON.parse(fs.readFileSync(path.join(sourceRoot, name), "utf8"));
-          // Contexts share the runtime package; only real nested manifests create package boundaries.
           fs.writeFileSync(
             path.join(directory, name),
             JSON.stringify({ type: sourcePackage.type === "module" ? "module" : "commonjs" }),
@@ -380,7 +370,6 @@ export function createStandaloneSourceGraph({
           /\.[cm]?[jt]s$/.test(name) &&
           fs.statSync(path.join(sourceRoot, name)).isFile()
         ) {
-          // Type-only imports also reach root runtime helpers and their declarations.
           fs.symlinkSync(path.join(sourceRoot, name), path.join(directory, name));
         }
       }
@@ -422,8 +411,6 @@ export function createStandaloneSourceGraph({
         fs.symlinkSync(path.join(shared, name), path.join(directory, name));
       }
     }
-    // Runtime entries need physical contextual names for Bun's multi-entry output.
-    // Leave untouched type-only siblings shared; no writes reach the source tree.
     if (fs.lstatSync(filename, { throwIfNoEntry: false })?.isSymbolicLink()) {
       fs.unlinkSync(filename);
     }
@@ -446,7 +433,6 @@ export function createStandaloneSourceGraph({
       } else {
         materializeSourceInput(source, filename, context);
       }
-      // Nested tsconfigs and package boundaries remain owned by the repository.
       if (!dependency) {
         for (
           let directory = path.dirname(source);
@@ -481,7 +467,6 @@ export function createStandaloneSourceGraph({
     return filename;
   };
   const resolveOwned = (target, context, { specifier, importer, external = false } = {}) => {
-    // An external edge crosses the caller's bundle boundary: preserve its published owner.
     const shared =
       external ||
       (specifier &&
@@ -532,7 +517,6 @@ export function createStandaloneSourceGraph({
     return target;
   };
   const addEntry = (entry) => {
-    // Generated helpers beside runtime have no original-source build owner.
     if (!within(runtimeRoot, path.resolve(runtimeRoot, entry))) {
       return undefined;
     }
@@ -562,8 +546,6 @@ export function createStandaloneSourceGraph({
         break;
       }
     }
-    // Package-boundary tsconfigs describe declarations. Runtime exports retain
-    // the source owner recorded by the repository's build configuration.
     const exported = sourceEntries.resolveImport?.(selected);
     return exported?.source ?? resolveSource(selected, path.dirname(importer));
   };
@@ -683,8 +665,6 @@ export function createStandaloneSourceGraph({
     },
     resolveOriginal,
     resolve,
-    // Native compilation follows constants through import helpers and Function strings.
-    // Discovery, like the completed build, leaves those imports to the runtime loader.
     isRuntimeImport({ importer, path: specifier, kind }, { native }) {
       if (kind !== "dynamic-import") {
         return false;

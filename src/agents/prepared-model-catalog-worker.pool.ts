@@ -12,8 +12,10 @@ import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecy
 import { resolveWorkerPoolSize } from "../infra/worker-pool-sizing.js";
 import { WorkerTaskPool, WorkerTaskError } from "../infra/worker-task-pool.js";
 import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-pool.types.js";
+import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import type {
   PreparedModelCatalogWorkerTask,
   PreparedModelWorkerResult,
@@ -34,6 +36,7 @@ const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
 
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
+  readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
   private retiringReason?: Error;
   private retirement?: Promise<void>;
   private captures?: Awaited<ReturnType<typeof createPluginCaptureOwner>>;
@@ -83,6 +86,7 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
         }
       },
     });
+    this.publishSourceAdmission = createPluginSourceAdmissionPublisher({ env });
   }
 
   override async run(
@@ -93,24 +97,26 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
       throw this.retiringReason;
     }
     const result = await super.run(async () => {
-      await (this.preparingRoot ??= (async () => {
-        this.captures = await createPluginCaptureOwner(
-          captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
-          {
-            native() {
-              throw new Error("Catalog execution owns its native captures locally");
+      await (this.preparingRoot ??= runOutsideRemoteModelCatalogSnapshot(async () => {
+        try {
+          this.captures = await createPluginCaptureOwner(
+            captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
+            {
+              native() {
+                throw new Error("Catalog execution owns its native captures locally");
+              },
             },
-          },
-        );
-        this.sourceCapture = await this.captures.createSource(
-          0,
-          { stateDir: resolveStateDir(this.env), placement: "state" },
-          "openclaw-model-catalog-",
-        );
-      })().catch((error: unknown) => {
-        const failure = toErrorObject(error, "Catalog capture preparation failed");
-        void this.close(failure).catch(() => undefined);
-        throw failure;
+          );
+          this.sourceCapture = await this.captures.createSource(
+            0,
+            { stateDir: resolveStateDir(this.env), placement: "state" },
+            "openclaw-model-catalog-",
+          );
+        } catch (error) {
+          const failure = toErrorObject(error, "Catalog capture preparation failed");
+          void this.close(failure).catch(() => undefined);
+          throw failure;
+        }
       }));
       if (this.retiringReason || this.isClosed) {
         throw this.retiringReason ?? new WorkerTaskError("worker task pool closed", "unavailable");

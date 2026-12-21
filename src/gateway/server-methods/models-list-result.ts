@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   ModelChoice,
@@ -24,7 +25,6 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -50,7 +50,6 @@ import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
-import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
@@ -405,7 +404,6 @@ export async function prepareModelsListResult({
         metadataSnapshot,
         pluginRegistry: preparedPluginRegistry,
       });
-      const catalogResolver = createThinkingCatalogResolver(catalog);
       const declaredNames = readDeclaredProviderNames(preparedPluginRegistry);
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
@@ -416,7 +414,9 @@ export async function prepareModelsListResult({
         const runtimeKey = runtimeChoice ?? "";
         let preparedEntry = prepared.get(entry)?.get(runtimeKey);
         if (!preparedEntry) {
-          const configuredEntry = configuredEntriesByKey.get(modelKey(entry.provider, entry.id));
+          const configuredEntry = configuredEntriesByKey.get(
+            buildModelCatalogRef(entry.provider, entry.id),
+          );
           const alias = configuredEntry?.aliases.at(-1);
           const publicEntry = configuredEntry?.aliasDisabled
             ? Object.assign({}, entry, { alias: undefined })
@@ -448,12 +448,11 @@ export async function prepareModelsListResult({
                   provider: entry.provider,
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
-                  modelCatalog: runtimeChoice ? [entry] : catalog,
-                  catalogResolver: runtimeChoice
-                    ? createThinkingCatalogResolver([entry])
-                    : catalogResolver,
+                  modelCatalog,
+                  // The selected variant carries its own route metadata and prepared policy.
+                  // Looking up the policy provider by name can select a different model's row.
+                  catalogResolver: () => entry,
                   configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
-                  thinkingPolicyProvider: publicEntry.thinkingPolicyProvider,
                 });
           const fastModeState = resolveFastModeState({
             cfg,
@@ -493,8 +492,10 @@ export async function prepareModelsListResult({
         const projectedAvailability = evaluation.availability;
         const runtimeId = preparedEntry.agentRuntime.id;
         const speedPolicy = fastMode(entry, evaluation, runtimeId);
-        const supportsFastMode = speedPolicy.supportsFastMode;
-        const serviceTiers = projectModelServiceTiers({
+        const nativeTiers = preparedCatalog
+          .variantsOf(entry)
+          ?.find((variant) => variant.nativeRuntime === runtimeId)?.compat?.supportedServiceTiers;
+        const projectedTiers = projectModelServiceTiers({
           config: cfg,
           agentId,
           pluginRegistry: preparedPluginRegistry,
@@ -505,6 +506,13 @@ export async function prepareModelsListResult({
           modelServiceTiers: speedPolicy.serviceTiers,
           isCurrent: projectionIsCurrent,
         });
+        const serviceTiers = nativeTiers
+          ? projectedTiers?.filter((tier) => nativeTiers.includes(tier))
+          : projectedTiers;
+        const supportsFastMode =
+          nativeTiers && !nativeTiers.includes("priority") && !serviceTiers?.includes("ultrafast")
+            ? false
+            : speedPolicy.supportsFastMode;
         const credential = evaluation.selectedCredential;
         const route = evaluation.selectedRoute;
         const serviceTierObservations =
@@ -641,7 +649,7 @@ export async function prepareModelsListResult({
           if (twin) {
             twinRoutes.set(key, twin);
           }
-          const ref = modelKey(entry.provider, entry.id);
+          const ref = buildModelCatalogRef(entry.provider, entry.id);
           const { host, project } = prepareModelPickerRuntimeProjection({
             cfg,
             agentId,

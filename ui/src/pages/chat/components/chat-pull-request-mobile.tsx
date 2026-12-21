@@ -24,7 +24,7 @@ import "./chat-pull-request-presenters.css";
 registerGitHubEnglish();
 registerChatDetailsEnglish();
 
-export type ChatPullRequestMobileRecoveryProps = {
+type ChatPullRequestMobileRecoveryProps = {
   status: ControlUiSessionPullRequestSnapshot["status"];
   hasSnapshot: boolean;
   retrying: boolean;
@@ -81,7 +81,7 @@ export function ChatPullRequestMobileRecovery(
   );
 }
 
-export type ChatPullRequestMobileRowProps = {
+type ChatPullRequestMobileRowProps = {
   pullRequest: SessionDisplayPullRequest;
   onOpen: (pullRequest: ControlUiSessionPullRequest) => void;
 };

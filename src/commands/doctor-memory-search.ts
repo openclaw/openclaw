@@ -226,6 +226,15 @@ export async function noteMemorySearchHealth(
   cfg: OpenClawConfig,
   opts?: MemorySearchHealthOptions,
 ): Promise<void> {
+  if (
+    cfg.agents?.defaults?.workspaceFileMode ||
+    Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
+  ) {
+    note(
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
+      "Memory file permissions",
+    );
+  }
   await inspectMemorySearchHealth(cfg, opts ?? {}, ({ text }) => note(text, "Memory search"));
 }
 

@@ -81,6 +81,26 @@ async function mountPickers(content: () => JSX.Element, style = "", direction = 
 }
 
 describe.runIf("__vitest_browser__" in globalThis)("searchable model menu layout", () => {
+  it("measures a selected label at its displayed weight when windowed", async () => {
+    const { userEvent } = await browser(1280);
+    const widths = [];
+    for (const windowed of [false, true]) {
+      const { picker } = await mountModel(
+        [option("auto", "Automatic selection from provider defaults"), ...numberedModels(500)],
+        "width:160px;--control-ui-font-weight-semibold:700",
+        { windowed },
+      );
+      await userEvent.click(picker.querySelector<HTMLButtonElement>("button")!);
+      const selected = () => picker.querySelector('[role="option"][aria-selected="true"]');
+      await expect.poll(selected).not.toBeNull();
+      const menu = picker.querySelector<HTMLElement>(".picker-select__menu")!;
+      widths.push(menu.getBoundingClientRect().width);
+      await userEvent.keyboard("{Escape}");
+      cleanupSolid();
+    }
+    expect(widths[1]!).toBeCloseTo(widths[0]!, 0);
+  });
+
   it("retains virtual rows and their measurements across navigation and equivalent searches", async () => {
     const { page, role, userEvent } = await browser(390);
     const models = numberedModels(1000);

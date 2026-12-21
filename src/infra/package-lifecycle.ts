@@ -12,6 +12,7 @@ import { getFileLockProcessStartTime, isPidAlive } from "../shared/pid-alive.js"
 import { sleep } from "../utils/sleep.js";
 import { asFsSafeFileLockRoot, createFileLockManager } from "./file-lock-manager.js";
 import { root } from "./fs-safe.js";
+import { isPackageLifecyclePending } from "./package-lifecycle-pending.js";
 import { runtimeProcessExternalPackageEntrypoints } from "./runtime-process-manifest.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeArgs } from "./runtime-worker-url.js";
@@ -116,10 +117,6 @@ async function assertLifecycleRoot(packageRoot: string, packageDirectory: Lifecy
   } catch (error) {
     throw new PackageLifecycleOwnershipError(packageRoot, "package root cannot be verified", error);
   }
-}
-
-async function isPackageLifecyclePending(paths: ReturnType<typeof resolveLifecyclePaths>) {
-  return (await pathExists(paths.pending)) || (await pathExists(paths.legacyGuard));
 }
 
 async function assertLifecycleAuthority(
@@ -365,7 +362,7 @@ export async function completePendingPackageLifecycle(params: {
   if (!packageDirectory) {
     return;
   }
-  if (!(await isPackageLifecyclePending(paths))) {
+  if (!(await isPackageLifecyclePending(packageRoot))) {
     try {
       await fs.lstat(paths.lock);
     } catch (error) {
@@ -381,7 +378,7 @@ export async function completePendingPackageLifecycle(params: {
   const assertOwnership = () => assertLifecycleAuthority(paths, packageDirectory, lock);
   let observedPendingWork = false;
   const completeWhileHeld = async () => {
-    observedPendingWork = await isPackageLifecyclePending(paths);
+    observedPendingWork = await isPackageLifecyclePending(packageRoot);
     if (!observedPendingWork) {
       await assertOwnership();
       return;
@@ -401,7 +398,7 @@ export async function completePendingPackageLifecycle(params: {
     if (finalizeLegacyMarker) {
       await fs.rm(paths.pending, { force: true });
     }
-    if (await isPackageLifecyclePending(paths)) {
+    if (await isPackageLifecyclePending(packageRoot)) {
       throw new Error("OpenClaw package postinstall did not complete its lifecycle marker");
     }
   };

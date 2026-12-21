@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -59,9 +59,9 @@ describe("scribes catalog", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
-      scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
+      scribeSetup("memory", "once", { sources: ["memory-md", "lancedb"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and this agent’s saved memories.");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -405,8 +405,10 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
+});
 
-  it("reads a status line tolerantly", () => {
+describe("scribes state", () => {
+  it("reads a status line tolerantly", async () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
       [
@@ -424,34 +426,48 @@ describe("scribes catalog", () => {
       ["All done."],
     ];
     for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
     }
   });
-});
 
-describe("scribes state", () => {
+  const label = "Scribe · Learn from conversations";
+  type Conversation = { key: string; displayName: string; archived?: boolean; status?: string };
   async function conversationsScribe(world: {
-    session?: { key: string; displayName: string; archived?: boolean; status?: string };
-    job?: ScribeJob;
+    session?: Conversation;
+    listed?: Conversation | null;
+    jobs?: ScribeJob[];
     messages?: unknown[];
+    run?: { ts: number; runAtMs: number; runId: string; sessionKey: string; messages: unknown[] };
   }) {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        return {
-          jobs: world.job
-            ? [{ ...world.job, declarationKey: "knowledge:scribe:conversations" }]
-            : [],
-        };
+    const { session, listed = session, messages = [], run } = world;
+    const jobs = (world.jobs ?? []).map((entry) =>
+      Object.assign({}, entry, { declarationKey: "knowledge:scribe:conversations" }),
+    );
+    const request = async (method: string, params?: Record<string, unknown>) => {
+      switch (method) {
+        case "cron.list":
+          return { jobs };
+        case "sessions.list":
+          return { sessions: params?.search === label && listed ? [listed] : [] };
+        case "sessions.describe":
+          return { session: session?.key === params?.key ? session : null };
+        case "chat.history":
+          return { messages: params?.sessionKey === session?.key ? messages : [] };
+        case "cron.runs": {
+          if (!run) {
+            return { entries: [] };
+          }
+          const { messages: _, ...entry } = run;
+          return { entries: [entry] };
+        }
+        case "cron.history":
+          if (run && params?.runId === run.runId) {
+            return { messages: run.messages };
+          }
       }
-      if (method === "sessions.list") {
-        return { sessions: params?.search === label && world.session ? [world.session] : [] };
-      }
-      if (method === "sessions.describe") {
-        return { session: world.session?.key === params?.key ? world.session : null };
-      }
-      return { messages: world.messages ?? [] };
-    });
+      throw new Error(`unexpected ${method}`);
+    };
     const snapshots = await loadScribes({ request } as never, "main");
     return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
   }
@@ -482,25 +498,27 @@ describe("scribes state", () => {
       [{ session }, "available"],
       [{ session, messages: [start] }, "starting"],
       [{ session: { ...session, status: "interrupted" }, messages: [start] }, "failing"],
-      [{ session, job: job() }, "on"],
-      [{ session, job: job({ enabled: false }) }, "paused"],
-      [{ session, job: job(), messages: [result("failed")] }, "failing"],
-      [{ session, job: job(), messages: [result("needs attention")] }, "attention"],
+      [{ session, jobs: [job()] }, "on"],
+      [{ session, jobs: [job({ enabled: false })] }, "paused"],
+      [{ session, jobs: [job()], messages: [result("failed")] }, "failing"],
+      [{ session, jobs: [job()], messages: [result("needs attention")] }, "attention"],
       [{ session, messages: [result("needs attention")] }, "failing"],
-      [{ session, job: job({ enabled: false }), messages: [result("failed")] }, "paused"],
-      [{ session, job: job({ state: { consecutiveErrors: 2 } }) }, "failing"],
+      [{ session, jobs: [job({ enabled: false })], messages: [result("failed")] }, "paused"],
+      [{ session, jobs: [job({ state: { consecutiveErrors: 2 } })] }, "failing"],
       [
         {
           session,
-          job: job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          jobs: [
+            job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          ],
         },
         "failing",
       ],
       [{ session, messages: [result("done")] }, "done"],
       [{ session, messages: [result("failed")] }, "failing"],
       [{ session, messages: [result("on")] }, "available"],
-      [{ session: archived, job: job() }, "missing"],
-      [{ job: job() }, "missing"],
+      [{ session: archived, jobs: [job()] }, "missing"],
+      [{ jobs: [job()] }, "missing"],
       [{ session: archived }, "available"],
       [{ session, messages: [result("on"), start] }, "starting"],
     ];
@@ -578,35 +596,14 @@ describe("scribes state", () => {
   });
 
   it("pairs an automated scribe with its target conversation by key, even renamed", async () => {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        const key = "knowledge:scribe:conversations";
-        return {
-          jobs: [
-            {
-              ...job({ id: "old", enabled: false }),
-              declarationKey: key,
-              sessionTarget: "session:s-old",
-            },
-            { ...job({ id: "mine" }), declarationKey: key, sessionTarget: "session:s-owner" },
-          ],
-        };
-      }
-      if (method === "sessions.list") {
-        return {
-          sessions: params?.search === label ? [{ key: "s-newer", displayName: label }] : [],
-        };
-      }
-      if (method === "sessions.describe") {
-        return {
-          session: params?.key === "s-owner" ? { key: "s-owner", displayName: "renamed" } : null,
-        };
-      }
-      return { messages: [] };
+    const conversations = await conversationsScribe({
+      session: { key: "s-owner", displayName: "renamed" },
+      listed: { key: "s-newer", displayName: label },
+      jobs: [
+        job({ id: "old", enabled: false, sessionTarget: "session:s-old" }),
+        job({ id: "mine", sessionTarget: "session:s-owner" }),
+      ],
     });
-    const snapshots = await loadScribes({ request } as never, "main");
-    const conversations = snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
     expect([conversations.session?.key, conversations.job?.id, conversations.status]).toEqual([
       "s-owner",
       "mine",
@@ -615,36 +612,25 @@ describe("scribes state", () => {
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
-    const label = "Scribe · Learn from conversations";
-    const load = async (conversation: unknown[]) => {
-      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-        if (method === "cron.list") {
-          const current = { sessionTarget: "current", sessionKey: "s-owner" };
-          return { jobs: [{ ...job(current), declarationKey: "knowledge:scribe:conversations" }] };
-        }
-        if (method === "sessions.describe") {
-          return {
-            session: params?.key === "s-owner" ? { key: "s-owner", displayName: label } : null,
-          };
-        }
-        if (method === "sessions.list") {
-          return { sessions: [] };
-        }
-        if (method === "cron.runs") {
-          const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
-          return { entries: [run] };
-        }
-        if (method === "cron.history" && params?.runId === "r1") {
-          return { messages: [assistant("Scribe status: failed — store is read-only")] };
-        }
-        if (method === "chat.history") {
-          return { messages: params?.sessionKey === "s-owner" ? conversation : [] };
-        }
-        throw new Error(`unexpected ${method}`);
+    const replies = [
+      { ...assistant("Scribe status: failed — store is read-only"), timestamp: 1_200 },
+    ];
+    const load = (messages: unknown[]) =>
+      conversationsScribe({
+        session: { key: "s-owner", displayName: label },
+        listed: null,
+        jobs: [
+          job({ sessionTarget: "current", sessionKey: "s-owner", state: { lastRunAtMs: 1_000 } }),
+        ],
+        messages,
+        run: {
+          ts: 2_000,
+          runAtMs: 1_000,
+          runId: "r1",
+          sessionKey: "agent:main:cron:job-review:run:r1",
+          messages: replies,
+        },
       });
-      const snapshots = await loadScribes({ request } as never, "main");
-      return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
-    };
     const setup = { ...user("Set up"), timestamp: 500 };
     const failed = await load([setup, assistant("Scribe status: on — set up")]);
     expect([failed.session?.key, failed.status, failed.result?.summary]).toEqual([
@@ -653,8 +639,12 @@ describe("scribes state", () => {
       "store is read-only",
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
+    expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
+    expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Checked."), timestamp: 1_800 });
+    expect((await load([setup])).result).toBeUndefined();
   });
 
   it("detects conversation counts and MEMORY.md, omitting what it cannot read", async () => {

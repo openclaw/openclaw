@@ -23,6 +23,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),
+    mcpLoopbackStdioBridge: runtimeProcessEntrypoint("mcp/loopback-stdio-bridge"),
     repositoryPublicationRestore: loaderFreeEntrypoint(
       "gateway/repository-publication-restore.generated.worker",
     ),
@@ -99,6 +100,9 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     publicSessionCard: runtimeProcessEntrypoint("gateway/control-ui-public-session-card.worker"),
     nodeBootstrapArtifact: runtimeProcessEntrypoint(
       "gateway/worker-environments/node-bootstrap-artifact.worker",
+    ),
+    workspaceFileHash: runtimeProcessEntrypoint(
+      "gateway/worker-environments/workspace-file-hash.worker",
     ),
     nativeHookRelayClient: runtimeProcessEntrypoint(
       "agents/harness/native-hook-relay-client.worker",
@@ -483,29 +487,36 @@ export function createPluginRuntimeProcessEntrypoint<
   return { ...pluginRuntimeProcessManifest[name], currentModuleUrl };
 }
 
+// "shared" workers build together so they ship their common code once.
 export const runtimeProcessDeployManifest = {
   worker: { source: "src/worker/worker-deploy-entry.ts", split: true },
-  "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: false },
+  "code-mode-node.worker": { source: "src/agents/code-mode-node.worker.ts", split: "shared" },
   "code-mode-quickjs.worker": {
     source: "extensions/code-mode-quickjs/src/code-mode.worker.ts",
-    split: false,
+    split: "shared",
   },
   "client-credential.worker": {
     source: "src/worker/worker-deploy-client-credentials.ts",
-    split: false,
+    split: "shared",
   },
-  "file-log.worker": { source: "src/worker/worker-deploy-file-log.ts", split: false },
+  "file-log.worker": { source: "src/worker/worker-deploy-file-log.ts", split: "shared" },
   "file-tool-planning.worker": {
     source: "src/worker/worker-deploy-file-tool-planning.ts",
-    split: false,
+    split: "shared",
   },
-  "file-tool-read.worker": { source: "src/worker/worker-deploy-file-tool-read.ts", split: false },
+  "file-tool-read.worker": {
+    source: "src/worker/worker-deploy-file-tool-read.ts",
+    split: "shared",
+  },
   "fs-safe-copy.worker": { source: "src/infra/fs-safe-copy.worker.ts", split: false },
   "gateway-state-owner-heartbeat.worker": {
     source: "src/infra/gateway-state-owner-heartbeat.worker.ts",
     split: false,
   },
-  "image-processor.worker": { source: "src/worker/worker-deploy-image-processor.ts", split: false },
+  "image-processor.worker": {
+    source: "src/worker/worker-deploy-image-processor.ts",
+    split: "shared",
+  },
   "session-transcript.worker": { source: "src/worker/worker-deploy-transcript.ts", split: true },
   "sqlite-store.worker": { source: "src/worker/worker-deploy-sqlite-store.ts", split: true },
   "sqlite-source-revision.worker": {
@@ -515,7 +526,7 @@ export const runtimeProcessDeployManifest = {
   "openclaw-state-read.worker": { source: "src/worker/worker-deploy-state-read.ts", split: true },
   "worker-native-lifecycle.worker": {
     source: "src/infra/worker-native-lifecycle.worker.ts",
-    split: false,
+    split: "shared",
   },
 } as const;
 

@@ -14,6 +14,7 @@ import {
   RUNTIME_EVENT_USER_PROMPT,
   projectRuntimeContextFragments,
   type CurrentInboundPromptContext,
+  type SteeringInboundContext,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
 import type { AgentMessage } from "../../runtime/index.js";
@@ -88,49 +89,81 @@ export async function appendWorkspaceDependencyNotice(
   context: CurrentInboundPromptContext | undefined,
   sandbox: SandboxContext | null | undefined,
 ) {
-  if (
-    sandbox?.workspaceSource !== "managed-worktree" ||
-    (await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules"))) ||
-    !(await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml")))?.isFile()
-  ) {
+  if (sandbox?.workspaceSource !== "managed-worktree") {
+    return context;
+  }
+  const lockfile = await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml"));
+  if (!lockfile?.isFile()) {
+    return context;
+  }
+  // A sandbox cloned from an older template keeps that template's install; checking out the
+  // session commit rewrites a changed lockfile, so it is newer than pnpm's install record.
+  const missing = !(await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules")));
+  const installed = missing
+    ? undefined
+    : await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules", ".modules.yaml"));
+  if (!missing && (!installed || installed.mtimeMs >= lockfile.mtimeMs)) {
     return context;
   }
   const installCommand =
     sandbox.docker.network === "none"
       ? "pnpm install --offline --frozen-lockfile"
       : "pnpm install --frozen-lockfile";
+  const state = missing ? "not installed" : "older than pnpm-lock.yaml";
   return appendCurrentInboundContext(context, [
     {
       kind: "runtime-instruction",
-      text: `At the start of this turn, dependencies are not installed in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
+      text: `At the start of this turn, dependencies are ${state} in this workspace. If you need them, run \`${installCommand}\` from the repository root.`,
     },
   ]);
 }
 
 export function attachSteeringRuntimeContext(
   message: AgentMessage,
-  context: CurrentInboundPromptContext | undefined,
+  context: SteeringInboundContext | undefined,
 ): void {
   if (!context) {
     return;
   }
-  const fragments = (
-    context.fragments ?? [{ kind: "conversation-data" as const, text: context.text }]
-  ).filter((fragment) => fragment.text.trim());
-  const runtimeContext = buildRuntimeContextCustomMessage(
-    projectRuntimeContextFragments(fragments),
-    fragments,
-  );
-  if (!runtimeContext) {
+  const snapshot = (input: CurrentInboundPromptContext) => {
+    const fragments = (
+      input.fragments ?? [{ kind: "conversation-data" as const, text: input.text }]
+    ).filter((fragment) => fragment.text.trim());
+    const carrier = buildRuntimeContextCustomMessage(
+      projectRuntimeContextFragments(fragments),
+      fragments,
+    );
+    if (carrier) {
+      Object.defineProperty(carrier, STEERING_RUNTIME_CONTEXT, {
+        configurable: true,
+        enumerable: true,
+        value: carrier,
+      });
+    }
+    return carrier;
+  };
+  let pending = context.consumeForSubmission?.bind(context);
+  const attachedAt = Date.now();
+  let carrier = pending ? undefined : snapshot(context);
+  if (!pending && !carrier) {
     return;
   }
-  for (const target of [runtimeContext, message]) {
-    Object.defineProperty(target, STEERING_RUNTIME_CONTEXT, {
-      configurable: true,
-      enumerable: true,
-      value: runtimeContext,
-    });
-  }
+  Object.defineProperty(message, STEERING_RUNTIME_CONTEXT, {
+    configurable: true,
+    enumerable: true,
+    value: pending
+      ? () => {
+          if (pending) {
+            carrier = snapshot(pending());
+            if (carrier) {
+              carrier.timestamp = attachedAt;
+            }
+            pending = undefined;
+          }
+          return carrier;
+        }
+      : carrier,
+  });
 }
 
 export function materializeSteeringRuntimeContext(messages: AgentMessage[]): AgentMessage[] {
@@ -139,7 +172,7 @@ export function materializeSteeringRuntimeContext(messages: AgentMessage[]): Age
   }
   const projected: AgentMessage[] = [];
   for (const message of messages) {
-    const runtimeContext = Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+    const runtimeContext = getSteeringRuntimeContext(message);
     if (runtimeContext && projected.at(-1) !== runtimeContext) {
       projected.push(runtimeContext);
     }
@@ -151,7 +184,11 @@ export function materializeSteeringRuntimeContext(messages: AgentMessage[]): Age
 export function getSteeringRuntimeContext(
   message: AgentMessage,
 ): RuntimeContextCustomMessage | undefined {
-  return Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+  const value:
+    | RuntimeContextCustomMessage
+    | (() => RuntimeContextCustomMessage | undefined)
+    | undefined = Reflect.get(message, STEERING_RUNTIME_CONTEXT);
+  return typeof value === "function" ? value() : value;
 }
 
 export function resolveRuntimeContextPromptParts(params: {

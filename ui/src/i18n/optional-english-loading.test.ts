@@ -138,7 +138,9 @@ it("loads dictation and Talk relay errors only with their owners", async () => {
   await import("../pages/chat/talk/gateway-relay.ts");
   registerChatComposerEnglish();
   expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
-  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t(relayKey)).toBe(
+    "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+  );
   expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
   expect(en.chat.composer).toBe(composer);
 });

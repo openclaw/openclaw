@@ -108,7 +108,6 @@ describe.each(["macos", "linux"] as const)("computer-use %s live rig auth", (pla
     const clientPath = path.join(rig.scratch, platform === "macos" ? "app.json" : "node.json");
     const gateway = JSON.parse(fs.readFileSync(gatewayPath, "utf8"));
     const client = JSON.parse(fs.readFileSync(clientPath, "utf8"));
-    // Boolean comparisons keep generated secrets out of assertion failures.
     const token = gateway.gateway.auth.token;
     expect(typeof token === "string" && /^[a-f0-9]{64}$/.test(token)).toBe(true);
     expect(client.gateway.remote.token === token).toBe(true);

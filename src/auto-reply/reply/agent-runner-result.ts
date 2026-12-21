@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -119,12 +120,19 @@ export async function finalizeReplyAgentRun(
           sessionKey && activeSessionStore ? activeSessionStore[sessionKey] : undefined;
         if (refreshedSessionEntry) {
           activeSessionEntry = refreshedSessionEntry;
-          refreshQueuedFollowupSession({
-            key: queueKey,
-            previousSessionId,
-            nextSessionId: refreshedSessionEntry.sessionId,
-            nextSessionFile: queueKey,
-          });
+          if (queueKey.trim()) {
+            refreshQueuedFollowupSession({
+              target: resolveFollowupSessionTarget(
+                queueKey,
+                followupRun.run,
+                storePath,
+                current.replyOperation,
+              ),
+              previousSessionId,
+              nextSessionId: refreshedSessionEntry.sessionId,
+              nextSessionFile: queueKey,
+            });
+          }
         }
 
         if (accounting.compactionNotice) {
@@ -382,6 +390,7 @@ export async function finalizeReplyAgentRun(
   markReplyRunStep(context.replyOperation, "turn-successor");
   if (context.sessionKey && context.storePath && context.execution.status === "ok") {
     await enqueueTurnSuccessor({
+      admittedGoalId: context.admittedGoalBudget?.id,
       goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
       base: context.followupRun,
       result: completedAccounting.runResult,
