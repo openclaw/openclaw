@@ -666,6 +666,26 @@ describe("microsoft-foundry plugin", () => {
     },
   );
 
+  it.each([
+    ["GPT-4o-Prod", "GPT-4o-Prod", "gpt-5", "gpt-5"],
+    ["GPT-5-Prod", "gpt-4o", "gpt-5-prod", "gpt-4o"],
+  ])(
+    "distinguishes deployment %s from backing name %s",
+    async (id, name, canonicalModelId, expected) => {
+      const model = makeModel({ id, name, params: { canonicalModelId } });
+      const config = makeConfig({ models: [model] });
+      const normalized = registerProvider().normalizeResolvedModel?.({
+        provider: providerId,
+        modelId: id,
+        model,
+      });
+      await selectModel(config, id);
+      for (const result of [normalized, configuredProvider(config).models[0]]) {
+        expect(result).toMatchObject({ id, name, params: { canonicalModelId: expected } });
+      }
+    },
+  );
+
   it.each(["prod", "gpt-5", "gpt-4o"])(
     "reconciles an updated model name with prior backing %s",
     async (canonicalModelId) => {
@@ -820,6 +840,9 @@ describe("microsoft-foundry plugin", () => {
     ]) {
       expect(resolveClasses({ ...selected, catalogCanonicalModelId })).toBeUndefined();
     }
+    expect(
+      resolveClasses({ ...selected, modelId: "O4-Prod", catalogCanonicalModelId: "o4-prod" }),
+    ).toBeUndefined();
     const neutral = { ...selected, modelId: "prod", classes: ["caller"] };
     for (const catalogCanonicalModelId of ["gpt-5", "gpt-50", "gpt-5.4 sales", "tenant/gpt-5.4"]) {
       expect(resolveClasses({ ...neutral, catalogCanonicalModelId })).toBeUndefined();

@@ -64,7 +64,8 @@ function foundryModelName(model?: Pick<ModelDefinitionConfig, "id" | "name" | "p
   }
   // Manual setup can seed a placeholder. A later config merge can supply
   // the real model name while preserving the old params object.
-  return (canonical === model.id || canonical.toLowerCase() === "gpt-5") &&
+  const normalized = canonical.toLowerCase();
+  return (normalized === model.id.toLowerCase() || normalized === "gpt-5") &&
     resolveFoundryBackingModel(model.id, model.name)
     ? model.name
     : canonical;
