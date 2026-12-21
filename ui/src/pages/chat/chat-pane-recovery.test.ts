@@ -421,6 +421,7 @@ it.each([
   "segmented withdrawal",
   "segmented saved",
   "segmented saved only",
+  "segmented saved rewrite",
   "segmented pause",
   "late first delta",
   "next run announced",
@@ -458,6 +459,7 @@ it.each([
       : [];
   const saved = delivery.startsWith("segmented saved");
   const prefixOnly = delivery === "segmented saved only";
+  const mixed = delivery === "segmented saved rewrite";
   const firstPart = saved
     ? [untimedMessage("assistant", "Hello", { id: "first", seq: 2, runId })]
     : [];
@@ -474,17 +476,22 @@ it.each([
     sessionKey: active.key,
     currentSessionId: active.sessionId,
     chatRunId: runId,
-    chatStream: pause
-      ? ""
-      : delivery === "event"
-        ? null
-        : delivery === "publication"
-          ? complete
-          : prefixOnly
-            ? "Hello"
-            : partial,
+    chatStream: mixed
+      ? "Hello world again"
+      : pause
+        ? ""
+        : delivery === "event"
+          ? null
+          : delivery === "publication"
+            ? complete
+            : prefixOnly
+              ? "Hello"
+              : partial,
     chatStreamSegments: segmented
-      ? [{ text: "Hello", ts: 1, runId, ...(saved ? { persisted: true as const } : {}) }]
+      ? [
+          { text: "Hello", ts: 1, runId, ...(saved ? { persisted: true as const } : {}) },
+          ...(mixed ? [{ text: "Hello world", ts: 2, runId }] : []),
+        ]
       : [],
     chatMessages: initial,
     sessionsResult: sessionsResult(active),
@@ -532,7 +539,11 @@ it.each([
     });
   if (delivery !== "event" && delivery !== "publication") {
     expect(visible()).toEqual(
-      prefixOnly || pause ? prior : [...prior, segmented ? "world" : "Hello"],
+      mixed
+        ? [...prior, "world", "again"]
+        : prefixOnly || pause
+          ? prior
+          : [...prior, segmented ? "world" : "Hello"],
     );
     if (withdraw) {
       update("", true);
@@ -546,7 +557,7 @@ it.each([
         lastRunId: runId,
       });
     }
-    update(complete);
+    update(complete, mixed);
   }
   if (delivery !== "event") {
     expect(host.chatRunId).toBeNull();

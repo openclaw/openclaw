@@ -424,12 +424,13 @@ export function handleChatGatewayEvent(
       payload.replace &&
       state.chatMessages.some((message) => provisionalReply(message, runId)?.source === "segment")
     ) {
-      state.lastLocalTerminalReconcile.replyPrefix = null;
+      state.lastLocalTerminalReconcile.replyPrefix.current =
+        state.lastLocalTerminalReconcile.replyPrefix.saved;
     }
     const replacementText = extractText(payload.message) ?? "";
     const text = trimAccumulatedStreamPrefix(
       replacementText,
-      state.lastLocalTerminalReconcile.replyPrefix,
+      state.lastLocalTerminalReconcile.replyPrefix.current,
     );
     if (text.trim() && !isHiddenAssistantStreamText(text)) {
       if (

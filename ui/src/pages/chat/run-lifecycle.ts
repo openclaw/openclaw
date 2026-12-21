@@ -101,7 +101,7 @@ export type ChatRunUiStatus = {
 type TerminalSessionRunStatus = Exclude<SessionRunStatus, "running">;
 
 export type LocalTerminalReconcile = {
-  replyPrefix?: string | null;
+  replyPrefix?: { current: string | null; saved: string | null };
   sessionKey: string;
   agentId?: string;
   runId: string | null;
@@ -128,7 +128,7 @@ type RunLifecycleHost = ToolStreamState &
   };
 
 type ReconcileOptions = {
-  replyPrefix?: string | null;
+  replyPrefix?: LocalTerminalReconcile["replyPrefix"];
   outcome?: ChatRunUiStatus["phase"];
   sessionStatus?: TerminalSessionRunStatus;
   errorMessage?: string;
@@ -761,7 +761,14 @@ export function reconcileChatRunFromSessionRow(
     }
   }
   const completed = runId && row.lastRunId === runId && row.status === "done";
-  const replyPrefix = completed ? accumulatedStreamText(host.chatStreamSegments) : undefined;
+  const replyPrefix = completed
+    ? {
+        current: accumulatedStreamText(host.chatStreamSegments),
+        saved: accumulatedStreamText(
+          host.chatStreamSegments.filter((segment) => segment.persisted),
+        ),
+      }
+    : undefined;
   if (completed && hasStreamingReply(host)) {
     const messages = materializeVisibleStreamState(host.chatMessages, host, {
       isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
