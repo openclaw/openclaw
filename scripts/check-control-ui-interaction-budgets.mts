@@ -202,7 +202,7 @@ async function armTimer(
     const ev = ${JSON.stringify(ev)}, key = ${JSON.stringify(key)}, val = ${JSON.stringify(arg)};
     const ready = (arg) => Boolean(${readyExpr});
     window.openclawInteractionBudgetPromise = new Promise((resolve, reject) => {
-      let startedAt = null, settled = false, observer = null, rafId = null;
+      let startedAt = null, settled = false, pendingResolve = false, observer = null, rafId = null;
       const tid = setTimeout(() => { cleanup(); reject(new Error("Interaction timeout: " + val)); }, 10000);
       function cleanup() {
         settled = true; clearTimeout(tid); document.removeEventListener(ev, onTrigger, true);
@@ -210,9 +210,15 @@ async function armTimer(
         if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       }
       function check() {
-        if (settled || startedAt === null || !ready(val)) return;
-        const start = startedAt; cleanup();
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve(Math.max(0, performance.now() - start))));
+        if (settled || pendingResolve || startedAt === null || !ready(val)) return;
+        const start = startedAt;
+        pendingResolve = true;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (settled) return;
+          if (!ready(val)) { pendingResolve = false; rafId = requestAnimationFrame(poll); return; }
+          cleanup();
+          resolve(Math.max(0, performance.now() - start));
+        }));
       }
       function poll() { check(); if (!settled && startedAt !== null) rafId = requestAnimationFrame(poll); }
       function onTrigger(e) {
@@ -286,10 +292,10 @@ function createScenario(distDir: string, now: number): ControlUiMockGatewayScena
   };
 }
 
-const SWITCH_READY =
-  "(() => { const [k, m] = arg.split('|'); const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); if (!p || p.sessionKey !== k || p.transcriptReady !== true || p.transcriptLoading === true || p.querySelector('.chat-main__conversation > .chat-history-error:first-child')) return false; const h = p.querySelector('.chat-thread'), c = p.querySelector('textarea[aria-label=\"Chat composer\"]'); if (!h || getComputedStyle(h).visibility === 'hidden' || h.getBoundingClientRect().height <= 0) return false; const row = Array.from(h.querySelectorAll('.chat-message, .chat-group, [data-message-id], p')).find((el) => (el.textContent || '').includes(m) && getComputedStyle(el).visibility !== 'hidden' && el.getBoundingClientRect().height > 0); return Boolean(row && c && !c.disabled && c.getBoundingClientRect().height > 0); })()";
-const SEND_READY =
-  "(() => { const [k, t] = arg.split('|'); const gw = window.openclawControlUiE2eGateway; if (!gw || gw.findRequests('chat.send', { sessionKey: k, message: t }).length === 0) return false; const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); const c = p?.querySelector('textarea[aria-label=\"Chat composer\"]'); return Boolean(p?.sessionKey === k && (p.querySelector('.chat-thread')?.textContent || '').includes(t) && c && c.value === ''); })()";
+const HAS_VISIBLE_THREAD_TEXT_FN =
+  "((thread, needle) => { if (!thread || !needle) return false; let vt = 0, vl = 0, vb = window.innerHeight, vr = window.innerWidth; const clip = (el) => { const r = el.getBoundingClientRect(); vt = Math.max(vt, r.top); vl = Math.max(vl, r.left); vb = Math.min(vb, r.bottom); vr = Math.min(vr, r.right); }; const isHidden = (el) => { const cs = getComputedStyle(el); return cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) <= 0; }; for (let cur = thread; cur; cur = cur.parentElement) { if (isHidden(cur)) return false; if (cur === thread) { clip(cur); continue; } if (cur !== document.body && cur !== document.documentElement) { const cs = getComputedStyle(cur); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') clip(cur); } } if (vb <= vt || vr <= vl) return false; const walker = document.createTreeWalker(thread, NodeFilter.SHOW_TEXT); for (let node = walker.nextNode(); node; node = walker.nextNode()) { if (!(node.nodeValue || '').includes(needle)) continue; let visible = true; let ct = vt, cl = vl, cb = vb, cr = vr; for (let cur = node.parentElement; cur && cur !== thread; cur = cur.parentElement) { if (isHidden(cur)) { visible = false; break; } const cs = getComputedStyle(cur); if (cs.overflowX !== 'visible' || cs.overflowY !== 'visible') { const r = cur.getBoundingClientRect(); ct = Math.max(ct, r.top); cl = Math.max(cl, r.left); cb = Math.min(cb, r.bottom); cr = Math.min(cr, r.right); } } if (!visible || cb <= ct || cr <= cl) continue; const range = document.createRange(); range.selectNodeContents(node); const rect = range.getBoundingClientRect(); if (rect.width > 0 && rect.height > 0 && rect.bottom > ct && rect.top < cb && rect.right > cl && rect.left < cr) return true; } return false; })";
+const SWITCH_READY = `(() => { const [k, m] = arg.split('|'); const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); if (!p || p.sessionKey !== k || p.transcriptReady !== true || p.transcriptLoading === true || p.querySelector('.chat-main__conversation > .chat-history-error:first-child')) return false; const h = p.querySelector('.chat-thread'), c = p.querySelector('textarea[aria-label="Chat composer"]'); return Boolean(${HAS_VISIBLE_THREAD_TEXT_FN}(h, m) && c && !c.disabled && c.getBoundingClientRect().height > 0); })()`;
+const SEND_READY = `(() => { const [k, t] = arg.split('|'); const gw = window.openclawControlUiE2eGateway; if (!gw || gw.findRequests('chat.send', { sessionKey: k, message: t }).length === 0) return false; const p = document.querySelector('openclaw-chat-pane.chat-pane-cache__pane--active:not([inert])'); const h = p?.querySelector('.chat-thread'), c = p?.querySelector('textarea[aria-label="Chat composer"]'); return Boolean(p?.sessionKey === k && ${HAS_VISIBLE_THREAD_TEXT_FN}(h, t) && c && c.value === ''); })()`;
 const PALETTE_READY =
   "(() => { const h = document.querySelector('openclaw-command-palette'); const f = h?.shadowRoot?.querySelector('input, textarea') || h?.querySelector('input, textarea'); return Boolean(f && f.getBoundingClientRect().height > 0); })()";
 const SETTINGS_READY =
