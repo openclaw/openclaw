@@ -42,6 +42,13 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   return members.filter((row) => allowed.has(row.role));
 }
 
+function registeredOwner(record: StoredClaw | undefined) {
+  return record?.binding &&
+    record.discovery.published_binding_seq === record.binding.body.binding_seq
+    ? record.discovery.owner_account_id
+    : null;
+}
+
 export async function describeProtocol(
   record: StoredClaw | undefined,
   offered: "v1" | "v2",
@@ -51,7 +58,12 @@ export async function describeProtocol(
 ) {
   const active: "v1" | "v2" | null = record?.client_trust ? "v2" : record?.authority ? "v1" : null;
   const pending = Boolean(record?.pending_unlinks?.length);
-  const state = record?.upgrade?.state ?? (pending ? "failed" : "available");
+  const blocked = pending
+    ? "Finish pending unlinks before upgrading remote access."
+    : !registeredOwner(record)
+      ? "Finish v1 registration with Discovery before upgrading remote access."
+      : undefined;
+  const state = record?.upgrade?.state ?? (blocked ? "failed" : "available");
   const upgrade =
     record?.authority && record.hostname && (offered === "v2" || record.upgrade)
       ? {
@@ -67,9 +79,9 @@ export async function describeProtocol(
             : {}),
           ...(state === "failed"
             ? {
-                reason: pending
-                  ? "Finish pending unlinks before upgrading remote access."
-                  : "Discovery retired this address without confirming this upgrade. Remote access remains off.",
+                reason:
+                  blocked ??
+                  "Discovery retired this address without confirming this upgrade. Remote access remains off.",
               }
             : {}),
         }
@@ -88,10 +100,11 @@ export async function stageUpgrade(params: {
 }) {
   const { owner, config, stateDir, current } = params;
   const original = owner.current();
+  const accountId = registeredOwner(original);
   if (
     !original?.authority ||
     !original.hostname ||
-    !original.discovery.owner_account_id ||
+    !accountId ||
     !config.discoveryUrl ||
     remotePaused(original)
   ) {
@@ -106,7 +119,7 @@ export async function stageUpgrade(params: {
       record.pending_unlinks?.length ||
       record.claw_id !== original.claw_id ||
       record.hostname !== original.hostname ||
-      record.discovery.owner_account_id !== original.discovery.owner_account_id ||
+      registeredOwner(record) !== accountId ||
       remotePaused(record)
     ) {
       throw new Error("OpenClaw ID upgrade target changed");
@@ -134,7 +147,7 @@ export async function stageUpgrade(params: {
   };
   const production = createProductionAuthority(config, stateDir, undefined, {
     hostname: original.hostname,
-    accountId: original.discovery.owner_account_id,
+    accountId,
     async prepare(guard) {
       if (new URL(audience).protocol !== "https:") {
         throw new OpenClawIdSetupError("upgrade_requires_https");

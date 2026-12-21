@@ -910,11 +910,15 @@ it("offers an upgrade after v1 registration completes in the same process", asyn
 }) => {
   const { authority, prep } = await linkedClaw();
   const { service } = serviceFor(authority, config);
+  expect(await service.protocolStatus()).toMatchObject({
+    upgrade: { state: "failed", reason: expect.stringMatching(/registration/i) },
+  });
   expect(await service.localSetup()).toBeNull();
   await authority.recordDiscovery({
     owner_account_id: account.sub,
     published_binding_seq: prep.binding_seq,
   });
+  expect(await service.protocolStatus()).toMatchObject({ upgrade: { state: "available" } });
   const setup = await service.localSetup();
   expect(setup).toBeTruthy();
   expect(await service.localSetup()).toBe(setup);
