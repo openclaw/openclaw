@@ -639,7 +639,7 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       !principal &&
       !opts.client?.internal?.remoteIngressPrincipal &&
       opts.client?.connect?.scopes?.includes("operator.admin") === true;
-    const { protocol, upgrade } = await service.protocolStatus(localAdmin);
+    const { protocol, upgrade } = await service.protocolStatus(localAdmin, owner);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),

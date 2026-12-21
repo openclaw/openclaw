@@ -1527,24 +1527,30 @@ it("refuses HTTP Discovery before creating an upgrade kit or closing v1 sessions
   }
 });
 
-it("reports an upgrade as unavailable while Discovery serves no v2 routes", async ({
+it("reports an upgrade as unavailable to a read-only CLI while Discovery serves no v2 routes", async ({
   state: _state,
 }) => {
-  const { owner, begin } = await start();
+  const { owner, rpc } = await start();
   try {
     const network = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(
         Response.json({ error: { code: "not_found", message: "not found" } }, { status: 404 }),
       )
-      .mockResolvedValueOnce(Response.json({ protocol: "v1" }));
-    expect(await owner.protocolStatus(true)).toMatchObject({
-      upgrade: { state: "failed", reason: expect.stringMatching(/doesn't support OpenClaw ID v2/) },
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "unauthorized", message: "x" } }, { status: 401 }),
+      );
+    const [ok, status] = await rpc({}, "openclawId.status", "reader");
+    expect(ok).toBe(true);
+    expect(status).toMatchObject({
+      upgrade: {
+        state: "unavailable",
+        reason: expect.stringMatching(/doesn't support OpenClaw ID v2/),
+      },
     });
-    expect(String(network.mock.calls[0]![0])).toBe(
-      `${config.discoveryUrl}/v2/hostnames/${begin.hostname}/protocol`,
-    );
-    expect((await owner.protocolStatus(true)).upgrade?.state).toBe("available");
+    expect(String(network.mock.calls[0]![0])).toBe(`${config.discoveryUrl}/v2/account/claws`);
+    expect(new Headers(network.mock.calls[0]![1]?.headers).has("authorization")).toBe(false);
+    expect((await rpc({}, "openclawId.status", "reader"))[1].upgrade.state).toBe("available");
   } finally {
     await owner.stop();
   }

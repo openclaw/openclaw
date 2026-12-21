@@ -325,7 +325,7 @@ export function showRemoteSetupDialog(options: Options) {
           setStep("sign");
           return;
         }
-        if (state === "failed") {
+        if (state === "failed" || state === "unavailable") {
           setMessage(next.upgrade?.reason ?? t("openclawId.remoteError"));
           setStep("failed");
           return;
