@@ -185,6 +185,7 @@ export function claimSessionControllerInput(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const abort = () => retireSessionControllerInput(input);
   input.ready = (claim) => {
+    input.reject = undefined;
     signal?.removeEventListener("abort", abort);
     pending.resolve(claim);
   };
