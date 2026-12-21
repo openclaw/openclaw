@@ -7,6 +7,7 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   expectNoRpc,
+  expectRequestCounts,
   findChatSendPayload,
   makeChatHost,
   requireRecord,
@@ -116,15 +117,16 @@ it.each([
         reload();
         transport.resolve();
       }
-      await vi.dynamicImportSettled();
-      expect(host.chatLoading).toBe(true);
       if (required) {
+        await vi.dynamicImportSettled();
         expectNoRpc(host.request, "chat.send");
       } else {
+        await expect(sending).resolves.toBe(true);
         expect(findChatSendPayload(host)).toMatchObject({
           expectedLeafEntryId: switched ? "selected" : "previous",
         });
       }
+      expect(host.chatLoading).toBe(true);
     } finally {
       first?.resolve(initial);
       transport.resolve();
@@ -133,6 +135,7 @@ it.each([
       host.sessions.dispose();
     }
     expect(history).toHaveBeenCalledTimes(intervening ? 3 : 2);
+    expectRequestCounts(host.request, { "chat.send": 1 });
     expect(findChatSendPayload(host)).toMatchObject({
       expectedLeafEntryId: switched || required ? "selected" : "previous",
     });
