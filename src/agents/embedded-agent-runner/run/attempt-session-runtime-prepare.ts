@@ -17,8 +17,8 @@ import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
-  sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
 import {
   readToolUsageRankingSnapshot,
@@ -214,8 +214,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     usageRanking = await prepareSessionToolUsageRanking({
       state: sessionPromptState,
       routeKey: promptRouteKey,
-      entries: sessionManager[sessionManagerReadTranscriptBranch](),
-      historyBoundaryCount: sessionManager.getBoundaryCount(),
+      ...sessionManager[sessionManagerReadPromptHistory](),
       enabled: rankingEnabled,
       catalogIds: toolSearchCatalogRef?.current?.entries.map((entry) => entry.id) ?? [],
       inherited: inheritedRanking,
@@ -311,8 +310,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const promptSeriesInput = () => ({
     state: sessionPromptState,
     routeKey: promptRouteKey,
-    entries: sessionManager[sessionManagerReadTranscriptBranch](),
-    historyBoundaryCount: sessionManager.getBoundaryCount(),
+    ...sessionManager[sessionManagerReadPromptHistory](),
     requesterMcpListingKey: input.bundleTools.requesterMcpListingKey,
   });
   const toolPolicyDigest = selectSessionToolPolicyDigest(
@@ -436,6 +434,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         const pinned = prepareSessionToolSurface({
           ...toolScope(),
           tools,
+          sessionToolDenylist: toolBase.runtimeCapabilityProfile.policy.sessionToolDenylist,
           legacyRefusalAliases: input.toolCatalog.legacyRefusalAliases,
           clientTools,
           sessionId: attempt.sessionId,

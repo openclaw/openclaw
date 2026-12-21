@@ -58,6 +58,7 @@ import { ExtensionRunner, createExtensionRuntime } from "../../sessions/extensio
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
 } from "../../sessions/session-manager-view-types.js";
@@ -233,6 +234,12 @@ function createFixture() {
     sessionManager: {
       [sessionManagerReadTranscriptBranch]: () => [activeMarker],
       getBoundaryCount: () => 0,
+      [sessionManagerReadPromptHistory]() {
+        return {
+          entries: this[sessionManagerReadTranscriptBranch](),
+          historyBoundaryCount: this.getBoundaryCount(),
+        };
+      },
       [sessionManagerReadToolResultProjectionEntries]: () => [activeMarker],
     },
     activeSession: {
@@ -534,6 +541,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         prompt: "pinned",
         listed: { execute: bob.execute },
       });
+    },
+  );
+
+  it.each(["weather__*", "bundle-mcp"])(
+    "omits a saved MCP tool after the agent denies %s",
+    async (rule) => {
+      const fixture = createHistoryFixture();
+      const { input } = fixture;
+      const read = createStubTool("read");
+      const probe = createMcpStubTool("weather", "probe");
+      const list = async (tools: AnyAgentTool[]) => {
+        const runtime = await fixture.prepare();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const listed: AnyAgentTool[] = pinTools(tools);
+        (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+        await fixture.persist(runtime);
+        return listed.map((tool) => tool.name);
+      };
+      expect(await list([read, probe])).toContain(probe.name);
+      const config = { agents: { entries: { main: { tools: { deny: [rule] } } } } };
+      input.attempt.config = config;
+      input.toolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+        config,
+        agentId: "main",
+      });
+      expect(await list([read])).toEqual(["read"]);
     },
   );
 
