@@ -280,6 +280,7 @@ export const googlechatOutboundAdapter = {
         space,
         text,
         thread,
+        allowThreadFallback: explicitThread === undefined,
         assertDirectAdapterHandoff,
         onPlatformSendDispatch,
       });

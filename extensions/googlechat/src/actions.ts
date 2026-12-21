@@ -78,6 +78,7 @@ export async function handleGoogleChatAction({
       space,
       text: content,
       thread: resolveGoogleChatThread(space, threadId, readStringParam(params, "replyTo")),
+      allowThreadFallback: threadId === undefined,
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });

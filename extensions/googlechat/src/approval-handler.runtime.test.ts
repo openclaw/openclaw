@@ -210,7 +210,10 @@ it("does not mistake a literal omission marker for a shortened command", async (
 });
 
 it("sends pending cards and updates the delivered message without buttons", async () => {
-  sendGoogleChatMessage.mockResolvedValue({ messageName: "spaces/AAA/messages/msg-1" });
+  sendGoogleChatMessage.mockResolvedValue({
+    messageName: "spaces/AAA/messages/msg-1",
+    threadName: "spaces/AAA/threads/Actual",
+  });
   updateGoogleChatMessage.mockResolvedValue({ messageName: "spaces/AAA/messages/msg-1" });
 
   const { pendingPayload, request, view, deliver } = await preparePendingDelivery();
@@ -230,13 +233,14 @@ it("sends pending cards and updates the delivered message without buttons", asyn
     space: "spaces/AAA",
     cardsV2: expect.any(Array),
     thread: "threads/T1",
+    allowThreadFallback: true,
   });
   expect(sendGoogleChatMessage.mock.calls[0]?.[0]).not.toHaveProperty("text");
   expect(entry).toEqual({
     accountId: "default",
     spaceName: "spaces/AAA",
     messageName: "spaces/AAA/messages/msg-1",
-    threadName: "threads/T1",
+    threadName: "spaces/AAA/threads/Actual",
     actionTokens: expect.any(Array),
   });
   expect(followupSuppressed("Please reply with:\n/approve approval-1 allow-once")).toBe(true);

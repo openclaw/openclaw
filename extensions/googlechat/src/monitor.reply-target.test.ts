@@ -141,6 +141,7 @@ const sent = (account: ResolvedGoogleChatAccount, text: string, thread?: string)
   space: SPACE,
   text,
   thread,
+  allowThreadFallback: true,
 });
 const updated = (account: ResolvedGoogleChatAccount, text: string) => ({
   account,

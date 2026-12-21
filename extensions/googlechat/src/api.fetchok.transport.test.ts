@@ -215,6 +215,50 @@ describe("Google Chat real guarded transport", () => {
     });
   });
 
+  it.each([
+    ["spaces/AAA/threads/root", true],
+    ["spaces/BBB/threads/foreign", false],
+    ["threads/T1", false],
+  ] as const)("keeps contextual Google Chat delivery available for %s", async (thread, usable) => {
+    const requests: unknown[] = [];
+    const server = createServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        requests.push([request.method, request.url, JSON.parse(body)]);
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            name: "spaces/AAA/messages/result",
+            thread: { name: "spaces/AAA/threads/Actual" },
+          }),
+        );
+      });
+    });
+    await withTransportServer(server, async () => {
+      const sent = await sendGoogleChatMessage({
+        account,
+        space: "spaces/AAA",
+        text: "reply",
+        thread,
+        allowThreadFallback: true,
+      });
+      expect(requests).toEqual([
+        [
+          "POST",
+          usable
+            ? "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+            : "/v1/spaces/AAA/messages",
+          { text: "reply", ...(usable ? { thread: { name: thread } } : {}) },
+        ],
+      ]);
+      expect(sent?.threadName).toBe("spaces/AAA/threads/Actual");
+    });
+  });
+
   it("reports a missing Google Chat thread without posting to the space", async () => {
     const requests: string[] = [];
     const server = createServer((request, response) => {
@@ -242,7 +286,7 @@ describe("Google Chat real guarded transport", () => {
     "delivers every task-list chunk through the SDK to the selected destination (%s)",
     async (threadId) => {
       const thread = threadId ? { thread: { name: threadId } } : {};
-      const path = threadId
+      const expectedPath = threadId
         ? "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL"
         : "/v1/spaces/AAA/messages";
       const { withDurableGoogleChatTransport } =
@@ -302,8 +346,8 @@ describe("Google Chat real guarded transport", () => {
               },
             });
             expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
-              { method: "POST", path },
-              { method: "POST", path },
+              { method: "POST", path: expectedPath },
+              { method: "POST", path: expectedPath },
               { method: "GET", path: "/v1/spaces/AAA" },
             ]);
             const messages: Array<{ text: string }> = requests

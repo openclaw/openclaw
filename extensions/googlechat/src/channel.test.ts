@@ -191,10 +191,10 @@ describe("googlechatPlugin outbound", () => {
 
 describe("googlechatPlugin threading", () => {
   it("validates a native address before binding", () => {
-    expect(googlechatThreadingAdapter.deliveryThreadIds?.send).toBeTypeOf("function");
-    const select = googlechatThreadingAdapter.deliveryThreadIds.send;
+    const { deliveryThreadIds } = googlechatThreadingAdapter;
+    expect(deliveryThreadIds).toHaveProperty("send", expect.any(Function));
     const threadId = "spaces/ChatCase/threads/Root";
-    const resolve = select({ to: "Builds", threadId: " " + threadId + " " });
+    const resolve = deliveryThreadIds.send({ to: "Builds", threadId: " " + threadId + " " });
     expect(resolve).toBeTypeOf("function");
     for (const to of [
       "spaces/ChatCase",
@@ -208,21 +208,23 @@ describe("googlechatPlugin threading", () => {
     for (const to of ["spaces/chatcase", "spaces/BBB", "space:BBB/messages/m"]) {
       expect(() => resolve?.(to)).toThrow("--thread-id");
     }
-    expect(select({ thread_id: threadId })?.("spaces/ChatCase")).toBe(threadId);
-    expect(select({ threadId: null })).toBeUndefined();
-    expect(select({ replyTo: threadId })).toBeUndefined();
+    expect(deliveryThreadIds.send({ thread_id: threadId })?.("spaces/ChatCase")).toBe(threadId);
+    expect(deliveryThreadIds.send({ threadId: null })).toBeUndefined();
+    expect(deliveryThreadIds.send({ replyTo: threadId })).toBeUndefined();
     for (const id of [" ", false, {}, 17, "spaces/AAA/messages/123"]) {
-      expect(() => select({ threadId: id, replyTo: threadId })).toThrow("--thread-id");
+      expect(() => deliveryThreadIds.send({ threadId: id, replyTo: threadId })).toThrow(
+        "--thread-id",
+      );
     }
   });
 
   it("checks a user thread against the resolved Google Chat DM", async () => {
     const to = "users/alice";
     const dispatch = googlechatOutboundAdapter.attachedResults.sendText;
-    const select = googlechatThreadingAdapter.deliveryThreadIds.send;
+    const { deliveryThreadIds } = googlechatThreadingAdapter;
     const dm = { cfg: createGoogleChatCfg(), to, text: "reply" };
     const threadId = "spaces/DM-alice/threads/Root";
-    expect(select({ threadId })?.(to)).toBe(threadId);
+    expect(deliveryThreadIds.send({ threadId })?.(to)).toBe(threadId);
     await expect(dispatch({ ...dm, threadId: "spaces/DM-bob/threads/Root" })).rejects.toThrow(
       "--thread-id",
     );

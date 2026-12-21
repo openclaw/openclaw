@@ -327,6 +327,7 @@ async function processGoogleChatEvent(
         space: spaceId,
         text: `_${botName} is typing..._`,
         thread: effectiveReplyThreadName,
+        allowThreadFallback: true,
       });
       if (result?.messageName) {
         typingMessage = createGoogleChatTypingMessage({
@@ -491,6 +492,7 @@ async function processGoogleChatEvent(
                     account,
                     space: spaceId,
                     text: chunk,
+                    allowThreadFallback: true,
                     thread: deliveryThreadName,
                   }),
                 );

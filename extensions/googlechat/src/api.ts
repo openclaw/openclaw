@@ -12,7 +12,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import type { ResolvedGoogleChatAccount } from "./accounts.js";
 import { shouldSuppressGoogleChatManualExecApprovalFollowupText } from "./approval-card-actions.js";
 import { getGoogleChatAccessToken } from "./auth.js";
-import { requireGoogleChatThread } from "./thread-target.js";
+import { resolveGoogleChatThread } from "./thread-target.js";
 import type { GoogleChatCardV2, GoogleChatSpace } from "./types.js";
 
 const CHAT_API_BASE = "https://chat.googleapis.com/v1";
@@ -181,10 +181,11 @@ export async function sendGoogleChatMessage(
     space: string;
     text?: string;
     thread?: string;
+    allowThreadFallback?: boolean;
     cardsV2?: GoogleChatCardV2[];
   },
 ): Promise<{ messageName?: string; threadName?: string } | null> {
-  const { account, space, text, thread, cardsV2 } = params;
+  const { account, space, text, cardsV2, allowThreadFallback } = params;
   if (
     text &&
     (!cardsV2 || cardsV2.length === 0) &&
@@ -193,9 +194,16 @@ export async function sendGoogleChatMessage(
     return null;
   }
   const urlObj = new URL(`${CHAT_API_BASE}/${space}/messages`);
-  if (thread !== undefined) {
-    requireGoogleChatThread(space, thread);
-    urlObj.searchParams.set("messageReplyOption", "REPLY_MESSAGE_OR_FAIL");
+  // A requested destination must never turn into a new thread. Automatic
+  // replies and approval cards can still reach their space if the hint expires.
+  const thread = allowThreadFallback
+    ? resolveGoogleChatThread(space, undefined, params.thread)
+    : resolveGoogleChatThread(space, params.thread);
+  if (thread) {
+    urlObj.searchParams.set(
+      "messageReplyOption",
+      allowThreadFallback ? "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD" : "REPLY_MESSAGE_OR_FAIL",
+    );
   }
   const url = urlObj.toString();
   const result = await fetchJson<{ name?: string; thread?: { name?: string } }>(
