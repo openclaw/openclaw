@@ -139,13 +139,14 @@ it.each([
   },
 );
 
-it.each(["active run", "removed session"] as const)(
+it.each(["active run", "removed session", "first leaf"] as const)(
   "does not send while history prepares a response (%s)",
   async (reason) => {
     const active = reason === "active run";
+    const empty = reason === "first leaf";
     const initial = idleChatHistory();
     initial.sessionInfo.sessionId = "conversation";
-    initial.sessionInfo.activeLeafEntryId = "displayed";
+    initial.sessionInfo.activeLeafEntryId = empty ? null : "displayed";
     const preparing = createDeferred();
     const release = createDeferred();
     const host = makeChatHost({
@@ -165,7 +166,12 @@ it.each(["active run", "removed session"] as const)(
                   },
                   inFlightRun: { runId: "other", text: "Working", events: [] },
                 }
-              : { messages: [] },
+              : empty
+                ? {
+                    messages: [{ role: "assistant", content: "First reply" }],
+                    sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: "first" },
+                  }
+                : { messages: [] },
           ),
         "chat.send": { status: "started", messageSeq: 3 },
       },
@@ -192,6 +198,14 @@ it.each(["active run", "removed session"] as const)(
       await Promise.all([loading, sending]);
       vi.doUnmock(module);
       host.sessions.dispose();
+    }
+    if (empty) {
+      expect(findChatSendPayload(host)).toMatchObject({
+        sessionId: "conversation",
+        expectedLeafEntryId: "first",
+      });
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      return;
     }
     expectNoRpc(host.request, "chat.send");
     expect(host.chatQueue).toMatchObject([{ sendState: "waiting-idle", sendAttempts: 0 }]);

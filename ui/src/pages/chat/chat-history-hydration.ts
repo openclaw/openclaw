@@ -279,6 +279,8 @@ export async function hydrateChatHistory(
       (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
       (physical !== state.currentSessionId &&
         (physical !== null || !isHistoryCursor(runResponse))) ||
+      (!state.chatDisplayedLeafEntryId &&
+        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
       runResponse.pendingInputs?.total ||
       runResponse.pendingInputs?.queuedCount ||
       (!isHistoryCursor(runResponse) && runResponse.windowReset)
