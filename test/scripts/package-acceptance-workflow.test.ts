@@ -10974,7 +10974,7 @@ describe("package artifact reuse", () => {
         env: { ...process.env, GITHUB_OUTPUT: outputPath, GITHUB_STEP_SUMMARY: summaryPath },
       },
     );
-    expect(result.status, result.stderr?.toString()).toBe(0);
+    expect(result.status, result.stderr).toBe(0);
     const groups = planTargetedDockerLaneGroups({
       lanes: readWorkflowOutputs(outputPath).lanes,
       upgradeSurvivorBaselines: String(weekly.with?.published_upgrade_survivor_baselines),
