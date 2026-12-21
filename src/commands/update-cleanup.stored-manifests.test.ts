@@ -316,6 +316,40 @@ it("offers originals once a later app-published release trial commits without an
   ]);
 });
 
+async function previewAfterLaterMigration(removeNewerOriginal = false) {
+  const destination = path.join(stateDir, "agents", "main", "agent", "openclaw-agent.sqlite");
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  {
+    using database = new DatabaseSync(destination);
+    database.exec("CREATE TABLE migrated(value TEXT); INSERT INTO migrated VALUES ('first')");
+  }
+  const older = storedManifest([destination], new Date(Date.now() - 60_000).toISOString());
+  const newer = storedManifest([destination], new Date().toISOString());
+  const archives = [older, newer].map(
+    (stored) => stored.manifest.targets[0]!.completedMoves[0]!.archivePath,
+  );
+  if (removeNewerOriginal) {
+    fs.unlinkSync(archives[1]!);
+  }
+  return outcomes(await inspectSessionSqliteRecovery({ cfg: {}, env }), archives).map((row) =>
+    row.slice(0, 2),
+  );
+}
+
+it("offers originals superseded by a later verified migration of the same database", async () => {
+  expect(await previewAfterLaterMigration()).toEqual([
+    ["candidate", "producer-verified-original"],
+    ["protected", "awaiting-later-completed-update"],
+  ]);
+});
+
+it("keeps the older original when the later migration's original is gone", async () => {
+  expect((await previewAfterLaterMigration(true))[0]).toEqual([
+    "protected",
+    "awaiting-later-completed-update",
+  ]);
+});
+
 it("keeps originals while the later release trial is unsettled", async () => {
   expect(await previewAfterAppTrial({ phase: "trial", offsetMs: 60_000 })).toEqual([
     ["protected", "awaiting-later-completed-update", undefined],

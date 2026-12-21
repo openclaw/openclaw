@@ -136,6 +136,7 @@ export function collectRecoveryInventory(params: {
     artifacts.push({ path: filePath, runs: [], bytes, outcome: "protected", reason });
   };
   let supersededBefore = 0;
+  const latestOriginalAt = new Map<string, number>();
   const manifestsDir = resolveSessionSqliteMigrationRunsDir(params.env);
   if (hasSymbolicLinkInDirectoryPath(manifestsDir)) {
     artifacts.push({
@@ -187,6 +188,19 @@ export function collectRecoveryInventory(params: {
               (expected.agentId
                 ? target.sqlitePath === expected.path && target.agentId === expected.agentId
                 : path.dirname(target.sqlitePath) === path.dirname(expected.path))));
+        if (
+          target.databaseIdentity &&
+          manifest.completedAt &&
+          target.validationBeforeArchive === "passed" &&
+          target.issues.every(isSessionSqliteMigrationWarning) &&
+          target.completedMoves.every((move) => statMigrationPath(move.archivePath)?.isFile())
+        ) {
+          const at = Math.max(
+            Date.parse(manifest.completedAt),
+            latestOriginalAt.get(target.sqlitePath) ?? 0,
+          );
+          latestOriginalAt.set(target.sqlitePath, at);
+        }
         for (const move of uniqueRestoreMoves(target)) {
           const refs = references.get(move.archivePath) ?? [];
           refs.push({
@@ -336,7 +350,11 @@ export function collectRecoveryInventory(params: {
       !runOutcome &&
       refs.some(
         ({ target, run }) =>
-          target.databaseIdentity && !(supersededBefore > Date.parse(run.manifest.completedAt!)),
+          target.databaseIdentity &&
+          !(
+            Math.max(supersededBefore, latestOriginalAt.get(target.sqlitePath) ?? 0) >
+            Date.parse(run.manifest.completedAt!)
+          ),
       )
     ) {
       classify("protected", "awaiting-later-completed-update");
