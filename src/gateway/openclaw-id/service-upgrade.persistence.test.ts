@@ -451,8 +451,10 @@ async function readyToConfirm(prepared?: UpgradeFixture) {
   return { ...fixture, commit, discovery };
 }
 
-async function startReplacement({ setup, begin, write }: UpgradeFixture) {
-  const replacement = new AbortController();
+async function startReplacement(
+  { setup, begin, write }: UpgradeFixture,
+  replacement: AbortController,
+) {
   setup.signedIn(replacement.signal, account);
   const preparing = createEnteredGate();
   write.mockImplementationOnce(async (...args) => {
@@ -461,7 +463,37 @@ async function startReplacement({ setup, begin, write }: UpgradeFixture) {
   });
   const key = setup.run(replacement.signal, begin, () => {});
   await preparing.waitForEntry(key, "replacement did not start");
-  return { preparing, key, replacement };
+  return { preparing, key };
+}
+
+async function replaceCommittedStage(
+  fixture: UpgradeFixture,
+  replacement: AbortController,
+  failCleanup: boolean,
+) {
+  const { discovery, run, commit, claw, write } = await readyToConfirm(fixture);
+  const confirming = createEnteredGate();
+  discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const { key, preparing } = await startReplacement(fixture, replacement);
+  const transition = claw.authority.transitionPreparation.bind(claw.authority);
+  vi.spyOn(claw.authority, "transitionPreparation").mockImplementationOnce(async (...args) => {
+    await confirming.hold();
+    return transition(...args);
+  });
+  const confirmation = run(commit);
+  await confirming.waitForEntry(confirmation, "stage did not commit");
+  if (failCleanup) {
+    write.mockRejectedValueOnce(new Error("replacement cleanup failed"));
+  }
+  preparing.release();
+  if (failCleanup) {
+    await expect(key).rejects.toThrow("replacement cleanup failed");
+    expect((await readStoredClaw())?.upgrade?.state).toBe("preparing");
+  } else {
+    expect(await key).toBeNull();
+  }
+  confirming.release();
+  expect(await confirmation).toBeNull();
 }
 
 async function expectFreshKey({ service, connection, begin }: UpgradeFixture) {
@@ -482,7 +514,8 @@ it("delivers v1 approvals when a replacement disconnects during another confirma
     await confirming.hold();
     return new Response(null, { status: 204 });
   });
-  const { key, preparing, replacement } = await startReplacement(fixture);
+  const replacement = new AbortController();
+  const { key, preparing } = await startReplacement(fixture, replacement);
   const confirmation = run(commit);
   await confirming.waitForEntry(confirmation, "Discovery confirmation did not start");
   preparing.release();
@@ -501,6 +534,8 @@ it.for([
   { path: "disconnect cleanup failure", pending: true },
   { path: "disconnected rollback failure", pending: true },
   { path: "replacement", pending: true },
+  { path: "queued replacement", pending: false },
+  { path: "replacement cleanup failure", pending: true },
 ] as const)(
   "leaves v1 setup cleared or cancellable by the next owner after $path",
   async ({ path, pending }, { state: _state }) => {
@@ -510,6 +545,8 @@ it.for([
     const cancel = { action: "setup_cancel" };
     if (path === "cancel") {
       expect(await run(cancel)).toEqual({ cancelled: true });
+    } else if (path === "queued replacement" || path === "replacement cleanup failure") {
+      await replaceCommittedStage(fixture, next, pending);
     } else if (path === "replacement") {
       setup.signedIn(next.signal, account);
       expect(await setup.run(next.signal, cancel, () => {})).toBeNull();
@@ -553,6 +590,9 @@ it.for([
       pending ? { cancelled: true } : null,
     );
     expect((await readStoredClaw())?.upgrade).toBeUndefined();
+    if (path === "replacement cleanup failure") {
+      await expectOwnerJoin(fixture);
+    }
     await expectFreshKey({ ...fixture, connection: next });
     expect(await service.isOwnerClient("tunnel", claw.w1)).toBe(true);
   },
@@ -585,29 +625,6 @@ it("preserves cancellation after both confirmation and rollback writes fail", as
   expect(await run(begin)).toBeNull();
   expect(await run({ action: "setup_cancel" })).toEqual({ cancelled: true });
   expect((await readStoredClaw())?.upgrade).toBeUndefined();
-});
-
-it("releases a committed stage when a queued replacement wins before confirmation persists", async ({
-  state: _state,
-}) => {
-  const fixture = await readyToConfirm();
-  const { discovery, run, commit, claw } = fixture;
-  const confirming = createEnteredGate();
-  discovery.mockResolvedValueOnce(new Response(null, { status: 204 }));
-  const { key, preparing } = await startReplacement(fixture);
-  const transition = claw.authority.transitionPreparation.bind(claw.authority);
-  vi.spyOn(claw.authority, "transitionPreparation").mockImplementationOnce(async (...args) => {
-    await confirming.hold();
-    return transition(...args);
-  });
-  const confirmation = run(commit);
-  await confirming.waitForEntry(confirmation, "stage did not commit");
-  preparing.release();
-  expect(await key).toBeNull();
-  confirming.release();
-  expect(await confirmation).toBeNull();
-  expect((await readStoredClaw())?.upgrade).toBeUndefined();
-  await expectFreshKey(fixture);
 });
 
 it("delivers new v1 approvals after a mailbox write races upgrade cancellation", async ({

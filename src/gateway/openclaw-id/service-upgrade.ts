@@ -158,10 +158,7 @@ export async function stageUpgrade(params: {
         params.lifetime.throwIfAborted();
         guard();
       });
-      if (
-        staged.authority.current()?.client_trust?.binding.clawId === attemptId &&
-        !remotePaused(owner.current())
-      ) {
+      if (cancelled && staged.authority.current()?.client_trust && !owner.current()?.upgrade) {
         await params.discard();
       }
       return cancelled;
