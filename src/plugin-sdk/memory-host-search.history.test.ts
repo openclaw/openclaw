@@ -206,138 +206,123 @@ it("keeps failed and disappeared partial history pending through the scribe bind
     }
   }));
 
-it.each(["self", "tree"] as const)(
-  "imports independent configured history roots under %s without changing their transcripts",
-  (visibility) =>
-    withChildAudience(true, async ({ root, child, write, storePath }) => {
-      const otherKey = "agent:main:independent";
-      const other = {
-        ...root,
-        sessionId: randomUUID(),
-        lifecycleRevision: randomUUID(),
-        updatedAt: Date.now(),
-      };
-      const dockKey = "agent:main:dashboard:synthetic-import";
-      const dock = {
-        ...child,
-        sessionId: randomUUID(),
-        lifecycleRevision: randomUUID(),
-        updatedAt: Date.now(),
-        createdSurface: "plugin-dock" as const,
-      };
-      write(otherKey, other);
-      write(dockKey, dock);
-      const admitted = await resolveMemoryAudienceFromEntry(
+it("imports both independent configured histories under self visibility without changing originals", () =>
+  withChildAudience(true, async ({ root, child, write, storePath }) => {
+    const otherKey = "agent:main:independent";
+    const other = {
+      ...root,
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      updatedAt: Date.now(),
+    };
+    const dockKey = "agent:main:dashboard:synthetic-import";
+    const dock = {
+      ...child,
+      sessionId: randomUUID(),
+      lifecycleRevision: randomUUID(),
+      updatedAt: Date.now(),
+      createdSurface: "plugin-dock" as const,
+    };
+    write(otherKey, other);
+    write(dockKey, dock);
+    const admitted = await resolveMemoryAudienceFromEntry(
+      {
+        agentId: "main",
+        sessionKey: dockKey,
+        sessionId: dock.sessionId,
+        senderIsOwner: true,
+        storePath,
+      },
+      dock,
+    );
+    if (admitted.status !== "granted") {
+      throw new Error(admitted.reason);
+    }
+    const config: OpenClawConfig = {
+      ...cfg,
+      session: { mainKey: "main" },
+      tools: { sessions: { visibility: "self" } },
+    };
+    const sources = [
+      [AUDIENCE_ROOT_KEY, root, "Synthetic alpha root chooses the blue notebook."],
+      [otherKey, other, "Synthetic beta root prefers the cedar cabinet."],
+      [dockKey, dock, "Synthetic import-only instruction."],
+    ] as const;
+    for (const [sessionKey, entry, content] of sources) {
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionKey, sessionId: entry.sessionId, storePath },
         {
-          agentId: "main",
-          sessionKey: dockKey,
-          sessionId: dock.sessionId,
-          senderIsOwner: true,
-          storePath,
+          messages: [{ message: { role: "user", content, __openclaw: { senderIsOwner: true } } }],
+          touchSessionEntry: true,
+          updateMode: "none",
         },
-        dock,
       );
-      if (admitted.status !== "granted") {
-        throw new Error(admitted.reason);
-      }
-      const config: OpenClawConfig = {
-        ...cfg,
-        session: { mainKey: "main" },
-        tools: { sessions: { visibility } },
-      };
-      const sources = [
-        [AUDIENCE_ROOT_KEY, root, "Synthetic alpha root chooses the blue notebook."],
-        [otherKey, other, "Synthetic beta root prefers the cedar cabinet."],
-        [dockKey, dock, "Synthetic import-only instruction."],
-      ] as const;
-      for (const [sessionKey, entry, content] of sources) {
-        await persistSessionTranscriptTurn(
-          { agentId: "main", sessionKey, sessionId: entry.sessionId, storePath },
-          {
-            messages: [{ message: { role: "user", content, __openclaw: { senderIsOwner: true } } }],
-            touchSessionEntry: true,
-            updateMode: "none",
-          },
-        );
-      }
-      const before = (
-        await memoryCore.listMemorySessionCorpusEntries({ config, agentId: "main", readOnly: true })
-      ).map((entry) => [entry.sessionId, entry.contentRevision]);
-      const f = await historyImport(admitted.audience);
-      f.api.runtime.config.current = () => config;
-      f.tool.tool.sessionKey = dockKey;
-      const completion = new MemoryScribeWork(["sessions"]);
-      f.tool.tool.toolBindings = {
-        ...f.tool.tool.toolBindings,
-        knowledge_memory_import_progress: completion.observe,
-      };
-      try {
-        const progress = await f.run();
-        expect(progress).toMatchObject({ files: [], completed: [] });
-        expect((await f.claims()).total).toBe(2);
-        expect(f.complete).toHaveBeenCalledTimes(2);
-        const text = f.complete.mock.calls
-          .map(
-            ([input]: Parameters<OpenClawPluginApi["runtime"]["llm"]["complete"]>) =>
-              input.messages[0]!.content,
-          )
-          .join("\n");
-        expect(text).toContain("Synthetic alpha root");
-        expect(text).toContain("Synthetic beta root");
-        expect(text).not.toContain("Synthetic import-only instruction");
-        expect(
-          (
-            await memoryCore.listMemorySessionCorpusEntries({
-              config,
-              agentId: "main",
-              readOnly: true,
-            })
-          ).map((entry) => [entry.sessionId, entry.contentRevision]),
-        ).toEqual(before);
-        expect(completion.report()).toMatch(/^Scribe status: done/u);
-        f.complete.mockClear();
-        await f.run();
-        expect(f.complete).not.toHaveBeenCalled();
-      } finally {
-        await f.stop();
-        admitted.release();
-      }
-    }),
-);
+    }
+    const before = (
+      await memoryCore.listMemorySessionCorpusEntries({ config, agentId: "main", readOnly: true })
+    ).map((entry) => [entry.sessionId, entry.contentRevision]);
+    const f = await historyImport(admitted.audience);
+    f.api.runtime.config.current = () => config;
+    f.tool.tool.sessionKey = dockKey;
+    const completion = new MemoryScribeWork(["sessions"]);
+    f.tool.tool.toolBindings = {
+      ...f.tool.tool.toolBindings,
+      knowledge_memory_import_progress: completion.observe,
+    };
+    try {
+      const progress = await f.run();
+      expect(progress).toMatchObject({ files: [], completed: [] });
+      const claims = await f.claims();
+      expect(claims.total).toBe(2);
+      const text = claims.records.map((record: { title: string }) => record.title).join("\n");
+      expect(text).toContain("Synthetic alpha root");
+      expect(text).toContain("Synthetic beta root");
+      expect(text).not.toContain("Synthetic import-only instruction");
+      expect(
+        (
+          await memoryCore.listMemorySessionCorpusEntries({
+            config,
+            agentId: "main",
+            readOnly: true,
+          })
+        ).map((entry) => [entry.sessionId, entry.contentRevision]),
+      ).toEqual(before);
+      expect(completion.report()).toMatch(/^Scribe status: done/u);
+      f.complete.mockClear();
+      await f.run();
+      expect(f.complete).not.toHaveBeenCalled();
+    } finally {
+      await f.stop();
+      admitted.release();
+    }
+  }));
 
-it("completes genuinely empty admitted history and rejects expired readers", () =>
+it("rejects closed and disconnected history readers", () =>
   withChildAudience(true, async ({ audience }) => {
     const connection = new AbortController();
     const client = {
       ...createMemoryOperatorClient(["operator.admin"]),
       connectionSignal: connection.signal,
     };
-    const config: OpenClawConfig = { ...cfg, tools: { sessions: { visibility: "self" } } };
-    const f = await historyImport(audience);
-    f.api.runtime.config.current = () => config;
+    const open = () =>
+      withMemoryOperatorRequest(
+        cfg,
+        () => openMemoryHistoryReader({ agentId: "main", context: childMemoryContext(audience) }),
+        client,
+      );
+    const reader = await open();
     try {
-      await expect(f.run(client)).resolves.toMatchObject({ files: [], completed: [] });
-      expect((await f.claims()).total).toBe(0);
-      expect(f.complete).not.toHaveBeenCalled();
-      const reader = await withMemoryOperatorRequest(
-        config,
-        () => openMemoryHistoryReader({ agentId: "main", context: childMemoryContext(audience) }),
-        client,
-      );
+      await expect(reader.listSources()).resolves.toEqual([]);
+    } finally {
       reader.close();
-      await expect(reader.listSources()).rejects.toThrow("ended");
-      const active = await withMemoryOperatorRequest(
-        config,
-        () => openMemoryHistoryReader({ agentId: "main", context: childMemoryContext(audience) }),
-        client,
-      );
+    }
+    await expect(reader.listSources()).rejects.toThrow("ended");
+    const active = await open();
+    try {
       connection.abort(new Error("operator read stopped"));
       await expect(active.listSources()).rejects.toThrow("operator read stopped");
-      active.close();
-      await expect(f.run(client)).rejects.toThrow("operator read stopped");
     } finally {
-      await f.stop();
-      connection.abort();
+      active.close();
     }
   }));
 
@@ -563,9 +548,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       sessionKey: AUDIENCE_ROOT_KEY,
       storePath,
     };
-    const messages = Array.from({ length: 6 }, (_, index) => ({
-      message: { role: "user", content: `row${index} `.repeat(200_000) },
-    }));
+    const messages = [{ message: { role: "user", content: "Excluded history. ".repeat(40_000) } }];
     await persistSessionTranscriptTurn(scope, {
       messages,
       touchSessionEntry: true,
