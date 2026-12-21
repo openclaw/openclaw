@@ -267,13 +267,13 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
       );
       const onIngress = async (message: ReefIngressMessage, assertCurrent: () => void) => {
         const dispatchContent = resolveReefInboundDispatchContent(message);
-        const thread = dispatchContent.extraContext.MessageThreadId;
+        // A standalone quote has no inbound root. Use its own envelope for
+        // both automatic replies and their budget so each turn cannot reset it.
+        const exchangeRoot = message.thread ?? message.id;
         const budget = autonomyBudget(message.autonomy);
         const loop = recordChannelBotPairLoopAndCheckSuppression({
           scopeId: "reef:default",
-          // Unthreaded envelopes have independent reply budgets. A quote
-          // identifies a message, not a shared thread or a peer-wide budget.
-          conversationId: thread ?? message.id,
+          conversationId: exchangeRoot,
           senderId: message.peer,
           receiverId: identityBinding.handle,
           config: budget.botLoopProtection,
@@ -309,7 +309,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             const text = payload.text ?? "";
             if (text.trim()) {
               await flow.send(message.peer, text, {
-                ...(thread ? { thread } : {}),
+                thread: exchangeRoot,
                 replyTo: message.id,
               });
             }

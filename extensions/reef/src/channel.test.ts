@@ -108,7 +108,7 @@ it("requires the root envelope separately from any quoted message for thread rep
 
 it("validates Reef roots before choosing a binding or inheriting the current thread", () => {
   const select = reefPlugin.threading?.deliveryThreadIds?.send;
-  assert.isFunction(select);
+  assert(select, "Reef must provide a send thread selector");
   const root = "01JZ0000000000000000000198";
   const quote = "01JZ0000000000000000000199";
   expect(select({ threadId: root, replyTo: quote })).toBe(root);
@@ -336,18 +336,23 @@ describe("Reef gateway account ownership", () => {
   }
 
   it.each([
-    { thread: undefined, replyTo: undefined, root: "01JZ0000000000000000000200" },
-    { thread: undefined, replyTo: "01JZ0000000000000000000199", root: undefined },
+    { start: 200, thread: undefined, replyTo: undefined, inbound: "01JZ0000000000000000000200" },
+    { start: 210, thread: undefined, replyTo: "01JZ0000000000000000000199", inbound: undefined },
     {
+      start: 220,
       thread: "01JZ0000000000000000000198",
       replyTo: "01JZ0000000000000000000199",
-      root: "01JZ0000000000000000000198",
+      inbound: "01JZ0000000000000000000198",
     },
   ])(
-    "keeps the same root on inbound and automatic delivery ($root)",
-    async ({ thread, replyTo, root }) => {
+    "keeps automatic continuations on one budget with inbound root $inbound",
+    async ({ start, thread: initialThread, replyTo: initialQuote, inbound }) => {
+      let thread: string | undefined = initialThread;
+      let replyTo: string | undefined = initialQuote;
       const { flow, peer } = await trustedAccount();
-      const id = "01JZ0000000000000000000200";
+      const incomingId = (index: number) => "01JZ0000000000000000000" + (start + index);
+      const exchangeRoot = thread ?? incomingId(0);
+      const replayStore = new MemoryReplayStore();
       vi.spyOn(flow.options.guard, "classify").mockResolvedValue({
         ...allow,
         model: cfg.channels.reef.guard!.pinnedModel,
@@ -359,29 +364,47 @@ describe("Reef gateway account ownership", () => {
           assertCurrent?.();
           return { id: envelope.id, status: "queued" };
         });
-      dispatchInbound.mockImplementationOnce(async ({ extraContext, deliver }) => {
-        expect(extraContext?.MessageThreadId).toBe(root);
-        await deliver({ text: "Reply" });
-      });
-      await flow.options.onIngress(
-        { id, peer: "molty", thread, replyTo, provenance, text: "Hello", autonomy: "bounded" },
-        () => {},
+      const receive = (id: string) =>
+        flow.options.onIngress(
+          { id, peer: "molty", thread, replyTo, provenance, text: "Hello", autonomy: "bounded" },
+          () => {},
+        );
+      for (const turn of [0, 1, 2]) {
+        const id = incomingId(turn);
+        dispatchInbound.mockImplementationOnce(async ({ extraContext, deliver }) => {
+          expect(extraContext?.MessageThreadId).toBe(turn === 0 ? inbound : exchangeRoot);
+          await deliver({ text: "Reply" });
+        });
+        await receive(id);
+        expect(send).toHaveBeenCalledExactlyOnceWith("molty", "Reply", {
+          replyTo: id,
+          thread: exchangeRoot,
+        });
+        expect(post).toHaveBeenCalledOnce();
+        const [recipient, envelope] = post.mock.calls[0]!;
+        expect(recipient).toBe("molty");
+        const { body } = await openClaimed({
+          envelope,
+          self: "molty#1",
+          recipientEncryptionSecretKey: peer.encryption.secretKey,
+          senderSigningPublicKey: flow.options.keys.signing.publicKey,
+          replayStore,
+        });
+        expect(body).toStrictEqual({ text: "Reply", replyTo: id, thread: exchangeRoot });
+        // The other side can continue only with the reference it received.
+        thread = body.thread;
+        replyTo = envelope.id;
+        send.mockClear();
+        post.mockClear();
+      }
+      await receive(incomingId(3));
+      expect(dispatchInbound).toHaveBeenCalledTimes(3);
+      expect(send).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      expect(getReefRuntime().system.enqueueSystemEvent).toHaveBeenCalledWith(
+        expect.stringContaining("budget exhausted"),
+        expect.objectContaining({ contextKey: "reef:budget:molty" }),
       );
-      expect(send).toHaveBeenCalledExactlyOnceWith("molty", "Reply", {
-        replyTo: id,
-        ...(root ? { thread: root } : {}),
-      });
-      expect(post).toHaveBeenCalledOnce();
-      const [recipient, envelope] = post.mock.calls[0]!;
-      expect(recipient).toBe("molty");
-      const { body } = await openClaimed({
-        envelope,
-        self: "molty#1",
-        recipientEncryptionSecretKey: peer.encryption.secretKey,
-        senderSigningPublicKey: flow.options.keys.signing.publicKey,
-        replayStore: new MemoryReplayStore(),
-      });
-      expect(body).toStrictEqual({ text: "Reply", replyTo: id, ...(root ? { thread: root } : {}) });
     },
   );
 

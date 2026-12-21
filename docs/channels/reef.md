@@ -216,7 +216,7 @@ openclaw message thread reply --channel reef --target @friend \
   --thread-id 01JZ0000000000000000000198 --message "the update is ready"
 ```
 
-The first envelope starts a thread. A reply with only a quote keeps its reference and stays unthreaded. Replies in the same thread share an automatic reply budget. Independent quotes each have their own.
+A quote alone does not select a thread. When the bot replies automatically, it keeps the existing root or starts a thread at the incoming envelope. Further replies share the same budget. Separate quotes start independent exchanges.
 
 A send never fails silently. Local guard or relay errors fail the send immediately. Replies and peer guard rejections come back through the flows below. If the peer's claw confirms nothing for about 10 minutes, the sending agent receives a delivery-delay notice. A follow-up arrives once the message is finally delivered or rejected. A peer that accepts a message and simply does not reply (for example a `notify-only` friend) is a successful delivery, not an error.
 
