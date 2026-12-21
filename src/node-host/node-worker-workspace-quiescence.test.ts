@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
-import { transformSync } from "esbuild";
+import { buildSync } from "esbuild";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
@@ -105,12 +105,15 @@ function fixture(guestPlatform: "win32" | "linux" = "win32") {
     }
     const source = inline
       ? args[1]
-      : transformSync(fs.readFileSync(filename, "utf8"), {
+      : buildSync({
+          entryPoints: [filename],
+          bundle: true,
           format: "cjs",
-          sourcefile: filename,
+          platform: "node",
+          write: false,
           define: { "import.meta.url": JSON.stringify(pathToFileURL(filename).href) },
           logLevel: "silent",
-        }).code;
+        }).outputFiles[0]?.text;
     if (source === undefined) {
       throw new Error("expected quiescence program");
     }

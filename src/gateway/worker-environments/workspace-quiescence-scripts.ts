@@ -638,23 +638,26 @@ ${REMOTE_QUIESCENCE_LEASE_JS}
 ${REMOTE_QUIESCENCE_PS_JS}
 ${REMOTE_QUIESCENCE_CONTROL_JS}`;
 
-const REMOTE_WORKSPACE_RENEW_QUIESCENCE_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS}
-process.stdout.write(renewWorkspaceLease(Number(process.argv[3] || 12 * 60 * 1000), process.argv[4] || "final", process.argv[5] || "dedicated"));
+const renewLeaseCall =
+  'renewWorkspaceLease(Number(process.argv[3] || 12 * 60 * 1000), process.argv[4] || "final", process.argv[5] || "dedicated")';
+const resumeLeaseCall = 'resumeWorkspaceLease(process.argv[3] === "owned")';
+function workspaceQuiescenceControlScript(call: string) {
+  return String.raw`${REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS}
+process.stdout.write(${call});
 `;
-
-const REMOTE_WORKSPACE_RESUME_JS = String.raw`${REMOTE_QUIESCENCE_CONTROL_CONTEXT_JS}
-process.stdout.write(resumeWorkspaceLease(process.argv[3] === "owned"));
-`;
+}
 
 const workspaceQuiescenceScripts = {
   acquire: createWorkspaceQuiesceScript(false),
-  renew: REMOTE_WORKSPACE_RENEW_QUIESCENCE_JS,
-  release: REMOTE_WORKSPACE_RESUME_JS,
+  renew: workspaceQuiescenceControlScript(renewLeaseCall),
+  release: workspaceQuiescenceControlScript(resumeLeaseCall),
 } as const;
 
 export const localWorkspaceQuiescenceScripts = {
-  ...workspaceQuiescenceScripts,
   acquire: createWorkspaceQuiesceScript(true),
+  control: workspaceQuiescenceControlScript(
+    `action === "renew" ? ${renewLeaseCall} : ${resumeLeaseCall}`,
+  ),
 };
 
 export function workspaceQuiescenceArguments(
