@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, it, vi, type TestContext } from "vitest";
 import {
   createQaGatewayChild,
@@ -61,10 +63,66 @@ async function turn(gateway: QaGatewayChild, sessionKey: string, message: string
   expect(await waitForRun(gateway, sent.runId)).toMatchObject({ status: "ok" });
 }
 
+async function seedHistory(gateway: QaGatewayChild, source: string[]) {
+  const now = Date.now();
+
+  await gateway.restartAfterStateMutation(() =>
+    seedQaSessionTranscript(
+      { gateway },
+      {
+        sessionId: randomUUID(),
+        sessionKey: parent,
+        updatedAt: now,
+        messages: source.map((text, i) => ({
+          role: i % 2 === 0 ? "user" : "assistant",
+          text,
+          timestamp: now - source.length + i,
+        })),
+      },
+    ),
+  );
+}
+
+const engineId = "fork-history-proof";
+
+async function installHistoryEngine(root: string) {
+  await fs.writeFile(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: engineId, version: "1.0.0", openclaw: { extensions: ["./index.cjs"] } }),
+  );
+  await fs.writeFile(
+    path.join(root, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: engineId,
+      activation: { onStartup: true },
+      configSchema: { type: "object" },
+    }),
+  );
+  await fs.writeFile(
+    path.join(root, "index.cjs"),
+    `module.exports = { id: "${engineId}", register(api) {
+    api.registerContextEngine("${engineId}", () => ({
+      info: { id: "${engineId}", name: "Fork history proof", transcriptSemantics: { currentTurnFence: "before-current-turn-entry-v1", turnAdvancementIdempotency: "atomic-idempotent-v1" } },
+      async ingest() { return { ingested: false }; },
+      async assemble({ messages, sessionId }) {
+        const markers = messages.filter(m => m.role === "user").flatMap(m =>
+          (JSON.stringify(m.content).match(/EngineProbe[A-Z]+/g) ?? []).map(value => value.slice("EngineProbe".length))
+        );
+        return { messages, estimatedTokens: 0, systemPromptAddition: "EngineView:" + sessionId + ":" + markers.join(",") + ":end" };
+      },
+      async compact() { return { ok: true, compacted: false }; },
+      async commitTurn() { return { status: "committed" }; },
+      async dispose() {},
+    }));
+  } };`,
+  );
+}
+
 async function withForkGateway(
   context: TestContext,
   run: (gateway: QaGatewayChild, prompts: string[]) => Promise<void>,
   reply: (prompt: string) => Promise<string> = async () => "LocalReceipt",
+  engine?: "probe",
 ) {
   const owner = createQaGatewayChild();
   const prompts: string[] = [];
@@ -75,7 +133,7 @@ async function withForkGateway(
     const body: { messages: { role: string; content: unknown }[] } = JSON.parse(raw);
     prompts.push(
       body.messages
-        .filter((m) => m.role === "user" || m.role === "assistant")
+        .filter((m) => engine || m.role === "user" || m.role === "assistant")
         .map(messageText)
         .join("\n"),
     );
@@ -84,7 +142,11 @@ async function withForkGateway(
   });
   await runQaGatewayTestFixture(
     context,
-    async () => {
+    async ({ createTempDir }) => {
+      const engineRoot = engine ? createTempDir("fork-history-engine-") : undefined;
+      if (engineRoot) {
+        await installHistoryEngine(engineRoot);
+      }
       const baseUrl = await provider.listen();
       const gateway = await owner.start({
         repoRoot: process.cwd(),
@@ -97,12 +159,20 @@ async function withForkGateway(
         controlUiEnabled: false,
         mutateConfig: (cfg) => ({
           ...cfg,
-          plugins: { allow: ["openai"], slots: { memory: "none" } },
+          plugins: engineRoot
+            ? {
+                allow: ["openai", engineId],
+                load: { paths: [engineRoot] },
+                entries: { [engineId]: { enabled: true } },
+                slots: { memory: "none", contextEngine: engineId },
+              }
+            : { allow: ["openai"], slots: { memory: "none" } },
           agents: {
             ...cfg.agents,
             defaults: {
               ...cfg.agents?.defaults,
               skills: [],
+              compaction: { keepRecentTokens: 2048, postIndexSync: "off" },
               skipBootstrap: true,
               heartbeat: { every: "0m" },
             },
@@ -134,23 +204,8 @@ it(
   { timeout: 120_000 },
   async (context) => {
     await withForkGateway(context, async (gateway, prompts) => {
-      const now = Date.now();
       const source = [...completed, pending];
-      await gateway.restartAfterStateMutation(() =>
-        seedQaSessionTranscript(
-          { gateway },
-          {
-            sessionId: randomUUID(),
-            sessionKey: parent,
-            updatedAt: now,
-            messages: source.map((text, i) => ({
-              role: i % 2 === 0 ? "user" : "assistant",
-              text,
-              timestamp: now - source.length + i,
-            })),
-          },
-        ),
-      );
+      await seedHistory(gateway, source);
       const original = await page(gateway, parent);
       expect(texts(original)).toEqual(source);
       await fork(gateway, parent, side);
@@ -332,6 +387,172 @@ it(
         }
         return "LocalReceipt";
       },
+    );
+  },
+);
+
+it(
+  "keeps generated summaries and retained context local to the branch that was compacted",
+  { timeout: 120_000 },
+  async (context) => {
+    const opening = "OldLedger812";
+    const retired = "ledger entry ".repeat(1800);
+    const recent = "RecentChoice813";
+    const digest = "LedgerDigest814";
+    const summary = `## Goal
+- Continue the ledger.
+## Pending asks
+- Record the latest choice.
+## In progress
+(none)
+## Next
+- Retain the latest choice.
+## Done
+- Reviewed earlier entries.
+## Decisions
+- ${digest}
+## Constraints
+- Use the retained context.
+## Exact identifiers
+- ${digest}
+## Unverified
+(none)`;
+    let summarizing = false;
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await seedHistory(gateway, [
+          opening,
+          retired,
+          "Review the next ledger section.",
+          "second batch ".repeat(1800),
+          recent,
+          "Recorded choice.",
+        ]);
+        await fork(gateway, parent, side);
+        summarizing = true;
+        const start = prompts.length;
+        const compacted = await gateway.call(
+          "sessions.compact",
+          { key: parent },
+          { timeoutMs: 60_000 },
+        );
+        summarizing = false;
+        expect(
+          compacted,
+          JSON.stringify({ compacted, requests: prompts.length - start }),
+        ).toMatchObject({ compacted: true });
+        expect(prompts.slice(start).join("\n")).toContain(opening);
+        await gateway.call("sessions.create", {
+          agentId: "qa",
+          key: nested,
+          parentSessionKey: parent,
+          fork: true,
+          surface: "side-chat",
+        });
+        await turn(gateway, nested, "AfterDigest815");
+        const after = prompts.find((p) => p.includes("AfterDigest815"));
+        expect(after).toContain(digest);
+        expect(after).toContain(recent);
+        expect(after).toContain(opening);
+        expect(after).not.toContain("ledger entry ledger entry");
+        await turn(gateway, side, "BeforeDigest816");
+        const before = prompts.find((p) => p.includes("BeforeDigest816"));
+        expect(before).toContain(opening);
+        expect(before).toContain(retired.trim());
+        expect(before).toContain(recent);
+        expect(before).not.toMatch(/LedgerDigest814|AfterDigest815/u);
+        expect(texts(await page(gateway, nested))).toContain(opening);
+        await turn(gateway, parent, "PostSummary817");
+        const continued = "agent:qa:dashboard:continued";
+        await fork(gateway, parent, continued);
+        await turn(gateway, continued, "ContinueDigest818");
+        const next = prompts.find((p) => p.includes("ContinueDigest818"));
+        expect(next).toContain(digest);
+        expect(next).toContain("PostSummary817");
+        expect(next).not.toMatch(/ledger entry ledger entry|BeforeDigest816|AfterDigest815/u);
+      },
+      async () => (summarizing ? summary : "LocalReceipt"),
+    );
+  },
+);
+
+it(
+  "retains every generation's exact branch after purging the entire shared spine",
+  { timeout: 120_000 },
+  async (context) => {
+    await withForkGateway(context, async (gateway, prompts) => {
+      await gateway.call("sessions.create", { agentId: "qa", key: parent });
+      const survivors = new Map<string, string[]>();
+      const ancestors = new Map<string, string>();
+      let key = parent;
+      const history: string[] = [];
+      for (let depth = 0; depth < 8; depth++) {
+        const text = `Generation${depth}Marker`;
+        await turn(gateway, key, text);
+        history.push(text, "LocalReceipt");
+        const source = await page(gateway, key);
+        expect(texts(source)).toEqual(history);
+        ancestors.set(key, source.sessionId);
+        const next = `agent:qa:dashboard:level-${depth}`;
+        const leaves = Array.from(
+          { length: depth === 0 ? 8 : 1 },
+          (_, i) => `agent:qa:dashboard:leaf-${depth}-${i}`,
+        );
+        for (const leaf of leaves) {
+          survivors.set(leaf, [...history]);
+        }
+        await Promise.all([...leaves, next].map((child) => fork(gateway, key, child)));
+        key = next;
+      }
+      survivors.set(key, history);
+      for (const [ancestor, expectedSessionId] of ancestors) {
+        expect(
+          await gateway.call("sessions.delete", { key: ancestor, expectedSessionId, purge: true }),
+        ).toMatchObject({ purgeStatus: "purged" });
+      }
+      await gateway.restartAfterStateMutation(async () => {});
+      const ids = new Set<string>();
+      for (const [leaf, expected] of survivors) {
+        const restored = await page(gateway, leaf);
+        expect(texts(restored), leaf).toEqual(expected);
+        ids.add(restored.sessionId);
+      }
+      expect(ids.size).toBe(survivors.size);
+      await turn(gateway, key, "ContinueDeepBranch");
+      const continued = prompts.find((p) => p.includes("ContinueDeepBranch"));
+      expect(continued?.match(/Generation\d+Marker/gu)).toEqual(
+        history.filter((t) => t !== "LocalReceipt"),
+      );
+    });
+  },
+);
+
+it(
+  "assembles only the fork snapshot under the child's identity after a cold engine restart",
+  { timeout: 120_000 },
+  async (context) => {
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await gateway.call("sessions.create", { agentId: "qa", key: parent });
+        await turn(gateway, parent, "EngineProbeSHARED");
+        await fork(gateway, parent, side);
+        const child = await page(gateway, side);
+        await turn(gateway, parent, "EngineProbePARENT");
+        await turn(gateway, side, "EngineProbeCHILD");
+        await gateway.restartAfterStateMutation(async () => {});
+        const start = prompts.length;
+        await turn(gateway, side, "Continue the child");
+        const submitted = prompts.slice(start).find((p) => p.includes("Continue the child"));
+        expect(submitted).toContain(`EngineView:${child.sessionId}:SHARED,CHILD:end`);
+        expect(submitted?.match(/EngineProbe[A-Z]+/gu)).toEqual([
+          "EngineProbeSHARED",
+          "EngineProbeCHILD",
+        ]);
+      },
+      undefined,
+      "probe",
     );
   },
 );

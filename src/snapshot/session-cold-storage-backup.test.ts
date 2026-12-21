@@ -8,7 +8,15 @@ import { backupRestoreCommand } from "../commands/backup-restore.js";
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { resolveSessionArtifactDirectory } from "../config/sessions/paths.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessage,
+  createSessionEntryWithTranscript,
+  forkSessionAtMessage,
+  loadSessionEntry,
+  loadTranscriptEvents,
+  loadTranscriptEventsSync,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.js";
 import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import {
@@ -23,9 +31,12 @@ import {
   setColdArchiveTime,
   setTranscriptActivity,
 } from "../config/sessions/session-cold-storage.test-support.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { buildBackupArchivePath } from "../infra/backup-archive-path-policy.js";
 import * as snapshots from "../infra/sqlite-snapshot.js";
 import { deleteSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
@@ -466,6 +477,82 @@ it("rejects a trajectory write during artifact-preserving SQLite acquisition", a
   } finally {
     await capture.cleanup();
   }
+});
+
+it("preserves a divergent fork when its parent goes cold and full state is restored", async () => {
+  const state = await createOpenClawTestState({ layout: "state-only", scenario: "minimal" });
+  states.push(state);
+  const sourcePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+  const parent = { agentId: "main", storePath: sourcePath, sessionKey, sessionId: currentId };
+  const shared = [
+    messageEvent("question", null, { role: "user", content: "Shared question" }),
+    messageEvent("answer", "question", { role: "assistant", content: "Shared answer" }),
+  ];
+  const cut = messageEvent("cut", "answer", { role: "user", content: "Parent only" });
+  await createSessionEntryWithTranscript(parent, () => ({
+    ok: true,
+    entry: { sessionId: currentId, updatedAt: Date.now() },
+    transcriptEvents: [{ type: "session", version: 3, id: currentId }, ...shared, cut],
+  }));
+  const targetKey = `${sessionKey}:fork`;
+  await expect(
+    forkSessionAtMessage({ ...parent, entryId: cut.id, targetKey }),
+  ).resolves.toMatchObject({
+    status: "created",
+    editorText: "Parent only",
+  });
+  const child = { agentId: "main", sessionKey: targetKey, storePath: sourcePath };
+  const childId = loadSessionEntry(child)?.sessionId;
+  if (!childId) {
+    throw new Error("Missing fork entry");
+  }
+  const childTurn = messageEvent("child", "answer", { role: "user", content: "Child only" });
+  await appendTranscriptMessage(
+    { ...child, sessionId: childId },
+    {
+      eventId: childTurn.id,
+      parentId: childTurn.parentId,
+      message: childTurn.message,
+    },
+  );
+  const parentTurn = messageEvent("later", "cut", {
+    role: "assistant",
+    content: "Later parent answer",
+  });
+  await appendTranscriptMessage(parent, {
+    eventId: parentTurn.id,
+    parentId: parentTurn.parentId,
+    message: parentTurn.message,
+  });
+  const options = { agentId: "main", path: sourcePath };
+  await waitForSessionTranscriptIndexReconcile(options);
+  replaceSessionEntrySync(parent, {
+    ...loadSessionEntry(parent),
+    sessionId: currentId,
+    updatedAt: 1,
+  });
+  setTranscriptActivity(options, currentId);
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(sourcePath) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  expect(() => loadTranscriptEventsSync(parent)).toThrow(/cold storage/);
+  const expectFork = async (storePath: string) => {
+    const scope = { ...child, storePath };
+    expect(loadSessionEntry(scope)?.sessionId).toBe(childId);
+    await expect(loadTranscriptEvents({ ...scope, sessionId: childId })).resolves.toMatchObject([
+      { type: "session", id: childId },
+      ...shared,
+      childTurn,
+    ]);
+  };
+  await expectFork(sourcePath);
+  const restoredPath = await captureFullState({ root: state.root, sourcePath });
+  await closeOpenClawAgentDatabaseByPathAsync(sourcePath, "main");
+  await fs.rename(state.agentDir(), path.join(state.root, "original-agent"));
+  await expectFork(restoredPath);
+  await expect(loadTranscriptEvents({ ...parent, storePath: restoredPath })).resolves.toMatchObject(
+    [{ type: "session", id: currentId }, ...shared, cut, parentTurn],
+  );
 });
 
 it("restores detached session artifacts only with a full-state backup", async () => {

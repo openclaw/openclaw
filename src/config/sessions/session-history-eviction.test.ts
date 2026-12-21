@@ -50,6 +50,7 @@ import { measureSessionPhysicalDiskUsage } from "./disk-budget.js";
 import {
   appendTranscriptMessage,
   deleteSessionEntryLifecycle,
+  forkSessionEntryFromParentTarget,
   loadTranscriptEventsSync,
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -386,6 +387,40 @@ describe("SQLite historical session disk budget", () => {
       }
     },
   );
+
+  it("reclaims a retired source generation without truncating its live fork", async () => {
+    const source = "agent:main:source";
+    const child = "agent:main:child";
+    await entry(source, { sessionId: "old-source", updatedAt: 1 });
+    await append(source, "old-source", "inherited question");
+    const result = await forkSessionEntryFromParentTarget({
+      agentId: "main",
+      storePath,
+      parentTarget: { canonicalKey: source, storeKeys: [source] },
+      sessionTarget: { canonicalKey: child, storeKeys: [child] },
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+    });
+    expect.assert(result.status === "forked");
+    const childId = result.fork.sessionId;
+    await append(child, childId, "private follow-up");
+    const before = readTranscript(childId, child);
+    expect(before).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "inherited question" }),
+        }),
+        expect.objectContaining({
+          message: expect.objectContaining({ content: "private follow-up" }),
+        }),
+      ]),
+    );
+    await entry(source, { sessionId: "replacement", updatedAt: 3 });
+    await append(source, "replacement", "unrelated conversation");
+    setSessionUpdatedAt("old-source", 1);
+    await enforce();
+    expectSessions({ "old-source": false, replacement: true, [childId]: true });
+    expect(readTranscript(childId, child)).toEqual(before);
+  });
 
   it("evicts bulk historical generations without analyzing unchanged session entries", async () => {
     for (let index = 0; index < 65; index++) {

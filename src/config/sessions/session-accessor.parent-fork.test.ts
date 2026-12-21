@@ -593,3 +593,56 @@ it.each(["linear", "side", "root"] as const)(
     expect(await loadTranscriptEvents(parentTarget)).toEqual(before);
   },
 );
+
+it.each([false, true])(
+  "retries a rejected fork once and replays its committed snapshot after the source changes (crossStore=%s)",
+  async (crossStore) => {
+    const { root, storePath } = await createStore();
+    const parentSessionId = "retry-source";
+    const targetStorePath = crossStore ? path.join(root, "other.sqlite") : storePath;
+    const target = {
+      agentId: crossStore ? "work" : "main",
+      sessionKey: crossStore ? "agent:work:retry" : "agent:main:retry",
+      sessionId: "retry-child",
+      storePath: targetStorePath,
+    };
+    const request = {
+      agentId: "main",
+      parentEntry: { sessionId: parentSessionId, updatedAt: 1 },
+      parentSessionKey: "agent:main:main",
+      sessionKey: target.sessionKey,
+      storePath,
+      targetSessionId: target.sessionId,
+      ...(crossStore ? { targetStorePath } : {}),
+    };
+    const seed = (text: string) =>
+      seedParentTranscript(storePath, parentSessionId, [
+        header(parentSessionId, root),
+        messageEvent("question", null, "user", text),
+      ]);
+    await seed("rejected version");
+    await expect(
+      forkSessionFromParentTranscript({
+        ...request,
+        commitGuard() {
+          throw new Error("publication withdrawn");
+        },
+      }),
+    ).rejects.toThrow("publication withdrawn");
+    expect(await loadTranscriptEvents(target)).toEqual([]);
+    await seed("committed version");
+    const created = await forkSessionFromParentTranscript(request);
+    expect(created).toMatchObject({
+      status: "created",
+      transcript: { sessionId: target.sessionId },
+    });
+    const snapshot = await loadTranscriptEvents(target);
+    expect(snapshot).toMatchObject([
+      { type: "session", id: target.sessionId },
+      { type: "message", message: { content: "committed version" } },
+    ]);
+    await seed("later version");
+    expect(await forkSessionFromParentTranscript(request)).toEqual(created);
+    expect(await loadTranscriptEvents(target)).toEqual(snapshot);
+  },
+);
