@@ -71,10 +71,11 @@ it(
         });
         try {
           await gateway.server.startupSettled;
-          const projection = await startProjection.mock.results[0]?.value;
-          if (!projection) {
+          const started = startProjection.mock.results[0];
+          if (started?.type !== "return") {
             throw new Error("Gateway session projection was not created");
           }
+          const projection = await started.value;
           const query = { agentId: "main", key };
           const row = async () =>
             (
