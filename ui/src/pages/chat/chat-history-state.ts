@@ -81,6 +81,12 @@ type ChatHistoryLoadState =
 
 type CommittedChatHistory = Extract<ChatHistoryLoadState, { phase: "committed" }>;
 
+export type ChatRefreshSendTarget = {
+  history: CommittedChatHistory;
+  leaf: string | null;
+  refreshing: boolean;
+};
+
 type ChatHistoryPaneRequests = {
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
@@ -319,7 +325,7 @@ export function getAcceptedChatHistorySessionId(state: ChatState) {
   return sessionId && sessionId === state.currentSessionId ? sessionId : undefined;
 }
 
-export function matchesChatSendTarget(state: ChatState, target: CommittedChatHistory) {
+function matchesChatSendTarget(state: ChatState, target: CommittedChatHistory) {
   return (
     target.sessionId === state.currentSessionId &&
     matchesHistoryConnection(state, target) &&
@@ -327,7 +333,18 @@ export function matchesChatSendTarget(state: ChatState, target: CommittedChatHis
   );
 }
 
-export function getChatRefreshSendTarget(state: ChatState) {
+function displayedSendLeaf(state: ChatState) {
+  if (state.chatDisplayedLeafEntryId !== undefined) {
+    return state.chatDisplayedLeafEntryId;
+  }
+  return state.chatMessages.length ||
+    state.chatHistoryPagination?.hasMore ||
+    state.chatHistoryPagination?.totalMessages
+    ? undefined
+    : null;
+}
+
+export function getChatRefreshSendTarget(state: ChatState): ChatRefreshSendTarget | undefined {
   if (!state.connected) {
     return undefined;
   }
@@ -337,15 +354,35 @@ export function getChatRefreshSendTarget(state: ChatState) {
     return undefined;
   }
   const accepted = getAcceptedPaneHistory(state);
+  const history = chatHistoryRequests(state).sendTarget;
+  if (!history || !accepted?.sessionId || accepted.sessionId !== state.currentSessionId) {
+    return undefined;
+  }
   const pending = getChatPendingInputs(state);
-  const leaf = state.chatDisplayedLeafEntryId ?? null;
-  return accepted?.sessionId &&
-    accepted.sessionId === state.currentSessionId &&
+  const leaf = displayedSendLeaf(state);
+  return leaf !== undefined &&
     (accepted.sessionInfo?.activeLeafEntryId ?? null) === leaf &&
     !pending?.page.total &&
     !pending?.queuedCount
-    ? chatHistoryRequests(state).sendTarget
+    ? { history, leaf, refreshing: state.chatLoading }
     : undefined;
+}
+
+export function resolveChatRefreshSendLeaf(state: ChatState, target?: ChatRefreshSendTarget) {
+  if (!target || !state.connected || !matchesChatSendTarget(state, target.history)) {
+    return undefined;
+  }
+  const history = chatHistoryRequests(state).sendTarget;
+  if (!history) {
+    return undefined;
+  }
+  if (state.chatLoading) {
+    const current = getChatRefreshSendTarget(state);
+    if (!current || (history === target.history && current.leaf !== target.leaf)) {
+      return undefined;
+    }
+  }
+  return target.refreshing && history !== target.history ? displayedSendLeaf(state) : target.leaf;
 }
 
 export function getAcceptedChatHistorySession(state: ChatState) {

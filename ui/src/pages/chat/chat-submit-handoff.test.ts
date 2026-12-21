@@ -215,8 +215,8 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
-  it.each(["branch", "session"] as const)(
-    "keeps the submitted target when a background refresh changes the %s during the input yield",
+  it.each(["branch", "session", "branch after idle submit"] as const)(
+    "keeps the submitted target when history changes the %s during the input yield",
     async (change) => {
       const initial = idleChatHistory();
       initial.sessionInfo.sessionId = "original";
@@ -229,9 +229,12 @@ describe("chat submission handoff", () => {
         },
       });
       await loadChatHistory(host, { deferBranches: true });
-      const loading = loadChatHistory(host, { deferBranches: true });
+      const idleSubmit = change === "branch after idle submit";
+      const loading = idleSubmit ? undefined : loadChatHistory(host, { deferBranches: true });
       host.chatMessage = "Against the displayed conversation";
       await submitAcrossBrowserInput(host, async () => {
+        const read =
+          loading ?? loadChatHistory(host, { deferBranches: true, reconcileBeforeSend: true });
         refresh.resolve({
           messages: [],
           sessionInfo: {
@@ -240,7 +243,7 @@ describe("chat submission handoff", () => {
             activeLeafEntryId: "other-branch",
           },
         });
-        await loading;
+        await read;
         expect(host.chatDisplayedLeafEntryId).toBe("other-branch");
       });
       if (change === "session") {

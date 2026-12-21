@@ -10,14 +10,12 @@ import {
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
-  chatHistoryRequests,
   getAcceptedChatHistorySession,
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
-  getChatRefreshSendTarget,
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
-  matchesChatSendTarget,
+  resolveChatRefreshSendLeaf,
   setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -68,31 +66,16 @@ export function queuedChatRejectionState(item: ChatQueueItem): "held" | "failed"
     : "failed";
 }
 
-export function canReuseQueuedChatHistory(host: ChatHost, options?: QueuedChatSendOptions) {
-  const submitted = options?.refreshTarget;
-  if (!submitted || !matchesChatSendTarget(host, submitted)) {
-    return false;
-  }
-  const current = getChatRefreshSendTarget(host);
-  return Boolean(
-    current &&
-    (current !== submitted ||
-      (host.chatDisplayedLeafEntryId ?? null) === options.expectedLeafEntryId),
-  );
-}
-
 export function resolveQueuedChatLeaf(
   host: ChatHost,
   item: ChatQueueItem,
   options?: QueuedChatSendOptions,
 ): string | null | undefined {
+  if (options?.refreshTarget) {
+    return resolveChatRefreshSendLeaf(host, options.refreshTarget);
+  }
   if (options?.expectedLeafEntryId !== undefined) {
-    if (!options.refreshTarget || options.refreshTarget === chatHistoryRequests(host).sendTarget) {
-      return options.expectedLeafEntryId;
-    }
-    if (canReuseQueuedChatHistory(host, options)) {
-      return host.chatDisplayedLeafEntryId ?? null;
-    }
+    return options.expectedLeafEntryId;
   }
   return (item.routingSessionKey !== undefined || options?.routingSessionKey !== undefined) &&
     visibleDeliverySessionMatches(
@@ -148,7 +131,7 @@ export function waitForQueuedChatHistory(
     return Promise.resolve(null);
   }
   const loading =
-    historyReady || canReuseQueuedChatHistory(host, options)
+    historyReady || resolveChatRefreshSendLeaf(host, options?.refreshTarget) !== undefined
       ? Promise.resolve(true)
       : history.phase === "in-flight"
         ? history.promise
@@ -245,7 +228,7 @@ export function finishChatDeliveryAdmission(
 ): ChatQueueItem | QueuedChatSendResult {
   const offline = options?.offlineAdmission;
   const refresh = options?.refreshTarget;
-  if (refresh && (!matchesChatSendTarget(host, refresh) || !chatHistoryRequests(host).sendTarget)) {
+  if (refresh && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
     return "pending";
   }
   if (offline && !offline.isCurrent()) {

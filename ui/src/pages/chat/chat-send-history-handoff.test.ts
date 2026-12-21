@@ -90,6 +90,47 @@ it.each(["in progress", "superseding", "starting at admission"] as const)(
   },
 );
 
+it.each(["empty", "explicitly empty", "nonempty"] as const)(
+  "distinguishes an empty view from missing branch information on refresh (%s)",
+  async (view) => {
+    const initial = idleChatHistory();
+    initial.sessionInfo.sessionId = "conversation";
+    if (view === "explicitly empty") {
+      initial.sessionInfo.activeLeafEntryId = null;
+    }
+    const messages = view === "nonempty" ? [{ role: "assistant", content: "Earlier reply" }] : [];
+    const refresh = createDeferred<ChatHistoryResult>();
+    const host = makeChatHost({
+      chatMessage: "Continue here",
+      requestHandlers: {
+        "chat.history": vi
+          .fn()
+          .mockResolvedValueOnce({ ...initial, messages })
+          .mockReturnValue(refresh.promise),
+        "chat.send": { status: "started" },
+      },
+    });
+    await loadChatHistory(host, { deferBranches: true });
+    const loading = loadChatHistory(host, { deferBranches: true });
+    const sending = handleSendChat(host);
+    const leaf = view === "nonempty" ? "confirmed" : null;
+    try {
+      await vi.dynamicImportSettled();
+      expect(host.chatLoading).toBe(true);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(leaf ? 0 : 1);
+    } finally {
+      refresh.resolve({
+        messages,
+        sessionInfo: { ...initial.sessionInfo, activeLeafEntryId: leaf },
+      });
+      await Promise.all([loading, sending]);
+      host.sessions.dispose();
+    }
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findChatSendPayload(host)).toMatchObject({ expectedLeafEntryId: leaf });
+  },
+);
+
 it("keeps a readiness wake that arrives while a foreground send leaves retired history", async () => {
   const { history, result, host, loading } = pendingHistory(false, { chatMessage: "Send once" });
   const delivery = vi.spyOn(chatOutboxDrainDependencies, "sendQueuedChatMessage");

@@ -19,8 +19,10 @@ import {
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
+  type ChatRefreshSendTarget,
   getChatHistoryLoadState,
   isInitialChatHistoryUnavailable,
+  resolveChatRefreshSendLeaf,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -53,6 +55,7 @@ export async function requestChatSend(
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    refreshTarget?: ChatRefreshSendTarget;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -109,7 +112,8 @@ export async function requestChatSend(
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
-        if (params.retryLifecycleRevision !== undefined) {
+        const retry = params.retryLifecycleRevision !== undefined;
+        if (retry || params.refreshTarget) {
           let history = getChatHistoryLoadState(state);
           const picker = observeChatPickerPatches(state, sessionKey, selectedAgentId, pickerScope);
           try {
@@ -118,7 +122,10 @@ export async function requestChatSend(
               let ready = true;
               if (pending) {
                 ready = await pending;
-              } else if (history.phase === "in-flight") {
+              } else if (
+                history.phase === "in-flight" &&
+                (retry || resolveChatRefreshSendLeaf(state, params.refreshTarget) === undefined)
+              ) {
                 await history.promise;
               } else {
                 break;
@@ -132,7 +139,8 @@ export async function requestChatSend(
           } finally {
             picker.dispose();
           }
-          if (history.phase === "failed" && history.retryable) {
+          const leaf = resolveChatRefreshSendLeaf(state, params.refreshTarget);
+          if (history.phase === "failed" && history.retryable && (retry || leaf === undefined)) {
             throw new GatewayRequestError({
               code: "UNAVAILABLE",
               message: history.message,
@@ -140,13 +148,16 @@ export async function requestChatSend(
             });
           }
           if (
-            state.chatLoading ||
             !visibleSessionMatches(state, sessionKey, selectedAgentId) ||
-            !reviewedChatRetryMatches(state, params)
+            (retry
+              ? state.chatLoading || !reviewedChatRetryMatches(state, params)
+              : leaf === undefined)
           ) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));
           }
-          if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
+          if (!retry) {
+            expectedLeafEntryId = leaf;
+          } else if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
             expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
           }
         }
