@@ -67,11 +67,12 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  const beforeWebPushOpenClawIdGrants =
-    withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
+  const beforeWebPushOpenClawIdGrants = withLegacyWebPushOpenClawIdGrants(
+    getOpenClawStatePredecessorSchema(42),
+  );
   add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
   const beforeSubagentMaintenanceProtectedWithWebPushGrants =
-    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+    withLegacySubagentMaintenanceProtected(getOpenClawStatePredecessorSchema(42));
   add(
     "state-before-subagent-maintenance-protected-with-web-push-grants",
     "state",
