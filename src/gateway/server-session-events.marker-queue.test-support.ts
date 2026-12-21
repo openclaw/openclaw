@@ -7,8 +7,9 @@ import {
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
 import {
   createTranscriptUpdateBroadcastHandler,
-  readSessionMessageCountAsyncMock,
+  readSessionMessageByIdAsyncMock,
   runtimeConfigState,
+  storedMessage,
 } from "./server-session-events.test-support.js";
 import { createSessionRowProjectionFixture } from "./session-row-projection.test-support.js";
 
@@ -78,9 +79,6 @@ export function registerTranscriptMarkerQueueTests() {
     let markerHeld = false;
     vi.spyOn(projection, "withPreparedExactRows").mockImplementation(
       async (queries, consume, options) => {
-        if (options?.metadataOnly) {
-          return prepareRows(queries, consume, options);
-        }
         const targets = queries(runtimeConfigState.value);
         if (targets.some((target) => target.key === "global" && target.storePath === storePath)) {
           if (keyedFirst && !earlierQueries) {
@@ -94,11 +92,11 @@ export function registerTranscriptMarkerQueueTests() {
         return prepareRows(() => targets, consume, options);
       },
     );
-    readSessionMessageCountAsyncMock.mockImplementationOnce(async () => {
-      if (keyedFirst) {
+    readSessionMessageByIdAsyncMock.mockImplementation(async (_scope, id: string) => {
+      if (id === "earlier") {
         await earlierRead.pause();
       }
-      return 1;
+      return storedMessage(id, 1);
     });
     const broadcastToConnIds = vi.fn();
     const handler = createTranscriptUpdateBroadcastHandler({

@@ -17,10 +17,12 @@ import {
   loadGatewaySessionRowMock,
   ownerGoal,
   projectChatDisplayMessageMock,
+  readSessionMessageByIdAsyncMock,
   readSessionMessageCountAsyncMock,
   resetSessionEventMocks,
   runtimeConfigState,
   sessionRow,
+  storedMessage,
   subscribePluginSessionsChanged,
   transcriptTarget,
 } from "./server-session-events.test-support.js";
@@ -61,16 +63,6 @@ function sessionEntry(lifecycleRevision?: string) {
   };
 }
 
-function holdMessageRead() {
-  const entered = createDeferred();
-  const release = createDeferred<number>();
-  readSessionMessageCountAsyncMock.mockImplementationOnce(() => {
-    entered.resolve();
-    return release.promise;
-  });
-  return { entered: entered.promise, release: () => release.resolve(1) };
-}
-
 function committedAnchor(entryId: string, activeMessagePosition: number, displaySeq?: number) {
   return {
     agentId: "main",
@@ -87,9 +79,22 @@ function committedAnchor(entryId: string, activeMessagePosition: number, display
   };
 }
 
+function holdMessageRead() {
+  const entered = createDeferred();
+  const release = createDeferred<ReturnType<typeof storedMessage>>();
+  readSessionMessageByIdAsyncMock.mockImplementationOnce(() => {
+    entered.resolve();
+    return release.promise;
+  });
+  return { entered: entered.promise, release: () => release.resolve(storedMessage("executing")) };
+}
+
 describe("createTranscriptUpdateBroadcastHandler", () => {
   beforeEach(() => {
     resetSessionEventMocks();
+    readSessionMessageByIdAsyncMock.mockImplementation(async (_scope, id: string) =>
+      storedMessage(id),
+    );
     sessionRow.thinkingLevel = "ultra";
   });
 
@@ -130,7 +135,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       );
       expect(executed).toBeUndefined();
       expect(collapsed.every((result) => result === false)).toBe(true);
-      expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce();
+      expect(readSessionMessageByIdAsyncMock).toHaveBeenCalledOnce();
       expect(broadcastToConnIds.mock.calls.map(([event]) => event)).toEqual([
         "session.message",
         "session.message",
@@ -166,7 +171,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
     try {
       read.release();
       await withinTest(Promise.all([executing, before, after]), signal);
-      expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce();
+      expect(readSessionMessageByIdAsyncMock).toHaveBeenCalledOnce();
       expect(broadcastToConnIds).toHaveBeenCalledExactlyOnceWith(
         "sessions.changed",
         expect.objectContaining({ sessionKey: "agent:main:main", phase: "message" }),
@@ -177,6 +182,47 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       read.release();
       await Promise.allSettled([executing, before, after]);
     }
+  });
+
+  it("keeps the stored seq and placement for an SDK publish without an anchor", async () => {
+    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
+    const transcriptPosition = { source: "replacement-generation", rawSeq: 10 };
+    readSessionMessageByIdAsyncMock.mockResolvedValueOnce({
+      found: true,
+      oversized: false,
+      seq: 7,
+      message: {
+        role: "assistant",
+        content: "replacement",
+        __openclaw: { id: "same-id", transcriptPosition },
+      },
+    });
+    const { broadcastToConnIds, handler } = createHandler(false);
+    await handler({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      target: {
+        ...transcriptTarget("/tmp/explicit-sessions.json"),
+        sessionId: "partial-target-session",
+      },
+      messageId: "same-id",
+      messageSeq: 1,
+      message: { role: "assistant", content: "stale queued content" },
+    });
+    expect(broadcastToConnIds).toHaveBeenCalledOnce();
+    expect(loadAccessorSessionEntryReadOnlyMock).toHaveBeenCalledWith({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      storePath: "/tmp/explicit-sessions.json",
+    });
+    expectBroadcast(broadcastToConnIds, {
+      messageId: "same-id",
+      messageSeq: 7,
+      message: expect.objectContaining({
+        content: "replacement",
+        __openclaw: expect.objectContaining({ transcriptPosition }),
+      }),
+    });
   });
 
   it("publishes content and placement from the commit anchor without reading back", async () => {
@@ -191,6 +237,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       message: { role: "assistant", content: "committed" },
       anchor: committedAnchor("same-id", 6, 9),
     });
+    expect(readSessionMessageByIdAsyncMock).not.toHaveBeenCalled();
     expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
     expect(broadcastToConnIds).toHaveBeenCalledOnce();
     expectBroadcast(broadcastToConnIds, {
@@ -206,24 +253,6 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         }),
       }),
     });
-  });
-
-  it("publishes a third-party update without an anchor and without a position", async () => {
-    loadAccessorSessionEntryReadOnlyMock.mockReturnValue(sessionEntry());
-    const { broadcastToConnIds, handler } = createHandler(false);
-    await handler({
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      target: transcriptTarget("/tmp/explicit-sessions.sqlite"),
-      ...messageUpdate("plugin-id", "from plugin"),
-      messageSeq: 4,
-    });
-    expect(readSessionMessageCountAsyncMock).not.toHaveBeenCalled();
-    expectBroadcast(broadcastToConnIds, { messageId: "plugin-id", messageSeq: 4 });
-    expect(broadcastToConnIds.mock.calls[0]?.[1]).not.toHaveProperty(
-      ["message", "__openclaw", "transcriptPosition"],
-      expect.anything(),
-    );
   });
 
   it("invalidates broad and targeted subscribers once for an identity-only commit", async () => {
@@ -308,8 +337,8 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         entry: sessionEntry("revision-before-reset"),
         storePath: "/tmp/default-lifecycle-sessions.json",
       });
-      const read = createDeferred<number>();
-      readSessionMessageCountAsyncMock.mockImplementation(() => read.promise);
+      const read = createDeferred<ReturnType<typeof storedMessage>>();
+      readSessionMessageByIdAsyncMock.mockImplementation(() => read.promise);
       const { broadcastToConnIds, handler } = createHandler(false);
 
       const pendingBroadcast = handler({
@@ -318,7 +347,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
         ...messageUpdate("message-before-reset", "deleted by reset", "user"),
       });
 
-      await vi.waitFor(() => expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(readSessionMessageByIdAsyncMock).toHaveBeenCalledOnce());
       if (ownerChange === "deleted") {
         currentEntry = undefined;
       } else if (ownerChange === "rebound") {
@@ -326,7 +355,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
       } else {
         currentEntry.lifecycleRevision = "revision-after-reset";
       }
-      read.resolve(1);
+      read.resolve(storedMessage("message-before-reset"));
 
       await pendingBroadcast;
       expect(loadGatewaySessionEntryReadOnlyMock).not.toHaveBeenCalled();
@@ -356,7 +385,7 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
           storePath: "/tmp/default-lifecycle-sessions.json",
         });
       }
-      readSessionMessageCountAsyncMock.mockResolvedValueOnce(messageSeq);
+      readSessionMessageByIdAsyncMock.mockResolvedValueOnce(storedMessage(messageId, messageSeq));
       const { broadcastToConnIds, handler } = createHandler(false);
       await handler({
         target: transcriptTarget(storePath),
@@ -559,6 +588,9 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
           : Promise.resolve(3),
       );
       readSessionMessageCountAsyncMock.mockImplementation(readSequence);
+      readSessionMessageByIdAsyncMock.mockImplementation(async (scope, id: string) =>
+        storedMessage(id, await readSequence(scope)),
+      );
       loadAccessorSessionEntryReadOnlyMock.mockReturnValue({ sessionId: "sess-main" });
       const { broadcastToConnIds, handler } = createHandler(false);
 
@@ -607,6 +639,9 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
           : {};
       const { promise: firstRead, resolve: releaseFirstCount } = createDeferred<number>();
       readSessionMessageCountAsyncMock.mockImplementationOnce(() => firstRead);
+      readSessionMessageByIdAsyncMock.mockImplementationOnce(async (_scope, id: string) =>
+        storedMessage(id, await firstRead),
+      );
       loadAccessorSessionEntryReadOnlyMock.mockReturnValue({ sessionId: "sess-main" });
       const { broadcastToConnIds, handler } = createHandler(false);
 
@@ -619,7 +654,12 @@ describe("createTranscriptUpdateBroadcastHandler", () => {
           storePath: "/tmp/explicit-sessions.json",
         },
       });
-      await vi.waitFor(() => expect(readSessionMessageCountAsyncMock).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(
+          readSessionMessageCountAsyncMock.mock.calls.length +
+            readSessionMessageByIdAsyncMock.mock.calls.length,
+        ).toBe(1),
+      );
       const secondTask = handler({
         ...directUpdate("ordered-2", "second"),
         sessionKey: secondSessionKey,
