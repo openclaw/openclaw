@@ -3204,6 +3204,7 @@ src/commands/doctor-update-rehearsal-paths.ts
 src/commands/doctor/shared/update-phase.ts
 src/infra/session-sqlite-migration-artifact.ts
 src/infra/session-sqlite-migration-issues.ts
+src/infra/session-sqlite-migration-json.ts
 src/infra/session-sqlite-migration-manifest.ts
 src/infra/update-displaced-database-receipt.ts
 src/infra/update-run-reader.ts
