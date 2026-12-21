@@ -83,11 +83,11 @@ describe("repairStaleAgentModelRefs catalog reading", () => {
     },
   );
 
-  it.each(["enabled", "disabled", "not allowed"] as const)(
-    "keeps an agent runtime's own models pinned to it only while its plugin can load (%s)",
+  it.each(["enabled", "auto", "disabled", "not allowed"] as const)(
+    "keeps an agent runtime's own models only while its plugin can load (%s)",
     (scenario) => {
-      const enabled = scenario === "enabled";
-      const pinned = { agentRuntime: { id: "acp-antigravity" } };
+      const enabled = scenario === "enabled" || scenario === "auto";
+      const pinned = scenario === "auto" ? {} : { agentRuntime: { id: "acp-antigravity" } };
       const result = repairStaleAgentModelRefs(
         {
           plugins: {

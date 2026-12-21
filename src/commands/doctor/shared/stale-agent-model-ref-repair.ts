@@ -283,15 +283,21 @@ export function repairStaleAgentModelRefs(
     agents: { defaults: asOptionalRecord(asOptionalRecord(cfg.agents)?.defaults) },
   };
   const harnessAgentId = tryResolveDefaultAgentId(cfg);
-  const isPluginHarnessRuntime = (runtime: string, provider: string) =>
-    provider === runtime &&
+  const isPluginHarnessRuntime = (runtime: string | undefined, provider: string) =>
+    (!runtime || runtime === "auto" || provider === runtime) &&
     resolveAgentHarnessOwnerPluginIds({
-      runtime,
+      runtime: provider,
       provider,
       config: cfg,
       workspaceDir: harnessAgentId && resolveAgentWorkspaceDir(cfg, harnessAgentId),
       metadataSnapshot: pluginProviders.snapshot,
-    }).length > 0;
+    }).some(
+      (id) =>
+        runtime === provider ||
+        pluginProviders.snapshot?.plugins.some(
+          (plugin) => plugin.id === id && plugin.activation?.agentHarnessesUseProviderId,
+        ),
+    );
   const makeStaleChecker = (available: ReadonlySet<string>, agentId?: string) => (ref: string) => {
     const provider = providerFromModelRef(ref);
     if (!provider || available.has(provider)) {
@@ -303,10 +309,10 @@ export function repairStaleAgentModelRefs(
       modelId: splitTrailingAuthProfile(ref).model,
       agentId,
     }).policy?.id;
-    return runtime &&
-      ((isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
-        isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
-        isPluginHarnessRuntime(runtime, provider))
+    return (runtime &&
+      isCliProvider(runtime, cfg, options.pluginMetadataSnapshot) &&
+      isCliRuntimeModelBackendForProvider({ provider, runtime, config: cfg })) ||
+      isPluginHarnessRuntime(runtime, provider)
       ? undefined
       : provider;
   };
