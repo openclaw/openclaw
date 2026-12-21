@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { expect, it, vi, type TestContext } from "vitest";
 import {
@@ -122,7 +123,7 @@ async function withForkGateway(
   context: TestContext,
   run: (gateway: QaGatewayChild, prompts: string[]) => Promise<void>,
   reply: (prompt: string) => Promise<string> = async () => "LocalReceipt",
-  engine?: "probe",
+  engine?: "probe" | { id: string; root: string; env: NodeJS.ProcessEnv },
 ) {
   const owner = createQaGatewayChild();
   const prompts: string[] = [];
@@ -143,9 +144,12 @@ async function withForkGateway(
   await runQaGatewayTestFixture(
     context,
     async ({ createTempDir }) => {
-      const engineRoot = engine ? createTempDir("fork-history-engine-") : undefined;
-      if (engineRoot) {
-        await installHistoryEngine(engineRoot);
+      const plugin =
+        engine === "probe"
+          ? { id: engineId, root: createTempDir("fork-history-engine-"), env: {} }
+          : engine;
+      if (engine === "probe" && plugin) {
+        await installHistoryEngine(plugin.root);
       }
       const baseUrl = await provider.listen();
       const gateway = await owner.start({
@@ -157,14 +161,15 @@ async function withForkGateway(
         alternateModel: model,
         forcedRuntime: "openclaw",
         controlUiEnabled: false,
+        runtimeEnvPatch: plugin?.env,
         mutateConfig: (cfg) => ({
           ...cfg,
-          plugins: engineRoot
+          plugins: plugin
             ? {
-                allow: ["openai", engineId],
-                load: { paths: [engineRoot] },
-                entries: { [engineId]: { enabled: true } },
-                slots: { memory: "none", contextEngine: engineId },
+                allow: ["openai", plugin.id],
+                load: { paths: [plugin.root] },
+                entries: { [plugin.id]: { enabled: true } },
+                slots: { memory: "none", contextEngine: plugin.id },
               }
             : { allow: ["openai"], slots: { memory: "none" } },
           agents: {
@@ -553,6 +558,71 @@ it(
       },
       undefined,
       "probe",
+    );
+  },
+);
+
+const losslessRoot = process.env.OPENCLAW_E2E_LOSSLESS_CLAW_DIR?.trim();
+
+it.runIf(losslessRoot)(
+  "keeps Lossless Claw fork histories separate across gateway restart",
+  { timeout: 120_000 },
+  async (context) => {
+    expect.assert(losslessRoot);
+    expect(path.isAbsolute(losslessRoot)).toBe(true);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-fork-lossless-"));
+    context.onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+    const db = path.join(root, "lcm.db");
+    const branches = [
+      [side, "CHILD"],
+      [parent, "PARENT"],
+    ] as const;
+    const markers = (value: string) => value.match(/LcmMark[A-Z]+/gu) ?? [];
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await gateway.call("sessions.create", { agentId: "qa", key: parent });
+        await turn(gateway, parent, "LcmMarkSHARED");
+        await fork(gateway, parent, side);
+        await turn(gateway, parent, "LcmMarkPARENT");
+        await turn(gateway, side, "LcmMarkCHILD");
+        await gateway.restartAfterStateMutation(async () => {
+          const { DatabaseSync } = await import("node:sqlite");
+          const connection = new DatabaseSync(db, { readOnly: true });
+          try {
+            const history =
+              connection.prepare(`SELECT m.content FROM messages m JOIN conversations c USING (conversation_id)
+              WHERE c.session_key = ? AND m.role = 'user' ORDER BY m.seq`);
+            for (const [key, branch] of branches) {
+              expect(
+                history.all(key).flatMap((row) => markers(String(row.content))),
+                key,
+              ).toEqual(["LcmMarkSHARED", `LcmMark${branch}`]);
+            }
+          } finally {
+            connection.close();
+          }
+        });
+        for (const [key, branch] of branches) {
+          const start = prompts.length;
+          const question = `LcmMarkNEXT${branch}`;
+          await turn(gateway, key, question);
+          const prompt = prompts.slice(start).find((p) => p.includes(question));
+          expect.assert(prompt);
+          expect(markers(prompt)).toEqual(["LcmMarkSHARED", `LcmMark${branch}`, question]);
+        }
+      },
+      undefined,
+      {
+        id: "lossless-claw",
+        root: losslessRoot,
+        env: {
+          LCM_DATABASE_PATH: db,
+          LCM_LARGE_FILES_DIR: path.join(root, "files"),
+          LCM_LOG_FILE_ENABLED: "false",
+          LCM_LOG_FILE: path.join(root, "lossless.log"),
+        },
+      },
     );
   },
 );
