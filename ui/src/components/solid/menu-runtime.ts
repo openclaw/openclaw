@@ -298,10 +298,10 @@ export function createMenuRuntime(
           }
         },
         clickHighlightedItem(params) {
-          const rows = enabledVirtualItems();
+          const rows = virtualCatalog();
           if (rows) {
             const value = params.context.get("highlightedValue");
-            if (value !== null && rows.some((row) => row.value === value)) {
+            if (value !== null && rows.some((row) => row.value === value && isEnabled(row))) {
               onSelect(value);
             }
           } else {

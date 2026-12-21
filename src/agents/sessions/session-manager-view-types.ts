@@ -8,6 +8,9 @@ import type { SessionTranscriptTargetBinding } from "../../config/sessions/trans
 export const sessionManagerReadTranscriptBranch = Symbol.for(
   "openclaw.session-manager.read-transcript-branch",
 );
+export const sessionManagerSealModelContext = Symbol.for(
+  "openclaw.session-manager.seal-model-context",
+);
 export const sessionManagerReadPersistedCompaction = Symbol.for(
   "openclaw.session-manager.read-persisted-compaction",
 );

@@ -311,6 +311,7 @@ function expectStartupPluginIds(params: {
   activationSourceConfig?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   workerProviderIds?: readonly string[];
+  preparedAuthProviderIds?: ReadonlySet<string>;
   expected: readonly string[];
 }) {
   const { expected, ...options } = params;
@@ -1006,7 +1007,7 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
     });
   });
 
-  it("loads enabled plugin tool owners before turns can enter the Gateway", () => {
+  it("loads available tool owners at Gateway startup and skips unavailable manifest-gated tool owners", () => {
     useManifestRegistryFixture({
       diagnostics: [],
       plugins: [
@@ -1020,12 +1021,99 @@ describe("resolveGatewayStartupPluginPlanFromRegistry", () => {
           origin: "global",
           contracts: { tools: ["external_tool"] },
         }),
+        withManifestLoadPaths({
+          id: "gated-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["gated_tool"] },
+          toolMetadata: {
+            gated_tool: {
+              configSignals: [
+                {
+                  rootPath: "models.providers.gated",
+                  required: ["baseUrl"],
+                },
+              ],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-tool-owner",
+          enabledByDefault: true,
+          contracts: { tools: ["auth_tool"] },
+          toolMetadata: {
+            auth_tool: {
+              authSignals: [{ provider: "auth-provider" }],
+            },
+          },
+        }),
+        withManifestLoadPaths({
+          id: "auth-provider-plugin",
+          enabledByDefault: true,
+          setup: {
+            providers: [{ id: "auth-provider", envVars: ["AUTH_PROVIDER_API_KEY"] }],
+          },
+        }),
+        withManifestLoadPaths({
+          id: "middleware-owner",
+          enabledByDefault: true,
+          contracts: { agentToolResultMiddleware: ["openclaw"] },
+        }),
       ],
     });
 
     expectStartupPluginIds({
       config: pluginsWithoutChannels({ slots: { memory: "none" } }),
-      expected: ["bundled-tool-owner"],
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      preparedAuthProviderIds: new Set(["auth-provider"]),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      env: { AUTH_PROVIDER_API_KEY: "synthetic-env-key" },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        models: {
+          providers: {
+            "auth-provider": {
+              baseUrl: "http://localhost:8080/openai/v1",
+              api: "openai-completions",
+              auth: "none",
+              models: [],
+            },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: pluginsWithoutChannels({ slots: { memory: "none" } }),
+      expected: ["bundled-tool-owner", "auth-tool-owner", "middleware-owner"],
+    });
+    expectStartupPluginIds({
+      config: {
+        ...pluginsWithoutChannels({ slots: { memory: "none" } }),
+        auth: {
+          profiles: {
+            "auth-provider:default": { provider: "auth-provider", mode: "oauth" },
+          },
+        },
+        models: {
+          providers: {
+            gated: { baseUrl: "http://127.0.0.1:8080/v1", models: [] },
+          },
+        },
+      },
+      preparedAuthProviderIds: new Set(),
+      expected: ["bundled-tool-owner", "gated-tool-owner", "auth-tool-owner", "middleware-owner"],
     });
     expectStartupPluginIds({
       config: pluginsWithoutChannels({
