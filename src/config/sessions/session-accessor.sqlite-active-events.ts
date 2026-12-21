@@ -1,6 +1,9 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { sql, type SqlBool } from "kysely";
-import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
+import { sql } from "kysely";
+import {
+  jsonArrayElements,
+  jsonObjectFieldsForScan,
+} from "../../infra/database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -341,16 +344,25 @@ function readVisibleDeltaPayload(
   const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
   const selected =
     purpose === "touched-files" && !isPostgresSqlConnection(projection.database.db)
-      ? rows.where(
-          /* kysely-allow-raw: SQLite json_tree preserves duplicate message and role members that the first-value predicate cannot disambiguate. */
-          sql<SqlBool>`CASE WHEN event.event_json IS NULL AND event.event_zstd IS NOT NULL
-            AND event.navigation_type = 'message' AND event.navigation_valid = 1
-            AND event.message_role = 'toolResult' AND json_valid(event.navigation_json)
-            THEN (SELECT count(*) <> 1 OR max(atom) IS NOT 'toolResult'
-                  FROM json_tree(event.navigation_json, '$.navigation')
-                  WHERE fullkey = '$.navigation.message.role')
-            ELSE 1 END`,
-        )
+      ? rows.where((eb) => {
+          const compressedToolResult = eb.and([
+            eb("event.event_json", "is", null),
+            eb("event.event_zstd", "is not", null),
+            eb("event.navigation_type", "=", "message"),
+            eb("event.navigation_valid", "=", 1),
+            eb("event.message_role", "=", "toolResult"),
+          ]);
+          const roles = jsonObjectFieldsForScan(
+            projection.database.db,
+            eb.fn.coalesce("event.navigation_json", eb.val("{}")),
+            { navigation: { message: { role: true } } },
+          );
+          return eb(
+            eb.case().when(compressedToolResult).then(roles).else("").end(),
+            "!=",
+            JSON.stringify({ navigation: { message: { role: "toolResult" } } }),
+          );
+        })
       : rows;
   return executeSqliteQuerySync(
     projection.database.db,
