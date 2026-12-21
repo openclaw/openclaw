@@ -62,7 +62,10 @@ import { replaceTranscriptEventsSync } from "./session-accessor.sqlite-transcrip
 import { readRetainedSessionColdFiles } from "./session-cold-storage-reset-files.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance } from "./session-cold-storage.js";
-import { maintenanceConfig, setTranscriptActivity } from "./session-cold-storage.test-support.js";
+import {
+  maintenanceConfig as coldStorageConfig,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "./store-maintenance-preserve.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -861,7 +864,7 @@ it("reclaims a stale synthetic session whose transcript is in cold storage", asy
     ]);
     setTranscriptActivity(databaseOptions, "cold-stale");
     await expect(
-      runSessionColdStorageMaintenance({ config: maintenanceConfig(active.storePath) }),
+      runSessionColdStorageMaintenance({ config: coldStorageConfig(active.storePath) }),
     ).resolves.toMatchObject({ archivedTranscripts: 1 });
     const database = openOpenClawAgentDatabase(databaseOptions);
     const coldFile = readSessionColdTranscript(database.db, "cold-stale");
