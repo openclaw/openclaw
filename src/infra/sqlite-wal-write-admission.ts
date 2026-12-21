@@ -26,7 +26,7 @@ export type SqliteWalPeriodicResult = {
 type MaintenanceAdmission = {
   admit?: (operation: () => void) => Promise<void>;
   execute?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
-  /** Runs checkpoint-only requests off this thread; undefined means run locally. */
+  /** Runs checkpoint-only requests off this thread; undefined means the tick was missed. */
   checkpoint?: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   flush?: (assertCurrent: () => void) => void;
   cancel?: () => void | Promise<void>;
@@ -106,10 +106,9 @@ export function createSqliteWalMaintenanceScheduler(
           };
           const admission = admissions.get(database);
           if (admission?.checkpoint && request.maxPages === 0) {
+            // Checkpoint-only work belongs to the checkpointer thread; a missed tick is retried there.
             result = await admission.checkpoint(request);
-          }
-          if (result) {
-            if (result.checkpoint) {
+            if (result?.checkpoint) {
               observe(result.checkpoint);
             }
           } else if (admission?.execute) {

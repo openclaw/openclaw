@@ -45,6 +45,24 @@ describe("SQLite WAL checkpointer thread", () => {
     expect(writerCheckpoints.counts.checkpoint).toBe(0);
   });
 
+  it("never checkpoints on the writer's thread when no checkpointer serves", async () => {
+    const clock = sqliteSchedulerClock();
+    const databasePath = resources.file();
+    const writer = resources.open(databasePath, {}, true);
+    resources.maintain(writer, { databasePath, offThreadCheckpoint: true });
+    writer.exec("CREATE TABLE events(value TEXT)");
+    const flush = registerDeferredSqliteWalWriteAdmission(writer);
+    const writerCheckpoints = resources.count(writer, "checkpoint", /wal_checkpoint/iu);
+    writer.exec("INSERT INTO events VALUES ('patch')");
+
+    const tick = clock.advanceBy(10_000);
+    flush(() => {});
+    await tick;
+    flush(() => {});
+
+    expect(writerCheckpoints.counts.checkpoint).toBe(0);
+  });
+
   it("releases the checkpointer's connection before the writer's final checkpoint", async () => {
     const clock = sqliteSchedulerClock();
     const { databasePath, writer, maintenance } = writerWithCheckpointer();

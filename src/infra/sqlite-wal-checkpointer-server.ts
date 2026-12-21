@@ -5,6 +5,8 @@ import {
   setEnvironmentData,
   type Worker,
 } from "node:worker_threads";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { formatErrorMessage } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import { openPrivateNodeSqliteDatabase, resolveExistingSqliteFileUri } from "./node-sqlite.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -19,6 +21,8 @@ import type { SqliteWalPeriodicResult } from "./sqlite-wal-write-admission.js";
 import { configureSqliteWalMaintenance, type SqliteWalMaintenance } from "./sqlite-wal.js";
 import { assertExistingDatabaseIdentity } from "./sqlite-worker-identity.js";
 import { createCpuTrackedWorker } from "./worker-cpu.js";
+
+const log = createSubsystemLogger("infra/sqlite-wal-checkpointer");
 
 /** Serves checkpoint-only requests on this thread until the returned stop runs. */
 export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number): () => void {
@@ -58,8 +62,11 @@ export function serveSqliteWalCheckpointer(slot: Int32Array, generation: number)
         connections.set(message.path, entry);
       }
       return entry.maintenance.maintainPeriodic?.(message.request);
-    } catch {
-      // The writer runs this tick locally and records any failure itself.
+    } catch (error) {
+      log.warn("SQLite WAL checkpointer could not checkpoint a database", {
+        databasePath: message.path,
+        error: formatErrorMessage(error),
+      });
       release(message.path);
       return undefined;
     }
@@ -116,17 +123,21 @@ export function ensureSqliteWalCheckpointer(): void {
   });
   worker.unref();
   checkpointer = { worker, generation };
-  worker.once("exit", () => {
+  worker.once("exit", (exitCode) => {
     if (checkpointer?.worker === worker) {
       checkpointer = undefined;
     }
-    // Writers waiting on this generation run their tick locally.
+    // Only a checkpointer that was serving is replaced, so a startup failure cannot loop.
     if (Atomics.compareExchange(slot, 0, generation, 0) === generation) {
       const channel = new BroadcastChannel(SQLITE_WAL_CHECKPOINTER_CHANNEL);
       const post: (message: SqliteWalCheckpointerMessage) => void =
         channel.postMessage.bind(channel);
       post({ type: "lost" });
       channel.close();
+      log.warn("SQLite WAL checkpointer exited; starting a replacement", { exitCode });
+      ensureSqliteWalCheckpointer();
+    } else {
+      log.warn("SQLite WAL checkpointer exited before serving", { exitCode });
     }
   });
 }

@@ -81,7 +81,7 @@ function send(
     channel.ref();
     post({ ...message, id, from: threadId });
     // A checkpointer that exited (or was replaced) before reading the request
-    // never replies; the generation change tells the writer to run locally.
+    // never replies; the generation change settles the request as a missed tick.
     if (Atomics.load(slot, 0) !== generation) {
       pending.get(id)?.(undefined);
     }
@@ -89,7 +89,7 @@ function send(
 }
 
 export type SqliteWalCheckpointerClient = {
-  /** Resolves undefined when no checkpointer ran the request; run it locally. */
+  /** Resolves undefined when no checkpointer ran the request (a missed tick). */
   checkpoint: (request: SqliteWalPeriodicRequest) => Promise<SqliteWalPeriodicResult | undefined>;
   release: () => Promise<void>;
 };

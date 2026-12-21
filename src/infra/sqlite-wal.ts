@@ -693,7 +693,54 @@ function configureSqliteWalMaintenanceInternal(
       return maintain();
     });
   }
-  if (checkpointTickMs > 0 && !isSqliteWalWorkerMaintained(db)) {
+  // Off-thread writers never checkpoint on their own thread. Without a
+  // checkpointer, SQLite's autocheckpoint and the close checkpoint bound the WAL.
+  const offThreadCheckpoint =
+    options.offThreadCheckpoint === true &&
+    options.databasePath !== undefined &&
+    periodicCheckpointMode === "PASSIVE" &&
+    !isSqliteWalWorkerMaintained(db);
+  const checkpointer =
+    offThreadCheckpoint && checkpointTickMs > 0 && options.databasePath
+      ? connectSqliteWalCheckpointer(options.databasePath)
+      : undefined;
+  if (checkpointer) {
+    let missed = false;
+    registerSqliteWalCheckpointDelegate(db, async (request) => {
+      const revision = readSqliteDatabaseWriteRevision(db);
+      const state = revision === undefined ? undefined : sharedCheckpointState(db, revision);
+      if (state && Number(Atomics.load(state, COMPLETED_REVISION)) === revision) {
+        return { reclaimedPages: 0, checkpoint: checkpointOwner.snapshot };
+      }
+      const result = await checkpointer.checkpoint(request);
+      if (!result) {
+        if (!missed) {
+          log.warn("SQLite WAL checkpointer did not run a checkpoint; the next tick retries", {
+            databaseLabel: options.databaseLabel,
+            databasePath: options.databasePath,
+          });
+        }
+        missed = true;
+        return undefined;
+      }
+      missed = false;
+      if (
+        state &&
+        revision !== undefined &&
+        !result.deferred &&
+        result.checkpoint?.health.state === "complete"
+      ) {
+        Atomics.store(state, COMPLETED_REVISION, BigInt(revision));
+        Atomics.add(state, CHECKPOINT_COUNT, 1n);
+      }
+      return result;
+    });
+  }
+  if (
+    checkpointTickMs > 0 &&
+    !isSqliteWalWorkerMaintained(db) &&
+    (!offThreadCheckpoint || checkpointer)
+  ) {
     let stopped = false;
     let tick: GatewayScheduledJob | undefined;
     let delayedUntil = 0;
@@ -779,35 +826,6 @@ function configureSqliteWalMaintenanceInternal(
       stopCheckpointTick = schedule("tick", checkpointTickMs, maintain).cancel;
     }
   }
-  const checkpointer =
-    options.offThreadCheckpoint &&
-    options.databasePath &&
-    checkpointTickMs > 0 &&
-    periodicCheckpointMode === "PASSIVE" &&
-    !isSqliteWalWorkerMaintained(db)
-      ? connectSqliteWalCheckpointer(options.databasePath)
-      : undefined;
-  if (checkpointer) {
-    registerSqliteWalCheckpointDelegate(db, async (request) => {
-      const revision = readSqliteDatabaseWriteRevision(db);
-      const state = revision === undefined ? undefined : sharedCheckpointState(db, revision);
-      if (state && Number(Atomics.load(state, COMPLETED_REVISION)) === revision) {
-        return { reclaimedPages: 0, checkpoint: checkpointOwner.snapshot };
-      }
-      const result = await checkpointer.checkpoint(request);
-      if (
-        state &&
-        revision !== undefined &&
-        !result?.deferred &&
-        result?.checkpoint?.health.state === "complete"
-      ) {
-        Atomics.store(state, COMPLETED_REVISION, BigInt(revision));
-        Atomics.add(state, CHECKPOINT_COUNT, 1n);
-      }
-      return result;
-    });
-  }
-
   const beginClose = () => {
     stopCheckpointTick?.();
     runInDetachedAsyncContext(() => scope.beginClose());
