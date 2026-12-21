@@ -402,12 +402,13 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
   });
 
   it.each([
-    { homeSpelling: "real", withDropIn: false },
-    { homeSpelling: "real", withDropIn: true },
-    { homeSpelling: "symlink", withDropIn: false },
+    { homeSpelling: "real", withDropIn: false, linked: false },
+    { homeSpelling: "real", withDropIn: true, linked: false },
+    { homeSpelling: "real", withDropIn: true, linked: true },
+    { homeSpelling: "symlink", withDropIn: false, linked: false },
   ] as const)(
-    "publishes a first unit when systemd reports a symlinked-home FragmentPath ($homeSpelling home, withDropIn=$withDropIn)",
-    async ({ homeSpelling, withDropIn }) => {
+    "publishes a first unit when systemd reports a symlinked-home FragmentPath ($homeSpelling home, withDropIn=$withDropIn, linked=$linked)",
+    async ({ homeSpelling, withDropIn, linked }) => {
       const realHome = path.join(root, "fedora/var/home/user");
       const aliasedHome = path.join(root, "fedora/home/user");
       await fs.mkdir(path.join(realHome, ".config/systemd/user"), { recursive: true, mode: 0o755 });
@@ -420,7 +421,10 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       const shared = await input("distribution-user/service.d/10-timeout-abort.conf", policy(45));
       const dropIn = path.join(`${unitPath}.d`, "10-limits.conf");
       const managerDropIn = path.join(`${managerUnit}.d`, "10-limits.conf");
-      if (withDropIn) {
+      if (linked) {
+        await fs.mkdir(path.dirname(dropIn), { mode: 0o755 });
+        await fs.symlink(await input("store/10-limits.conf", policy(30)), dropIn);
+      } else if (withDropIn) {
         await writeFixtureFile(dropIn, policy(30));
       }
       onStat((file, stat) => {
@@ -632,7 +636,7 @@ describe.skipIf(process.platform === "win32")("systemd definition mutation owner
       const stat = fs.stat.bind(fs);
       vi.spyOn(fs, "stat").mockImplementation(async (...args) => {
         const result = await stat(...args);
-        if (args[0] === dropIn) {
+        if (result && args[0] === dropIn) {
           setOwner(result, uid);
         }
         return result;
