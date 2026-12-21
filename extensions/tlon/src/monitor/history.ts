@@ -104,8 +104,8 @@ function readThreadPost(data: unknown, root: string) {
   if (normalizeTlonPostId(seal?.id) !== root) {
     return undefined;
   }
-  // v2026.12.16 also read full posts with a top-level collection. Only
-  // use it under the verified root and its positive reply count.
+  // A full post can carry replies outside its seal. Only the verified
+  // post's positive count authorizes reading that second collection.
   const count = asRecord(seal?.meta)?.replyCount;
   const replies =
     seal?.replies ?? (typeof count === "number" && count > 0 ? post?.replies : undefined);

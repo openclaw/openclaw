@@ -682,13 +682,13 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
       const sentAt = asFiniteNumber(content.sent) ?? Date.now();
 
-      if (!parentId) {
-        channelHistory.cacheMessage(nest, {
-          author: senderShip,
-          content: rawText,
-          timestamp: sentAt,
-        });
-      }
+      // An explicit channel summary includes live replies from this nest.
+      // Cache the raw message before adding root-specific context.
+      channelHistory.cacheMessage(nest, {
+        author: senderShip,
+        content: rawText,
+        timestamp: sentAt,
+      });
 
       const { allowedShips, senderAllowed, mentionDecision, isAdmissionAllowed } =
         await prepareTlonGroupAdmission({
