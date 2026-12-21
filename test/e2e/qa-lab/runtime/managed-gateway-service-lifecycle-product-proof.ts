@@ -184,7 +184,7 @@ function createEvidenceWriter(options: ProducerOptions) {
         "docs/cli/gateway.md",
         "docs/install/updating.md",
         "docs/gateway/troubleshooting.md",
-        "docs/reference/test/local.md",
+        "contributing/reference/test/local.md",
       ],
       id: SCENARIO_ID,
       sourcePath: SOURCE_PATH,

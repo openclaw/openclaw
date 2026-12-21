@@ -292,12 +292,13 @@ describe("resolveMessageChannelSelection", () => {
     mocks.listChannelPlugins.mockReturnValue([plugin]);
     const params = {
       cfg: {} as never,
-      ...(scenario.accountResolution ? { accountResolution: scenario.accountResolution } : {}),
+      accountResolution: scenario.accountResolution,
     };
 
     if (scenario.expected) {
       await expect(resolveMessageChannelSelection(params)).resolves.toMatchObject({
         channel: "delta",
+        channelInferred: true,
       });
     } else {
       await expect(resolveMessageChannelSelection(params)).rejects.toThrow(

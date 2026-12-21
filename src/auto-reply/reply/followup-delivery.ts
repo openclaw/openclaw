@@ -40,6 +40,7 @@ import type { AgentTurnExecutionResult } from "./agent-runner-execution.types.js
 import {
   markPostCompactionModelFailurePayload,
   renderPostCompactionModelFailurePayload,
+  shouldAppendRefusalToMediaOnlyReply,
 } from "./agent-runner-failure-reply.js";
 import type { AccountedAgentTurn } from "./agent-runner-result-accounting.js";
 import { appendUsageLine, resolveResponseUsageLine } from "./agent-runner-usage-line.js";
@@ -307,13 +308,14 @@ export async function resolveFollowupDeliveryDecision(params: {
       ? { kind: "deliver" as const, payloads: [payload], resolved: runtimeResolved }
       : { kind: "suppress" as const, reason: "silent" as const };
   }
-  const hasTerminalPayload = payloads.some(
+  const terminalPayloads = payloads.filter(
     (payload) =>
       isReplyPayloadTerminalContent(payload) &&
       ((!terminalRunFailed && !pendingContinuation) ||
         sourcePolicy.sourceReplyDeliveryMode !== "message_tool_only" ||
         getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression === true),
   );
+  const hasTerminalPayload = terminalPayloads.length > 0;
   if (!hasTerminalPayload && completion.outcome === "missing" && !turn.operation.result) {
     turn.operation.fail("run_failed", new Error(MISSING_REPLY_NOTICE_TEXT));
     opts?.onAgentRunTerminalOutcome?.("failed");
@@ -356,7 +358,10 @@ export async function resolveFollowupDeliveryDecision(params: {
       (missingReplyNoticeAllowed && completion.outcome === "missing"
         ? createMissingReplyNotice()
         : undefined));
-  if (!hasTerminalPayload && fallbackPayload) {
+  if (
+    fallbackPayload &&
+    (!hasTerminalPayload || shouldAppendRefusalToMediaOnlyReply(fallbackPayload, terminalPayloads))
+  ) {
     payloads.push(...preparePayloads([fallbackPayload]));
   }
   if (accounting.compactionNotice) {

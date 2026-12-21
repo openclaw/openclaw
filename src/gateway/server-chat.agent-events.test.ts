@@ -69,6 +69,10 @@ vi.mock("./session-utils-store-worker.js", () => ({
 
 import { waitForFast } from "../../test/helpers/vitest-wait.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { makeClient, registerNodeSession } from "./node-registry.test-helpers.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
@@ -1902,9 +1906,14 @@ describe("agent event handler", () => {
     expect(h.agentRunSeq.has("run-terminal-late-lifecycle")).toBe(false);
   });
 
-  it.each(["command", "reply"] as const)(
-    "projects subscribed provider errors through %s ownership",
-    async (owner) => {
+  it.each(
+    (["command", "reply"] as const).flatMap((owner) =>
+      [true, false].map((direct) => ({ owner, direct })),
+    ),
+  )(
+    "projects subscribed provider errors through $owner ownership with direct=$direct",
+    async ({ owner, direct }) => {
+      setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct } } });
       const runId = "run-provider-error";
       const h = createHarness();
       const chatTerminals = () =>
@@ -1983,7 +1992,7 @@ describe("agent event handler", () => {
           providerRuntimeFailureKind: "timeout",
           providerErrorType: "server_error",
           httpStatus: 502,
-          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
+          ...(direct ? { providerErrorMessagePreview: "Upstream unavailable x-api-key: ***" } : {}),
         });
         const callbackTerminal = onAgentEvent.mock.calls.find(
           ([event]) => event.stream === "lifecycle" && event.data.error,
@@ -1992,14 +2001,16 @@ describe("agent event handler", () => {
           provider: "openai",
           model: "gpt-5.6-luna",
           httpStatus: 502,
-          providerErrorMessagePreview: wire.errorDetail.providerErrorMessagePreview,
+          providerErrorMessagePreview: "Upstream unavailable x-api-key: ***",
         });
-        expect(runtimeTerminal.data.errorObservation).toEqual(
-          callbackTerminal.data.errorObservation,
-        );
+        expect(runtimeTerminal.data.errorObservation).toEqual(wire.errorDetail);
+        if (!direct) {
+          expect(JSON.stringify([wire, runtimeTerminal])).not.toContain("Upstream unavailable");
+        }
         expect(serialized).not.toContain("synthetic-provider-credential");
         expect(JSON.stringify(callbackTerminal.data.errorObservation)).not.toContain("rawError");
       } finally {
+        clearRuntimeConfigSnapshot();
         subscription.unsubscribe();
         await unlisten();
         await h.handler.dispose();

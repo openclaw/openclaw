@@ -67,54 +67,64 @@ extension OpenClawChatViewModel {
         case .presence, .sessionTyping, .sessionParticipantApproval, .sessionSuggestion:
             self.handlePeopleEvent(evt)
         case .routeChanged, .reconnected, .seqGap:
-            self.forgetActivityChildrenOnRouteChange(evt)
-            self.resetSessionPresence()
-            self.resetSessionParticipation()
-            self.resetSessionReactions()
-            self.invalidateSessionMetadataReadiness()
-            self.syncSessionReactions(refreshMetadata: true)
-            self.cancelHistoryInvalidationRefresh()
-            self.invalidateModelChoices()
-            self.sourcePreviewState.invalidate()
-            self.invalidateAgentCatalog(clear: true)
-            switch evt {
-            case .routeChanged, .reconnected:
-                #if os(iOS)
-                self.pendingRewind = nil
-                self.appliedRewindRevision = nil
-                #endif
-                self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
-                self.resetSessionPullRequests()
-                self.questionAttentionOwnerID = UUID()
-                self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
-                self.applyProgressCard(nil)
-            default: break
-            }
-            // Apple transports publish replacement sockets through either event.
-            // Old known-absent state must not authorize legacy plans on the new Gateway.
-            self.progressCardStoreAvailable = nil
-            self.invalidateProgressCardTarget()
-            // A sequence gap also needs a fresh watch, but does not change the owner.
-            self.pullRequestWatch.key = nil
-            self.modelAvailabilityIsSessionScoped = false
-            self.invalidateComposerCapabilities()
-            self.errorText = nil
-            self.swarmEnabled = false
-            self.resetSwarmProgress()
-            self.invalidateHistoryAfterTransportEvent(evt)
-            self.invalidateRunSnapshots()
-            self.clearPendingRuns()
-            self.invalidateIncompleteLiveRunUsage()
-            self.clearStreamingActivity()
-            let context = self.beginHistoryRequest()
-            let recoveryID = UUID()
-            self.pendingTransportRecoveryID = recoveryID
-            return Task {
-                let history = await self.refreshHistoryAfterRun(historyRequest: context)
-                await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
-            }
+            return self.handleTransportRecoveryEvent(evt)
         }
         return nil
+    }
+
+    private func handleTransportRecoveryEvent(_ evt: OpenClawChatTransportEvent) -> Task<Void, Never> {
+        self.forgetActivityChildrenOnRouteChange(evt)
+        self.resetSessionPresence()
+        self.resetSessionParticipation()
+        self.resetSessionReactions()
+        self.invalidateSessionMetadataReadiness()
+        self.syncSessionReactions(refreshMetadata: true)
+        self.cancelHistoryInvalidationRefresh()
+        self.invalidateModelChoices()
+        self.sourcePreviewState.invalidate()
+        self.invalidateAgentCatalog(clear: true)
+        switch evt {
+        case .routeChanged, .reconnected:
+            #if os(iOS)
+            self.pendingRewind = nil
+            self.appliedRewindRevision = nil
+            #endif
+            self.messages = self.messages.map(\.retiringPrivateCommandDisplay)
+            self.resetSessionPullRequests()
+            self.questionAttentionOwnerID = UUID()
+            self.outboxRestoreEvidence.connectionHistoryFloor = self.lastIssuedHistoryRequestID
+            self.applyProgressCard(nil)
+            // A gap keeps its connection, so a settled run failure stays visible.
+            self.errorText = nil
+        default: break
+        }
+        // Apple transports publish replacement sockets through either event.
+        // Old known-absent state must not authorize legacy plans on the new Gateway.
+        self.progressCardStoreAvailable = nil
+        self.invalidateProgressCardTarget()
+        // A sequence gap also needs a fresh watch, but does not change the owner.
+        self.pullRequestWatch.key = nil
+        self.modelAvailabilityIsSessionScoped = false
+        self.invalidateComposerCapabilities()
+        self.swarmEnabled = false
+        self.resetSwarmProgress()
+        self.invalidateHistoryAfterTransportEvent(evt)
+        self.invalidateRunSnapshots()
+        if case .seqGap = evt {
+            self.gapReleasedRunIDs.formUnion(self.pendingRuns)
+        } else {
+            self.gapReleasedRunIDs.removeAll()
+        }
+        self.clearPendingRuns()
+        self.invalidateIncompleteLiveRunUsage()
+        self.clearStreamingActivity()
+        let context = self.beginHistoryRequest()
+        let recoveryID = UUID()
+        self.pendingTransportRecoveryID = recoveryID
+        return Task {
+            let history = await self.refreshHistoryAfterRun(historyRequest: context)
+            await self.finishTransportRecovery(recoveryID, session: context.session, history: history)
+        }
     }
 
     private func handleTransportHealth(_ ok: Bool) {
@@ -662,6 +672,7 @@ extension OpenClawChatViewModel {
                 includeAdvertisedRuns: false)
             : nil
         let ownsTerminalRun = terminalRunID.map { self.pendingRuns.contains($0) } == true
+        let releasedByGap = isTerminal && explicitRunID.map { self.gapReleasedRunIDs.remove($0) != nil } == true
         let settlesAdvertisedRun = matchesCurrentSession && explicitRunID.map {
             self.activeSessionRunIDs.contains($0)
         } == true
@@ -687,6 +698,9 @@ extension OpenClawChatViewModel {
             // Another client's completion refreshes durable history, but cannot
             // erase singleton activity owned by this client's selected run.
             if isTerminal {
+                if releasedByGap, chat.state == "error", let explicitRunID {
+                    self.presentRunFailure(chat, runID: explicitRunID)
+                }
                 if self.liveLocalRunIDs.isEmpty {
                     self.updateStreamingAssistantText(nil)
                     self.turnToolCallsById = [:]
@@ -699,16 +713,7 @@ extension OpenClawChatViewModel {
         }
 
         guard isTerminal, let terminalRunID else { return nil }
-        if chat.state == "error" {
-            chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
-            #if os(iOS)
-            if !self.postRunBlockingFailure(chat) {
-                self.errorText = String(localized: "Couldn’t finish the reply.")
-            }
-            #else
-            self.errorText = String(localized: "Couldn’t finish the reply.")
-            #endif
-        }
+        if chat.state == "error" { self.presentRunFailure(chat, runID: terminalRunID) }
         let hapticEvent: OpenClawChatHaptics.Event? = switch chat.state {
         case "final": .runCompleted
         case "error": .runFailed
@@ -719,6 +724,15 @@ extension OpenClawChatViewModel {
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
         return self.clearStreamingActivityAfterHistory(context)
+    }
+
+    private func presentRunFailure(_ chat: OpenClawChatEventPayload, runID: String) {
+        chatUILogger.error("chat run failed: \(chat.errorMessage ?? "no message", privacy: .public)")
+        #if os(iOS)
+        if !self.postRunBlockingFailure(chat) { self.showFailedReply(runID: runID) }
+        #else
+        self.errorText = String(localized: "Couldn’t finish the reply.")
+        #endif
     }
 
     /// A lifecycle failure already settled this client's run; its later chat error only adds the cause.
@@ -735,6 +749,8 @@ extension OpenClawChatViewModel {
     /// Posts the strip line for a failure that blocks the next message; false when the failure has none.
     private func postRunBlockingFailure(_ chat: OpenClawChatEventPayload) -> Bool {
         guard let failure = ChatRunBlockingFailure(chat) else { return false }
+        self.statusStrip.clear(ChatRunFailure.stripID)
+        self.statusStrip.clear(ChatRunFailure.receiptStripID)
         self.statusStrip.post(failure.status { [weak self] in
             guard let self, await self.refreshHistoryAfterRun().applied else { return }
             self.statusStrip.clear(ChatRunBlockingFailure.stripID)
@@ -1191,7 +1207,15 @@ extension OpenClawChatViewModel {
 
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         if !interrupted, isFailure || aborted {
+            #if os(iOS)
+            if aborted {
+                self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: true)
+            } else {
+                self.showFailedReply(runID: evt.runId)
+            }
+            #else
             self.errorText = Self.agentLifecycleErrorMessage(evt, aborted: aborted)
+            #endif
         }
         let context = self.beginHistoryRequest()
         self.applyDeferredExternalStateIfReady()
@@ -1315,7 +1339,11 @@ extension OpenClawChatViewModel {
                 return false
             }
             chatUILogger.error("chat run failed: \(message, privacy: .public)")
+            #if os(iOS)
+            self.showFailedReply(runID: runId)
+            #else
             self.errorText = String(localized: "Couldn’t finish the reply.")
+            #endif
             self.retirePendingRun(runId, hapticEvent: .runFailed)
             self.clearStreamingActivity()
             return false
@@ -1516,10 +1544,7 @@ extension OpenClawChatViewModel {
                                 cancelledRunIDs: payload.cancelledInputRunIDs.intersection(inputRunIDs))
                             return (payload, incoming)
                         })
-                    if result.cancelled {
-                        self.applyTransportHealth(false)
-                        return
-                    }
+                    if result.cancelled { return }
                 } else {
                     let payload = try await routeLease.requestHistory(
                         sessionKey: target.deliverySessionKey,
@@ -1534,7 +1559,6 @@ extension OpenClawChatViewModel {
             } catch is CancellationError {
                 // The gateway route changed during confirmation. Keep every
                 // unconfirmed row durable for a later matching reconnect.
-                applyTransportHealth(false)
                 return
             } catch {
                 self.logDiagnostic(

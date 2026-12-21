@@ -63,7 +63,7 @@ export function resolveXaiSpeechResponseFormat(
   target: SpeechSynthesisTarget | undefined,
   configuredFormat?: XaiSpeechResponseFormat,
 ): XaiSpeechResponseFormat {
-  return target === "voice-note" ? "mp3" : (configuredFormat ?? "mp3");
+  return target === "voice-note" ? "mp3" : (configuredFormat ?? XAI_SPEECH_DEFAULTS.outputFormat);
 }
 
 export function xaiSpeechResponseFormatToFileExtension(

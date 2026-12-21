@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
+  AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH,
   OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS,
   OPENAI_REALTIME_DEFAULT_MODEL,
@@ -19,6 +20,7 @@ import {
   buildOpenAIRealtimeTurnDetectionConfig,
   normalizeOpenAIRealtimeTools,
   parsePlaybackMarkSequence,
+  resolveOpenAIRealtimeAutoResponse,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
 } from "./realtime-voice-session-policy.js";
@@ -164,7 +166,7 @@ export abstract class OpenAIRealtimeProtocol {
         input_audio_format: format,
         output_audio_format: format,
         input_audio_transcription: {
-          model: cfg.inputTranscriptionModel ?? "whisper-1",
+          model: cfg.inputTranscriptionModel ?? AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
           ...(cfg.language ? { language: cfg.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig(cfg),
@@ -359,7 +361,10 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   protected suppressAutoRespondForManualResponse(): void {
-    if (this.config.autoRespondToAudio === false || this.autoRespondSuppressedForManualResponse) {
+    const autoRespond =
+      this.config.gaSessionPolicy?.audio.input.turn_detection.create_response ??
+      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio);
+    if (!autoRespond || this.autoRespondSuppressedForManualResponse) {
       return;
     }
     this.autoRespondSuppressedForManualResponse = true;

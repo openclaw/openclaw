@@ -273,7 +273,7 @@ defineDiscordVoiceTests(
             );
             const result = await tool.execute("voice-non-owner-" + name, {});
             expect(result.details).toMatchObject({ gated: true });
-            expect(JSON.stringify(result.content)).toContain(`I did not run ${name}.`);
+            expect(JSON.stringify(result.content)).toContain(`OpenClaw did not run ${name}.`);
           }
         }
       },
@@ -623,7 +623,7 @@ defineDiscordVoiceTests(
           voice: { enabled: true, mode: "stt-tts" },
           groupPolicy: "allowlist",
           guilds: {
-            "guild-one": {
+            g1: {
               channels: {
                 "*": {
                   users: ["discord:u-owner"],

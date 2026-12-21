@@ -109,7 +109,7 @@ const verificationSchema = Type.Object(
       ),
       { maxItems: 12 },
     ),
-    unanswered: Type.Array(Type.String({ maxLength: 500 }), { maxItems: 8 }),
+    unanswered: Type.Array(Type.String(), { maxItems: 8 }),
   },
   { additionalProperties: false },
 );

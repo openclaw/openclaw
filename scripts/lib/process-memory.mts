@@ -156,13 +156,17 @@ function relativeCgroupPath(mountRoot: string, cgroupPath: string) {
 
 export function readProcessCgroupV2Snapshot(
   params: MemoryLimitParams = {},
-  options: { includeMemoryDetails?: boolean } = {},
+  options: { includeMemoryDetails?: boolean; requireFullHierarchy?: boolean } = {},
 ) {
   if ((params.platform ?? process.platform) !== "linux") {
     return null;
   }
   const resolved = resolveCgroupMemoryLimitPaths(params);
-  if (!resolved.sawObservedV2Mapping || resolved.sawUnresolvedCgroupLimit) {
+  if (
+    !resolved.sawObservedV2Mapping ||
+    resolved.sawUnresolvedCgroupLimit ||
+    (options.requireFullHierarchy && !resolved.sawObservedFullV2Hierarchy)
+  ) {
     return null;
   }
   const directories = new Set(
@@ -259,6 +263,7 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
   const mounts = resolveCgroupMountPoints(params);
   let sawMemoryRecord = false;
   let sawObservedV2Mapping = false;
+  let sawObservedFullV2Hierarchy = false;
   let sawObservedV2Root = false;
   let sawUnreadableV1HierarchyMetadata = false;
   let sawV1MemoryRecord = false;
@@ -276,6 +281,10 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
         cgroupPath === "/" && mounts.unified.some((mount) => mount.observed && mount.root === "/");
       const resolved = addHierarchy(mounts.unified, CGROUP_V2_MEMORY_LIMIT_FILES, cgroupPath);
       sawObservedV2Mapping ||= resolved.addedObservedPath;
+      sawObservedFullV2Hierarchy ||=
+        resolved.addedObservedPath &&
+        cgroupPath.startsWith("/") &&
+        mounts.unified.some((mount) => mount.observed && mount.root === "/");
       sawUnresolvedCgroupLimit ||= !resolved.added;
     } else if (controllers.split(",").includes("memory")) {
       sawMemoryRecord = true;
@@ -303,6 +312,7 @@ function resolveCgroupMemoryLimitPaths(params: MemoryLimitParams = {}) {
     cgroupRecordReadFailed,
     sawMemoryRecord,
     sawObservedV2Mapping,
+    sawObservedFullV2Hierarchy,
     sawObservedUnconstrainedV2Root: sawObservedV2Root && !sawV1MemoryRecord,
     sawUnresolvedCgroupLimit,
     sawUnreadableV1HierarchyMetadata,

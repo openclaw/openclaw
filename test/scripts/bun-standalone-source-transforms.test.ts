@@ -423,6 +423,11 @@ export default defineBundledChannelSetupEntry({ plugin: { specifier: "./runtime.
         config: { plugins: [{ name: "unknown", buildStart() {} }] },
       }),
     ).rejects.toThrow("unknown.buildStart");
+    await expect(
+      classifyStandaloneSourcePlugins({
+        plugins: [{ name: "openclaw:worker-deploy", buildEnd() {} }],
+      }),
+    ).rejects.toThrow("openclaw:worker-deploy.buildEnd");
     const deferred = await adapter.transform({
       filename: "main.ts",
       contents: "",

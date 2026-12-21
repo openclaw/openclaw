@@ -2,6 +2,7 @@
   "id": "voice-call",
   "categories": ["voice"],
   "doctorContract": {
+    "configRepair": true,
     "resolveSessionStoreAgentIds": true,
     "stateMigrations": [{ "id": "voice-call-calls-jsonl-to-plugin-state" }, { "id": "voice-call-sqlite-schema" }]
   },

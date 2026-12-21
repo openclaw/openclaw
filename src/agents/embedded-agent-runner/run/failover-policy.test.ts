@@ -93,6 +93,32 @@ describe("resolveRunFailoverDecision", () => {
       fallback("timeout"),
     ],
     [{ failoverFailure: true, failoverReason: "format" }, surface("format")],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+      },
+      fallback("format"),
+    ],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+        fallbackConfigured: false,
+      },
+      surface("format"),
+    ],
+    [
+      {
+        failoverFailure: true,
+        failoverReason: "format",
+        failoverCode: "unsupported_service_tier",
+        signalOwnedInterruption: true,
+      },
+      surface("format"),
+    ],
     [{ failoverFailure: true, failoverReason: "tls_certificate" }, fallback("tls_certificate")],
     [{ failoverFailure: true, failoverReason: "route_unavailable" }, fallback("route_unavailable")],
     [

@@ -1,7 +1,10 @@
-import { unlink } from "node:fs/promises";
+import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import {
+  createNoisyPngBuffer,
+  createSolidPngBuffer,
+} from "../../../test/helpers/image-fixtures.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import {
@@ -11,18 +14,21 @@ import {
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { resolveCliAssistantRows } from "./assistant-identity.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
-import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
+import { collectCliNativeReplies, persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -59,13 +65,29 @@ function screenshotMedia(ids: string[]) {
 const forkAt = it.for([
   "reply",
   "reply with caption",
+  "native trailing thinking",
+  "reply with stopped screenshot",
+  "reply with image-only stopped screenshot",
+  "reply with stopped screenshot image budget",
+  "reply with stopped screenshot byte budget",
   "compaction summary",
   "summary at reset",
 ] as const);
 
 forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFinished }) => {
   const captioned = scenario === "reply with caption";
-  const checkpoint = captioned ? "reply" : scenario;
+  const trailingThinking = scenario === "native trailing thinking";
+  const imageOnly = scenario === "reply with image-only stopped screenshot";
+  const byteBudget = scenario === "reply with stopped screenshot byte budget";
+  const imageBudget = scenario === "reply with stopped screenshot image budget" || byteBudget;
+  const stoppedImageCount = imageBudget
+    ? byteBudget
+      ? 2
+      : 8
+    : scenario === "reply with stopped screenshot" || imageOnly
+      ? 1
+      : 0;
+  const checkpoint = captioned || trailingThinking || stoppedImageCount ? "reply" : scenario;
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   onTestFinished(() => {
@@ -77,7 +99,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     resumeArgs: ["--resume", "{sessionId}"],
   });
   onTestFinished(closePluginTestAdmissions);
-  const native = { sessionId: "native-parent", resumeCheckpointId: "completed-checkpoint" };
+  const native = {
+    sessionId: "native-parent",
+    resumeCheckpointId: trailingThinking ? "held-thinking" : "completed-checkpoint",
+  };
   const parent = {
     agentId: "main",
     sessionKey: "agent:main:parent",
@@ -90,19 +115,69 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     cliSessionBindings: { "claude-cli": native },
   };
   await upsertSessionEntryCore(parent, parentEntry);
-  const appendUser = (text: string, idempotencyKey?: string) => {
-    const message = { ...makeUserMessage(text, Date.now()), idempotencyKey };
+  const appendUser = (text: string, idempotencyKey?: string, imageIds: string[] = []) => {
+    const message = {
+      ...makeUserMessage(text, Date.now()),
+      idempotencyKey,
+      ...(imageIds.length > 0 && { __openclaw: screenshotMedia(imageIds) }),
+    };
     return SessionManager.appendMessageToTranscriptAsync(parent, message);
   };
   await appendUser("already at checkpoint");
-  const seed = await persistCliAssistantTranscript({
-    runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
-    text: "saved anchor",
-    modelId: "sonnet",
-    stopReason: "stop",
-    nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
-  });
-  assert(seed.owned);
+  if (trailingThinking) {
+    const runParams = { ...context.params, ...parent, persistAssistantTranscript: true };
+    const collector = collectCliNativeReplies(runParams, context.modelId);
+    const parser = createClaudeParser(collector.callbacks);
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      type: "assistant",
+      session_id: native.sessionId,
+      uuid,
+      message: { id: "parent-response", content, stop_reason: null },
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("held-a", [{ type: "text", text: "saved anchor one" }]),
+        snapshot("held-b", [{ type: "text", text: "saved anchor two" }]),
+        snapshot("held-thinking", [
+          { type: "thinking", thinking: "Internal.", signature: "fixture" },
+        ]),
+        {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "saved anchor onesaved anchor two",
+          session_id: native.sessionId,
+          terminal_reason: "completed",
+        },
+      ),
+    );
+    parser.finish();
+    const output = parser.getOutput();
+    assert(output);
+    expect(output.resumeCheckpointId).toBe("held-thinking");
+    const seed = await persistCliAssistantTranscript({
+      runParams,
+      ...resolveCliAssistantRows({
+        output,
+        finalMessageText: output.text,
+        cliSessionId: native.sessionId,
+        nativeReplies: collector.replies.values(),
+        sourceReplyWasDelivered: false,
+      }),
+      modelId: context.modelId,
+      stopReason: "stop",
+    });
+    assert(seed.owned);
+  } else {
+    const seed = await persistCliAssistantTranscript({
+      runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
+      text: "saved anchor",
+      modelId: "sonnet",
+      stopReason: "stop",
+      nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
+    });
+    assert(seed.owned);
+  }
   if (checkpoint !== "reply") {
     await appendUser("before compaction", "old-stop:user");
     const before = await appendInjectedAssistantMessageToTranscript({
@@ -128,7 +203,19 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     assert(saved?.cliSessionBindings?.["claude-cli"]?.resumeCheckpointId === "summary-checkpoint");
     parentEntry = saved;
   }
-  await appendUser("Remember STOPPED-123", "stopped:user");
+  const stoppedPngs = Array.from({ length: stoppedImageCount }, (_, index) =>
+    byteBudget && index === 0
+      ? createNoisyPngBuffer(960, 960)
+      : createSolidPngBuffer(1, 1, { r: 0, g: index * 20, b: 255 }),
+  );
+  const stoppedImages = await Promise.all(
+    stoppedPngs.map((png) => saveMediaBuffer(png, "image/png")),
+  );
+  await appendUser(
+    imageOnly ? "" : "Remember STOPPED-123",
+    "stopped:user",
+    stoppedImages.map((image) => image.id),
+  );
   const partial = await appendInjectedAssistantMessageToTranscript({
     ...parent,
     message: "BEGIN-FABLE" + "```x".repeat(748),
@@ -149,17 +236,36 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     stopReason: "stop",
   });
   assert(other.owned);
-  const png = createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
+  const png = byteBudget
+    ? createNoisyPngBuffer(961, 960)
+    : createSolidPngBuffer(1, 1, { r: 255, g: 0, b: 0 });
   const middlePng = createSolidPngBuffer(1, 1, { r: 0, g: 255, b: 0 });
-  const middle = checkpoint === "reply" ? await saveMediaBuffer(middlePng, "image/png") : undefined;
+  const middle =
+    checkpoint === "reply" && (!stoppedImageCount || imageBudget)
+      ? await saveMediaBuffer(middlePng, "image/png")
+      : undefined;
+  const saved = middle ? await saveMediaBuffer(png, "image/png") : undefined;
   let requesterId: string | undefined;
-  if (middle) {
-    const saved = await saveMediaBuffer(png, "image/png");
+  if (middle && saved) {
     const message = {
       ...makeUserMessage(captioned ? openingRequest : "", Date.now()),
+      ...(captioned && { idempotencyKey: "captioned-stop:user" }),
       __openclaw: screenshotMedia(captioned ? [saved.id, middle.id] : [saved.id]),
     };
     requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
+    const correction = {
+      ...makeUserMessage("Use only the screenshot immediately before this message", Date.now()),
+      __openclaw: { steerTargetRunId: context.params.runId },
+    };
+    await SessionManager.appendMessageToTranscriptAsync(parent, correction);
+    if (captioned) {
+      const stopped = await appendInjectedAssistantMessageToTranscript({
+        ...parent,
+        message: "Stopped screenshot reply",
+        abortMeta: { aborted: true, origin: "rpc", runId: "captioned-stop" },
+      });
+      assert(stopped.ok);
+    }
   }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
@@ -186,20 +292,30 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   };
   context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
   const load = (
-    rawTranscriptReseedReason: "session-expired" | "auth-unknown",
+    rawTranscriptReseedReason: "session-expired" | "auth-unknown" | "missing-transcript",
     resumeCheckpointId = binding.resumeCheckpointId,
   ) =>
     loadCliSessionPromptContext({
       ...context.params,
-      nativeSessionId: binding.sessionId,
+      nativeSessionId:
+        rawTranscriptReseedReason === "missing-transcript" ? undefined : binding.sessionId,
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
+      allowRawTranscriptReseed: true,
+      forkRequesterUserEntryId: imageBudget ? requesterId : undefined,
+      forkImageInput: stoppedImageCount ? { workspaceDir: dir } : undefined,
+      userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+        target: { ...target, sessionEntry: undefined },
+        input: { text: context.params.prompt },
+      }),
       tools: [{ name: "sessions_history" }],
     });
   expect((await load("auth-unknown")).resumeContext).toBeUndefined();
   expect((await load("session-expired", "missing-checkpoint")).resumeContext).toBeUndefined();
   const history = await load("session-expired");
   context.resumeContext = history.resumeContext;
+  context.forkImages = history.forkImages;
+  context.forkImageSources = history.forkImageSources;
   context.promptContext = {
     prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
       ...history,
@@ -219,7 +335,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     yield SUCCESS_RESULT;
   });
   context.executionTarget = { kind: "plugin", execute };
-  await executePreparedCliRun(context, binding.sessionId);
+  await executePreparedCliRun(context, binding.sessionId, { forkImages: history.forkImages });
   const request = execute.mock.calls[0]?.[0];
   assert(request);
   const args = [...request.args];
@@ -229,7 +345,24 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     checkpoint === "reply" ? native.resumeCheckpointId : "summary-checkpoint",
   );
   expect(request.prompt).toBe("What was stopped?");
-  expect(request.promptContext?.prependContext ?? "").toContain("Remember STOPPED-123");
+  expect(request.promptContext?.prependContext ?? "").toContain(
+    imageOnly ? "[Image attachment]" : "Remember STOPPED-123",
+  );
+  const expectStoppedImages = (input: CliBackendExecuteContextV2 | undefined) => {
+    const expected = imageBudget ? [png, ...stoppedPngs.slice(byteBudget ? 1 : 0, 7)] : stoppedPngs;
+    expect(
+      input?.promptContext?.forkInputImages?.map((image) =>
+        sha256Hex(Buffer.from(image.data, "base64")),
+      ),
+    ).toEqual(expected.map((image) => sha256Hex(image)));
+    const imageNumbers = byteBudget ? "3, 2" : imageBudget ? "9, 1, 2, 3, 4, 5, 6, 7" : "1";
+    expect(input?.promptContext?.appendContext).toContain(
+      `Attached screenshots in order: ${imageNumbers}.`,
+    );
+  };
+  if (stoppedImageCount) {
+    expectStoppedImages(request);
+  }
   expect(request.promptContext?.prependContext).toContain("BEGIN-FABLE");
   const quoted = request.promptContext?.prependContext ?? "";
   const partialText: unknown = JSON.parse(
@@ -249,8 +382,90 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   expect(request.promptContext?.prependContext).not.toMatch(
     /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction/,
   );
+  const retry = (code?: string, reason: "session_expired" | "timeout" = "session_expired") =>
+    runCliRecovery({
+      context,
+      executeAttempt: async (sessionId, options) => {
+        if (sessionId) {
+          throw new FailoverError("cannot resume fork", { reason, code });
+        }
+        return executePreparedCliRun(
+          {
+            ...context,
+            params: {
+              ...context.params,
+              forkCliSessionOnResume: options?.forkCliSessionOnResume,
+              cliSessionResumeAt: options?.resumeAt,
+            },
+          },
+          sessionId,
+          { ...options, forkImages: context.forkImages },
+        );
+      },
+      finishAttempt: async () => ({ meta: { durationMs: 0 } }),
+      finishDeliveredFailure: async () => undefined,
+      onTerminalFailure: async () => {},
+    });
+  if (stoppedImageCount) {
+    Object.assign(
+      context,
+      history,
+      await prepareCliSessionHistoryInput({
+        messages: history.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    await retry();
+    expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
+    expectStoppedImages(execute.mock.lastCall?.[0]);
+    const fresh = await load("missing-transcript");
+    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "missing-transcript" };
+    Object.assign(
+      context,
+      fresh,
+      await prepareCliSessionHistoryInput({
+        messages: fresh.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    context.promptContext = {
+      prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
+        ...fresh,
+        privateContext: true,
+      }).prependContext,
+    };
+    context.params.cliSessionResumeAt = undefined;
+    await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
+    const freshRequest = execute.mock.lastCall?.[0];
+    expect(freshRequest?.args).not.toContain("--resume");
+    if (imageBudget) {
+      expect(
+        freshRequest?.promptContext?.forkInputImages?.map((image) =>
+          sha256Hex(Buffer.from(image.data, "base64")),
+        ),
+      ).toEqual([sha256Hex(png)]);
+      expect(freshRequest?.promptContext?.appendContext).toContain(
+        "Attached screenshots in order: 1.",
+      );
+    } else {
+      expectStoppedImages(freshRequest);
+    }
+    return;
+  }
   if (requesterId) {
     assert(middle);
+    assert(saved);
+    rememberCliForkRequester(
+      {
+        agentId: target.agentId,
+        canonicalKey: target.sessionKey,
+        readSource: { agentId: target.agentId, path: target.storePath },
+      },
+      target,
+      { userEntryId: requesterId, run: context.params.admittedRunContext.operationalRunInstance },
+    );
     const middleImage = {
       type: "image",
       mimeType: "image/png",
@@ -314,35 +529,29 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       expect(opening.resumeContext).toContain("[Image attachment]");
     }
     const rejected = await fresh("session-expired", target, requesterId, binding.sessionId);
-    Object.assign(context, rejected);
-    context.openClawHistoryPrompt = context.params.prompt;
-    const retry = (code?: string) =>
-      runCliRecovery({
-        context,
-        executeAttempt: async (sessionId, options) => {
-          if (sessionId) {
-            throw new FailoverError("cannot resume fork", { reason: "session_expired", code });
-          }
-          return executePreparedCliRun(
-            {
-              ...context,
-              params: {
-                ...context.params,
-                forkCliSessionOnResume: options?.forkCliSessionOnResume,
-                cliSessionResumeAt: options?.resumeAt,
-              },
-            },
-            sessionId,
-            { ...options, forkImages: rejected.forkImages },
-          );
-        },
-        finishAttempt: async () => ({ meta: { durationMs: 0 } }),
-        finishDeliveredFailure: async () => undefined,
-        onTerminalFailure: async () => {},
-      });
-    for (const code of ["cli_resume_at_unsupported", undefined]) {
-      await retry(code);
+    Object.assign(
+      context,
+      rejected,
+      await prepareCliSessionHistoryInput({
+        messages: rejected.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    for (const [code, reason] of [
+      ["cli_resume_at_unsupported", "session_expired"],
+      [undefined, "session_expired"],
+      ["cli_no_output_timeout", "timeout"],
+    ] as const) {
+      await retry(code, reason);
       const replacement = execute.mock.calls.at(-1)?.[0];
+      const imageReference = rejected.freshForkImageContext?.match(/\[Image message \d+\]/u)?.[0];
+      assert(imageReference);
+      expect(replacement?.prompt.indexOf(imageReference)).toBeGreaterThanOrEqual(0);
+      expect(replacement?.prompt.indexOf(imageReference)).toBeLessThan(
+        replacement?.prompt.indexOf("Use only the screenshot immediately before this message") ??
+          -1,
+      );
       expect(replacement?.promptContext?.forkInputImages).toEqual(opening.forkImages);
       expect(replacement?.promptContext?.prependContext).toContain(
         captioned ? '"images":[1,2]' : '"images":[1]',
@@ -354,6 +563,37 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         /STOPPED-123|BEGIN-FABLE|unrelated queued input/,
       );
     }
+    await Promise.all([unlink(saved.path), unlink(middle.path)]);
+    const unavailable = await fresh("session-expired", target, requesterId, binding.sessionId);
+    const unavailablePrompt = "Read the unavailable screenshots";
+    await executePreparedCliRun(
+      {
+        ...context,
+        ...unavailable,
+        ...(await prepareCliSessionHistoryInput({
+          messages: unavailable.reseedMessages,
+          prompt: unavailablePrompt,
+          workspaceDir: dir,
+        })),
+        params: {
+          ...context.params,
+          prompt: unavailablePrompt,
+          cliSessionResumeAt: undefined,
+          forkCliSessionOnResume: false,
+        },
+      },
+      undefined,
+      { forkImages: unavailable.forkImages },
+    );
+    const unavailableRequest = execute.mock.lastCall?.[0];
+    expect(unavailableRequest?.promptContext?.appendContext).toContain(
+      "Attached screenshots in order: none.",
+    );
+    expect(unavailableRequest?.promptContext?.prependContext).toContain("[Image message ");
+    if (captioned) {
+      expectOpeningRequest(unavailableRequest);
+    }
+    await Promise.all([writeFile(saved.path, png), writeFile(middle.path, middlePng)]);
     assert(rejected.freshForkImageContext);
     context.openClawHistoryPrompt = rejected.freshForkImageContext;
     context.beforeModelRequest = async ({ prompt }) => ({ prompt });
@@ -380,7 +620,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     const steerPng = createSolidPngBuffer(1, 1, { r: 0, g: 0, b: 255 });
     const run = context.params.admittedRunContext.operationalRunInstance;
     for (const steerTargetRunId of ["another-run", run.runId]) {
-      const saved = await saveMediaBuffer(
+      const steerImage = await saveMediaBuffer(
         steerTargetRunId === run.runId ? steerPng : png,
         "image/png",
       );
@@ -389,7 +629,9 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
         __openclaw: {
           steerTargetRunId,
           ...screenshotMedia(
-            !captioned && steerTargetRunId === run.runId ? [middle.id, saved.id] : [saved.id],
+            !captioned && steerTargetRunId === run.runId
+              ? [middle.id, steerImage.id]
+              : [steerImage.id],
           ),
         },
       };
@@ -436,7 +678,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       captioned ? "Attached screenshots in order: 1, 2." : "Attached screenshots in order: 1.",
     );
     const inherited = await fresh("message-policy", leaf, taskId);
-    expect(inherited.forkImages).toEqual([...opening.forkImages, ...steered]);
+    expect(inherited.forkImages).toEqual([...steered, ...opening.forkImages]);
     expect(inherited.reseedMessages.slice(-2)).toMatchObject([
       { content: "[Image message 2]" },
       { content: "Use the revised design" },
@@ -456,6 +698,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     expect(quotedImages.map(({ content }) => content).join("").length).toBeLessThanOrEqual(
       12 * 1024,
     );
+    if (captioned) {
+      for (const sent of [opening.forkImages.slice(0, 1), []]) {
+        await executePreparedCliRun(context, undefined, { forkImages: sent });
+        expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual(sent);
+        expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+      }
+    }
     const checkpointOpening = await loadCliSessionPromptContext({
       ...context.params,
       nativeSessionId: binding.sessionId,
@@ -469,10 +718,14 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       forkImages: checkpointOpening.forkImages,
     });
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([
-      ...opening.forkImages,
       ...steered,
+      ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
+    expect(execute.mock.lastCall?.[0].args).toContain("--resume");
+    expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, binding.sessionId, {
       forkImages: checkpointOpening.forkImages,
@@ -496,10 +749,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     );
     const sent = execute.mock.lastCall?.[0].promptContext;
     expect(sent?.forkInputImages?.map((image) => image.data)).toEqual(
-      [png, steerPng].map((image) => image.toString("base64")),
+      [steerPng, png].map((image) => image.toString("base64")),
     );
     expect(sent?.prependContext).toContain(captions);
-    expect(sent?.appendContext).toContain("Attached screenshots in order: 1, 3.");
+    expect(sent?.appendContext).toContain("Attached screenshots in order: 3, 1.");
   }
   expect(quoted.match(/old stopped reply/gu) ?? []).toHaveLength(
     checkpoint === "compaction summary" ? 1 : 0,

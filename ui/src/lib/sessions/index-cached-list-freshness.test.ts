@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -41,17 +42,15 @@ const background: GatewaySessionRow = {
 };
 
 function emitRuntime(harness: ReturnType<typeof createGatewayHarness>, session: GatewaySessionRow) {
-  harness.emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  harness.emitEvent(
+    gatewayEventFrame("sessions.changed", {
       agentId: "main",
       reason: "run-capacity",
       session,
       ancestorSessions: [],
       ts: session.snapshotAt,
-    },
-  });
+    }),
+  );
 }
 
 it("orders runtime events and cached list pages by their sampling clock", async () => {
@@ -203,185 +202,236 @@ it.each(["disconnects", "replaces the client"] as const)(
   },
 );
 
-it.each([
-  [200, 300],
-  [300, 200],
-])(
-  "keeps child membership scoped with roster and Active snapshots %i and %i",
-  async (rosterAt, activeAt) => {
-    const roster = {
-      source: "agent-roster" as const,
-      archivedFilter: "all" as const,
-      limit: 300,
-      backgroundOnly: true,
-    };
-    const active = ["agent:main:active"];
-    const all = [...active, "agent:main:archived"];
-    let page = sessionsResult([{ ...background, childSessions: active }]);
-    const { sessions } = setup(async () => structuredClone(page));
-    const stop = sessions.subscribeList(roster, () => {});
-    try {
+const active = ["agent:main:active"];
+const all = [...active, "agent:main:archived"];
+const roster = {
+  source: "agent-roster",
+  archivedFilter: "all",
+  limit: 300,
+  backgroundOnly: true,
+} as const;
+const parent = (
+  snapshotAt: number,
+  childSessions?: string[],
+  label?: string,
+): GatewaySessionRow => ({
+  ...background,
+  snapshotAt,
+  ...(childSessions && { childSessions }),
+  ...(label && { label }),
+});
+
+async function sidebar(initial = parent(100, active)) {
+  let page = initial;
+  const h = setup(async () => sessionsResult([structuredClone(page)]));
+  const { sessions } = h;
+  const read = async (row: GatewaySessionRow, full = false) => {
+    page = row;
+    if (full) {
+      await sessions.refreshList({ ...roster, force: true });
+    } else {
       await sessions.refresh({ agentId: "main", force: true });
-      page = sessionsResult([
-        { ...background, snapshotAt: rosterAt, label: "Renamed", childSessions: all },
-      ]);
-      await sessions.refreshList(roster);
-      expect(sessions.state.result?.sessions[0]).toMatchObject({
-        label: "Renamed",
-        childSessions: active,
-      });
-      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
-      page = sessionsResult([{ ...background, snapshotAt: activeAt }]);
-      await sessions.refresh({ agentId: "main", force: true });
-      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
-      if (activeAt < rosterAt) {
-        expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
-      }
-      expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(all);
-    } finally {
-      stop();
     }
+  };
+  await read(initial);
+  onTestFinished(sessions.subscribeList(roster, () => {}));
+  return {
+    sessions,
+    read,
+    current: () => sessions.state.result!.sessions[0]!,
+    rosterRow: () => sessions.listSnapshot(roster).result!.sessions[0]!,
+    observe: () => {
+      const observer = sessions.observeRow({ key: background.key, agentId: "main" }, () => {});
+      onTestFinished(() => observer.dispose());
+      return observer;
+    },
+    event: (payload: Record<string, unknown>) =>
+      h.emitEvent({ type: "event", event: "sessions.changed", payload }),
+    live: (row: GatewaySessionRow) => emitRuntime(h, row),
+    history: (row: GatewaySessionRow) => sessions.captureReconcile()(row),
+  };
+}
+
+it.each([false, true])(
+  "keeps 200 Active parents stable across 300-row roster reads (clock %s)",
+  async (clock) => {
+    let reads = 0;
+    const { sessions } = setup(async (_method, params) => {
+      const full = isRecord(params) && params.archived === "all";
+      reads++;
+      return sessionsResult(
+        Array.from({ length: full ? 300 : 200 }, (_, i) => ({
+          key: `agent:${i < 200 ? "main" : "other"}:p${i}`,
+          kind: "direct" as const,
+          sessionId: `parent-${i}`,
+          label: `Parent ${i}`,
+          updatedAt: 10,
+          rowMode: "sidebar" as const,
+          ...(clock && { snapshotAt: reads }),
+          childSessions: Array.from(
+            { length: full ? 12 : 1 },
+            (_child, j) => `agent:main:c${i}-${j}`,
+          ),
+        })),
+        reads,
+      );
+    });
+    const query = { ...roster, rowMode: "sidebar" as const };
+    onTestFinished(sessions.subscribeList(query, () => {}));
+    await sessions.refresh({ agentId: "main", force: true });
+    const refresh = () => sessions.refreshList({ ...query, force: true });
+    for (let i = 0; i < 3; i++) {
+      await refresh();
+    }
+    const notify = vi.fn();
+    onTestFinished(sessions.subscribe(notify));
+    const before = reads;
+    let replaced = 0;
+    for (let i = 0; i < 20; i++) {
+      const previous = sessions.state.result!.sessions;
+      await refresh();
+      const next = sessions.state.result!.sessions;
+      replaced += next.filter((row, index) => row !== previous[index]).length;
+      expect(next.length === 200 && next.every((row) => row.childSessions?.length === 1)).toBe(
+        true,
+      );
+      const full = sessions.listSnapshot(query).result!.sessions;
+      expect(full.length === 300 && full.every((row) => row.childSessions?.length === 12)).toBe(
+        true,
+      );
+    }
+    expect({ reads: reads - before, publications: notify.mock.calls.length, replaced }).toEqual({
+      reads: 20,
+      publications: 0,
+      replaced: 0,
+    });
   },
 );
 
-it("accepts live child additions and clears after a broader roster refresh", async () => {
-  const roster = { archivedFilter: "all" as const, limit: 300 };
-  const active = ["agent:main:active"];
-  let page = sessionsResult([{ ...background, childSessions: active }]);
-  const harness = setup(async () => structuredClone(page));
-  const { sessions } = harness;
-  const stop = sessions.subscribeList(roster, () => {});
-  try {
-    await sessions.refresh({ agentId: "main", force: true });
-    page = sessionsResult([
-      { ...background, snapshotAt: 300, childSessions: [...active, "agent:main:archived"] },
-    ]);
-    await sessions.refreshList(roster);
-    emitRuntime(harness, { ...page.sessions[0]!, snapshotAt: 350, label: "Live rename" });
-    expect(sessions.state.result?.sessions[0]).toMatchObject({
-      label: "Live rename",
-      childSessions: active,
-    });
-    const added = [...active, "agent:main:second"];
-    harness.emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
-        agentId: "main",
-        reason: "patch",
-        session: {
-          ...background,
-          key: "agent:main:second",
-          sessionId: "second",
-          snapshotAt: 400,
-          parentSessionKey: background.key,
-          archived: false,
-        },
-        ancestorSessions: [{ ...background, snapshotAt: 400, childSessions: added }],
-        ts: 400,
-      },
-    });
-    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(added);
-    emitRuntime(harness, { ...background, snapshotAt: 500 });
-    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
-  } finally {
-    stop();
-  }
+it("keeps the sidebar move sample with its own child filter in both read orders", async () => {
+  const { read, current, rosterRow } = await sidebar();
+  const sidebarMoves = { added: ["agent:main:archived-move"], removed: [] };
+  await read({ ...parent(200, all), sidebarMoves }, true);
+  expect(current().sidebarMoves).toBeUndefined();
+  expect(rosterRow().sidebarMoves).toEqual(sidebarMoves);
+  await read(parent(300, active));
+  expect(rosterRow().sidebarMoves).toEqual(sidebarMoves);
+  await read(parent(400, all), true);
+  expect(rosterRow().sidebarMoves).toBeUndefined();
 });
 
-it("does not resurrect a child after an empty parent snapshot confirms no links", async () => {
-  const roster = { archivedFilter: "all" as const, limit: 300 };
-  let page = sessionsResult([background]);
-  const harness = setup(async () => structuredClone(page));
-  const { sessions } = harness;
-  const stop = sessions.subscribeList(roster, () => {});
-  try {
+it.each([true, false])(
+  "clears a hidden placement on confirmation before refresh (promotion: %s)",
+  async (promote) => {
+    const row = { ...background, sidebarParentHidden: true };
+    const dest = "agent:main:destination";
+    const { sessions } = setup(async (method) =>
+      method === "sessions.patch"
+        ? {
+            ok: true,
+            key: row.key,
+            path: "",
+            entry: {
+              sessionId: row.sessionId,
+              updatedAt: 101,
+              ...(promote ? { sidebarRoot: true } : { $sidebarParentKey: dest }),
+            },
+          }
+        : sessionsResult([row], 100),
+    );
     await sessions.refresh({ agentId: "main", force: true });
-    page = sessionsResult([
-      { ...background, snapshotAt: 300, childSessions: ["agent:main:archived"] },
-    ]);
-    await sessions.refreshList(roster);
-    emitRuntime(harness, { ...background, snapshotAt: 400 });
-    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: ["agent:main:old"] }]);
-    await sessions.refresh({ agentId: "main", force: true });
-    expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
-  } finally {
-    stop();
-  }
+    const current = () => sessions.state.result!.sessions[0]!;
+    expect(current().sidebarParentHidden).toBe(true);
+    await sessions.patch(row.key, promote ? { sidebarRoot: true } : { sidebarParentKey: dest }, {
+      agentId: "main",
+      expectedSessionId: row.sessionId,
+      deferListRefresh: true,
+    });
+    expect(current()).toMatchObject(promote ? { sidebarRoot: true } : { sidebarParentKey: dest });
+    expect(current().sidebarParentHidden).toBeUndefined();
+  },
+);
+
+it.each([200, 400])(
+  "keeps the Active child sample independent of a roster rename at %i",
+  async (at) => {
+    const { read, current, rosterRow } = await sidebar();
+    await read(parent(at, all, "Renamed"), true);
+    expect(current()).toMatchObject({ label: "Renamed", childSessions: active });
+    expect(rosterRow().childSessions).toEqual(all);
+    await read(parent(300));
+    expect(current().childSessions).toBeUndefined();
+    if (at > 300) {
+      expect(current().label).toBe("Renamed");
+    }
+    expect(rosterRow().childSessions).toEqual(all);
+  },
+);
+
+it("accepts live additions and clears but not archived siblings on a rename", async () => {
+  const { read, live, event, current } = await sidebar();
+  await read(parent(300, all), true);
+  live(parent(350, all, "Live rename"));
+  expect(current()).toMatchObject({ label: "Live rename", childSessions: active });
+  const key = "agent:main:second";
+  const added = [...active, key];
+  event({
+    agentId: "main",
+    reason: "patch",
+    session: {
+      ...background,
+      key,
+      sessionId: "second",
+      snapshotAt: 400,
+      parentSessionKey: background.key,
+      archived: false,
+    },
+    ancestorSessions: [parent(400, added)],
+    ts: 400,
+  });
+  expect(current().childSessions).toEqual(added);
+  live(parent(500));
+  expect(current().childSessions).toBeUndefined();
+});
+
+it("retains an empty confirmation across an older Active read", async () => {
+  const { read, live, current } = await sidebar(parent(100));
+  await read(parent(300, ["agent:main:archived"]), true);
+  live(parent(400));
+  await read(parent(200, active));
+  expect(current().childSessions).toBeUndefined();
 });
 
 it.each([false, true])(
-  "retains the original Active sample through an uncertain rename (observed %s)",
+  "retains Active through an uncertain rename (observed %s)",
   async (observed) => {
-    const active = ["agent:main:active"];
-    let page = sessionsResult([{ ...background, childSessions: active }]);
-    const harness = setup(async () => structuredClone(page));
-    const { sessions } = harness;
-    await sessions.refresh({ agentId: "main", force: true });
-    const observer = observed
-      ? sessions.observeRow({ key: background.key, agentId: "main" }, () => {})
-      : undefined;
-    try {
-      emitRuntime(harness, {
-        ...background,
-        snapshotAt: 300,
-        label: "Renamed",
-        childSessions: [...active, "agent:main:archived"],
-      });
-      expect(sessions.projectRows(sessions.state.result!.sessions)[0]?.childSessions).toEqual(
-        active,
-      );
-      page = sessionsResult([{ ...background, snapshotAt: 200 }]);
-      await sessions.refresh({ agentId: "main", force: true });
-      expect(sessions.state.result?.sessions[0]?.childSessions).toBeUndefined();
-      expect(sessions.state.result?.sessions[0]?.label).toBe("Renamed");
-    } finally {
-      observer?.dispose();
+    const { sessions, observe, live, current, read } = await sidebar();
+    if (observed) {
+      observe();
     }
+    live(parent(300, all, "Renamed"));
+    expect(sessions.projectRows([current()])[0]?.childSessions).toEqual(active);
+    await read(parent(200));
+    expect(current().childSessions).toBeUndefined();
+    expect(current().label).toBe("Renamed");
   },
 );
 
-it("keeps descriptor reads and partial renames from changing either list's child scope", async () => {
-  const active = ["agent:main:active"];
-  const all = [...active, "agent:main:archived"];
-  const roster = { archivedFilter: "all" as const, limit: 300 };
-  let page = sessionsResult([{ ...background, childSessions: active }]);
-  const { sessions, emitEvent } = setup(async () => structuredClone(page));
-  await sessions.refresh({ agentId: "main", force: true });
-  const observer = sessions.observeRow({ key: background.key, agentId: "main" }, () => {});
-  const stop = sessions.subscribeList(roster, () => {});
-  try {
-    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
-    await sessions.refreshList(roster);
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
-        reason: "patch",
-        sessionKey: background.key,
-        sessionId: background.sessionId,
-        label: "Partial",
-        snapshotAt: 300,
-      },
-    });
-    expect(observer.row?.label).toBe("Partial");
-    expect
-      .soft(sessions.projectRows(sessions.listSnapshot(roster).result!.sessions)[0]?.childSessions)
-      .toEqual(all);
-    observer.captureReconcile()({
-      ...background,
-      snapshotAt: 400,
-      childSessions: all,
-      label: "Described",
-    });
-    expect(sessions.state.result?.sessions[0]).toMatchObject({
-      label: "Described",
-      childSessions: active,
-    });
-  } finally {
-    stop();
-    observer.dispose();
-  }
+it("keeps descriptor reads and partial renames scoped", async () => {
+  const { observe, read, event, sessions, current, rosterRow } = await sidebar();
+  const observer = observe();
+  await read(parent(200, all), true);
+  event({
+    reason: "patch",
+    sessionKey: background.key,
+    sessionId: background.sessionId,
+    label: "Partial",
+    snapshotAt: 300,
+  });
+  expect(observer.row?.label).toBe("Partial");
+  expect(sessions.projectRows([rosterRow()])[0]?.childSessions).toEqual(all);
+  observer.captureReconcile()(parent(400, all, "Described"));
+  expect(current()).toMatchObject({ label: "Described", childSessions: active });
 });
 
 it("does not broaden parent links when the selected child is archived", async () => {
@@ -392,61 +442,63 @@ it("does not broaden parent links when the selected child is archived", async ()
   );
   gateway.snapshot.sessionKey = key;
   await sessions.refresh({ agentId: "main", force: true });
-  emitEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: {
+  emitEvent(
+    gatewayEventFrame("sessions.changed", {
       reason: "patch",
       session: { ...child, archived: true, snapshotAt: 200 },
       ancestorSessions: [
         { ...background, snapshotAt: 200, childSessions: [key, "agent:main:archived"] },
       ],
-    },
-  });
+    }),
+  );
   expect(
     sessions.state.result?.sessions.find((row) => row.key === background.key)?.childSessions,
   ).toEqual([]);
   expect(sessions.state.result?.sessions.find((row) => row.key === key)?.archived).toBe(true);
 });
 
-it("preserves Active membership when older and newer chat history arrive", async () => {
-  const active = ["agent:main:active"];
-  const { sessions } = setup(async () =>
-    sessionsResult([{ ...background, snapshotAt: 300, label: "Active", childSessions: active }]),
-  );
-  await sessions.refresh({ agentId: "main", force: true });
-  for (const snapshotAt of [200, 400]) {
-    sessions.captureReconcile()({
-      ...background,
-      snapshotAt,
-      label: "History",
-      childSessions: [...active, "agent:main:archived"],
-    });
-    expect(sessions.state.result?.sessions[0]).toMatchObject({
-      label: snapshotAt === 200 ? "Active" : "History",
-      childSessions: active,
-    });
-  }
+it("keeps Active links and shares only fresh history titles", async () => {
+  const { history, current } = await sidebar(parent(300, active, "Active"));
+  history(parent(200, all, "History"));
+  expect(current()).toMatchObject({ label: "Active", childSessions: active });
+  history(parent(400, all, "History"));
+  expect(current()).toMatchObject({ label: "History", childSessions: active });
 });
 
-it("shares new history links with a loaded All list without changing Active", async () => {
-  const active = ["agent:main:active"];
-  const all = [...active, "agent:main:archived-a"];
-  const roster = { archivedFilter: "all" as const, limit: 300 };
-  let page = sessionsResult([{ ...background, childSessions: active }]);
-  const { sessions } = setup(async () => structuredClone(page));
-  const stop = sessions.subscribeList(roster, () => {});
-  try {
-    await sessions.refresh({ agentId: "main", force: true });
-    page = sessionsResult([{ ...background, snapshotAt: 200, childSessions: all }]);
-    await sessions.refreshList(roster);
-    const added = [...all, "agent:main:archived-b"];
-    sessions.captureReconcile()({ ...background, snapshotAt: 300, childSessions: added });
-    expect(sessions.state.result?.sessions[0]?.childSessions).toEqual(active);
-    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
-    sessions.captureReconcile()({ ...background, snapshotAt: 250, childSessions: all });
-    expect(sessions.listSnapshot(roster).result?.sessions[0]?.childSessions).toEqual(added);
-  } finally {
-    stop();
-  }
+it("shares new history links with All without changing Active", async () => {
+  const { read, history, current, rosterRow } = await sidebar();
+  await read(parent(200, all), true);
+  const added = [...all, "agent:main:archived-b"];
+  history(parent(300, added));
+  expect(current().childSessions).toEqual(active);
+  expect(rosterRow().childSessions).toEqual(added);
+  history(parent(250, all));
+  expect(rosterRow().childSessions).toEqual(added);
+});
+
+it("applies an unclocked rename after a quiet roster read but rejects stale titles", async () => {
+  const { read, current, event } = await sidebar();
+  await read(parent(300, all), true);
+  const patch = { reason: "patch", sessionKey: background.key, sessionId: background.sessionId };
+  event({ ...patch, label: "Fresh" });
+  expect(current().label).toBe("Fresh");
+  event({ ...patch, label: "Stale", snapshotAt: 200 });
+  expect(current().label).toBe("Fresh");
+});
+
+it("keeps a quiet roster sample after the parent leaves All and its run settles", async () => {
+  const running = { ...parent(100, active, "Current"), ...activeRun };
+  const { sessions, read, current } = await sidebar(running);
+  await read({ ...running, snapshotAt: 300, childSessions: all }, true);
+  await read({ ...background, key: "agent:main:other", sessionId: "other" }, true);
+  expect(
+    sessions.reconcileRunTerminal({
+      sessionKeys: [background.key],
+      runId: "new-run",
+      status: "done",
+      endedAt: 10,
+    }),
+  ).toBe(true);
+  await read(parent(200, active, "Stale"));
+  expect(current().label).toBe("Current");
 });

@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -33,7 +34,7 @@ export type ChatBranchesQueryState =
   | { readonly status: "error"; readonly message: string };
 
 type ChatBranchesQueryReceipt = {
-  readonly isCurrent: () => boolean;
+  readonly scopeKey: string;
   readonly query: ChatBranchesQueryState;
 };
 
@@ -61,6 +62,7 @@ type ChatHistoryLoadState =
         promise: Promise<ObservedChatHistoryResult | undefined>;
         startup: boolean;
         deferBranches: boolean;
+        fresh: boolean;
         version: number;
       };
     } & ChatHistoryLoadRequest)
@@ -72,18 +74,23 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deltaCursor?: string;
       sessionId?: string | null;
     }
   | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
 
 type ChatHistoryPaneRequests = {
+  delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
   historyVersion: number;
   branchVersion: number;
   branchQuery: ChatBranchesQueryReceipt | undefined;
+  branchInterest?: string;
+  branchDataScope: string | undefined;
   subscriptionGeneration: number;
   pendingApprovalReplay?: { generation: number; events: Map<string, SessionApprovalEvent> };
   subscriptionReady?: Promise<boolean>;
+  resumeOutboxOnSubscription?: () => void;
   openingSubscription?: { isCurrent: () => boolean; admit: () => void };
   subscriptionError?: string;
   subscriptionRetry?: AbortController;
@@ -116,6 +123,7 @@ export function chatHistoryRequests(owner: object): ChatHistoryPaneRequests {
       historyVersion: 0,
       branchVersion: 0,
       branchQuery: undefined,
+      branchDataScope: undefined,
       subscriptionGeneration: 0,
       syncRetries: new Map(),
       historyLoad: { phase: "idle" },
@@ -299,9 +307,41 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   );
 }
 
+export function getAcceptedChatHistorySessionId(state: ChatState) {
+  const sessionId = state.connected ? getAcceptedPaneHistory(state)?.sessionId : undefined;
+  return sessionId && sessionId === state.currentSessionId ? sessionId : undefined;
+}
+
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function getAcceptedChatRetryTarget(host: ChatState) {
+  const session = getAcceptedChatHistorySession(host);
+  if (
+    !session &&
+    (host.currentSessionId || host.chatMessages.length || !isChatSessionProvenAbsent(host))
+  ) {
+    return undefined;
+  }
+  return {
+    sessionId: session?.sessionId,
+    retryLifecycleRevision: session?.lifecycleRevision ?? null,
+  };
+}
+
+export function reviewedChatRetryMatches(
+  host: ChatState,
+  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
+): boolean {
+  const current = getAcceptedChatRetryTarget(host);
+  return (
+    current !== undefined &&
+    current.sessionId === item.sessionId &&
+    current.retryLifecycleRevision === item.retryLifecycleRevision &&
+    getChatHistoryLoadState(host).phase !== "failed"
+  );
 }
 
 export function isChatSessionProvenAbsent(
@@ -395,6 +435,7 @@ export function resetChatHistoryProjection(
   clearChatPendingInputs(state);
   const requests = chatHistoryRequests(state);
   requests.historyVersion += 1;
+  delete requests.delayedAck;
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
   delete requests.windowReset;

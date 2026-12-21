@@ -1,6 +1,7 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
+import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
 import { accessPageHref, type AccessParams } from "./access-location.ts";
 
@@ -20,7 +21,12 @@ export type AccessHost = {
   readonly signal: AbortSignal;
   redact: (text: string) => string;
   pageHref: (params?: AccessParams) => string;
-  readonly connection: { readonly connected: boolean; readonly canAdmin: boolean };
+  readonly connection: {
+    readonly connected: boolean;
+    readonly canAdmin: boolean;
+    readonly revision?: number;
+    readonly client?: object | null;
+  };
   request: AccessRequest;
   bindRequest: () => AccessRequest;
   subscribe: (listener: () => void) => () => void;
@@ -34,7 +40,20 @@ export type AccessHost = {
       surface: "plugin-dock";
     }) => Promise<string | null>;
   };
-  agents: { readonly defaultId: string | null; readonly selectedId: string | null };
+  agents: {
+    readonly defaultId: string | null;
+    readonly selectedId: string | null;
+    loadIdentities: (agentIds: readonly string[]) => void;
+  };
+  config: {
+    readonly canPatch: boolean;
+    patch: (
+      build: (
+        base: Readonly<Record<string, unknown>>,
+      ) => { raw: Record<string, unknown> } | { error: string },
+      note: string,
+    ) => Promise<{ saved: true } | { saved: false; error?: string }>;
+  };
   dock: {
     openSession: (params: {
       sessionKey: string;
@@ -57,6 +76,8 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       const snapshot = gateway.snapshot;
       return {
         connected: snapshot.phase === "connected",
+        revision: gateway.connectionRevision,
+        client: snapshot.client,
         canAdmin: readGatewayOperatorAccess(snapshot).canAdmin,
       };
     },
@@ -69,8 +90,14 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
     },
     bindRequest: () => {
       const client = gateway.snapshot.client;
+      const revision = gateway.connectionRevision;
       return async (method, params = {}) => {
-        if (!client || signal.aborted || gateway.snapshot.client !== client) {
+        if (
+          !client ||
+          signal.aborted ||
+          gateway.snapshot.client !== client ||
+          revision !== gateway.connectionRevision
+        ) {
           throw new Error("The Gateway connection changed. Review access and try again.");
         }
         return await client.request(method, params);
@@ -96,6 +123,23 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       },
       get selectedId() {
         return context.agentSelection.state.selectedId;
+      },
+      loadIdentities: (agentIds) => void context.agentIdentity.ensure(agentIds),
+    },
+    config: {
+      get canPatch() {
+        return canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
+      },
+      patch: async (build, note) => {
+        const runtimeConfig = context.runtimeConfig;
+        await runtimeConfig.ensureLoaded();
+        const patched = await runtimeConfig.patchFromSnapshot((base) => {
+          const built = build(base);
+          return "error" in built ? built : { options: { raw: built.raw, note } };
+        });
+        return patched
+          ? { saved: true }
+          : { saved: false, error: runtimeConfig.state.lastError ?? undefined };
       },
     },
     dock: {

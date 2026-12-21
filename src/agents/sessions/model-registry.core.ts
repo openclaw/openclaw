@@ -372,6 +372,7 @@ export class ModelRegistry {
     }
 
     const providers = mergeProviderSources(
+      this.pluginMetadataSnapshot?.owners,
       replace
         ? {}
         : Object.fromEntries(
@@ -425,6 +426,7 @@ export class ModelRegistry {
             providerId,
             modelIdMatching: "exact",
             sourceModelFields: sourceFields,
+            owners: this.pluginMetadataSnapshot?.owners,
           })
         : current;
       this.providerRequestConfigs.delete(providerId);
@@ -464,7 +466,11 @@ export class ModelRegistry {
           requireGeneratedCatalog: true,
         },
       );
-      providers = mergeProviderSources(providers, result.providers);
+      providers = mergeProviderSources(
+        this.pluginMetadataSnapshot?.owners,
+        providers,
+        result.providers,
+      );
       if (result.error) {
         errors.push(result.error);
       }
@@ -580,7 +586,11 @@ export class ModelRegistry {
           );
         }
         const pluginResult = this.loadCapturedPluginCatalogs(pluginCatalogs, declarations);
-        sourceProviders = mergeProviderSources(pluginResult.providers, sourceProviders);
+        sourceProviders = mergeProviderSources(
+          this.pluginMetadataSnapshot?.owners,
+          pluginResult.providers,
+          sourceProviders,
+        );
         if (pluginResult.error) {
           pluginCatalogErrors.push(
             `${pluginResult.error}\nRun openclaw doctor --fix to repair persisted generated provider catalogs.`,

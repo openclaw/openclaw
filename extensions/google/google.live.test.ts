@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { toErrorObject as toLintErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import {
   completeSimple,
@@ -22,7 +23,6 @@ import {
   makeTextToolResult,
   makeUserMessage,
 } from "../test-support/message-fixtures.test-support.js";
-import { RED_H264_VIDEO_BASE64 as GOOGLE_LIVE_RED_VIDEO_BASE64 } from "../test-support/native-video-fixture.test-support.js";
 import plugin from "./index.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
@@ -113,7 +113,7 @@ function registerGoogleRealtimeVoiceProvider() {
 }
 
 describeLive("google plugin live", () => {
-  it.each(["gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"])(
+  it.each(["gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"])(
     "discovers and completes through %s",
     async (modelId) => {
       const { provider } = await loadGoogleLiveCatalog({
@@ -136,7 +136,7 @@ describeLive("google plugin live", () => {
         { apiKey: GOOGLE_API_KEY, maxTokens: 64 },
       );
 
-      expect(response.stopReason).not.toBe("error");
+      expect(response.stopReason, response.errorMessage).not.toBe("error");
       expect(response.content.some((block) => block.type === "text" && block.text.trim())).toBe(
         true,
       );
@@ -149,8 +149,8 @@ describeLive("google plugin live", () => {
       apiKey: "GEMINI_API_KEY",
       discoveryApiKey: GOOGLE_API_KEY,
     });
-    const definition = catalog.models.find((model) => model.id === "gemini-4-argon");
-    expect(definition, "gemini-4-argon missing from Google models.list").toBeDefined();
+    const definition = catalog.models.find((model) => model.id === "gemini-4-carbon");
+    expect(definition, "gemini-4-carbon missing from Google models.list").toBeDefined();
     const model = {
       ...definition!,
       provider: "google",
@@ -174,21 +174,24 @@ describeLive("google plugin live", () => {
     }
     const tool = createLiveValueTool("live_echo");
     const userPrompt = makeUserMessage(
-      "Call live_echo with value argon. Do not answer directly.",
+      "Call live_echo with value carbon. Do not answer directly.",
       Date.now(),
     );
-    const first = await streamFn(
-      model,
-      { messages: [userPrompt], tools: [tool] },
-      { apiKey: GOOGLE_API_KEY, reasoning: "low", maxTokens: 2048, toolChoice: "required" },
-    ).result();
+    const firstStream = await Promise.resolve(
+      streamFn(
+        model,
+        { messages: [userPrompt], tools: [tool] },
+        { apiKey: GOOGLE_API_KEY, reasoning: "low", maxTokens: 2048, toolChoice: "required" },
+      ),
+    );
+    const first = await firstStream.result();
     expect(first.stopReason, first.errorMessage).toBe("toolUse");
     const call = first.content.find((block) => block.type === "toolCall");
     if (!call || call.type !== "toolCall") {
       throw new Error("Gemini 4 did not return the requested tool call");
     }
     expect(call.name).toBe("live_echo");
-    expect(call.arguments).toEqual({ value: "argon" });
+    expect(call.arguments).toEqual({ value: "carbon" });
     expect(call.thoughtSignature).toBeTruthy();
 
     const unsignedCall = {
@@ -197,26 +200,29 @@ describeLive("google plugin live", () => {
       name: call.name,
       arguments: call.arguments,
     };
-    const second = await streamFn(
-      model,
-      {
-        messages: [
-          userPrompt,
-          { ...first, content: [unsignedCall] },
-          makeTextToolResult(call.id, call.name, "argon", false, Date.now()),
-          { role: "user", content: "Reply with exactly: argon", timestamp: Date.now() },
-        ],
-        tools: [tool],
-      },
-      { apiKey: GOOGLE_API_KEY, reasoning: "low", maxTokens: 2048, toolChoice: "none" },
-    ).result();
+    const secondStream = await Promise.resolve(
+      streamFn(
+        model,
+        {
+          messages: [
+            userPrompt,
+            { ...first, content: [unsignedCall] },
+            makeTextToolResult(call.id, call.name, "carbon", false, Date.now()),
+            { role: "user", content: "Reply with exactly: carbon", timestamp: Date.now() },
+          ],
+          tools: [tool],
+        },
+        { apiKey: GOOGLE_API_KEY, reasoning: "low", maxTokens: 2048, toolChoice: "none" },
+      ),
+    );
+    const second = await secondStream.result();
     expect(second.stopReason, second.errorMessage).toBe("stop");
     const answer = second.content
       .filter((block) => block.type === "text")
       .map((block) => block.text)
       .join(" ")
       .trim();
-    expect(answer).toMatch(/^argon[.!]?$/iu);
+    expect(answer).toMatch(/^carbon[.!]?$/iu);
   }, 180_000);
 
   it("understands native video through the registered Google chat transport", async () => {
@@ -255,6 +261,10 @@ describeLive("google plugin live", () => {
     if (!streamFn) {
       throw new Error("registered Google provider did not create its native chat transport");
     }
+    const video = await readFile(
+      new URL("../../test/fixtures/media/red-h264.mp4", import.meta.url),
+      "base64",
+    );
     const context: ProviderContext = {
       messages: [
         {
@@ -267,7 +277,7 @@ describeLive("google plugin live", () => {
             {
               type: "video",
               mimeType: "video/mp4",
-              data: GOOGLE_LIVE_RED_VIDEO_BASE64,
+              data: video,
             },
           ],
           timestamp: Date.now(),

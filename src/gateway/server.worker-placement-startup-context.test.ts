@@ -25,15 +25,24 @@ test("without worker environments, discovery and dispatch keep local attachment 
       const hello = (await connectOk(ws)) as HelloOk;
       expect(hello.features.methods).toContain("environments.session.status");
       expect(hello.features.methods).not.toContain("environments.prepare");
+      expect(hello.features.methods).not.toContain("sessions.dispatch");
 
       const created = await rpcReq<{ key: string }>(ws, "sessions.create", {
         agentId: "main",
         key: "local-attachment",
       });
       expect(created.ok, JSON.stringify(created.error)).toBe(true);
-      expect(
-        await rpcReq(ws, "environments.session.status", { sessionKey: created.payload?.key }),
-      ).toMatchObject({ ok: true, payload: { attachment: null } });
+      const key = created.payload?.key;
+      expect(key).toBeTruthy();
+      const dispatch = await rpcReq(ws, "sessions.dispatch", { key, deviceId: "missing-device" });
+      expect(dispatch).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: "unknown method: sessions.dispatch" },
+      });
+      expect(await rpcReq(ws, "environments.session.status", { sessionKey: key })).toMatchObject({
+        ok: true,
+        payload: { attachment: null },
+      });
       expect(
         await rpcReq(ws, "environments.prepare", {
           profileId: "development",

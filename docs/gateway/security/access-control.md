@@ -10,27 +10,13 @@ sidebarTitle: "Access control"
 
 ## DM access: pairing, allowlist, open, disabled
 
-Every DM-capable channel supports `dmPolicy` (or `*.dm.policy`), which gates inbound DMs before the message is processed:
-
-| Policy      | Behavior                                                                                                                                                                                                             |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pairing`   | Default. Unknown senders get a pairing code; bot ignores them until approved. Codes expire after 1 hour; repeated DMs do not resend a code until a new request is created. Pending requests capped at 3 per channel. |
-| `allowlist` | Unknown senders blocked, no pairing handshake.                                                                                                                                                                       |
-| `open`      | Anyone can DM (public). Requires the channel allowlist to include `"*"` (explicit opt-in).                                                                                                                           |
-| `disabled`  | Inbound DMs ignored entirely.                                                                                                                                                                                        |
-
-```bash
-openclaw pairing list <channel>
-openclaw pairing approve <channel> <code>
-```
-
-Details + files on disk: [Pairing](/channels/pairing)
+Every DM-capable channel supports `dmPolicy` (or `*.dm.policy`), which gates inbound DMs before the message is processed: `pairing` (default), `allowlist`, `open`, or `disabled`. See [DM policies](/channels/pairing#dm-policies) for each value, pairing codes, and approval.
 
 Prefer pairing + allowlists for DMs. For groups, decide by membership, not by channel type: a private room whose members you trust - your team, family, or friends - is a normal deployment for `groupPolicy: "open"` (any member can trigger the bot). Keep sender allowlists or mention gating on rooms where strangers can join or post, and treat `dmPolicy="open"` as a deliberate opt-in.
 
 ### Allowlists (two layers)
 
-- **DM allowlist** (`allowFrom` / `channels.discord.allowFrom` / `channels.slack.allowFrom`; legacy: `channels.discord.dm.allowFrom`, `channels.slack.dm.allowFrom`): who can DM the bot. For channels using OpenClaw's pairing API, approvals are stored in the shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account and combined with config allowlists. Legacy credentials JSON files are migration sources; see [Pairing state](/channels/pairing#where-the-state-lives) and [Database engines](/reference/database-engines).
+- **DM allowlist** (`allowFrom` / `channels.discord.allowFrom` / `channels.slack.allowFrom`; legacy: `channels.discord.dm.allowFrom`, `channels.slack.dm.allowFrom`): who can DM the bot. For channels using OpenClaw's pairing API, approvals are stored in the shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account and combined with config allowlists. Legacy credentials JSON files are migration sources; see [Pairing state](/channels/pairing#where-the-state-lives) and [PostgreSQL operator guide](/gateway/postgresql).
 - **Group allowlist** (channel-specific): which groups/channels/guilds the bot accepts at all.
   - `channels.whatsapp.groups`, `channels.telegram.groups`, `channels.imessage.groups`: per-group defaults like `requireMention`; when set, also acts as a group allowlist (include `"*"` to keep allow-all behavior). Customize mention triggers with `agents.entries.*.groupChat.mentionPatterns` (for example `["@openclaw", "@mybot"]`) so `requireMention` gates on your own bot names.
   - `groupPolicy="allowlist"` + `groupAllowFrom`: restrict who can trigger the bot inside a group session (WhatsApp/Telegram/Signal/iMessage/Microsoft Teams).

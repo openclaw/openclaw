@@ -337,7 +337,7 @@ openclaw gateway status --deep
 ```
 
 Switching to the fetched commit leaves local branches alone. If a step fails,
-stop there and keep the [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup);
+stop there and keep the [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup);
 switching Git back does not undo a database migration.
 
 ## Alternative: re-run the installer
@@ -390,7 +390,7 @@ Doctor. `openclaw update` skips only installs it verifies as owned by pacman or
 FreeBSD pkg. It does not detect bootc or rpm-ostree images, so update those through
 the image and do not run `openclaw update` on them. After the system replaces the
 package, run `openclaw doctor --fix`. Before staging the new package or image,
-[create a verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+[create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 
 An image-based system swaps the package and reboots, so the Gateway service starts
 with the new release already in place; there is no window to stop it and run Doctor
@@ -421,7 +421,7 @@ inspects unrelated state. If Doctor does not restart the unit, restart it with
 
 Rolling the image back (`bootc rollback`, `rpm-ostree rollback`) swaps the package but
 not migrated state. After a migration, restore a verified backup with its matching
-release; see [Downgrade](/install/updating/rollback-and-recovery#downgrade).
+release; see [Downgrade](/cli/update/repair-and-recovery#downgrade).
 
 A failed unit is silent on a host nobody watches. To be notified, add an
 operator-owned drop-in; `openclaw gateway install --force` never removes it:
@@ -453,7 +453,7 @@ swap with the running Gateway service. When a manual installation is required,
 for example to bypass an older installed updater once, use this procedure for an
 OpenClaw-managed Gateway service. Other pages link here instead of repeating it.
 
-1. Create a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup).
+1. Create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
 2. Stop the Gateway. Package managers replace files in place, and a running
    Gateway can otherwise try to load core or plugin files mid-swap.
 3. Install the target with the package manager that owns the installation.
@@ -562,6 +562,12 @@ on their maintenance tick. If the running and installed builds differ, the
 Gateway records the replacement, stops accepting new work, and gives active work
 its existing bounded shutdown window before handing over to its service manager.
 A foreground Gateway exits with instructions to run `openclaw gateway run` again.
+The Gateway does not record a replacement while the package's
+`.openclaw-lifecycle-pending` marker exists; postinstall removes it once the
+package manager has written the whole package. Until then, requests that need a
+file not yet written get the installation-changed error. A package installed with
+`--ignore-scripts` keeps the marker until the next `openclaw` command completes
+it; restart the Gateway afterward.
 Status and Doctor report the replacement while the Gateway drains. Afterward,
 `openclaw gateway status --deep`, `openclaw update status`, and Doctor show the
 recorded replacement as historical information until the next Gateway shutdown.
@@ -627,8 +633,9 @@ directory must be comma-free. See [Installer path requirements](/install/install
 
 OpenClaw-managed npm update and plugin-update commands also clear npm's
 `min-release-age` supply-chain quarantine (or the older `before` config key)
-for the child npm process. That policy exists for general protection, but an
-explicit OpenClaw update means "install the selected release now."
+for the child npm process. This includes the `npm pack` and `npm install` that
+prepare a channel update's release. That policy exists for general protection,
+but an explicit OpenClaw update means "install the selected release now."
 
 ```bash
 pnpm add -g --allow-build=openclaw openclaw@latest

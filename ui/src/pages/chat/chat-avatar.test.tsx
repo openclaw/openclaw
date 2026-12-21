@@ -6,6 +6,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { setAvatarGatewayOrigin } from "../../lib/identity-avatar-context.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { ChatAvatar, ForwardedAvatar, type ChatAvatarProps } from "./chat-avatar-view.tsx";
 import {
   invalidateChatAvatarCache,
@@ -60,6 +61,23 @@ function avatarHost(sessionKey = "agent:main:first", withStatus = true) {
     },
   });
 }
+
+it("only requests the current chat avatar after a reconnect reply", async () => {
+  const host = makeChatHost({
+    sessionKey: "agent:old:main",
+    requestHandlers: { "agent.identity.get": () => ({ agentId: "current", avatar: "" }) },
+  });
+  const release = holdReconnectReply(host.client!);
+  const stale = refreshChatAvatar(host);
+  host.sessionKey = "agent:current:main";
+  const current = refreshChatAvatar(host);
+  expect(host.request).not.toHaveBeenCalled();
+  release();
+  await Promise.all([stale, current]);
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("agent.identity.get", {
+    agentId: "current",
+  });
+});
 
 function waitForImage(container: Element, src: string, selector = "img") {
   return vi.waitFor(() => {

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { normalizeTypeBoxValidationErrors } from "@openclaw/normalization-core/json-schema";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ok } from "@openclaw/normalization-core/result";
@@ -17,10 +18,7 @@ import {
   validateSessionGitHubStatusParams,
   validateSessionGitHubConfirmParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import {
-  SessionGitHubCreateIssueParamsSchema,
-  type SessionGitHubOptionsResult,
-} from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { SessionGitHubCreateIssueParamsSchema, type SessionGitHubOptionsResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { GitHubIdentityError } from "../../agents/github-read-identity.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -61,6 +59,7 @@ import {
   prepareGitHubPublicationOptionsRead,
   preparePersonalGitHubSessionActionV2,
 } from "./github-personal-authorization.js";
+import { createPhaseTimings } from "./phase-timings.js";
 import { respondError } from "./response.js";
 import { prepareSessionCreateRequestedCwd } from "./session-create-root.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -92,9 +91,45 @@ const validateGitHubAction: Validator<SessionGitHubMethodParams<"sessions.github
 const GITHUB_OPTIONS_TIMEOUT_MS = 5_000;
 const PUBLICATION_SOURCE_WITHOUT_ADMIN =
   "Without it, workspacePath must be this conversation's own checkout, a folder inside an agent workspace, or a managed worktree of a registered project that is not owned by a session. Nothing was published.";
+type OptionsReadPhase =
+  | "session"
+  | "identity"
+  | "personalStatus"
+  | "pendingPersonal"
+  | "sharedReceipt"
+  | "workspace";
+function trackOptionsReads() {
+  const timing = createPhaseTimings<OptionsReadPhase>();
+  const pending = new Set<OptionsReadPhase>();
+  return {
+    async measure<T>(phase: OptionsReadPhase, run: () => Promise<T>) {
+      const duration = timing.scope(phase);
+      pending.add(phase);
+      try {
+        return await run();
+      } finally {
+        duration.finish();
+        pending.delete(phase);
+      }
+    },
+    snapshot() {
+      timing.flush(performance.now());
+      timing.close();
+      return {
+        githubOptionsPending: [...pending].join(","),
+        ...Object.fromEntries(
+          [...timing.totals].map(([name, ms]) => [`${name}Ms`, Math.round(ms)]),
+        ),
+      };
+    },
+  };
+}
+
 class GitHubOptionsTimeoutError extends Error {
-  constructor() {
+  readonly logMeta?: Record<string, unknown>;
+  constructor(logMeta?: Record<string, unknown>) {
     super("GitHub publication options timed out after 5 seconds; retry the request.");
+    this.logMeta = logMeta;
   }
 }
 const sessionGitHubFailureMessages = {
@@ -182,6 +217,7 @@ function defineSessionGitHubMethod<Method extends SessionGitHubMethod>(
                 ? { details: error.rejection }
                 : {}),
         }),
+        ...(timedOut && error.logMeta ? [error.logMeta] : []),
       );
     }
   });
@@ -224,6 +260,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         return;
       }
       const caller = getGatewayToolCallerIdentity();
+      caller?.assertToolAllowed?.("github_publish");
       const sessionKey = caller?.sessionKey ?? params.sessionKey;
       if (
         !sessionKey ||
@@ -377,6 +414,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
                 source: source.value!,
                 idempotencyKey: params.idempotencyKey,
                 pullRequestUrl: params.pullRequestUrl,
+                expectedPublisher:
+                  params.selection?.source === "shared" ? params.selection.expected : undefined,
                 policy: caller.workspacePublicationPolicy,
                 assertCurrent: () => {
                   selectedSession.readCurrent();
@@ -426,6 +465,8 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         respond(true, result);
         return;
       }
+      selectedSession.readCurrent();
+      selectedSession.release();
       const result = await coordinator.requestForSessionV2({
         ...params,
         ...session,
@@ -435,7 +476,6 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           : {}),
       });
       admitted.requester.assertCurrent();
-      selectedSession.readCurrent();
       respond(true, result);
     },
   ),
@@ -462,12 +502,11 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
     validateSessionGitHubOptionsParams,
     async (options) => {
       const deadline = new AbortController();
+      const reads = trackOptionsReads();
       await raceWithTimeout(
         async () => {
-          using read = await prepareGitHubPublicationOptionsRead(
-            options,
-            options.params,
-            deadline.signal,
+          using read = await reads.measure("session", () =>
+            prepareGitHubPublicationOptionsRead(options, options.params, deadline.signal),
           );
 
           const coordinator = options.context.githubPublicationService;
@@ -484,20 +523,28 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
           const assertResponseCurrent = () => read.assertSessionUnchanged(session);
           let sharedUnavailableReason: SessionGitHubOptionsResult["sharedUnavailableReason"];
           const [identity, personalSnapshot, pendingPersonal, latestShared] = await Promise.all([
-            prepareCurrentGitHubPublicationOptionsIdentity(
-              read.session.agentId,
-              assertResponseCurrent,
-            ).catch((error: unknown) => {
-              sharedUnavailableReason =
-                error instanceof GitHubIdentityError ? error.reason : "unverified";
-              return null;
-            }),
-            action ? service!.status(action) : null,
-            action ? coordinator.personalPending(action, session) : null,
-            coordinator.latestShared(
-              session,
-              options.params.idempotencyKey,
-              read.currentSessionRead,
+            reads
+              .measure("identity", () =>
+                prepareCurrentGitHubPublicationOptionsIdentity(
+                  read.session.agentId,
+                  assertResponseCurrent,
+                ),
+              )
+              .catch((error: unknown) => {
+                sharedUnavailableReason =
+                  error instanceof GitHubIdentityError ? error.reason : "unverified";
+                return null;
+              }),
+            action ? reads.measure("personalStatus", () => service!.status(action)) : null,
+            action
+              ? reads.measure("pendingPersonal", () => coordinator.personalPending(action, session))
+              : null,
+            reads.measure("sharedReceipt", () =>
+              coordinator.latestShared(
+                session,
+                options.params.idempotencyKey,
+                read.currentSessionRead,
+              ),
             ),
           ]);
           let shared: SessionGitHubOptionsResult["shared"] = identity
@@ -508,10 +555,12 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
               }
             : null;
           if (shared && read.sessionScoped) {
-            const source = await qualifyGitHubPublicationSource(
-              session,
-              assertResponseCurrent,
-              read.currentSessionRead,
+            const source = await reads.measure("workspace", () =>
+              qualifyGitHubPublicationSource(
+                session,
+                assertResponseCurrent,
+                read.currentSessionRead,
+              ),
             );
             if (!source.ok) {
               throw source.cause;
@@ -547,7 +596,7 @@ export const sessionsGitHubHandlers: GatewayRequestHandlers = {
         },
         GITHUB_OPTIONS_TIMEOUT_MS,
         () => {
-          const error = new GitHubOptionsTimeoutError();
+          const error = new GitHubOptionsTimeoutError(reads.snapshot());
           deadline.abort(error);
           throw error;
         },

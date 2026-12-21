@@ -25,6 +25,16 @@ export function captureSessionMcpRuntimeRetirement(params: {
   return peekSessionMcpRuntimeManager()?.captureSessionRetirement(params);
 }
 
+export function startSessionMcpRuntimeRetirement(
+  retirement: NonNullable<ReturnType<typeof captureSessionMcpRuntimeRetirement>>,
+): void {
+  void retirement
+    .retire(() => {})
+    .catch((error: unknown) => {
+      logWarn(`bundle-mcp: stopped session cleanup failed: ${String(error)}`);
+    });
+}
+
 export function listAgentSessionMcpRuntimeIds(agentId: string): string[] {
   return peekSessionMcpRuntimeManager()?.listSessionIdsForAgent(agentId) ?? [];
 }

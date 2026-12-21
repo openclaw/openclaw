@@ -4,7 +4,7 @@ import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import { prepareProviderPrompt } from "../../src/agents/embedded-agent-runner/provider-prompt-serialization.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -38,12 +38,7 @@ const cpu = process.cpuUsage(started);
 let sampledBytes = 0;
 if (inspector) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const pending = [profile.head];
-  while (pending.length) {
-    const node = pending.pop()!;
-    sampledBytes += node.selfSize;
-    pending.push(...node.children);
-  }
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

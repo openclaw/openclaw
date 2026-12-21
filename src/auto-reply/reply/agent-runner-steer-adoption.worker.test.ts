@@ -110,6 +110,7 @@ it("consumes human steering once after the same logical owner recovers its detac
       expect(recoveredQueue).toHaveBeenCalledOnce();
       expect(resultState.admission).toEqual({ status: "accepted", mode: "steer" });
       expect(run.controllerInput?.phase).toBe("consumed");
+      expect(run.controllerInput?.consumingTurnSettlement).toBe(operation.ownerSettlement);
       expect(followup).not.toHaveBeenCalled();
     } finally {
       readiness.mockRestore();

@@ -13,6 +13,7 @@ import {
   installMockGateway,
   type ControlUiMockGatewayScenario,
 } from "../test-helpers/control-ui-e2e.ts";
+import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { openDetailsPullRequests } from "./chat-details.test-support.ts";
 import { waitForWatchedSessionKey } from "./chat-github-publication.test-support.ts";
 import {
@@ -174,14 +175,50 @@ suite.define(() => {
     });
   });
 
-  it("continues the Mac titlebar across the right assistant dock", async () => {
+  it("fades the Mac Home header and keeps the Ask OpenClaw titlebar solid", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       await installNativeWebChrome(page);
       const { panel } = await openHome(page, custodianScenario);
       const background = (selector: string) =>
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
       await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
-      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+      const header = panel.locator(".assistant-panel-header");
+      const avatar = panel.locator(".assistant-panel-identity__avatar");
+      expect(
+        (await avatar.boundingBox())!.y - (await header.boundingBox())!.y,
+      ).toBeGreaterThanOrEqual(12);
+      const backdrop = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return {
+          background: getComputedStyle(element).backgroundColor,
+          tint: fade.backgroundColor,
+          blur: fade.backdropFilter,
+          mask: fade.maskImage,
+          pointerEvents: fade.pointerEvents,
+        };
+      });
+      expect(backdrop).toMatchObject({
+        background: "rgba(0, 0, 0, 0)",
+        blur: expect.stringContaining("blur("),
+        mask: expect.stringContaining("linear-gradient("),
+        pointerEvents: "none",
+      });
+
+      const { tint } = await page.evaluate(resolveRenderedColors, { tint: backdrop.tint });
+      expect(tint!.alpha).toBeGreaterThan(0.5);
+      expect(tint!.alpha).toBeLessThan(1);
+
+      const media = await page.context().newCDPSession(page);
+      await media.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+      });
+      const solid = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return { background: fade.backgroundColor, blur: fade.backdropFilter };
+      });
+      expect(solid).toEqual({ background: await background(".shell-nav"), blur: "none" });
+      await media.send("Emulation.setEmulatedMedia", { features: [] });
+      await media.detach();
       expect(
         await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
       ).toBe(0);

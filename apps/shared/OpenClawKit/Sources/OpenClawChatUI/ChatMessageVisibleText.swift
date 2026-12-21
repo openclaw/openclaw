@@ -3,6 +3,7 @@ import Foundation
 extension OpenClawChatDisplayOptions {
     func isMessageVisible(_ message: OpenClawChatMessage, activeRunIDs: Set<String>) -> Bool {
         #if os(iOS)
+        if ChatRunFailure.Attempt(message) != nil { return false }
         if message.createdAutomations != nil { return true }
         if message.isInterruptedReply, message.presentationOwnsFooter { return true }
         #endif

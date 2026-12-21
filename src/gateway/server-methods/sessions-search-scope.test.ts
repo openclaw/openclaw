@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
+import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-model-runtime.publication-events.js";
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -132,6 +133,51 @@ async function seed(
   }
   return sessionKey;
 }
+
+test("rejects rewritten agent selectors without changing search scope defaults", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { systemAgent: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("search-selector@example.test").id;
+    const main = await seed("main", "main", owner, "needle");
+    const work = await seed("work", "main", owner, "needle");
+    const context = requestContext(cfg);
+    const client = identifiedClient(owner);
+
+    for (const params of [
+      { agentId: "work 中文", sessionKeys: [work] },
+      { scope: { agentId: "work 中文" } },
+      { scope: { agentId: "" } },
+    ]) {
+      expect(await search(context, client, { query: "needle", ...params })).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST" },
+      });
+    }
+    for (const [params, keys] of [
+      [{ agentId: "WORK", sessionKeys: [work] }, [work]],
+      [{ scope: { agentId: "work" } }, [work]],
+      [{ scope: { agentId: " WORK " } }, [work]],
+      [{ scope: { agentId: "main" } }, [main]],
+      [{ scope: { agentId: "missing-agent" } }, []],
+      [{ scope: { agentId: "   " } }, [main]],
+      [{ scope: {} }, [main, work]],
+      [{}, [main]],
+    ] as const) {
+      const result = await search(context, client, { query: "needle", ...params });
+      expect(result.ok, result.error?.message).toBe(true);
+      expect(
+        result.payload?.results.map((hit) => hit.sessionKey).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(keys.toSorted((a, b) => a.localeCompare(b)));
+    }
+  });
+});
 
 test("guides recall past a current-session echo to an earlier anchored hit", async () => {
   await withSearchState(async () => {
@@ -1083,6 +1129,29 @@ test("recall tolerates unrelated chats completing turns during its worker read",
     expect(result.ok, result.error?.message).toBe(true);
     expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
     expect(calls).toBe(1);
+  });
+});
+
+test("recall keeps an authorized hit through a model catalog refresh without rereading", async () => {
+  await withSearchState(async () => {
+    const owner = ensureProfileForEmail("recall-catalog@example.test").id;
+    const cfg: OpenClawConfig = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const visible = await seed("main", "catalog-visible", owner, "needle");
+    const read = transcriptSearch.searchSessionTranscripts;
+    const reads = vi.spyOn(transcriptSearch, "searchSessionTranscripts");
+    reads.mockImplementation(async (...args) => {
+      const result = await read(...args);
+      notifyPreparedModelRuntimePublication({ phase: "published" });
+      return result;
+    });
+    const result = await search(requestContext(cfg), identifiedClient(owner), {
+      query: "needle",
+      recall: { requesterAgentId: "main", requesterSessionKey: "agent:main:main" },
+    });
+    expect(result.ok, result.error?.message).toBe(true);
+    expect(result.payload?.results.map((hit) => hit.sessionKey)).toEqual([visible]);
+    expect(reads).toHaveBeenCalledOnce();
   });
 });
 

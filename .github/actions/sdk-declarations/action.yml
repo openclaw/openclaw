@@ -28,6 +28,9 @@ inputs:
   artifact-id:
     default: ""
     description: Current-run artifact published by the boundary producer.
+  artifact-attempt:
+    default: ""
+    description: Run attempt that published the current-run artifact.
 outputs:
   cache-key:
     value: ${{ steps.identity.outputs.cache-key || steps.pack.outputs.cache-key || steps.main-pack.outputs.cache-key || steps.restore.outputs.cache-key }}
@@ -79,7 +82,7 @@ runs:
       run: node scripts/ci-sdk-declarations.mts restore
 
     - name: Download current-run SDK declarations
-      if: inputs.mode == 'restore-run' && steps.identity.outputs.enabled == 'true'
+      if: inputs.mode == 'restore-run' && steps.identity.outputs.enabled == 'true' && inputs.artifact-attempt == format('{0}', github.run_attempt)
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         artifact-ids: ${{ inputs.artifact-id }}
@@ -89,9 +92,14 @@ runs:
 
     - name: Admit current-run SDK declarations
       id: restore
-      if: inputs.mode == 'restore-run' && steps.identity.outputs.enabled == 'true'
+      if: inputs.mode == 'restore-run' && steps.identity.outputs.enabled == 'true' && inputs.artifact-attempt == format('{0}', github.run_attempt)
       shell: bash
       run: node scripts/ci-sdk-declarations.mts restore --required
+
+    - name: Leave stale-attempt SDK preparation to the native owner
+      if: inputs.mode == 'restore-run' && steps.identity.outputs.enabled == 'true' && inputs.artifact-attempt != format('{0}', github.run_attempt)
+      shell: bash
+      run: echo "Prepared SDK is from another or unknown run attempt; native preparation will run locally."
 
     - name: Pack current-run SDK declarations
       id: pack

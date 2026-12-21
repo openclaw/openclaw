@@ -331,7 +331,14 @@ export async function prepareLocalWorkspaceCheckpointCapture(
   };
 }
 
-class UnstagedWorkspacePathError extends Error {}
+export class UnstagedWorkspacePathError extends Error {
+  constructor(
+    readonly resultRef: string,
+    cause: Error,
+  ) {
+    super(cause.message, { cause });
+  }
+}
 
 export class RejectedLocalWorkspaceResultError extends Error {
   constructor(
@@ -488,7 +495,7 @@ export async function stageLocalWorkspaceCheckpoint(
       retained.pending_target === "canonical" &&
       !retained.journal_json
     ) {
-      throw new UnstagedWorkspacePathError(error.message, { cause: error });
+      throw new UnstagedWorkspacePathError(params.stagedResultRef, error);
     }
     throw error;
   }

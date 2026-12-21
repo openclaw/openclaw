@@ -6,6 +6,8 @@ metadata:
   sources:
     - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/openrouter/speech-provider.ts#L9
       revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
+    - uri: https://github.com/openclaw/openclaw/blob/b63b1e1ee193ce89448550b133dd2cfe26cba503/extensions/openrouter/speech-provider.ts#L33
+      revision: b63b1e1ee193ce89448550b133dd2cfe26cba503
 extends: openclaw/base
 appliesTo:
   providers: [openrouter]
@@ -16,3 +18,4 @@ spec:
     behavior:
       synthesis:
         voice: af_alloy
+        outputFormat: mp3

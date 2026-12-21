@@ -81,6 +81,32 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(gaps.allSatisfy { (-1...20).contains($0) }, "Pending response gaps: \(gaps)")
     }
 
+    func testSlashSuggestionsScrollWithoutMovingChat() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone composer")
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-slash-catalog-fixture", "--openclaw-numbered-prompt-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        input.tap()
+        input.typeText("/")
+        let row = app.buttons["/dashboard"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let reply = app.staticTexts["The observations are ready for review."]
+        XCTAssertTrue(reply.exists)
+        let replyY = reply.frame.minY
+        let rowY = row.frame.minY
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.buttons["/commands"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertLessThan(row.frame.minY, rowY - row.frame.height)
+        XCTAssertEqual(reply.frame.minY, replyY, accuracy: 1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        row.tap()
+        XCTAssertEqual(input.value as? String, "/dashboard ")
+        XCTAssertFalse(row.exists)
+    }
+
     func testLiveGatewayNewChatDraftAndSlashCommandCompletion() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone drawer")
         let app = try self.launchPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")

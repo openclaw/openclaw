@@ -78,7 +78,7 @@ export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
   });
 }
 
-export function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
+function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
   const read = () => {
     if (!tableExists(database, "agent_database_leases")) {
       return [];

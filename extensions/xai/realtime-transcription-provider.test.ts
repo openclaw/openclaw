@@ -275,7 +275,7 @@ describe("xai chunk-final retention", () => {
   });
 });
 
-async function requestEndpointing(overrides: Record<string, unknown>) {
+async function requestTranscription(overrides: Record<string, unknown>) {
   const { default: plugin } = await import("./index.js");
   const { realtimeTranscriptionProviders } = await registerProviderPlugin({
     plugin,
@@ -306,7 +306,12 @@ async function requestEndpointing(overrides: Record<string, unknown>) {
   expect(server.requests).toHaveLength(1);
   const { url } = server.requests[0]!;
   expect(url.pathname).toBe("/v1/stt");
-  return { configured: providerConfig.endpointingMs, query: Object.fromEntries(url.searchParams) };
+  return {
+    configured: providerConfig.endpointingMs,
+    configuredRate: providerConfig.sampleRate,
+    configuredEncoding: providerConfig.encoding,
+    query: Object.fromEntries(url.searchParams),
+  };
 }
 
 it.each([
@@ -316,7 +321,7 @@ it.each([
   [{ silenceDurationMs: 950 }, 950, "950"],
   [{ endpointingMs: "invalid", endpointing: 450 }, undefined, "800"],
 ] as const)("sends xAI endpointing for %j", async (overrides, configured, endpointing) => {
-  const request = await requestEndpointing(overrides);
+  const request = await requestTranscription(overrides);
   expect(request.configured).toBe(configured);
   expect(request.query).toEqual({
     sample_rate: "8000",
@@ -326,7 +331,24 @@ it.each([
   });
 });
 
-it("uses a changed xAI endpointing default only when preparing the WebSocket request", async () => {
+it.each([
+  [{ sample_rate: "24000" }, "24000", "mulaw"],
+  [{ encoding: "pcm" }, "8000", "pcm"],
+  [{ sampleRate: 0, encoding: "g711_alaw" }, "0", "alaw"],
+] as const)(
+  "keeps explicit xAI audio overrides independent for %j",
+  async (overrides, sampleRate, encoding) => {
+    const request = await requestTranscription(overrides);
+    expect(request.query).toEqual({
+      sample_rate: sampleRate,
+      encoding,
+      interim_results: "true",
+      endpointing: "800",
+    });
+  },
+);
+
+it("uses changed xAI streaming defaults only when preparing the WebSocket request", async () => {
   vi.resetModules();
   vi.doMock("./model-profiles/realtime-transcription.generated.js", async (importOriginal) => {
     const actual =
@@ -336,12 +358,18 @@ it("uses a changed xAI endpointing default only when preparing the WebSocket req
       ...actual,
       XAI_REALTIME_TRANSCRIPTION_DEFAULTS: {
         ...defaults,
+        // A test-only sentinel detects request literals independently of relay validation.
+        inputAudio: { ...defaults.inputAudio, sampleRateHz: 16000, encoding: "g711_alaw" },
         segmentation: { ...defaults.segmentation, endpointingMs: 1375 },
       },
     };
   });
   try {
-    const request = await requestEndpointing({});
+    const request = await requestTranscription({});
+    expect(request.configuredRate).toBeUndefined();
+    expect(request.configuredEncoding).toBeUndefined();
+    expect(request.query.sample_rate).toBe("16000");
+    expect(request.query.encoding).toBe("alaw");
     expect(request.configured).toBeUndefined();
     expect(request.query.endpointing).toBe("1375");
   } finally {

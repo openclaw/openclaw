@@ -12,7 +12,8 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
+import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import {
   pickFreshestObserverDigest,
   projectSessionObserverDigest,
@@ -21,7 +22,7 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -53,7 +54,7 @@ import {
 } from "./chat-pane-state.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { createChatQuestionActions } from "./chat-question-actions.ts";
-import { isChatQueuePaused } from "./chat-queue-pause.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { dismissRealtimeTalkError } from "./chat-realtime.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { clearChatQueue, resumeChatQueue } from "./chat-send-actions.ts";
@@ -132,11 +133,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? workspaceConflict
         : undefined;
     const board = this.resolveBoardView();
-    state.chatFollowUpMode = resolveChatPaneFollowUpMode(
-      state,
-      selectedSession,
-      this.context.runtimeConfig.state,
-    );
     const currentAgentId = resolveChatAgentId(state);
     const isCurrentAgent = () =>
       this.state === state &&
@@ -265,7 +261,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       isScopeCurrent: publicationScope
         ? () => this.isConnectionScopeCurrent(publicationScope)
         : undefined,
-      isPresented: () => this.presented,
+      isPresented: () => this.presented && !this.sessionDetailsDeferred,
       participationBlocked: sessionParticipationBlocked,
       runActive: hasAbortableSessionRun(state),
       workspaceConflict: Boolean(workspaceConflict),
@@ -276,6 +272,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       selectedSessionArchived,
       selectedSessionId: selectedSession?.sessionId?.trim() || undefined,
       selectedSession,
+      parentSessionTitle: this.displayedParentSession(selectedSession)?.title,
       sessionKey: state.sessionKey,
       unarchiveAccess: mutationAccess.unarchive,
       cached: cachedSession?.unarchiveAllowed === true,
@@ -299,7 +296,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const nativeConversation = !catalog && !suggestionViewer;
     const dictationSessionKey = state.sessionKey;
     const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
-    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationScope = resolveStoredUiConversationIdentity(state, dictationSessionKey);
     const dictationEligible = () =>
       this.state === state &&
       this.active &&
@@ -381,11 +378,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.detailsProgressCardPresentation
         ? this.captureProgressCardRefreshAction()
         : undefined;
+    const pendingControls = createChatPanePendingInputControls(
+      mutationAccess,
+      cachedSession ?? selectedSession,
+      { nativeConversation, participationBlocked: sessionParticipationBlocked },
+    );
+    const mode = resolveChatPaneFollowUpMode(
+      state,
+      selectedSession,
+      this.context.runtimeConfig.state,
+    );
+    state.chatFollowUpMode =
+      state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
-      ...createChatPanePendingInputControls(mutationAccess, selectedSession, {
-        nativeConversation,
-        participationBlocked: sessionParticipationBlocked,
-      }),
+      ...pendingControls,
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
@@ -477,9 +483,14 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
             }
           : undefined,
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
+      catalogAttachments: catalog ? this.history.catalogAttachments : undefined,
+      onDownloadCatalogAttachment: catalog
+        ? (file) => this.downloadCatalogAttachment(file)
+        : undefined,
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
+      contextHandoff: catalog ? null : state.chatContextHandoff,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;
@@ -658,12 +669,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...sessionActionCallbacks,
       onQueueRemove: state.removeQueuedMessage,
       onDiscardQueuedMessage: (id) => state.removeQueuedMessage(id, "discard"),
-      queuePaused: isChatQueuePaused(state),
+      pausedQueueIds: new Set(parkedChatQueueRows(state)),
       onQueueResume: providerPaused ? undefined : () => resumeChatQueue(state),
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        !runActive || sessionParticipationBlocked || providerPaused
+        !pendingControls.canSteerNow || !runActive || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,
@@ -676,8 +687,15 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onGoalSubmit: nativeConversation
         ? (draft, submissionAction) => submitChatGoalDraft(state, draft, submissionAction)
         : undefined,
-      onCompanionStageAttachment: (attachment, sessionKey) =>
-        isCurrentAgent() && this.stageSessionCompanionAttachment(attachment, sessionKey),
+      onSideChatSelection: (annotation) => {
+        if (!isCurrentAgent() || state.sessionKey !== annotation.sessionKey) {
+          return false;
+        }
+        const message = formatChatSelectionQuote(annotation);
+        return annotation.comment.trim()
+          ? this.openSessionCompanion(state, message)
+          : this.openSessionCompanion(state, "", `${message}\n\n`);
+      },
       replyTarget: state.chatReplyTarget ?? null,
       onClearReply: () => setReply(null),
       onSetReply: sessionDisabledBanner ? undefined : setReply,
@@ -730,14 +748,18 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         sessionWorkspace,
         chatProps: merge(props, {
           onOpenSessionDiff: sessionWorkspace.onOpenDiff,
-          onFindWorkspaceFile: state.connected && !catalog ? onFindWorkspaceFile : undefined,
+          onFindWorkspaceFile:
+            !catalog &&
+            state.sessionWorkspaceReadDisabledReason === null &&
+            canCallGatewayMethod(gatewaySnapshot, "sessions.files.list", "operator.read")
+              ? onFindWorkspaceFile
+              : undefined,
         }),
         detailsActions: {
           ...this.captureProgressCardActions(canWriteProgressCard),
           progressCardRefresh: detailsProgressRefresh,
           progressCardRefreshReserved: !state.connected || canWriteProgressCard,
         },
-        observerDigest,
         observerRunId,
         catalog,
         agentWorkspace: selectedAgent?.workspace,

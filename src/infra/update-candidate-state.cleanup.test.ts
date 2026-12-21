@@ -75,7 +75,7 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-async function createDatabase(file: string, sql = ""): Promise<void> {
+async function createDatabase(file: string, sql: string): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const db = openNodeSqliteDatabase(file);
   try {

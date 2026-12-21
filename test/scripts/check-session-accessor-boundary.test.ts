@@ -312,6 +312,8 @@ describe("session accessor scan", () => {
     }
     await write("src/agents/future.ts", "updateLastRoute(params);");
     await write("src/agents/ignored.test.ts", "updateLastRoute(params);");
+    await write("src/agents/escaped.ts", String.raw`resolveSessionStoreEntry\u0043ore(store);`);
+    await write("src/agents/unrelated.ts", "export const answer = () => Math.max(1, 2);");
     const red = await collectSessionAccessorFindings(root);
     const expected: Array<{ path: string; line: number; reason: string }> = fixtures.map(
       ([file, , reason]) => ({ path: file.split("/").join(path.sep), line: 1, reason }),
@@ -325,7 +327,7 @@ describe("session accessor scan", () => {
     expect(red.counts).toEqual({
       embeddedAgentSessionTarget: {},
       memoryHostSessionCorpus: {},
-      sessionAccessorRead: {},
+      sessionAccessorRead: { "src/agents/escaped.ts": 1 },
       sessionAccessorWrite: { "src/agents/future.ts": 1 },
       sessionLifecycleCleanup: {},
       transcriptWriter: {},
@@ -334,6 +336,7 @@ describe("session accessor scan", () => {
       await write(file, "export {};\n");
     }
     await write("src/agents/future.ts", "patchSessionEntry(params);");
+    await write("src/agents/escaped.ts", "export {};\n");
     const green = await collectSessionAccessorFindings(root);
     expect(green.violations).toEqual([]);
     expect(Object.values(green.counts).every((files) => Object.keys(files).length === 0)).toBe(

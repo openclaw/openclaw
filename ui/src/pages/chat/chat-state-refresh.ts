@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
+import { pendingForegroundReply, pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type {
   ChatMetadataResult,
   ChatMetadataRefresh,
@@ -48,6 +49,11 @@ import {
   reconcileChatRunFromSessionRow,
 } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import {
+  cacheChatSessionSnapshot,
+  readChatHistoryCursor,
+  readChatSessionSnapshot,
+} from "./session-message-cache.ts";
 
 type ChatRefreshOptions = {
   deferBranches?: boolean;
@@ -144,6 +150,33 @@ export function applyChatAgentOwnerTransition(
   void host.loadAssistantIdentity();
 }
 
+function retainHistoryCommands(host: ChatPageHost, { commands, revision }: ChatMetadataResult) {
+  if (!revision || !host.currentSessionId) {
+    return;
+  }
+  const cache = host.chatMessagesBySession;
+  const target = { sessionKey: host.sessionKey };
+  const snapshot = readChatSessionSnapshot(cache, host, target);
+  if (
+    !snapshot?.historyState ||
+    snapshot.sessionId !== host.currentSessionId ||
+    !snapshot.deltaCursor ||
+    snapshot.deltaCursor !== readChatHistoryCursor(host) ||
+    snapshot.historyState.stateRevision.commands === revision
+  ) {
+    return;
+  }
+  const history = snapshot.historyState;
+  cacheChatSessionSnapshot(cache, host, target, {
+    ...snapshot,
+    historyState: {
+      ...history,
+      commands,
+      stateRevision: { ...history.stateRevision, commands: revision },
+    },
+  });
+}
+
 function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
   const previous = metadataBindings.get(host);
   const client = host.client;
@@ -190,8 +223,17 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (!binding.isCurrent()) {
           return;
         }
-        binding.requiredWorkerInferenceProfileId =
-          update.type === "result" ? update.result.requiredWorkerInferenceProfileId : undefined;
+        if (update.type === "worker-profile") {
+          binding.requiredWorkerInferenceProfileId = update.profileId;
+          return;
+        }
+        if (update.type === "result") {
+          binding.requiredWorkerInferenceProfileId =
+            update.result.requiredWorkerInferenceProfileId ??
+            binding.requiredWorkerInferenceProfileId;
+        } else if (update.type !== "loading" || update.startup) {
+          binding.requiredWorkerInferenceProfileId = undefined;
+        }
         if (update.type === "invalidated" || update.type === "loading") {
           binding.sessionRefreshPending =
             update.type === "invalidated" && update.scope === "session";
@@ -225,6 +267,7 @@ function bindChatMetadata(host: ChatPageHost): ChatMetadataBinding | undefined {
         if (update.type !== "loading") {
           if (update.type === "result") {
             applyChatMetadataCommands(host, update.result);
+            retainHistoryCommands(host, update.result);
           }
           if (binding.sessionFactsRetryPending) {
             binding.sessionFactsRetryPending = false;
@@ -254,6 +297,13 @@ export async function refreshChatMetadata(
     return;
   }
   if (host.chatMetadataIsPresented?.() === false) {
+    return;
+  }
+  const reply = pendingForegroundReply(binding.client);
+  if (
+    reply &&
+    (!(await reply) || !binding.isCurrent() || host.chatMetadataIsPresented?.() === false)
+  ) {
     return;
   }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
@@ -373,6 +423,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
+    const reply = pendingReconnectReply(client);
+    if (reply && (!(await reply) || !ownsRequest())) {
+      return;
+    }
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
@@ -537,19 +591,32 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     void refreshChatMetadata(host, { startup: true });
   }
   const refreshOptions = { ...opts };
+  const commandsDeferred = binding && pendingReconnectReply(binding.client);
   const onStartupMetadata = async (metadata: Partial<ChatMetadataResult> | undefined) => {
     if (!binding || !publication?.isCurrent()) {
       return;
     }
-    if (metadata) {
+    if (metadata?.commands !== undefined) {
       publication.publish(metadata);
-    } else {
-      const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
-        kind: "metadata",
-        revalidateMetadata: () => publication.isCurrent(),
-      });
-      await fallback.completed;
+      return;
     }
+    if (metadata) {
+      if (metadata.requiredWorkerInferenceProfileId) {
+        publication.publishWorkerProfile(metadata.requiredWorkerInferenceProfileId);
+      }
+      if (!commandsDeferred) {
+        return;
+      }
+    }
+    const reply = pendingReconnectReply(binding.client);
+    if (reply && (!(await reply) || !publication.isCurrent())) {
+      return;
+    }
+    const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
+      kind: "metadata",
+      revalidateMetadata: () => publication.isCurrent(),
+    });
+    await fallback.completed;
   };
   const refreshedSessions = host.sessions;
   const refreshConnectionIsCurrent = captureChatConnectionOwner(host);

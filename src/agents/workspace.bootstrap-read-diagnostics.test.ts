@@ -417,6 +417,32 @@ it("loads recognized bootstrap files from glob patterns", async () => {
   expect(files).toStrictEqual([bootstrapFile("SOUL.md", path.join(packageDir, "SOUL.md"), "soul")]);
 });
 
+it("budgets glob matches consistently without reordering explicit bootstrap paths", async () => {
+  const dir = await workspace();
+  const paths = ["AGENTS.md", "SOUL.md"];
+  const bridge = mockBridge({
+    readDirectory: async () => paths.map((name) => ({ name, isDirectory: false })),
+    readFileWithSource: async ({ filePath }) => ({
+      data: Buffer.from(filePath.repeat(60)),
+      canonicalPath: `/remote/${filePath}`,
+    }),
+  });
+  await withAccess(dir, bridge, async () => {
+    const budget = async (patterns: string[]) => {
+      const { files, diagnostics } = await loadExtra(dir, patterns);
+      expect(diagnostics).toEqual([]);
+      return buildBootstrapContextFiles(files, { maxChars: 180, totalMaxChars: 200 });
+    };
+    const first = await budget(["*.md"]);
+    expect(first.map((file) => file.path)).toEqual([path.join(dir, "AGENTS.md")]);
+    paths.reverse();
+    expect(await budget(["*.md"])).toEqual(first);
+    expect((await budget(["SOUL.md", "*.md"])).map((file) => file.path)).toEqual([
+      path.join(dir, "SOUL.md"),
+    ]);
+  });
+});
+
 it("keeps path-traversal attempts outside workspace excluded", async () => {
   const rootDir = await workspace({ "outside/AGENTS.md": "outside" });
   const workspaceDir = path.join(rootDir, "workspace");

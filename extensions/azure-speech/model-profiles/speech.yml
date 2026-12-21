@@ -16,3 +16,5 @@ spec:
     behavior:
       synthesis:
         voice: en-US-JennyNeural
+        language: en-US
+        outputFormat: mp3

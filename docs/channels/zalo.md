@@ -172,8 +172,6 @@ Full configuration: [Configuration](/gateway/configuration)
 
 `channels.zalo.botToken`, `channels.zalo.dmPolicy`, and other flat top-level keys are the legacy single-account shorthand for the fields above. Both forms are supported.
 
-Env option: `ZALO_BOT_TOKEN=...` resolves the default account's token only.
-
 ## Related
 
 - [Channels Overview](/channels) - all supported channels

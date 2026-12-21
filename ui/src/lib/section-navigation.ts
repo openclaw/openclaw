@@ -4,9 +4,9 @@ import type { ApplicationNavigationOptions } from "../app/context-types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 
-export type ListingSection = "automations" | "portals";
+type ListingSection = "automations" | "portals";
 
-export type SectionLocation = { route: RouteId; options: ApplicationNavigationOptions };
+type SectionLocation = { route: RouteId; options: ApplicationNavigationOptions };
 
 type OpenedEntry = {
   scope: ReturnType<typeof gatewayPresentationScope>;
