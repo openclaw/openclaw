@@ -533,8 +533,12 @@ those helpers. Their ordinary execution is unchanged. Earlier experimental
 receipt versions also remain protected.
 Explicit recovery can retry pending diagnostic preservation after a destination
 problem is repaired. Artifact or claim failures remain held until resolved.
-Missing or changed saved outputs prevent removal; recovery never recreates a
-vanished original repository to invent a preservation destination.
+If the original checkout is gone or has been replaced, recovery saves the
+diagnostics under `.crabbox/wrapper-artifacts/` in the verified source's common
+Git directory. It leaves the old checkout path alone. If diagnostics were
+previously recorded, the staged files must still match their recorded paths
+and contents before recovery can save another copy. Once removal has started,
+the original saved diagnostics must still verify.
 
 Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
