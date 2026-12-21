@@ -137,8 +137,8 @@ export const baseCfg = {
 } as const;
 const ORIGINAL_STATE_DIR = process.env.OPENCLAW_STATE_DIR;
 
-export async function flushMicrotasks(rounds = 3): Promise<void> {
-  for (let index = 0; index < rounds; index += 1) {
+export async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 3; index += 1) {
     await Promise.resolve();
   }
 }
@@ -161,7 +161,7 @@ export function runtimeTurn(
   };
 }
 
-export function resolvedIdentity(overrides: Partial<NonNullable<SessionAcpMeta["identity"]>> = {}) {
+export function resolvedIdentity(overrides: Partial<NonNullable<SessionAcpMeta["identity"]>>) {
   return { state: "resolved" as const, source: "status" as const, lastUpdatedAt: 1, ...overrides };
 }
 
@@ -210,7 +210,7 @@ export function mockMutableSession(sessionKey: string, state: MutableMeta) {
 }
 
 export function managerFixture(
-  sessionKey = "agent:codex:acp:session-1",
+  sessionKey: string,
   meta = readySessionMeta(),
   cfg: OpenClawConfig = baseCfg,
 ) {

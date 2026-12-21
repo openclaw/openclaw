@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import type { Socket } from "node:net";
 import { loadavg } from "node:os";
@@ -26,6 +25,7 @@ import {
   installGatewayDeflateCodec,
 } from "../../src/gateway/server/ws-compression.js";
 import { createGatewayWebSocketTransport } from "../../src/gateway/server/ws-transport.js";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 import type { CompressionPeerReport } from "./ws-compression-peers.js";
 
@@ -435,11 +435,7 @@ try {
     await inspector.post("Profiler.start");
   }
   if (values.allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   loop.reset();
@@ -469,9 +465,7 @@ try {
   let allocatedBytes: number | undefined;
   if (values.allocations) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   if (values["cpu-profile"]) {
     const { profile } = await inspector.post("Profiler.stop");

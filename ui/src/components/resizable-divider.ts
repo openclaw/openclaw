@@ -112,7 +112,7 @@ defineSolidBridge<ResizableDividerProps>(
       host.dispatchEvent(
         new CustomEvent(type, {
           detail: { splitRatio },
-          bubbles: true,
+          bubbles: type !== "resize",
           composed: true,
         }),
       );

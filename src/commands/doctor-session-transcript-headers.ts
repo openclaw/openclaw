@@ -271,7 +271,7 @@ export async function noteSessionTranscriptHeaderHealth(
           {
             operationLabel: "doctor.session-transcript-headers",
             repairAdmission: {
-              integrityCheck: params.integrityCheck ?? "quick",
+              integrityCheck: params.integrityCheck,
               integrityTables: [
                 "transcript_events",
                 "transcript_rewrite_watermarks",

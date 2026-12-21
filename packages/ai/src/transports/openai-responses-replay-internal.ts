@@ -5,6 +5,7 @@ import { Stream } from "openai/core/streaming";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
+import { isResponsesTextDeltaEventType } from "../providers/openai-responses-stream-compat.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import {
@@ -18,6 +19,7 @@ import {
   recordOpenAIResponsesItemRecovery,
   type OpenAIResponsesReplayMode,
 } from "./openai-responses-item-recovery.js";
+import { readOpenAIRequestServiceTier } from "./openai-responses-payload-policy.js";
 import type { createResponsesPromptEgressObserver } from "./openai-responses-prompt-observer-internal.js";
 import { stripEncryptedReasoningContentFields } from "./openai-responses-replay-messages-internal.js";
 import {
@@ -25,8 +27,9 @@ import {
   lowerResponsesServiceTier,
   nextResponsesServiceTier,
 } from "./openai-responses-service-tier.js";
+import { responsesSseRecordCounts } from "./openai-responses-stream-observer-internal.js";
 import { log } from "./openai-transport-shared.js";
-import { decodeSseFrames } from "./transport-stream-shared.js";
+import { coalesceSseReadEvents, decodeSseFrames } from "./transport-stream-shared.js";
 import { redactIdentifier } from "./transport-utils.js";
 
 type ResponsesClientLike = ReturnType<typeof createOpenAIResponsesClient>;
@@ -185,6 +188,130 @@ export async function resolveNextResponsesEncryptedContentAttempt<
     : { kind: "reasoning-stripped", request: reasoningStripped };
 }
 
+const ignoredResponsesFrame = Symbol("ignored Responses SSE frame");
+
+type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
+
+function isResponsesSseTextDelta(event: unknown): event is ResponsesSseTextDelta {
+  return (
+    isRecord(event) &&
+    isResponsesTextDeltaEventType(event.type) &&
+    typeof event.delta === "string" &&
+    typeof event.item_id === "string" &&
+    event.item_id.length > 0 &&
+    typeof event.output_index === "number" &&
+    Number.isSafeInteger(event.output_index) &&
+    event.output_index >= 0 &&
+    typeof event.content_index === "number" &&
+    Number.isSafeInteger(event.content_index) &&
+    event.content_index >= 0 &&
+    event.headers === undefined &&
+    event.response === undefined &&
+    (event.logprobs === undefined || (Array.isArray(event.logprobs) && event.logprobs.length === 0))
+  );
+}
+
+function mergeResponsesSseTextDeltas(
+  previous: ResponsesSseTextDelta,
+  current: ResponsesSseTextDelta,
+): boolean {
+  if (
+    previous.type !== current.type ||
+    previous.item_id !== current.item_id ||
+    previous.output_index !== current.output_index ||
+    previous.content_index !== current.content_index
+  ) {
+    return false;
+  }
+  previous.delta += current.delta;
+  responsesSseRecordCounts.set(previous, (responsesSseRecordCounts.get(previous) ?? 1) + 1);
+  return true;
+}
+
+function* decodeResponsesSseEvents(
+  response: Response,
+): Generator<unknown, void, ReadableStreamReadResult<Uint8Array>> {
+  let firstFrame = true;
+  const decoder = decodeSseFrames((frame) => frame);
+  for (let next = decoder.next(); !next.done;) {
+    if (next.value === undefined) {
+      next = decoder.next(yield undefined);
+      continue;
+    }
+    const frame = next.value;
+    let eventName: string | null = null;
+    let data: string | undefined;
+    let start = 0;
+    let cr = frame.indexOf("\r");
+    let lf = frame.indexOf("\n");
+    let emitted = false;
+    while (start < frame.length) {
+      const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
+      const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
+      const lineStart = bom ? start + 1 : start;
+      start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
+      if (cr >= 0 && cr < start) {
+        cr = frame.indexOf("\r", start);
+      }
+      if (lf >= 0 && lf < start) {
+        lf = frame.indexOf("\n", start);
+      }
+      if (lineStart < end) {
+        const fieldLength = frame.startsWith("data", lineStart)
+          ? 4
+          : frame.startsWith("event", lineStart)
+            ? 5
+            : 0;
+        const colon = lineStart + fieldLength;
+        if (fieldLength && (colon === end || frame[colon] === ":")) {
+          const value =
+            colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
+          if (fieldLength === 5) {
+            eventName = value;
+          } else {
+            data = data === undefined ? value : `${data}\n${value}`;
+          }
+        }
+        if (start < frame.length) {
+          continue;
+        }
+      }
+      if (!eventName && data === undefined) {
+        continue;
+      }
+      if (data === "[DONE]") {
+        return;
+      }
+      let event: unknown;
+      try {
+        event = JSON.parse(data ?? "");
+      } catch {
+        throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
+      }
+      if (eventName?.startsWith("thread.")) {
+        event = { event: eventName, data: event };
+      } else if (eventName === "error" || (isRecord(event) && event.error)) {
+        throw new APIError(
+          undefined,
+          // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
+          isRecord(event) ? (event.error ?? event) : event,
+          undefined,
+          response.headers,
+        );
+      }
+      emitted = true;
+      yield event;
+      eventName = null;
+      data = undefined;
+    }
+    if (!emitted) {
+      yield ignoredResponsesFrame;
+    }
+    firstFrame = false;
+    next = decoder.next();
+  }
+}
+
 export async function createResponsesStreamWithRecovery(params: {
   client: ResponsesClientLike;
   preserveReasoningChain?: boolean;
@@ -195,11 +322,14 @@ export async function createResponsesStreamWithRecovery(params: {
   observePrompt?: NonNullable<ReturnType<typeof createResponsesPromptEgressObserver>>;
   initialAttemptKind?: ResponsesEncryptedContentAttemptKind;
   canRetryStream?: () => boolean;
+  initialTierCeiling?: "priority" | "default";
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onServiceTierRejected?: (tier: "ultrafast" | "priority") => void;
   wrapStream?: (result: {
     stream: AsyncIterable<unknown>;
     response: Response;
     attempt: ResponsesEncryptedContentAttempt<OpenAIResponsesRequestParams>;
+    requestServiceTier: string | undefined;
   }) => AsyncIterable<unknown> | Promise<AsyncIterable<unknown>>;
   buildFullHistoryRequest: () =>
     | OpenAIResponsesRequestParams
@@ -211,82 +341,24 @@ export async function createResponsesStreamWithRecovery(params: {
   async function* streamWithTerminalDrain(response: Response, body: ReadableStream<Uint8Array>) {
     const reader = body.getReader();
     let terminal = false;
-    let firstFrame = true;
-    const decoder = decodeSseFrames((frame) => frame);
+    const decoder = coalesceSseReadEvents(
+      decodeResponsesSseEvents(response),
+      isResponsesSseTextDelta,
+      mergeResponsesSseTextDeltas,
+    );
     try {
-      frames: for (let next = decoder.next(); !next.done;) {
-        if (next.value === undefined) {
+      for (let next = decoder.next(); !next.done;) {
+        const event = next.value;
+        if (event === undefined) {
           next = decoder.next(await reader.read());
           continue;
         }
-        const frame = next.value;
-        let eventName: string | null = null;
-        let data: string | undefined;
-        let start = 0;
-        let cr = frame.indexOf("\r");
-        let lf = frame.indexOf("\n");
-        while (start < frame.length) {
-          const end = cr < 0 ? (lf < 0 ? frame.length : lf) : lf < 0 ? cr : Math.min(cr, lf);
-          const bom = !(firstFrame && start === 0) && frame.charCodeAt(start) === 0xfeff;
-          const lineStart = bom ? start + 1 : start;
-          start = end + (frame[end] === "\r" && frame[end + 1] === "\n" ? 2 : 1);
-          if (cr >= 0 && cr < start) {
-            cr = frame.indexOf("\r", start);
-          }
-          if (lf >= 0 && lf < start) {
-            lf = frame.indexOf("\n", start);
-          }
-          if (lineStart < end) {
-            const fieldLength = frame.startsWith("data", lineStart)
-              ? 4
-              : frame.startsWith("event", lineStart)
-                ? 5
-                : 0;
-            const colon = lineStart + fieldLength;
-            if (fieldLength && (colon === end || frame[colon] === ":")) {
-              const value =
-                colon === end ? "" : frame.slice(colon + (frame[colon + 1] === " " ? 2 : 1), end);
-              if (fieldLength === 5) {
-                eventName = value;
-              } else {
-                data = data === undefined ? value : `${data}\n${value}`;
-              }
-            }
-            if (start < frame.length) {
-              continue;
-            }
-          }
-          if (!eventName && data === undefined) {
-            continue;
-          }
-          if (data === "[DONE]") {
-            break frames;
-          }
-          let event: unknown;
-          try {
-            event = JSON.parse(data ?? "");
-          } catch {
-            throw new SyntaxError("Error reading response: malformed server-sent event JSON.");
-          }
-          if (eventName?.startsWith("thread.")) {
-            event = { event: eventName, data: event };
-          } else if (eventName === "error" || (isRecord(event) && event.error)) {
-            throw new APIError(
-              undefined,
-              // @ts-expect-error SDK SSE also passes arbitrary JSON; preserve scalar/null error payloads.
-              isRecord(event) ? (event.error ?? event) : event,
-              undefined,
-              response.headers,
-            );
-          }
+        if (event !== ignoredResponsesFrame) {
           terminal ||=
             isRecord(event) &&
             (event.type === "response.completed" || event.type === "response.incomplete");
           yield event;
-          eventName = null;
-          data = undefined;
         }
-        firstFrame = false;
         next = decoder.next();
       }
     } catch (error) {
@@ -340,8 +412,9 @@ export async function createResponsesStreamWithRecovery(params: {
     }
   }
 
-  const encodeBody = params.encodeBody ?? prepareModelRequestBody(undefined);
-  let tierCeiling: "priority" | "default" | undefined;
+  const encodeBody =
+    params.encodeBody ?? prepareModelRequestBody(undefined, undefined, "service_tier");
+  let tierCeiling = params.initialTierCeiling;
   const limitTier = (request: OpenAIResponsesRequestParams) =>
     tierCeiling &&
     (request.service_tier === "ultrafast" ||
@@ -389,7 +462,20 @@ export async function createResponsesStreamWithRecovery(params: {
         egress: "responses-sdk",
         payloadVariant: attempt.kind,
       });
-      const bodyOptions = await encodeBody(attempt.request);
+      const tier = attempt.request.service_tier;
+      const encoded = await encodeBody(attempt.request);
+      // Keep the pre-policy history for forks. Only the tier selected by recovery
+      // survives a rebuild, including a WebSocket fallback that entered via SSE.
+      if (tierCeiling && tier === tierCeiling) {
+        params.onReplayOverride?.({ service_tier: tier });
+      }
+      const { serializedValue, ...bodyOptions } = encoded;
+      const requestServiceTier =
+        "serializedValue" in encoded
+          ? typeof serializedValue === "string"
+            ? serializedValue
+            : undefined
+          : readOpenAIRequestServiceTier(bodyOptions.body);
       let responseAccepted = false;
       try {
         const { data, response } = await params.client.responses
@@ -407,7 +493,7 @@ export async function createResponsesStreamWithRecovery(params: {
           data instanceof Stream && response.body
             ? streamWithTerminalDrain(response, response.body)
             : data;
-        return { stream, response, attempt };
+        return { stream, response, attempt, requestServiceTier };
       } catch (error) {
         let nextAttempt = responseAccepted
           ? undefined

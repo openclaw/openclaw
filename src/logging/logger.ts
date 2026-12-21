@@ -462,12 +462,6 @@ export async function getResolvedLoggerFileTarget(): Promise<{ file: string; rol
   return { file: await fileLogTransport.resolveTarget(target), rolling: target.rolling };
 }
 
-export function getExistingLoggerFileTarget(): { file: string; rolling: boolean } | undefined {
-  const target = getRuntimeFileTarget(getRuntimeSettings());
-  const file = fileLogTransport.resolveExistingTarget(target);
-  return file === undefined ? undefined : { file, rolling: target.rolling };
-}
-
 function getRuntimeSettings(): ResolvedRuntimeSettings {
   const settings =
     (loggingState.cachedSettings as ResolvedRuntimeSettings | null) ?? resolveSettings();

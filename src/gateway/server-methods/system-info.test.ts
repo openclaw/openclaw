@@ -145,6 +145,8 @@ describe("system.info", () => {
     if (!validateSystemInfoResult(payload)) {
       throw new Error("system.info returned an invalid payload");
     }
+    expect(payload.runtime).toBe(process.versions.bun ? "bun" : "node");
+    expect(payload.nodeVersion).toBe(process.version);
     expect(payload.cpuCount).toBeGreaterThanOrEqual(1);
     expect(payload.memoryTotalBytes).toBeGreaterThan(0);
     expect(payload.memoryFreeBytes).toBe(4096);
@@ -262,6 +264,7 @@ describe("system.info", () => {
     async ({ unavailable, wallClockStep }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", "/system-info-first");
       vi.spyOn(process, "uptime").mockReturnValue(123);
+      vi.spyOn(os, "uptime").mockReturnValue(456);
       vi.spyOn(process, "memoryUsage").mockReturnValue(process.memoryUsage());
       mocks.hostFreeMemoryBytes.mockReturnValue(1024);
       const loadavg = vi.spyOn(os, "loadavg").mockReturnValue([1, 2, 3]);

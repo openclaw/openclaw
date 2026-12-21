@@ -35,6 +35,8 @@ const targets = {
   },
 };
 
+export const protocolValidatorOutputs = Object.values(targets).flatMap((target) => target.outputs);
+
 function hashFiles(root, paths, filenameFilter) {
   const hash = createHash("sha256");
   const add = (relativePath) => {
@@ -88,7 +90,7 @@ export function prepareProtocolValidators(selection = "all", root = repoRoot) {
     }
     execFileSync(process.execPath, ["--import", "./scripts/tsx.mjs", target.script], {
       cwd: root,
-      stdio: "inherit",
+      stdio: ["inherit", 2, 2],
     });
     const generated = hashOutputs();
     if (!generated) {

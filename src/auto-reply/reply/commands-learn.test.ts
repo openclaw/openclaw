@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { LearnContribution } from "../../plugins/registry-contribution-types.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { exactToolGrant, projectToolGrant } from "../../shared/tool-grant.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { handleLearnCommand } from "./commands-learn.js";
@@ -257,6 +258,17 @@ describe("learn command", () => {
           "",
           SKILLS_APPENDIX[1],
         ].join("\n"),
+      );
+    });
+
+    it("uses only the explicitly granted learning tools", async () => {
+      const buildGuidance = memoryLearn();
+      const params = buildLearnParams("/learn");
+      params.opts = projectToolGrant(exactToolGrant(["memory_save"]));
+
+      expect((await learn(params))?.shouldContinue).toBe(true);
+      expect(buildGuidance).toHaveBeenCalledWith(
+        expect.objectContaining({ availableTools: new Set(["memory_save"]) }),
       );
     });
 

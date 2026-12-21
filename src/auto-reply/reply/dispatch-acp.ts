@@ -45,6 +45,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { generateSecureUuid } from "../../infra/secure-random.js";
 import { markDiagnosticSessionProgress } from "../../logging/diagnostic.js";
 import { stripExtractedFileImageMetadata } from "../../media-understanding/extracted-file-images.js";
+import { resolveMediaFactKind } from "../../media/media-facts.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -392,6 +393,7 @@ export async function tryDispatchAcpReplyCore(
       : auditRuntime.emitAcpLifecycleEnd({ ...lifecycle, endFields: resolveAuditEndFields() });
   };
   let transcriptPromptText = "";
+  let modelPromptText = "";
   let turnDispatched = false;
   let transcriptPersistenceAttempted = false;
   const persistTranscript = async (finalText: string): Promise<void> => {
@@ -404,12 +406,21 @@ export async function tryDispatchAcpReplyCore(
       data: resolveAuditEndFields(),
     });
     const { persistAcpDispatchTranscript } = await loadDispatchAcpTranscriptRuntime();
+    const media = inputRecorder
+      ? undefined
+      : params.ctx.media?.filter((fact) => fact.source !== "quote");
     assistantTranscript = await persistAcpDispatchTranscript({
       cfg: params.cfg,
       sessionKey: canonicalSessionKey,
       agentId: acpAgentId,
       expectedSessionId: transcriptSessionId,
-      promptText: transcriptPromptText,
+      promptText: modelPromptText,
+      transcriptPromptText,
+      media:
+        !transcriptPromptText.trim() ||
+        media?.some((fact) => resolveMediaFactKind(fact) === "audio")
+          ? media
+          : undefined,
       finalText,
       terminalOutcome,
       meta: acpResolution.kind === "ready" ? acpResolution.meta : undefined,
@@ -583,6 +594,10 @@ export async function tryDispatchAcpReplyCore(
         ? appendRecentHistoryImageContext({ promptText: text, images: recentHistoryImages })
         : text;
     const turnPromptText = withRecentImages(promptText);
+    modelPromptText = resolveAcpTurnText({
+      promptText: turnPromptText,
+      sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+    });
     const transcript = params.ctx.MediaUnderstandingTranscriptText;
     transcriptPromptText = transcript === undefined ? turnPromptText : withRecentImages(transcript);
     if (!turnPromptText && attachments.length === 0) {
@@ -659,6 +674,7 @@ export async function tryDispatchAcpReplyCore(
       workspaceDir: resolveAgentWorkspaceDir(params.cfg, acpAgentId),
       toolsAllow: params.toolsAllow,
       inputProvenance: params.ctx.InputProvenance,
+      userTurnTranscriptRecorder: inputRecorder,
       requester: {
         channel: params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
         accountId: effectiveDispatchAccountId,
@@ -688,10 +704,7 @@ export async function tryDispatchAcpReplyCore(
         inputProvenance: params.ctx.InputProvenance,
         sessionEffects: params.ctx.InboundEventKind === "room_event" ? "internal" : "visible",
       }).actorType,
-      text: resolveAcpTurnText({
-        promptText: turnPromptText,
-        sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-      }),
+      text: modelPromptText,
       attachments: attachments.length > 0 ? attachments : undefined,
       mode: "prompt",
       requestId,
@@ -700,10 +713,15 @@ export async function tryDispatchAcpReplyCore(
         await input.withCurrent(() => {});
         await params.turnAdoption?.adopt();
         await assertPreparedConversationBindingRouteCurrent(params.ctx);
-        await input.withCurrent(() => {
-          if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
-            throw new Error("ACP turn admission ended before input dispatch.");
-          }
+        await input.withCurrent(async () => {
+          const assertCurrent = () => {
+            input.assertNativeCurrent();
+            if (getAdmittedRunDelegatedAuthority(turnAdmission) === undefined) {
+              throw new Error("ACP turn admission ended before input dispatch.");
+            }
+          };
+          assertCurrent();
+          await inputRecorder?.captureModelPromptProjection?.(modelPromptText, assertCurrent);
         });
       },
       onElicitation,

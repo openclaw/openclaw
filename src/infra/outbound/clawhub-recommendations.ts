@@ -76,7 +76,7 @@ export async function resolveClawHubRecommendations(params: {
   const request = requestSchema.parse(params.request);
   const unavailable = {
     cards: [],
-    text: "ClawHub recommendations are unavailable right now, so I could not verify a matching capability or its installation status. Please try again.",
+    text: "ClawHub recommendations are unavailable. OpenClaw couldn’t verify any matches or their installation status. Try again.",
   };
   let cards: ClawHubRecommendation[] = [];
   let appReplyText: string | undefined;

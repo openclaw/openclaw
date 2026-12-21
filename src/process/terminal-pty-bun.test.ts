@@ -50,7 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function start(args: string[], overrides: Partial<TerminalPtySpawnParams> = {}) {
+async function start(args: string[], overrides: Partial<TerminalPtySpawnParams>) {
   const handle = await spawnTerminalPty({
     ...ptyDefaults,
     args,

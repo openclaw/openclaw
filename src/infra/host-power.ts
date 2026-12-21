@@ -38,6 +38,7 @@ async function readCommandPowerSource(
   const { child } = reading;
   child.unref();
   for (const pipe of [child.stdin, child.stdout, child.stderr]) {
+    // SAFETY: piped stdio streams are net.Sockets at runtime; unref is optional-chained.
     (pipe as { unref?: () => void } | null)?.unref?.();
   }
   const dispose = registerProcessExitCleanup(() => child.kill());

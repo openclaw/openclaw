@@ -319,6 +319,23 @@ it("normalizes context markers independently from assistant billing", () => {
   ]);
 });
 
+it("sends canonical counters for replies saved with provider usage names", () => {
+  const usage = {
+    inputTokens: 1_200,
+    outputTokens: 340,
+    cache_read_input_tokens: 500,
+    cache_creation_input_tokens: 60,
+  };
+  const projected = sanitizeChatHistoryMessages([
+    assistant("done", { usage }),
+    assistant("done", { api: "cli", usage }),
+  ]) as Array<{ usage?: Record<string, unknown> }>;
+  expect(projected.map((entry) => entry.usage)).toMatchObject([
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+    { input: 1_200, output: 340, cacheRead: 500, cacheWrite: 60 },
+  ]);
+});
+
 describe("transcript display metadata", () => {
   it("keeps display identity while omitting upstream prompt metadata", () => {
     const metadata = { id: "message-1", mirrorIdentity: "turn-1:prompt", replyToId: "message-0" };
@@ -582,11 +599,49 @@ it.each([
   );
 });
 
-const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
+it("keeps the local exec destination through history projection but not for pending approval", () => {
+  const row = (status: string) => ({
+    role: "toolResult",
+    toolName: "exec",
+    toolCallId: status,
+    content: [text("output")],
+    details: { status, host: "gateway" },
+  });
+  const [failed, pending, bound] = projectStable([
+    row("failed"),
+    row("approval-pending"),
+    {
+      ...row("completed"),
+      toolName: "node_exec",
+      details: { status: "completed", nodeId: "ssh:Lab" },
+    },
+  ]);
+  expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
+  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(pending?.details).toBeUndefined();
+});
+
+const execStatus = {
+  exitCode: 7,
+  durationMs: 12.5,
+  cwd: "/workspace",
+  ok: false,
+  bridgeDispatchStarted: true,
+};
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
-  ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
+  [
+    "exec",
+    {},
+    {
+      exitCode: "0",
+      durationMs: -Infinity,
+      sessionKey: "s".repeat(33),
+      ok: 1,
+      bridgeDispatchStarted: "true",
+    },
+  ],
 ] as const)(
   "preserves valid %s status and strips malformed fields (%j, %j)",
   (toolName, valid, invalid) => {

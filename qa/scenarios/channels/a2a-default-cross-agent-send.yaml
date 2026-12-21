@@ -5,6 +5,7 @@ scenario:
   surface: channel
   coverage:
     primary:
+      - agent-runtime.cross-agent-dispatch
       - agent-runtime.subagent-turns-delivery
     secondary:
       - agent-runtime.tool-safety-controls

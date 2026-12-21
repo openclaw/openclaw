@@ -127,6 +127,7 @@ function createQueuedRegistrationFixture(runs = new Map<string, SubagentRunRecor
         resumeRequesterSettleWake: vi.fn(),
         adoptPausedSubagentRunIntoSuccessor: async () => false,
         completeSubagentRunWithRecovery: async () => {},
+        detachRequester: async () => {},
         ...overrides,
       }),
     options,

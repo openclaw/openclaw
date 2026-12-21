@@ -392,6 +392,26 @@ describe("web session", () => {
     expect(passed.defaultQueryTimeoutMs).toBe(120_000);
   });
 
+  it("answers retry receipts only through getMessage, not Baileys' received-message cache", async () => {
+    const received = { message: { conversation: "someone else wrote this" }, timestamp: 0 };
+    const retryCache = (getRecentMessage = vi.fn((_to: string, _id: string) => received)) => ({
+      ev: new EventEmitter(),
+      ws: { close: vi.fn() },
+      messageRetryManager: { getRecentMessage },
+    });
+    const gatewaySock = retryCache();
+    const plainSock = retryCache();
+    vi.mocked(baileys.makeWASocket)
+      .mockReturnValueOnce(gatewaySock as never)
+      .mockReturnValueOnce(plainSock as never);
+
+    await createWaSocket(false, false, { getMessage: async () => undefined });
+    await createWaSocket(false, false);
+
+    expect(gatewaySock.messageRetryManager.getRecentMessage("123@g.us", "peer")).toBeUndefined();
+    expect(plainSock.messageRetryManager.getRecentMessage("123@g.us", "peer")).toBe(received);
+  });
+
   it("uses OPENCLAW_WHATSAPP_WEB_SOCKET_URL as the default Baileys WebSocket URL", async () => {
     vi.stubEnv(OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV, " ws://127.0.0.1:49153/ws/chat ");
 

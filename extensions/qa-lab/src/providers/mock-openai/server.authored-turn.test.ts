@@ -212,7 +212,8 @@ const readTask =
 const missingReadError = `ENOENT: no such file or directory, open ${missingPath}`;
 const readDiagnostic = `File not found: /workspace/${missingPath}.`;
 const workerFrame = "\n    at run (openclaw-code-mode:user.js:1:8)";
-const failedExec = (error: string) => JSON.stringify({ status: "failed", error });
+const failedExec = (error: string) =>
+  `exec failed (internal_error, guest phase, tools may have run): ${error}\nOutput before the failure:\nchecking`;
 const readHistory = `[user]\n${readTask}`;
 
 it.each([missingPath, "setup.txt"])("recovers a linked read of %s", async (path) => {

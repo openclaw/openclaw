@@ -55,6 +55,8 @@ it("omits both tool-call hooks for a pure gate", async () => {
     copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
   );
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.declarations.map((entry) => entry.name)).toEqual([tool.name]);
+    expect(surface.callableToolNames).toEqual([]);
     expect(await execute(surface, tool.name, "pure-gate", {})).toEqual({
       success: false,
       error: reason,
@@ -91,6 +93,7 @@ it("keeps both tool-call hooks for scoped reads and management refusals", async 
   }).tools;
   assert(tool);
   await withFixtureTool(tool, async (surface) => {
+    expect(surface.callableToolNames).toEqual([tool.name]);
     expect(await execute(surface, tool.name, "scoped-list", { action: "list" })).toEqual({
       success: true,
       output: "scoped read",

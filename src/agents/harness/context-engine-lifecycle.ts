@@ -346,6 +346,7 @@ export async function prepareHarnessContextEnginePrompt(
   params: Parameters<typeof assembleHarnessContextEngine>[0] & {
     promptBudget: NonNullable<Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]>;
     activeTurn?: AgentMessage[];
+    registerSystemPromptTransform?: (transform: (prompt: string) => string) => void;
     repairToolUseResultPairing: boolean;
     isOpenAIResponsesApi: boolean;
     warn: (message: string) => void;
@@ -392,9 +393,21 @@ export async function prepareHarnessContextEnginePrompt(
       );
     };
     let bounded: AssembleResult;
+    let handingOff = false;
+    const beforePrompt = async () => {
+      handingOff = true;
+      await params.beforePrompt?.();
+      handingOff = false;
+    };
     try {
       const assembled = await assembleHarnessContextEngineWithinSourceScope(
-        params,
+        {
+          ...params,
+          beforePrompt:
+            params.beforePrompt && isActiveHarnessContextEngine(contextEngine)
+              ? beforePrompt
+              : undefined,
+        },
         contextEngine,
         tokenBudget,
         pipelineMessages,
@@ -402,19 +415,23 @@ export async function prepareHarnessContextEnginePrompt(
       bounded = prepareAssembly(assembled.result);
       snapshot = assembled.snapshot;
     } catch (error) {
+      if (handingOff) {
+        throw error;
+      }
       params.warn(`context engine assemble failed, using pipeline messages: ${String(error)}`);
       bounded = prepareAssembly({ messages: pipelineMessages, estimatedTokens: 0 });
     }
     const authority = bounded.promptAuthority ?? "assembled";
+    const { systemPromptAddition } = bounded;
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({ systemPrompt, systemPromptAddition });
+    if (systemPromptAddition) {
+      params.registerSystemPromptTransform?.(compose);
+    }
     return {
       estimateFixedRequest: initial.estimateFixedRequest,
       messages: activeTurn ? bounded.messages.concat(activeTurn) : bounded.messages,
-      systemPrompt: bounded.systemPromptAddition
-        ? prependSystemPromptAdditionAfterCacheBoundary({
-            systemPrompt: initial.systemPrompt,
-            systemPromptAddition: bounded.systemPromptAddition,
-          })
-        : initial.systemPrompt,
+      systemPrompt: compose(initial.systemPrompt),
       contextEnginePromptAuthority: authority,
       ...(authority === "preassembly_may_overflow"
         ? { unwindowedContextEngineMessagesForPrecheck: preassemblyMessages }

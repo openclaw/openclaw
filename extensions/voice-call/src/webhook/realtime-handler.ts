@@ -31,6 +31,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
@@ -40,7 +41,10 @@ import {
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
 import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
-import { REALTIME_VOICE_END_CALL_TOOL_NAME } from "../realtime-call-control.js";
+import {
+  REALTIME_VOICE_END_CALL_TOOL_NAME,
+  realtimeConversationUnavailableReason,
+} from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
@@ -50,6 +54,7 @@ import {
   buildVerbatimGreetingInstructions,
   speakOnRealtimeBridge,
   type RealtimeCallControlResult,
+  type RealtimeCallIdleState,
 } from "./realtime-call-session-control.js";
 import {
   appendTranscriptText,
@@ -204,7 +209,7 @@ type RealtimeTelephonyBinding = {
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
   endCall: () => void;
   noteMediaActivity: () => void;
-  playVoicemail: (instructions: string) => Promise<void>;
+  playVoicemail?: (instructions: string) => Promise<void>;
   retire: () => void;
 };
 
@@ -213,6 +218,7 @@ export class RealtimeCallHandler {
   private readonly pendingStreamTokens = new Map<string, PendingStreamToken>();
   private readonly activeSockets = new Set<WebSocket>();
   private readonly serverClosingSockets = new WeakSet<WebSocket>();
+  private readonly idleStateByCall = new WeakMap<CallRecord, RealtimeCallIdleState>();
   private readonly activeBridgesByCallId = new Map<string, ActiveRealtimeVoiceBridge>();
   private readonly activeTelephonyBindingsByCallId = new Map<string, RealtimeTelephonyBinding>();
   private readonly forcedConsultsByCallId = new Map<string, ForcedConsultState>();
@@ -432,6 +438,16 @@ export class RealtimeCallHandler {
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
           void telephonyBinding.close(reason);
+        } else if (
+          reason === "disconnect" &&
+          !initialized &&
+          providerName === "telnyx" &&
+          !this.closing
+        ) {
+          this.trackShutdownWork(
+            this.reportMissingMedia(callerMeta.callId),
+            this.terminationAttempts,
+          );
         }
       });
 
@@ -510,11 +526,15 @@ export class RealtimeCallHandler {
   }
 
   speak(callId: string, instructions: string): RealtimeCallControlResult {
+    const active = this.activeBridgesByCallId.get(callId);
+    if (active && !active.bridge.triggerGreeting) {
+      return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
+    }
     return speakOnRealtimeBridge(this.activeBridgesByCallId, callId, instructions);
   }
 
   playVoicemail(callId: string, instructions: string): Promise<void> | undefined {
-    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail(instructions);
+    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail?.(instructions);
   }
 
   async drainCall(callId: string): Promise<void> {
@@ -554,6 +574,16 @@ export class RealtimeCallHandler {
     const host = this.publicOrigin || DEFAULT_HOST;
     const streamUrl = `wss://${host}${this.getStreamPathPattern()}/${token}`;
     return { token, streamUrl };
+  }
+
+  private async reportMissingMedia(callId: string): Promise<void> {
+    await this.manager.processEvent({
+      id: randomUUID(),
+      type: "call.media-failed",
+      callId,
+      timestamp: Date.now(),
+      error: "Realtime stream closed before media attached",
+    });
   }
 
   private consumeStreamToken(token: string): StreamSessionRequest | null {
@@ -598,6 +628,7 @@ export class RealtimeCallHandler {
           );
           return;
         }
+        this.idleStateByCall.delete(callRecord);
         console.log(
           `[voice-call] Realtime call ended callId=${callId} providerCallId=${callSid} reason=${cause}`,
         );
@@ -656,6 +687,20 @@ export class RealtimeCallHandler {
       return null;
     }
 
+    const message = realtimeConversationUnavailableReason(
+      registration.capabilities,
+      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
+      sessionPolicy.consultPolicy,
+    );
+    if (message) {
+      console.warn(`[voice-call] ${message}`);
+      if (!this.activeBridgesByCallId.has(callId)) {
+        await emitCallEnd("error");
+      }
+      ws.close(1008, truncateUtf8Prefix(message, 123));
+      return null;
+    }
+
     const { baseFields } = preparedCall;
     let initialGreeting: string | undefined;
     await this.manager.updateCallMetadata(callRecord, (metadata) => {
@@ -681,6 +726,13 @@ export class RealtimeCallHandler {
       return null;
     }
     const previousTelephonyBinding = this.activeTelephonyBindingsByCallId.get(callId);
+    let idleState = this.idleStateByCall.get(callRecord);
+    if (!idleState) {
+      idleState = {
+        callerPresent: callRecord.direction !== "outbound",
+      };
+      this.idleStateByCall.set(callRecord, idleState);
+    }
     const {
       agentId,
       instructions,
@@ -757,10 +809,14 @@ export class RealtimeCallHandler {
         callSid,
         adapter,
         harness,
+        capabilities: capabilities ?? realtimeProvider.capabilities,
+        // Continuous providers greet on their own clock. Their silence must never
+        // claim the opening playback gate and mute the caller indefinitely.
         initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
         idleHangupMs: this.config.idleHangupMs,
+        idleState,
         getSession: () => nativeConsultOwner,
         isClosed: () => sessionClosed,
         closeForInactivity: () => {
@@ -969,10 +1025,8 @@ export class RealtimeCallHandler {
             },
           }
         : {}),
-      initialGreetingInstructions,
-      triggerGreetingOnReady: Boolean(initialGreetingInstructions) && !hostOwnsOpening,
       audioSink: audioController.audioSink,
-      onTranscript: (role, text, isFinal) => {
+      onTranscript: (role, text, isFinal, metadata) => {
         const owner = nativeConsultOwner;
         if (
           outboundGreeting.isBlocked() ||
@@ -992,8 +1046,12 @@ export class RealtimeCallHandler {
           return;
         }
         if (text.trim()) {
-          outboundGreeting.claim();
-          activity.noteSpeech();
+          if (role === "user") {
+            outboundGreeting.claim();
+            activity.noteCallerSpeech();
+          } else {
+            activity.noteSpeech();
+          }
         }
         const timestamp = (transcriptStartedAt[role] ??= Date.now());
         const turnId = harness.ensureTurn();
@@ -1021,11 +1079,16 @@ export class RealtimeCallHandler {
           });
         }
         if (!isFinal) {
-          if (role === "user" && text.trim()) {
+          if (role === "user" && (text.trim() || metadata?.textMode === "snapshot")) {
             const state = userTranscriptOwner;
             const partial = (state.partial ??= { text: "" });
-            partial.text = limitPartialUserTranscript(appendTranscriptText(partial.text, text));
-            partial.raw = limitPartialUserTranscript(`${partial.raw ?? ""}${text}`);
+            const snapshot = metadata?.textMode === "snapshot";
+            partial.text = limitPartialUserTranscript(
+              snapshot ? text : appendTranscriptText(partial.text, text),
+            );
+            partial.raw = limitPartialUserTranscript(
+              snapshot ? text : `${partial.raw ?? ""}${text}`,
+            );
             partial.updatedAt = Date.now();
           }
           return;
@@ -1035,11 +1098,14 @@ export class RealtimeCallHandler {
         let consultTranscript: TranscriptSnapshot | undefined;
         if (role === "user") {
           const state = userTranscriptOwner;
-          transcript = resolveFinalTranscriptText({
-            partial: state.partial?.text,
-            rawPartial: state.partial?.raw,
-            final: text,
-          });
+          transcript =
+            metadata?.textMode === "snapshot"
+              ? text
+              : resolveFinalTranscriptText({
+                  partial: state.partial?.text,
+                  rawPartial: state.partial?.raw,
+                  final: text,
+                });
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;
@@ -1116,6 +1182,7 @@ export class RealtimeCallHandler {
       },
       onEvent: (event) => {
         if (event.direction === "client" && event.type === "session.continuity.reset") {
+          outboundGreeting.resetSession();
           audioController.finishGreeting();
           const turnId = harness.talk.activeTurnId;
           const owner = nativeConsultOwner;
@@ -1126,6 +1193,10 @@ export class RealtimeCallHandler {
             this.cancelConsultSession(callId, owner, harness.forcedConsults, "continuity-reset");
           }
           harness.flushOutput(() => {
+            const delivery = idleState.checkIn;
+            if (typeof delivery === "object" && audioPacer.hasPlaybackAudio(0)) {
+              delivery.audible = false;
+            }
             audioPacer.clearAudio();
             harness.finishOutputAudio(event.type);
           });
@@ -1167,6 +1238,7 @@ export class RealtimeCallHandler {
       },
       onResponseDone: (outcome) => {
         audioController.finishGreeting();
+        hostSpeech.onResponseDone(outcome.status === "completed");
         if (outcome.status === "failed" || outcome.status === "incomplete") {
           console.warn(`[voice-call] realtime response ${outcome.status}: ${outcome.message}`);
         }
@@ -1176,7 +1248,10 @@ export class RealtimeCallHandler {
           type: "session.ready",
           payload: { callId, providerCallId: callSid },
         });
-        outboundGreeting.onReady(readySession);
+        if (!idleState.checkIn) {
+          outboundGreeting.onReady(readySession);
+        }
+        activity.resumeCheckIn();
       },
       onError: (error) => {
         console.error("[voice-call] realtime voice error:", error.message);
@@ -1257,7 +1332,7 @@ export class RealtimeCallHandler {
       outboundGreeting.noteInputAudio(audio);
       if (
         outboundGreeting.isBlocked() ||
-        hostSpeech.isActive() ||
+        hostSpeech.blocksInput() ||
         audioController.isGreetingPlaying()
       ) {
         return;
@@ -1363,7 +1438,11 @@ export class RealtimeCallHandler {
         }
       },
       noteMediaActivity: () => activity.noteMedia(),
-      playVoicemail: (speechInstructions) => hostSpeech.speak(speechInstructions),
+      // Without prompted speech, the manager retires the bridge for carrier voicemail playback.
+      playVoicemail:
+        capabilities?.supportsPromptedSpeech === false
+          ? undefined
+          : (speechInstructions) => hostSpeech.speak(speechInstructions),
       retire: () => {
         void closeBinding();
       },

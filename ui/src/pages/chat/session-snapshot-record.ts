@@ -83,7 +83,10 @@ const snapshotSchema = json.object(
           thinkingLevel: json.optionalText,
           thinkingDefault: json.optionalText,
           thinkingLevels: json.optional(
-            json.array(json.object({ id: json.text, label: json.text }), 30),
+            json.array(
+              json.object({ id: json.text, label: json.text, fallback: json.optionalBoolean }),
+              30,
+            ),
           ),
           permissionMode: json.optional(permissionModeSchema),
           defaultPermissionMode: json.optional(permissionModeSchema),
@@ -188,7 +191,7 @@ export async function parseSnapshotRecord(
   return { ...parsed, snapshot: { ...parsed.snapshot, historyState } };
 }
 
-export const CHAT_SNAPSHOT_PROJECTION_VERSION = 19;
+export const CHAT_SNAPSHOT_PROJECTION_VERSION = 20;
 const CHAT_SNAPSHOT_MESSAGE_LIMIT = 80;
 
 export async function createSnapshotRecord(

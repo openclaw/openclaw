@@ -14,8 +14,7 @@ import {
   resolveToolApprovalReviewOutcome,
   withToolApprovalReviews,
 } from "../../lib/chat/tool-approval-reviews.ts";
-import { readLiveDiffStat } from "../../lib/chat/tool-call-diff.ts";
-import { readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatUnknownText, truncateText } from "../../lib/format.ts";
 import {
@@ -87,7 +86,7 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   void host.sessions.reconcileMutation(agentId);
 }
 
-function flushToolStreamSync(host: ToolStreamHost) {
+export function flushToolStreamSync(host: ToolStreamHost) {
   cancelToolStreamSync(host);
   syncToolStreamMessages(host, host.toolStreamStructureChanged !== false);
 }
@@ -388,6 +387,7 @@ export function handleAgentEvent(
   host: ToolStreamHost,
   payload?: AgentEventPayload,
   source: "live" | "history" = "live",
+  onAccepted?: () => void,
 ): boolean {
   if (!payload) {
     return false;
@@ -414,6 +414,7 @@ export function handleAgentEvent(
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
+  onAccepted?.();
   if ((payload.stream === "tool" || payload.stream === "item") && payload.data.display === false) {
     return false;
   }

@@ -4,7 +4,7 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logWarn } from "../logger.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
-import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
+import { assignSafeServerNames, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import {
   partitionMcpServersByConnectionScope,
@@ -97,6 +97,18 @@ export function loadSessionMcpConfig(params: {
       }),
     ),
   };
+}
+
+export function listSessionMcpNamespaces(
+  { loaded, safeServerNamesByServer }: ReturnType<typeof loadSessionMcpConfig>,
+  serverNames = Object.keys(loaded.mcpServers),
+) {
+  return serverNames.flatMap((name) => {
+    const safe = Object.hasOwn(loaded.mcpServers, name)
+      ? safeServerNamesByServer.get(name)
+      : undefined;
+    return safe ? [safe + TOOL_NAME_SEPARATOR] : [];
+  });
 }
 
 export function resolveSessionMcpConfigSummary(params: {

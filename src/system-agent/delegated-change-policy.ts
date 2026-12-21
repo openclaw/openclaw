@@ -7,7 +7,15 @@ import {
 } from "../shared/dot-path.js";
 import type { SystemAgentOperation } from "./operation-types.js";
 
-export class DelegatedChangeApprovalRequiredError extends Error {}
+export class DelegatedChangeApprovalRequiredError extends Error {
+  constructor(
+    message: string,
+    /** Plain description when a non-full permission mode or a known Gateway exec policy other than full/off limits this run. */
+    readonly executionRestriction?: string,
+  ) {
+    super(message);
+  }
+}
 
 export function describeDelegatedChangePolicyApproval(
   operation: SystemAgentOperation,

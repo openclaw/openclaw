@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../chat/transcript-display-position.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.js";
-import type { SessionTranscriptDisplayDeltaResult } from "../../config/sessions/session-accessor.sqlite-history-query.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
 import { jsonUtf8BytesOrInfinity } from "../../infra/json-utf8-bytes.js";
@@ -28,7 +27,10 @@ import {
   projectSessionMessagePayload,
   type SessionMessageProjectionState,
 } from "../session-transcript-message.js";
-import type { SubagentCoordinationDisplayResolver } from "../session-transcript-read.types.js";
+import type {
+  SessionTranscriptDisplayDeltaResult,
+  SubagentCoordinationDisplayResolver,
+} from "../session-transcript-read.types.js";
 import type { ChatHistoryMessageProjector } from "./chat-history-pages.js";
 
 const CHAT_HISTORY_DELTA_MAX_EVENTS = 200;
@@ -41,6 +43,7 @@ type ChatHistoryDeltaParams = {
   maxChars?: number;
   toolResultMaxChars?: number;
   includePluginSteering?: boolean;
+  omitSessionSnapshot?: boolean;
   scope: SessionTranscriptReadScope;
   sessionKey: string;
   sessionSnapshot: Record<string, unknown>;
@@ -153,7 +156,7 @@ async function projectChatHistoryDelta(
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
   let messagesBytes = 2;
   const envelopeBytes =
-    result.events.length > 1
+    result.events.length > 1 && !params.omitSessionSnapshot
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
       : undefined;
   for (const [index, row] of result.events.entries()) {
@@ -178,6 +181,7 @@ async function projectChatHistoryDelta(
     const projected = projectSessionMessagePayload({
       agentId: params.agentId,
       historyDelta: true,
+      omitSessionSnapshot: params.omitSessionSnapshot,
       includePluginSteering: params.includePluginSteering,
       maxChars: params.maxChars,
       toolResultMaxChars: params.toolResultMaxChars,

@@ -2,7 +2,10 @@ import { hasCompletionMessageSessionSpawn } from "../../agents/accepted-session-
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import { accountSessionGoalUsage } from "../../config/sessions/goals-transitions.js";
+import {
+  accountSessionGoalUsage,
+  isSessionGoalBudgetLimited,
+} from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
@@ -10,7 +13,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { registerAgentEventLifecycleRotationHandler } from "../../infra/agent-events.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
-import { GOAL_CONTINUATION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
+import {
+  GOAL_CONTINUATION_SOURCE_TOOL,
+  isProgressCardRefreshInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { shouldWake } from "../../sessions/owed.js";
 import { hasSessionControllerQueuedTurn } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -44,7 +50,11 @@ type TurnSource = {
   operation: ReplyOperation;
   runFollowup: (run: FollowupRun) => Promise<void>;
 };
-type SettledTurnSource = TurnSource & { result: EmbeddedAgentRunResult; sourceRunId: string };
+type SettledTurnSource = TurnSource & {
+  result: EmbeddedAgentRunResult;
+  sourceRunId: string;
+  admittedGoalId?: string;
+};
 type SettledCommand = { runId: string; result: EmbeddedAgentRunResult; succeeded: boolean };
 type ParkedGoal = {
   turn: TurnSource;
@@ -551,13 +561,15 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
     undefined,
     params.reader,
   );
+  const goal = entry?.goal;
   const followup: PlanFollowup = {
     sessionId: params.expectedSession.sessionId,
     lifecycleRevision: params.expectedSession.lifecycleRevision,
   };
   if (
     !isSourceCurrent(params) ||
-    entry?.goal?.status === "active" ||
+    goal?.status === "active" ||
+    (goal !== undefined && goal.id === params.admittedGoalId && isSessionGoalBudgetLimited(goal)) ||
     !isPlanFollowupCurrent(followup, entry)
   ) {
     return false;
@@ -579,6 +591,9 @@ async function enqueuePlanFollowup(params: SettledTurnSource): Promise<boolean> 
 export function enqueueTurnSuccessor(
   params: SettledTurnSource & { goalActive: boolean },
 ): Promise<boolean> {
+  if (isProgressCardRefreshInputProvenance(params.base.run.inputProvenance)) {
+    return Promise.resolve(false);
+  }
   dropParkedGoal(params.sessionKey);
   return params.goalActive ? maybeContinueGoal(params) : enqueuePlanFollowup(params);
 }

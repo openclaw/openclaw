@@ -80,18 +80,16 @@ function gate<T>(value: T) {
   };
 }
 
-async function createCommandWebhook(
-  options: {
-    responseStatus?: number;
-    holdResponse?: boolean;
-    timeoutSeconds?: number;
-    oneShot?: boolean;
-    runCommandJob?: CronServiceDeps["runCommandJob"];
-    runScriptJob?: CronServiceDeps["runScriptJob"];
-    payload?: CronAddInput["payload"];
-    beforeClose?: () => void;
-  } = {},
-) {
+async function createCommandWebhook(options: {
+  responseStatus?: number;
+  holdResponse?: boolean;
+  timeoutSeconds?: number;
+  oneShot?: boolean;
+  runCommandJob?: CronServiceDeps["runCommandJob"];
+  runScriptJob?: CronServiceDeps["runScriptJob"];
+  payload?: CronAddInput["payload"];
+  beforeClose?: () => void;
+}) {
   const requests: string[] = [];
   const bodyReceived = createDeferred<string>();
   const server = createServer((request, response) => {
@@ -173,7 +171,7 @@ async function createCommandWebhook(
 const agentJob = (name: string, overrides: Partial<CronAddInput> = {}) =>
   cronTestInput({ name, delivery: { mode: "announce", ...destination }, ...overrides });
 
-async function createScheduledService(deps: Partial<CronServiceDeps> = {}) {
+async function createScheduledService(deps: Partial<CronServiceDeps>) {
   const { storePath, cleanup } = await makeStorePath();
   const clock = createGatewaySchedulerClock(Date.now());
   const finished = createDeferred<CronEvent>();

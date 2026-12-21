@@ -3,8 +3,10 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { finalizeAgentToolAvailability } from "../../agents/agent-tool-availability.js";
 import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runtime.js";
+import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { createReplySessionEntryHandle } from "../../auto-reply/reply/session-entry-handle.js";
 import { ensureSkillSnapshot } from "../../auto-reply/reply/session-updates.js";
@@ -23,6 +25,7 @@ import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../loading/workspace-skill-source-reader.js";
 import { writeSkill } from "../test-support/e2e-test-helpers.js";
 import type { SkillSnapshot } from "../types.js";
+import { resolveCronSkillsSnapshot } from "./cron-snapshot.js";
 import { bumpSkillsSnapshotVersion, getSkillsSnapshotVersion } from "./refresh-state.js";
 import * as skillsRefresh from "./refresh.js";
 import {
@@ -220,6 +223,45 @@ it("does not revive an ineligible source during cold snapshot hydration", async 
   expect(snapshot.discoverySkills).toBe(selectedSkills);
 });
 
+it.each([false, true])(
+  "restores a scheduled session's skill tools without changing the prompt (fast: %s)",
+  async (isFastTestEnv) => {
+    params.config.skills = { load: { watch: false }, limits: { maxSkillsInPrompt: 1 } };
+    await params.write("zebra", "Describe a zebra");
+    const run = (existingSnapshot?: SkillSnapshot) =>
+      resolveCronSkillsSnapshot({
+        config: params.config,
+        agentId: "main",
+        workspaceDir: params.workspaceDir,
+        existingSnapshot,
+        isFastTestEnv: existingSnapshot ? isFastTestEnv : false,
+      });
+    const initial = await run();
+    const saved = expectDefined(persist(initial), "saved snapshot");
+    expect(saved.discoverySkills).toBeUndefined();
+    expect(saved.resolvedSkills).toBeUndefined();
+    params.install();
+    const resumed = await run(saved);
+    expect(resumed.prompt).toBe(initial.prompt);
+    expect(names(resumed.resolvedSkills)).toEqual(names(initial.resolvedSkills));
+    expect(names(resumed.discoverySkills)).toEqual(["visible", "zebra"]);
+    const tools = createInstalledSkillTools(params.catalog(resumed));
+    finalizeAgentToolAvailability(tools);
+    expect(names(tools)).toEqual(["skills_search", "skills_read"]);
+    const search = expectDefined(tools[0], "search");
+    const read = expectDefined(tools[1], "read");
+    expect((await search.execute("find", { query: "zebra" })).details).toMatchObject({
+      skills: [{ name: "zebra" }],
+    });
+    expect(JSON.stringify(await read.execute("read", { name: "visible" }))).toContain(
+      "Original instructions",
+    );
+    await expect(read.execute("later", { name: "probe" })).rejects.toThrow(
+      "is not available to this agent",
+    );
+  },
+);
+
 it("discovers newly installed dependencies for fresh sessions without rewriting active snapshots", async () => {
   vi.stubEnv("OPENCLAW_TEST_FAST", "0");
   params.config.skills = { load: { watch: false }, limits: { maxSkillsInPrompt: 1 } };
@@ -241,10 +283,13 @@ it("discovers newly installed dependencies for fresh sessions without rewriting 
   sessionStore[sessionKey] = stripRuntimeOnlySessionSkillsFields(
     expectDefined(sessionStore[sessionKey], "original session"),
   );
-  const hydrated = await prepare(sessionKey);
-  expect(hydrated.skillsSnapshot?.prompt).toBe(original.skillsSnapshot?.prompt);
-  expect(names(hydrated.skillsSnapshot?.resolvedSkills)).toEqual(["visible"]);
-  expect(names(params.catalog(hydrated.skillsSnapshot))).toEqual(["visible"]);
+  for (const fast of ["0", "1"]) {
+    vi.stubEnv("OPENCLAW_TEST_FAST", fast);
+    const hydrated = await prepare(sessionKey);
+    expect(hydrated.skillsSnapshot?.prompt).toBe(original.skillsSnapshot?.prompt);
+    expect(names(hydrated.skillsSnapshot?.resolvedSkills)).toEqual(["visible"]);
+    expect(names(params.catalog(hydrated.skillsSnapshot))).toEqual(["visible"]);
+  }
 });
 
 it.each([

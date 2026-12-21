@@ -253,7 +253,6 @@ export function resolveDraftModelSelectionBlockedReason(params: {
   accountSelected: boolean;
   accountReady: boolean;
   metadataPending: boolean;
-  inference?: "worker";
 }): string | undefined {
   const { metadata, model, agentRuntime } = params;
   if (
@@ -290,10 +289,7 @@ export function resolveDraftModelSelectionBlockedReason(params: {
       t("chat.modelControls.modelsUnavailable")
     );
   }
-  const unavailable = chatModelUnavailableMessage(
-    resolveDraftModelUnavailableReason(params),
-    !model && !agentRuntime && !params.accountSelected ? params.inference : undefined,
-  );
+  const unavailable = chatModelUnavailableMessage(resolveDraftModelUnavailableReason(params));
   if (params.accountSelected) {
     if (metadata.status === "error") {
       return t("chat.modelControls.modelsUnavailable");
@@ -437,6 +433,9 @@ export function resolveDraftCloudRuntimeUnsupportedReason(
 ): string | undefined {
   if (runtime?.cloudPlacementSupported === false) {
     return t("newSession.cloudRuntimeUnsupported", { runtime: runtime.id });
+  }
+  if (runtime?.id === "openclaw" && profile?.inference === "worker") {
+    return t("newSession.cloudProfileWorkerInferenceUnsupported");
   }
   return runtime &&
     profile &&

@@ -73,6 +73,7 @@ import {
   validateMcpLoopbackRequest,
 } from "./mcp-http.request.js";
 import type { McpLoopbackScopedTools } from "./mcp-http.runtime.js";
+import { resolveMcpWorkspaceBoundRequest } from "./mcp-http.workspace-binding.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
 
 const MAX_MCP_BODY_BYTES = 1_048_576;
@@ -223,7 +224,17 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           writeJsonWithoutCharset(res, 200, jsonRpcError(null, -32600, "Invalid Request"));
           return;
         }
-        const messages = Array.isArray(parsed) ? parsed : [parsed];
+        const workspaceRequest = resolveMcpWorkspaceBoundRequest(
+          Array.isArray(parsed) ? parsed : [parsed],
+          auth.boundClientGrant,
+        );
+        if (!workspaceRequest) {
+          markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
+          writeJsonWithoutCharset(res, 401, { error: "unauthorized_workspace" });
+          return;
+        }
+        const messages = workspaceRequest.messages;
+        auth.boundClientGrant = workspaceRequest.grant;
         cliCaptureHandles = messages.map((message) => {
           if (
             !cliRequestCaptureHandle ||

@@ -17,7 +17,7 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
 type CachedHistoryProjection = {
@@ -25,6 +25,8 @@ type CachedHistoryProjection = {
   state: CurrentTranscriptProjection["state"];
   history: VisibleHistoryProjection;
 };
+
+const MAX_WORKER_HISTORY_PROJECTIONS = 512;
 
 const historyProjections = createSqliteQueryCache((database) => {
   const sessions = new Map<string, CachedHistoryProjection>();
@@ -82,7 +84,7 @@ function extendVisibleHistoryProjection(
           transcriptPredicateSql(database.db, "navigation_valid", "event"),
         ).as("visible"),
         /* kysely-allow-raw: retain the original byte cap without loading new message bodies. */
-        sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+        sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
       ])
       .where("event.session_id", "=", projection.resolved.sessionId)
       .where("event.seq", ">", cached.state.indexedSeq)
@@ -147,6 +149,8 @@ export function resolveWorkerVisibleHistoryProjection(
   let history: VisibleHistoryProjection | undefined;
   if (cached?.generation === projection.generation) {
     if (cached.state.indexedSeq === projection.state.indexedSeq) {
+      sessions.delete(key);
+      sessions.set(key, cached);
       return cached.history;
     }
     if (cached.state.indexedSeq < projection.state.indexedSeq) {
@@ -160,6 +164,6 @@ export function resolveWorkerVisibleHistoryProjection(
     state: { ...projection.state },
     history,
   });
-  pruneMapToMaxSize(sessions, 16);
+  pruneMapToMaxSize(sessions, MAX_WORKER_HISTORY_PROJECTIONS);
   return history;
 }

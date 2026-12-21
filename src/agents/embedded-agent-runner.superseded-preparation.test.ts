@@ -19,6 +19,7 @@ import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wir
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./embedded-agent-runner/run/superseded-runtime-recovery.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
 import { refreshPreparedModelRuntimeSnapshots } from "./prepared-model-runtime.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
 
 const attemptPreparation = vi.hoisted(() => ({
@@ -54,10 +55,15 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
-  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision";
+  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision" | "provider-error";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
+    if (params.publishDuringInPlaceRetry === "provider-error") {
+      await state.writeJson("agents/main/agent/settings.json", {
+        retry: { provider: { maxRetries: 1 } },
+      });
+    }
     const sessionId = "superseded-preparation";
     await upsertAuthProfileAsync({
       profileId,
@@ -131,7 +137,7 @@ async function runWithPublicationDuringPreparation(params: {
         requests.push(payload);
         const turn = requests.length;
         const retryScript = params.publishDuringInPlaceRetry === "settled-tool";
-        if (retryScript && turn === 2) {
+        if ((retryScript && turn === 2) || params.publishDuringInPlaceRetry === "provider-error") {
           return new Response(
             JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
             { status: 500, headers: { "content-type": "application/json" } },
@@ -235,6 +241,7 @@ async function runWithPublicationDuringPreparation(params: {
       cleanupSessionResources(sessionId);
       clearEmbeddedSessionPromptStates([sessionId]);
       await clearActivePluginRegistry();
+      await resetPreparedModelRuntimeSnapshotsForTest();
     }
   });
 }
@@ -338,4 +345,14 @@ it("preserves a pending finalize revision across a retry preparation supersede",
   expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
     1,
   );
+}, 120_000);
+
+it("keeps the one provider retry across a runtime refresh", async () => {
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "provider-error",
+  });
+  expect(preparations).toBe(2);
+  expect(requests).toHaveLength(2);
+  expect(error ?? result?.meta.error).toBeDefined();
 }, 120_000);

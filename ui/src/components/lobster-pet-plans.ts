@@ -317,7 +317,7 @@ export const LOBSTER_BOTTLE_FORTUNES = [
   "what washes away was never pinned",
 ] as const;
 
-export type LobsterBottlePlan = {
+type LobsterBottlePlan = {
   atMs: number;
   spotPct: number;
   fortuneIndex: number;

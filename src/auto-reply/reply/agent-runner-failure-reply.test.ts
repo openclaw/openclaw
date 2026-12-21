@@ -11,6 +11,7 @@ import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
 } from "../../agents/model-fallback-attempt.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
@@ -47,6 +48,19 @@ const externalReply = (error: Error) =>
   buildExternalRunFailureReply({ message: error.message, error });
 const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =>
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
+
+it.each(["rate_limit", "billing"] as const)(
+  "explains %s when the backup cannot resume",
+  (reason) => {
+    const error = new TranscriptContinuationUnsupportedError("CLI");
+    error.cause = new FailoverError("private diagnostic", { reason });
+    for (const reply of [externalReply(error), knownReply(error, { ChatType: "group" })]) {
+      expect(reply?.text).toContain(reason.replace("_", " "));
+      expect(reply?.text).toContain("repeat");
+      expect(reply?.text).not.toContain("private diagnostic");
+    }
+  },
+);
 
 it("offers private login recovery in a Telegram group after Claude Code reports revoked OAuth", () => {
   const error = createCliExitFailoverError({
@@ -324,7 +338,10 @@ it("puts sanitized HTTP 400 prompt-size guidance in the terminal reply payload",
 
   const payload = knownReply(error);
 
-  expect(payload).toMatchObject({ isError: true, text: promptSizeGuidance });
+  expect(payload).toMatchObject({
+    isError: true,
+    text: `${promptSizeGuidance}\n\nError details: This prompt is longer than the free tier allows for a single request. Shorten it, or add credits to use this model without the free-tier cap.`,
+  });
 });
 
 it("preserves local capacity guidance through provider-looking wrappers without leaking detail", () => {

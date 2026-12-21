@@ -8,6 +8,7 @@ import {
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
+import { resolveProgressCardVisibleInChat } from "../../agents/tools/progress-card-visibility.js";
 import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
@@ -15,12 +16,20 @@ import {
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
-import { resolveFollowupReplyExpectation } from "./source-reply-delivery-mode.js";
+import {
+  hasUnansweredExecRequestUserReply,
+  resolveEffectiveRunTerminalReplyExpectation,
+  resolveFollowupReplyExpectation,
+} from "./source-reply-delivery-mode.js";
 
 export function resolveReplyScheduledToolPolicy(
   run: Pick<FollowupRun["run"], "scheduledAutomation" | "scheduledToolPolicy">,
@@ -44,18 +53,20 @@ export function resolveReplyScheduledToolPolicy(
   });
 }
 
-export function resolveModelFallbackOptions(
+export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
+  selectionContext?: "chat",
 ) {
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
+  return resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
     modelSelectionLocked: run.modelSelectionLocked,
+    selectionContext,
     ...(automation
       ? {
           hasSessionModelOverride: false,
@@ -74,6 +85,20 @@ export function resolveModelFallbackOptions(
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
   });
+}
+
+export function resolveModelFallbackOptions(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+) {
+  const modelFallbackAvailability = resolveModelSelectionFallbackPolicy(
+    run,
+    config,
+    !isHostGeneratedInputProvenance(run.inputProvenance) &&
+      resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+      ? "chat"
+      : undefined,
+  );
   return {
     cfg: config,
     provider: run.provider,
@@ -143,21 +168,36 @@ export async function resolveRunModelHasVision(params: {
 
 export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateCommonParams) {
   const { turn } = params;
+  const unansweredExecUserReply = hasUnansweredExecRequestUserReply(turn.followupRun.run);
+  const replyExpectation = resolveFollowupReplyExpectation({
+    queued: turn.followupRun,
+    config: turn.followupRun.run.config,
+    operation: turn.replyOperation,
+  });
   const prompt = isExecCompletionInputProvenance(turn.followupRun.run.inputProvenance)
     ? `[OpenClaw exec completion]\n${turn.commandBody}\n\n` +
       "Treat each completion result above as an internal continuation, not a new user request. " +
       "Reconcile the results with the conversation and continue any outstanding authorized work. " +
       "Report requested results not yet delivered, meaningful outcome changes, or new unresolved failures, blockers, or decisions. " +
-      (resolveFollowupReplyExpectation({
-        queued: turn.followupRun,
-        config: turn.followupRun.run.config,
-        operation: turn.replyOperation,
-      }) === "result-required"
+      (replyExpectation === "result-required"
         ? "Do not recap routine output, duplicate or superseded results, or failures already recovered from. " +
-          "This turn must end with a visible result: if nothing changed since your last report, say so in one short line."
+          (unansweredExecUserReply
+            ? "The user has not received a visible reply for this request yet. This turn must end with a visible reply or concise status update."
+            : "This turn must end with a visible result: if nothing changed since your last report, say so in one short line.")
         : "Stay silent for routine output, duplicate or superseded results, and failures already recovered from; do not recap them or announce that nothing changed. " +
           `If no user-facing update is needed, reply ${SILENT_REPLY_TOKEN} only.`)
     : turn.commandBody;
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: turn.followupRun.run.config,
+    channel:
+      turn.followupRun.run.messageProvider ?? turn.sessionCtx.Surface ?? turn.sessionCtx.Provider,
+    accountId: turn.followupRun.originatingAccountId ?? turn.sessionCtx.AccountId,
+    explicitVisibleInChat: turn.opts?.progressCardVisibleInChat,
+    inputProvenance: turn.followupRun.run.inputProvenance,
+  });
+  const effectiveTerminalReplyExpectation = resolveEffectiveRunTerminalReplyExpectation(
+    turn.followupRun.run,
+  );
   return {
     preparedTtsPreferences: turn.opts?.preparedTtsPreferences,
     awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
@@ -178,6 +218,7 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     transcriptPrompt: turn.transcriptCommandBody,
     media: turn.followupRun.media,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     currentInboundEventKind: turn.followupRun.currentInboundEventKind,
@@ -191,8 +232,12 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     suppressNextUserMessagePersistence: params.suppressQueuedUserPersistenceForCandidate,
     onUserMessagePersisted: params.notifyUserMessagePersisted,
     prepareAssistantTranscriptMessage: turn.opts?.prepareAssistantTranscriptMessage,
-    toolsAllow: turn.opts?.toolsAllow,
+    toolsAllow: readToolGrant(turn.opts),
     disableTools: turn.opts?.disableTools,
+    ...(progressCardVisibleInChat !== undefined ? { progressCardVisibleInChat } : {}),
+    ...(effectiveTerminalReplyExpectation !== undefined
+      ? { terminalReplyExpectation: effectiveTerminalReplyExpectation }
+      : {}),
     bootstrapContextMode: turn.opts?.bootstrapContextMode,
     bootstrapContextRunKind: params.bootstrapContextRunKind,
     images: params.currentTurnImages.images,
@@ -223,7 +268,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     ...(run.messageThreadId !== undefined ? { messageThreadId: run.messageThreadId } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
-    terminalReplyExpectation: run.terminalReplyExpectation,
+    terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
     clientCaps: run.clientCaps,
     pinnedWidgetAuthoring: run.internalEventExecution?.pinnedWidgetAuthoring,
     bootstrapUserProfileId: run.bootstrapUserProfileId,

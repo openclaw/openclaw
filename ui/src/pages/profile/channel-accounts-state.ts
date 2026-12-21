@@ -10,7 +10,7 @@ import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 
 export type ChannelAccount = NonNullable<UsersChannelIdentityResult["accounts"]>[number];
-export type ChannelLinkCode = { key: string; code: string; expiresAt: number };
+type ChannelLinkCode = { key: string; code: string; expiresAt: number };
 
 export const channelAccountKey = (account: Pick<ChannelAccount, "channelId" | "accountId">) =>
   JSON.stringify([account.channelId, account.accountId]);
