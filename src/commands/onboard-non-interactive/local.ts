@@ -1,5 +1,9 @@
 import path from "node:path";
-import { listAgentEntries } from "../../agents/agent-scope-config.js";
+import { listAgentEntries, resolveAgentConfig } from "../../agents/agent-scope-config.js";
+import {
+  NO_MODEL_CONFIGURED_MESSAGE,
+  resolveDefaultModelForAgent,
+} from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import { formatCliJsonFailure } from "../../cli/failure-output.js";
 import { resolveGatewayPort } from "../../config/config.js";
@@ -668,6 +672,13 @@ export async function runNonInteractiveLocalSetup(params: {
     const toolProfileLine = describeSetupToolProfile(nextConfig, finalTarget.agentId);
     if (toolProfileLine) {
       runtime.log(toolProfileLine);
+    }
+    const agentRuntime = resolveAgentConfig(nextConfig, finalTarget.agentId)?.runtime?.type;
+    if (
+      agentRuntime !== "acp" &&
+      !resolveDefaultModelForAgent({ cfg: nextConfig, agentId: finalTarget.agentId })
+    ) {
+      runtime.log(NO_MODEL_CONFIGURED_MESSAGE);
     }
     runtime.log(
       `Tip: run \`${formatCliCommand("openclaw configure --section web")}\` to store your Brave API key for web_search. Docs: https://docs.openclaw.ai/tools/web`,

@@ -352,6 +352,42 @@ describe("runNonInteractiveLocalSetup default-agent ownership", () => {
     expect(mocks.logConfigUpdated).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: "no model", agentEntry: {}, expectsHint: true },
+    {
+      label: "native model",
+      agentEntry: {},
+      model: { primary: "fixture/selected" },
+      expectsHint: false,
+    },
+    {
+      label: "acp agent",
+      agentEntry: { runtime: { type: "acp", acp: { agent: "claude" } } },
+      expectsHint: false,
+    },
+  ] as const)(
+    "human completion states whether AI is connected ($label)",
+    async ({ agentEntry, model, expectsHint }) =>
+      withTempHome(async () => {
+        const baseConfig: OpenClawConfig = {
+          agents: {
+            entries: { ops: agentEntry },
+            ...(model ? { defaults: { model } } : {}),
+          },
+        };
+        await runLocal({ authChoice: "skip" }, baseConfig);
+
+        const lines = vi.mocked(runtime.log).mock.calls.map((call) => String(call[0]));
+        const hint = lines.find((line) => line.includes("No model is configured"));
+        if (expectsHint) {
+          expect(hint).toBeDefined();
+          expect(hint).toContain("openclaw models set <provider/model>");
+        } else {
+          expect(hint).toBeUndefined();
+        }
+      }),
+  );
+
   it("creates a role team through non-interactive onboarding and keeps coordinator ownership", async () => {
     const { ensureOnboardingAgent } =
       await vi.importActual<typeof import("../onboard-agent.js")>("../onboard-agent.js");
