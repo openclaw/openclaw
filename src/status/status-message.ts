@@ -13,7 +13,6 @@ import type { MediaUnderstandingDecision } from "../../packages/media-understand
 import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
-import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
@@ -21,7 +20,6 @@ import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
 import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { formatCompactionStatus } from "../auto-reply/reply/compaction-notice.js";
@@ -31,7 +29,7 @@ import type {
   ThinkLevel,
   VerboseLevel,
 } from "../auto-reply/thinking.js";
-import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveProjectedSessionContextBudgetStatus,
@@ -57,7 +55,6 @@ import type {
 import { formatFastModeStatusValue } from "../shared/fast-mode.js";
 import { resolveStatusTtsSnapshot } from "../tts/status-config.js";
 import type { PreparedTtsPreferences } from "../tts/tts-preferences.js";
-import { sessionDeliveryChannel, sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { formatUsd } from "../utils/usage-format.js";
 import { resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { resolveAgentRuntimeLabel } from "./agent-runtime-label.js";
@@ -95,6 +92,8 @@ type StatusArgs = StatusMessageUsageArgs & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
   agentId?: string;
+  preparedFallbacks?: string[];
+  channelModelSelected?: boolean;
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
@@ -411,46 +410,6 @@ export function buildStatusMessageParts(args: StatusArgs) {
           activeWindow.contextTokens,
         )
       : resolvedActiveContextTokens;
-  const channelOverride =
-    args.config &&
-    entry &&
-    !normalizeOptionalString(entry.modelOverride) &&
-    !normalizeOptionalString(entry.providerOverride)
-      ? resolveChannelModelOverride({
-          cfg: args.config,
-          channel: sessionDeliveryChannel(entry),
-          groupId: entry.groupId,
-          groupChatType: entry.chatType ?? sessionDeliveryOrigin(entry)?.chatType,
-          groupChannel: entry.groupChannel,
-          groupSubject: entry.subject,
-          parentSessionKey: args.parentSessionKey,
-          directUserIds: [
-            sessionDeliveryOrigin(entry)?.nativeDirectUserId,
-            sessionDeliveryOrigin(entry)?.from,
-            sessionDeliveryOrigin(entry)?.to,
-          ],
-        })
-      : undefined;
-  const channelModelAliasIndex = channelOverride
-    ? buildModelAliasIndex({
-        cfg: args.config,
-        defaultProvider: DEFAULT_PROVIDER,
-        allowPluginNormalization: false,
-      })
-    : undefined;
-  const resolvedChannelOverride = channelOverride
-    ? resolveModelRefFromString({
-        raw: channelOverride.model,
-        defaultProvider: DEFAULT_PROVIDER,
-        aliasIndex: channelModelAliasIndex,
-        allowPluginNormalization: false,
-      })
-    : undefined;
-  const channelModelNote =
-    resolvedChannelOverride?.ref.provider === selectedLookupProvider &&
-    resolvedChannelOverride.ref.model === selectedLookupModel
-      ? "channel override"
-      : undefined;
   const projectedActiveContextTokens = resolveProjectedSessionContextTokens({
     entry,
     provider: contextLookupProvider,
@@ -608,9 +567,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
     usageReport?.state === "unavailable" ? undefined : (estimatedCostUsd ?? args.estimatedCostUsd);
   const costLabel = formatUsd(cost);
 
-  const modelNote = channelModelNote ? ` · ${channelModelNote}` : "";
+  const modelNote = args.channelModelSelected ? " · channel override" : "";
   const configuredDefaultModelLabel = normalizeOptionalString(args.configuredDefaultModelLabel);
-  const sessionHasPersistedModelSelection = hasUserPinnedModelSelection(entry);
+  const sessionHasPersistedModelSelection =
+    hasUserPinnedModelSelection(entry) &&
+    !((entry?.spawnDepth ?? 0) > 0 && hasSessionAutoModelFallbackProvenance(entry));
   const sessionHasAutoFallback = hasSessionActiveAutoModelFallback(entry);
   const configDefaultDiffersFromSession =
     (sessionHasPersistedModelSelection || sessionHasAutoFallback) &&
@@ -630,13 +591,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const selectedEndpoint = args.selectedUnavailableReason
     ? "selected unavailable"
     : formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const configuredFallbacks = (() => {
-    const modelConfig = args.agent?.model;
-    if (typeof modelConfig === "object" && modelConfig) {
-      return sessionHasPersistedModelSelection ? undefined : modelConfig.fallbacks;
-    }
-    return undefined;
-  })();
+  const configuredFallbacks =
+    args.preparedFallbacks ??
+    (sessionHasPersistedModelSelection
+      ? undefined
+      : resolveAgentModelFallbackValues(args.agent.model));
   const configuredFallbacksLine = configuredFallbacks?.length
     ? `🔄 Fallback chain: ${configuredFallbacks.join(", ")}`
     : null;

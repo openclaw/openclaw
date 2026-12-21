@@ -47,6 +47,7 @@ it("offers issue creation without workspace publication, but not in observation-
   const input = { action: "create_issue", title: "Report", body: "Details" };
   const tool = createGitHubPublishTool({ publicationAvailable: false });
   expect(Value.Check(tool.parameters, input)).toBe(true);
+  expect(tool.description).toMatch(/create_issue: .*optional body.*registered project/);
   expect(Value.Check(createGitHubPublishTool({ observationOnly: true }).parameters, input)).toBe(
     false,
   );
@@ -302,6 +303,13 @@ it.each([
     );
   },
 );
+
+it("reports Gateway response deadlines to dynamic tool callers", () => {
+  const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });
+  expect(tool.getExecutionTimeoutMs?.({})).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "prepare_pr" })).toBe(600_000);
+  expect(tool.getExecutionTimeoutMs?.({ action: "upload_evidence" })).toBe(180_000);
+});
 
 it("offers current-PR preparation and lists actions gated by the Gateway", () => {
   const tool = createGitHubPublishTool({ sandbox: publicationSandbox() });

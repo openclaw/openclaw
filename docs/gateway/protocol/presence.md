@@ -85,6 +85,17 @@ of assuming the hello roster is a recorded delivery baseline. Reconnects start
 the same way. A reset is also sent when there is no baseline, after a recovery
 RPC, or when encoding a delta would not save bytes.
 
+For Control UI operators with `hello-presence-self` and `presence-deltas`,
+`hello-ok.features.capabilities` advertises `presence-on-demand` independently of
+whether this connection requested it. This keeps the feature revision stable.
+Only a client that also requested `presence-on-demand` for this connection
+starts with a self-only hello and no roster events. If either side did not opt in,
+process the usual stream, including on older Gateways.
+To start events, request `system-presence` with `{ "snapshot": true }` on that socket.
+The first successful reset supplies the current visible roster and becomes the
+delta baseline. Missed events are not replayed. A failed request can be retried;
+an ordinary array read does not start events. Negotiate again on reconnect.
+
 Presence remains best effort with `dropIfSlow`. Each connection retains only
 references to its last sent projected rows and their version. A dropped frame
 invalidates that baseline, so the next presence event is a reset. The baseline

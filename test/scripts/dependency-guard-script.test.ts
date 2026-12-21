@@ -370,6 +370,8 @@ describe("dependency guard script", () => {
       move?: boolean;
       blob?: boolean;
       multiple?: boolean;
+      added?: boolean;
+      lockfile?: string;
     }> = [
       { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
       { name: "two-document lockfile", twoDocuments: true },
@@ -380,6 +382,21 @@ describe("dependency guard script", () => {
       { name: "same manifest section move", source: ".", field: "peerDependencies", move: true },
       { name: "large lockfile blob", blob: true },
       { name: "shared source manifest", multiple: true },
+      {
+        name: "new action manifest and npm lockfile",
+        target: ".github/actions/setup-verifier/package.json",
+        source: ".",
+        field: "dependencies",
+        added: true,
+        lockfile: ".github/actions/setup-verifier/package-lock.json",
+      },
+      {
+        name: "new workspace manifest",
+        target: "extensions/example/package.json",
+        before: "workspace:*",
+        version: "workspace:*",
+        added: true,
+      },
       ...["workspace:", "workspace:*", "workspace:^", "workspace:~", "workspace:^1.0.0"].map(
         (version) => ({
           name: `existing ${version} declaration`,
@@ -394,7 +411,10 @@ describe("dependency guard script", () => {
       const importer = test.source ?? "ui";
       const source = importer === "." ? "package.json" : `${importer}/package.json`;
       const base = { devDependencies: { libdeflate: test.before ?? "0.1.0", other: "1" } };
-      const files = [{ filename: target }, { filename: "pnpm-lock.yaml" }];
+      const files = [
+        { filename: target, status: test.added ? "added" : "modified" },
+        { filename: test.lockfile ?? "pnpm-lock.yaml", status: test.added ? "added" : "modified" },
+      ];
       let lockfile = JSON.stringify({
         importers: { [importer]: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
       });
@@ -407,10 +427,13 @@ describe("dependency guard script", () => {
         [`GET ${pullPath}/files`]: files,
         [`GET ${contributorPermission}`]: { role_name: "maintain" },
         [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
-        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: contentFile("{}"),
+        [`GET ${contentsPath}/${target}?ref=${mergeBaseSha}`]: test.added
+          ? { httpError: 404 }
+          : contentFile("{}"),
         [`GET ${contentsPath}/${source}?ref=${mergeBaseSha}`]: contentFile(JSON.stringify(base)),
         [`GET ${contentsPath}/${target}?ref=${headSha}`]: contentFile(
           JSON.stringify({
+            ...(test.added ? { name: "test-runtime", version: "1.0.0", private: true } : {}),
             [test.field ?? "devDependencies"]: {
               libdeflate: test.version ?? "0.1.0",
               ...(test.multiple ? { other: "2" } : {}),
@@ -437,6 +460,52 @@ describe("dependency guard script", () => {
     }
   });
 
+  it("keeps new manifest metadata separate from dependency and lockfile permission", () => {
+    const target = "tools/runtime/package.json";
+    for (const test of [
+      {
+        name: "initial metadata",
+        head: { name: "test-runtime", version: "1.0.0", private: true },
+        allowed: true,
+      },
+      {
+        name: "metadata with a standalone lockfile",
+        head: { name: "test-runtime", version: "1.0.0" },
+        lockfile: true,
+      },
+      { name: "empty manifest with a standalone lockfile", head: {}, lockfile: true },
+      { name: "protected settings", head: { name: "test-runtime", engines: { node: ">=22" } } },
+      { name: "invalid manifest shape", head: [] },
+      { name: "unreadable manifest", unreadable: true },
+    ]) {
+      const files = [
+        { filename: target, status: "added" },
+        { filename: "package.json", status: "modified" },
+        ...(test.lockfile
+          ? [{ filename: "tools/runtime/package-lock.json", status: "added" }]
+          : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${contentsPath}/${target}?ref=${staleSha}`]: { httpError: 404 },
+        [`GET ${contentsPath}/${target}?ref=${headSha}`]: test.unreadable
+          ? { type: "file" }
+          : contentFile(JSON.stringify(test.head)),
+        [`GET ${manifestPath}?ref=${staleSha}`]: contentFile(
+          JSON.stringify({ version: "2026.11.4" }),
+        ),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ version: "2026.11.5" }),
+        ),
+        [`GET ${graphPath}`]: [],
+      });
+      expectGuard(result, ["pending", test.allowed ? "success" : "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
   it("does not treat transitive, unverified, or newly introduced dependencies as existing", () => {
     const base = { devDependencies: { libdeflate: "0.1.0" } };
     const index = {
@@ -452,6 +521,8 @@ describe("dependency guard script", () => {
       extra?: boolean;
       policy?: boolean;
       added?: boolean;
+      samePr?: boolean;
+      missingTarget?: boolean;
       raw?: string;
     }> = [
       { name: "transitive only", index: { importers: {}, packages: { "libdeflate@0.1.0": {} } } },
@@ -503,7 +574,11 @@ describe("dependency guard script", () => {
       { name: "Maintain commenter", role: "write", commenter: true },
       { name: "new dependency alongside reuse", extra: true },
       { name: "age exception alongside reuse", policy: true },
-      { name: "new manifest", added: true },
+      { name: "new manifest with a new dependency", added: true, extra: true },
+      { name: "external new manifest", added: true, role: "write" },
+      { name: "new manifest with an age exception", added: true, policy: true },
+      { name: "new manifests cannot establish trust", added: true, source: null, samePr: true },
+      { name: "unverifiable modified manifest", missingTarget: true },
       { name: "invalid lockfile", raw: "importers: [" },
       { name: "invalid document framing", raw: `---\n${JSON.stringify(index)}` },
       {
@@ -516,6 +591,7 @@ describe("dependency guard script", () => {
       const files = [
         { filename: "package.json", status: test.added ? "added" : "modified" },
         { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.samePr ? [{ filename: "ui/package.json", status: "added" }] : []),
         ...(test.policy ? [{ filename: "pnpm-workspace.yaml", status: "modified" }] : []),
       ];
       const result = runDependencyGuard({
@@ -523,9 +599,8 @@ describe("dependency guard script", () => {
         [`GET ${pullPath}/files`]: files,
         [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
         [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
-        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: test.added
-          ? { httpError: 404 }
-          : contentFile("{}"),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]:
+          test.added || test.missingTarget ? { httpError: 404 } : contentFile("{}"),
         [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
           JSON.stringify({
             devDependencies: {
@@ -599,8 +674,7 @@ describe("dependency guard script", () => {
       expectGuard(result, ["pending", "success"], 0, test.name);
       expect(result.stdout).toContain("override version updates");
       if (test.patch) {
-        expect(result.stdout).toContain("These dependency patches were removed:");
-        expect(result.stdout).toContain("example@1");
+        expect(result.stdout).toContain(removed);
       }
       expect(result.writes).toEqual([]);
     }
@@ -675,50 +749,53 @@ describe("dependency guard script", () => {
     }
   });
 
-  it("allows Maintain authors to remove patches against the PR merge base", () => {
-    const removed = "patches/example.patch";
-    const retained = "patches/retained.patch";
-    for (const companion of [
-      "none",
-      "deleted patch",
-      "lockfile",
-      "dependency update",
-      "last patch",
+  it("allows Maintain authors to maintain patches with or without workspace changes", () => {
+    const patch = "patches/example.patch";
+    const original = { "example@1": patch };
+    for (const test of [
+      { name: "registration added", base: {}, head: original },
+      { name: "registration removed", base: original, head: {} },
+      {
+        name: "registration and patch renamed",
+        base: original,
+        head: { "example@2": "patches/renamed.patch" },
+        extra: { filename: "patches/renamed.patch", previous_filename: patch, status: "renamed" },
+        lockfile: true,
+      },
+      { name: "patch added", extra: { filename: patch, status: "added" } },
+      {
+        name: "patch edited with companion lockfile",
+        extra: { filename: patch, status: "modified" },
+        lockfile: true,
+      },
+      { name: "patch removed", extra: { filename: patch, status: "removed" } },
+      { name: "patch documentation", extra: { filename: "patches/README.md", status: "modified" } },
     ]) {
       const files = [
-        { filename: "pnpm-workspace.yaml", status: "modified" },
-        ...(["deleted patch", "dependency update", "last patch"].includes(companion)
-          ? [{ filename: removed, status: "removed" }]
-          : []),
-        ...(["lockfile", "dependency update"].includes(companion)
-          ? [{ filename: "pnpm-lock.yaml", status: "modified" }]
-          : []),
-        ...(companion === "dependency update" ? [{ filename: "package.json" }] : []),
+        ...(test.head ? [{ filename: "pnpm-workspace.yaml", status: "modified" }] : []),
+        ...(test.extra ? [test.extra] : []),
+        ...(test.lockfile ? [{ filename: "pnpm-lock.yaml", status: "modified" }] : []),
       ];
+      const workspace = (patches: object) =>
+        contentFile(JSON.stringify({ minimumReleaseAge: 10080, patchedDependencies: patches }));
       const result = runDependencyGuard({
         [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
         [`GET ${pullPath}/files`]: files,
         [`GET ${contributorPermission}`]: { role_name: "maintain" },
         [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
-        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
-          `minimumReleaseAge: 10080\npatchedDependencies:\n  example@1.0.0: ${removed}\n${companion === "last patch" ? "" : `  retained@1.0.0: ${retained}\n`}`,
-        ),
-        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
-          companion === "last patch"
-            ? "minimumReleaseAge: 10080\n"
-            : `patchedDependencies:\n  retained@1.0.0: ${retained}\nminimumReleaseAge: 10080\n`,
-        ),
-        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: manifestContent("1"),
-        [`GET ${manifestPath}?ref=${headSha}`]: manifestContent("2"),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: workspace(test.base ?? {}),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: workspace(test.head ?? {}),
       });
-      expectGuard(result, ["pending", "success"], 0, companion);
-      expect(result.stdout).toContain("patch removals");
-      expect(result.stdout).toContain("example@1.0.0");
+      expectGuard(result, ["pending", "success"], 0, test.name);
+      expect(result.stdout).toContain("patch changes");
+      for (const file of files) {
+        expect(result.stdout).toContain(file.filename);
+      }
       expect(result.writes).toEqual([]);
     }
   });
 
-  it("keeps approval requirements for patch additions, edits, and mixed policy changes", () => {
+  it("keeps approval requirements for external patches, unsupported registrations, and mixed policy changes", () => {
     const removed = "patches/example.patch";
     const retained = "patches/retained.patch";
     const base = {
@@ -732,34 +809,24 @@ describe("dependency guard script", () => {
       { name: "Maintain commenter", role: "write", commenter: true },
       { name: "age policy", head: { ...head, minimumReleaseAge: 0 } },
       { name: "age exception", head: { ...head, minimumReleaseAgeExclude: ["example"] } },
+      { name: "no registration changed", head: base },
       {
-        name: "new registration",
-        head: { ...head, patchedDependencies: { ...head.patchedDependencies, "added@1": removed } },
+        name: "registration outside patches",
+        head: { ...head, patchedDependencies: { "retained@1.0.0": "external.patch" } },
       },
       {
-        name: "retained registration edited",
-        head: { ...head, patchedDependencies: { "retained@1.0.0": "patches/changed.patch" } },
-      },
-      { name: "no registration removed", head: base },
-      { name: "patch edited", extra: { filename: removed, status: "modified" } },
-      { name: "patch added", extra: { filename: "patches/added.patch", status: "added" } },
-      { name: "retained patch edited", extra: { filename: retained, status: "modified" } },
-      { name: "unrelated patch deleted", extra: { filename: retained, status: "removed" } },
-      {
-        name: "patch renamed",
-        extra: { filename: "archived.patch", previous_filename: removed, status: "renamed" },
+        name: "invalid registration",
+        head: { ...head, patchedDependencies: { "retained@1.0.0": false } },
       },
       {
-        name: "shared patch deleted",
-        base: {
-          ...base,
-          patchedDependencies: { ...base.patchedDependencies, "example@2": removed },
-        },
-        head: {
-          ...head,
-          patchedDependencies: { ...head.patchedDependencies, "example@2": removed },
-        },
-        extra: { filename: removed, status: "removed" },
+        name: "patch renamed to lockfile",
+        extra: { filename: "nested/pnpm-lock.yaml", previous_filename: removed, status: "renamed" },
+      },
+      {
+        name: "workspace renamed to patch",
+        workspaceFilename: "patches/workspace.patch",
+        workspacePrevious: "pnpm-workspace.yaml",
+        workspaceStatus: "renamed",
       },
       { name: "invalid YAML", source: "patchedDependencies: [" },
       { name: "invalid patch mapping", head: { ...head, patchedDependencies: [] } },
@@ -780,6 +847,7 @@ describe("dependency guard script", () => {
       const files = [
         {
           ...workspaceFile,
+          filename: test.workspaceFilename ?? workspaceFile.filename,
           status: test.workspaceStatus ?? workspaceFile.status,
           previous_filename: test.workspacePrevious,
         },
@@ -880,12 +948,12 @@ describe("dependency guard script", () => {
       { name: "added manifest", base: null },
       { name: "removed manifest", head: null },
       { name: "renamed manifest", previous_filename: "extensions/previous/package.json" },
-      ...["pnpm-lock.yaml", "pnpm-workspace.yaml", "patches/example.patch"].map((other) => ({
+      ...["pnpm-lock.yaml", "pnpm-workspace.yaml"].map((other) => ({
         name: other,
         other,
       })),
       { name: "other manifest alongside alignment", other: "packages/other/package.json" },
-      ...(["added", "removed", "copied"] as const).map((otherStatus) => ({
+      ...(["removed", "copied"] as const).map((otherStatus) => ({
         name: `${otherStatus} metadata-only manifest alongside alignment`,
         other: "extensions/metadata/package.json",
         otherStatus,

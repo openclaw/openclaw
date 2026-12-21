@@ -16,6 +16,7 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { buildGatewayReloadPlan } from "./config-reload-plan.js";
 import { publishOperatorRoleConfigChange } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -143,14 +144,11 @@ it("forwards live status and invalidates config.get on watcher commit", async ()
     let duringActivation: Awaited<ReturnType<typeof capture>> | undefined;
     const candidate: OpenClawConfig = {
       ...initialConfig,
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        scopes: ["operator.read"],
+        agents: "*",
+        sessions: { others: "view" },
+      }),
     };
     try {
       setRuntimeConfigSnapshot(candidate);

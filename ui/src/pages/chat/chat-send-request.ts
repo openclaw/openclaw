@@ -6,6 +6,7 @@ import type {
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
@@ -30,6 +31,21 @@ import { reconcileChatAccessProgram } from "./chat-session.ts";
 import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
+export function prepareChatSendSettings(
+  state: ChatHost,
+  sessionKey: string,
+  agentId: string | undefined,
+  sessionId: string | undefined,
+  row = chatProviderReviewRow(state, sessionKey, agentId),
+) {
+  return row &&
+    !row.providerReview &&
+    (!sessionId || row.sessionId === sessionId) &&
+    visibleSessionMatches(state, sessionKey, agentId)
+    ? reconcileChatAccessProgram(state, row, sessionKey)
+    : undefined;
+}
+
 export async function requestChatSend(
   state: ChatHost,
   params: {
@@ -52,6 +68,7 @@ export async function requestChatSend(
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
+    settingsPrepared?: boolean;
     widgetPrompt?: true;
   },
   pickerScope: "live" | "stored" = "live",
@@ -97,12 +114,8 @@ export async function requestChatSend(
   let payload: unknown;
   const client = state.client!;
   try {
-    if (
-      row &&
-      (!sessionId || row.sessionId === sessionId) &&
-      visibleSessionMatches(state, sessionKey, selectedAgentId)
-    ) {
-      const repair = reconcileChatAccessProgram(state, row, sessionKey);
+    if (!params.settingsPrepared && row) {
+      const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
       if (repair) {
         if (!(await repair)) {
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
@@ -151,6 +164,14 @@ export async function requestChatSend(
         }
       }
     }
+    const dispatch = pendingReconnectDispatch(client);
+    const notify = state.onChatSendDispatched;
+    const onSent =
+      dispatch?.runId === params.runId
+        ? dispatch.sent
+        : notify && !params.detachedCommand && !params.intent
+          ? () => notify(client, params.runId)
+          : undefined;
     payload = await client.request(
       "chat.send",
       {
@@ -182,6 +203,7 @@ export async function requestChatSend(
       {
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
+        ...(onSent ? { onSent } : {}),
         ...(params.detachedCommand ? { detachedCommand: true } : {}),
         retainSentResultOnAbort: true,
       },

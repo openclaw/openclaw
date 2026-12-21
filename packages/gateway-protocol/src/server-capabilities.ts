@@ -58,6 +58,7 @@ export const GATEWAY_SERVER_CAPS = {
   NODE_WORKER_STATUS_WAIT: "node-worker-status-wait-v1",
   SKILL_PLUGIN_CATALOG_NAMES: "skill-plugin-catalog-names",
   PUBLISHED_MODEL_CATALOG: "published-model-catalog",
+  PRESENCE_ON_DEMAND: "presence-on-demand",
   PROFILE_BINDING: "profile-binding-v1",
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_ABORT_KEEPS_QUEUE,

@@ -25,7 +25,7 @@ import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
-import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
@@ -474,7 +474,7 @@ async function resolveReplyFromConfig(
     }
     const awaitSessionDiffBaseline = useFastTestBootstrap
       ? undefined
-      : baseline.start({ agentId, workspaceDir, sessionState }, traceGetReplyPhase);
+      : baseline.start({ cfg, agentId, workspaceDir, sessionState }, traceGetReplyPhase);
     const {
       sessionCtx,
       sessionEntry,
@@ -806,7 +806,7 @@ async function resolveReplyFromConfig(
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
-    const runAutoFallbackPrimaryProbe =
+    let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -849,7 +849,14 @@ async function resolveReplyFromConfig(
         }
         throw error;
       }
-      if (runModelState.operatorModelOverride && runModelState.model) {
+      const recording = finalized.media?.some((fact) => fact.nativeAudio);
+      if (runModelState.model && (recording || runModelState.operatorModelOverride)) {
+        if (
+          recording &&
+          (runProvider !== runModelState.provider || runModel !== runModelState.model)
+        ) {
+          runAutoFallbackPrimaryProbe = undefined;
+        }
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }
@@ -897,7 +904,7 @@ async function resolveReplyFromConfig(
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
           (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
+            fact.path && isWorkspaceMediaCandidate(fact) ? [[index, fact.path] as const] : [],
           ),
         )
       : new Map<number, string>();

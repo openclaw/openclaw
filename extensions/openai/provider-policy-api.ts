@@ -135,6 +135,8 @@ export function projectRealtimeVoicePublicProjection(ctx: {
       config: ctx.config,
       clientHints: {
         gatewayRelaySupported:
+          // Native camera calls opt in to WebRTC. Keep existing voice-only clients on their fallback.
+          modelId?.trim().toLowerCase() !== "gpt-live-1.2" &&
           ctx.config.consultRouting !== "force-agent-consult" &&
           !normalizeOptionalString(ctx.providerConfig.baseUrl) &&
           !normalizeOptionalString(ctx.providerConfig.azureEndpoint) &&

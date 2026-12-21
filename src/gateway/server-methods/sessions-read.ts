@@ -56,6 +56,7 @@ import {
   type SessionsPreviewResult,
 } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { transcriptWorkerMemoryErrorMessage } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
@@ -90,7 +91,22 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "query must not be empty"));
       return;
     }
+    using timing =
+      context.logGateway &&
+      startSlowRequestDiagnostics<
+        | "preflight"
+        | "recall"
+        | "pins"
+        | "prepareSelection"
+        | "select"
+        | "transcripts"
+        | "titles"
+        | "rows"
+        | "unscoped"
+        | "response"
+      >(context.logGateway, "slow session search", "sessions.search", "preflight");
     if (params.recall) {
+      timing?.mark("recall");
       await searchRecallSessionTranscripts({
         query,
         limit: params.limit,
@@ -98,6 +114,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         projection: requireSessionRowProjection(context),
         client: client ?? null,
         onResult: (result) => {
+          timing?.mark("response");
           sessionMutationAuthorization?.assertCurrent();
           respond(true, result);
         },
@@ -124,6 +141,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           );
           return;
         }
+        timing?.mark("pins");
         await searchProjectedSessionTranscripts({
           personalPins: await pins.read(),
           query,
@@ -131,7 +149,9 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           scope: params.scope,
           context,
           client: client ?? null,
+          onPhase: timing?.mark,
           onResult: (result) => {
+            timing?.mark("response");
             pins.assertCurrent?.();
             sessionMutationAuthorization?.assertCurrent();
             respond(true, result);
@@ -142,6 +162,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       }
       return;
     }
+    timing?.mark("unscoped");
     const discoveredTargets = new Map<string, Promise<readonly SessionStoreTarget[]>>();
     const prepareSearch = async () => {
       sessionMutationAuthorization?.assertCurrent();

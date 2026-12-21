@@ -186,19 +186,18 @@ it.each([
         await closing;
         await waiting;
       } else if (boundary === "queued-status") {
-        const {
-          historyLane: { pool: historyPages },
-        } = await import("./session-transcript-worker-resources.js");
+        const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+        const storePool = sessionStoreLane.pool;
         const { withSessionHistoryWorkerDatabase } =
           await import("./session-transcript-worker-runtime.js");
         const preparing = createDeferred();
         const releasePreparation = createDeferred();
         const queued = createDeferred();
-        const run = historyPages.run.bind(historyPages);
-        const capacity = historyPages.getSnapshot().maxWorkers;
+        const run = storePool.run.bind(storePool);
+        const capacity = storePool.getSnapshot().maxWorkers;
         let submissions = 0;
         let enteredCount = 0;
-        using _ = vi.spyOn(historyPages, "run").mockImplementation((input, taskOptions) => {
+        using _ = vi.spyOn(storePool, "run").mockImplementation((input, taskOptions) => {
           if (submissions++ >= capacity) {
             const pending = run(input, taskOptions);
             queued.resolve();
@@ -213,8 +212,10 @@ it.each([
           }, taskOptions);
         });
         const blockers = Array.from({ length: capacity }, () =>
-          withSessionHistoryWorkerDatabase(options, (owner) =>
-            owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+          withSessionHistoryWorkerDatabase(
+            options,
+            (owner) => owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+            sessionStoreLane,
           ),
         );
         const controller = new AbortController();
@@ -231,12 +232,12 @@ it.each([
             (error: unknown) => ({ kind: "rejected" as const, error }),
           );
           await queued.promise;
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity + 1,
           });
           controller.abort(reason);
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity,
           });

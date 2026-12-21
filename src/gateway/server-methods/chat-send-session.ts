@@ -40,6 +40,7 @@ import {
   resolveRequestedSessionAgentId,
 } from "../session-request-agent.js";
 import { captureSessionMutationRouting } from "../session-sharing-preparation.js";
+import type { GatewayTurnModel } from "../session-turn-model.types.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import {
   withGatewaySessionEntry,
@@ -231,7 +232,7 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  const resolvedSessionModel = request.stopCommand
+  const resolvedSessionModel: GatewayTurnModel | undefined = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
   const timeoutMs = resolveAgentTimeoutMs({ cfg, overrideMs: p.timeoutMs });

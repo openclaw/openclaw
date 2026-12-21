@@ -203,13 +203,17 @@ it("counts caller-visible conversations once through direct and delegated work b
         hasActiveSubagentRun: true,
       });
       expect(delegated.ownerSessionCounts).toEqual(expected(8, 1));
+      const withWorkers = { excludeSubagents: false };
+      await expectCounts(10, 2, withWorkers);
       retainRun(grandchildRun);
       startRun(runIds[0], idle, "main");
       await expectCounts(8, 1);
+      await expectCounts(10, 3, withWorkers);
       clearAgentRunContext(runIds[0]);
       finishRun(childRun);
       await expectCounts(8, 1);
       finishRun(grandchildRun);
+      await expectCounts(10, 0, withWorkers);
       const selections = vi.spyOn(projection, "selectEntries");
       await expectCounts(8, 0);
       expect(

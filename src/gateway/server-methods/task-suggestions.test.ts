@@ -20,6 +20,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import {
   abandonTaskSuggestionAcceptance,
   beginTaskSuggestionAcceptance,
@@ -45,6 +46,14 @@ import {
 import type { GatewayClient, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const mocks = vi.hoisted(() => ({ handleChatSend: vi.fn() }));
+type TaskOperatorRole = "none" | "view" | "suggest" | "restricted";
+const taskRoleConfig = (role: TaskOperatorRole): OpenClawConfig => ({
+  gateway: gatewayWithRole("guest", {
+    sessions: { others: role === "restricted" ? "write" : role },
+    agents: role === "restricted" ? ["allowed"] : "*",
+    scopes: ["operator.read", "operator.write"],
+  }),
+});
 const sourceEntry = (sessionKey: string) => ({
   sessionId: sessionKey === SOURCE_SESSION_KEY ? "source-session" : sessionKey,
   updatedAt: 1,

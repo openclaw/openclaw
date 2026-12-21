@@ -5,18 +5,27 @@ import type {
   SessionWriteStartFacts,
 } from "../../infra/exec-request-context.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import type { RootLineage } from "../openclaw-id/schedule-lineage.js";
 import { prepareChatAbortSessionSnapshot } from "../server-methods/chat-aborted-partial.js";
 import type { GatewayRequestContext } from "../server-methods/types.js";
 import { matchesWorkerPlacementTarget } from "./placement-target.js";
 
+export type AccessLossSelector = OperatorStartedWorkSelector | { openclawIdLineage: RootLineage };
+
+export type RunningWorkerProcess = { workerId: string; processId: string };
+
 export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
-  selected: OperatorStartedWorkSelector & {
+  selected: AccessLossSelector & {
     session?: ChatRef & { sessionId: string };
     sessionLifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void };
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },
-): Promise<{ unconfirmed: boolean; workerIds: string[] }> {
+): Promise<{
+  unconfirmed: boolean;
+  workerIds: string[];
+  runningProcesses?: RunningWorkerProcess[];
+}> {
   const placements = context.workerSessionPlacementService;
   const environments = context.workerEnvironmentService;
   const fence = selected.sessionLifecycleFence;
@@ -32,12 +41,11 @@ export async function stopWorkerProcessesStartedBy(
   ) {
     return { unconfirmed: Boolean(placements?.listAsync), workerIds: [] };
   }
-  const requester = selected.gatewayAccessGrant
-    ? { gatewayAccessGrant: selected.gatewayAccessGrant }
-    : { profileId: selected.profileId };
   const workerIds = new Set<string>();
+  const runningProcesses: RunningWorkerProcess[] = [];
   let unconfirmed = false;
   for (const candidate of await placements.listAsync()) {
+    const processIds: string[] = [];
     try {
       const target = selected.session;
       if (
@@ -89,6 +97,28 @@ export async function stopWorkerProcessesStartedBy(
           sessionId: owner.sessionId,
           placementGeneration: owner.generation,
         };
+        if ("openclawIdLineage" in selected) {
+          const retained = await environments.observeProcesses(
+            { ...binding, operation: { action: "list" } },
+            refresh.assertCurrent,
+          );
+          if ("processes" in retained) {
+            for (const process of retained.processes) {
+              if (process.status === "running") {
+                processIds.push(process.processId);
+              }
+            }
+          }
+          if (!("processes" in retained) || retained.truncated || processIds.length) {
+            throw new Error(
+              "Legacy worker processes lack OpenClaw ID lineage; stop them before upgrading.",
+            );
+          }
+          continue;
+        }
+        const requester = selected.gatewayAccessGrant
+          ? { gatewayAccessGrant: selected.gatewayAccessGrant }
+          : { profileId: selected.profileId };
         if (selected.lostWorkerWriteAccess) {
           const retained = await environments.observeProcesses(
             { ...binding, operation: { action: "list-requesters", requester, ...incarnation } },
@@ -136,6 +166,9 @@ export async function stopWorkerProcessesStartedBy(
         : undefined;
       if (workerId) {
         workerIds.add(workerId);
+        for (const processId of processIds) {
+          runningProcesses.push({ workerId, processId });
+        }
       }
       context.logGateway.warn(
         `Background-command termination${workerId ? ` on worker ${workerId}` : ""} is unconfirmed: ${String(error)}`,
@@ -148,5 +181,9 @@ export async function stopWorkerProcessesStartedBy(
     unconfirmed = true;
     context.logGateway.warn(`Background-command termination is unconfirmed: ${String(error)}`);
   }
-  return { unconfirmed, workerIds: [...workerIds] };
+  return {
+    unconfirmed,
+    workerIds: [...workerIds],
+    ...(runningProcesses.length ? { runningProcesses } : {}),
+  };
 }

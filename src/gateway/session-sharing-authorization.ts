@@ -261,7 +261,11 @@ export function sessionMutationTargetChanged(method: string, sessionKey: string)
 
 export function expectedSessionMutationTargetError(
   expected: ExpectedSessionMutationTarget | undefined,
-  target: SessionSharingTarget | null,
+  target:
+    | (Pick<SessionSharingTarget, "agentId" | "canonicalKey" | "storePath" | "readSource"> & {
+        entry: Pick<SessionEntry, "sessionId">;
+      })
+    | null,
   method: string,
 ): ErrorShape | null {
   return expected &&

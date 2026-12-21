@@ -93,10 +93,7 @@ async function closeServer(
   );
 }
 
-async function listen(
-  server: ReturnType<typeof createServer>,
-  address: ListenOptions = { host: "127.0.0.1", port: 0 },
-) {
+async function listen(server: ReturnType<typeof createServer>, address: ListenOptions) {
   const sockets = new Set<Socket>();
   server.on("connection", (socket) => {
     sockets.add(socket);

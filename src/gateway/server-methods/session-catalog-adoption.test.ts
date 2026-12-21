@@ -1,9 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   catalogProvider as provider,
   catalogHost,
@@ -34,14 +31,14 @@ it("settles the upstream link and adopted event before responding", async ({ sig
       }),
     },
   ];
-  const linking = createDeferred();
+  const linking = createTestCheckpoint();
   const releaseLink = createDeferred();
   hoisted.upsertSessionUpstreamLink.mockImplementationOnce(async () => {
     linking.resolve();
     await releaseLink.promise;
     return true;
   });
-  const recording = createDeferred();
+  const recording = createTestCheckpoint();
   const release = createDeferred();
   hoisted.recordSessionStateEventAsync.mockImplementationOnce(async () => {
     recording.resolve();
@@ -55,23 +52,17 @@ it("settles the upstream link and adopted event before responding", async ({ sig
   });
 
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        linking.promise,
-        pending.completion,
-        "Catalog continuation settled before persisting its link",
-      ),
+    await linking.waitBefore(
+      pending.completion,
+      "Catalog continuation settled before persisting its link",
       signal,
     );
     expect(hoisted.recordSessionStateEventAsync).not.toHaveBeenCalled();
     expect(pending.respond).not.toHaveBeenCalled();
     releaseLink.resolve();
-    await withinTest(
-      awaitGateBeforeSettlement(
-        recording.promise,
-        pending.completion,
-        "Catalog continuation settled before recording adoption",
-      ),
+    await recording.waitBefore(
+      pending.completion,
+      "Catalog continuation settled before recording adoption",
       signal,
     );
     expect(pending.respond).not.toHaveBeenCalled();

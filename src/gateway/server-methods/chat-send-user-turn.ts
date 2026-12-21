@@ -11,7 +11,12 @@ import {
   DEFAULT_ECHO_TRANSCRIPT_FORMAT,
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
-import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import {
+  isRecordedAudioFact,
+  readPersistedMediaFacts,
+  resolveMediaFactKind,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
 import type {
@@ -52,12 +57,14 @@ const audioPreflightLoader = createLazyImportLoader(
   () => import("../../media-understanding/audio-preflight.js"),
 );
 
-async function resolveChatUiTranscriptEcho(params: {
-  clientInfo: NormalizedChatSendRequest["clientInfo"];
+async function prepareChatUiAudio(params: {
   agentId: string;
   cfg: OpenClawConfig | undefined;
   ctx: MsgContext;
   assertCurrent: () => void;
+  clientInfo: NormalizedChatSendRequest["clientInfo"];
+  entries: Awaited<ReturnType<typeof persistInboundImagesForTranscript>>["entries"];
+  media: MediaFact[];
 }): Promise<string | undefined> {
   const audio = params.cfg?.tools?.media?.audio;
   const transcriptEchoClient =
@@ -67,20 +74,34 @@ async function resolveChatUiTranscriptEcho(params: {
     params.clientInfo?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
     params.clientInfo?.id === GATEWAY_CLIENT_IDS.ANDROID_APP;
   const echoFormat = audio?.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT;
-  if (
-    !transcriptEchoClient ||
-    !audio?.echoTranscript ||
-    !echoFormat.includes("{transcript}") ||
-    !params.ctx.media?.length
-  ) {
+  const echo = Boolean(
+    transcriptEchoClient && audio?.echoTranscript && echoFormat.includes("{transcript}"),
+  );
+  const sources = params.ctx.media;
+  if (!sources?.length || audio?.enabled === false) {
     return undefined;
   }
-
+  const captionTargets = new Map<number, number>();
+  for (const [factIndex, entry] of params.entries.entries()) {
+    if (isRecordedAudioFact(entry.fact) && !entry.fact.audioCaption) {
+      const index = sources.findIndex(
+        (fact) => isRecordedAudioFact(fact) && fact.path === entry.path,
+      );
+      if (index >= 0) {
+        captionTargets.set(index, factIndex);
+      }
+    }
+  }
+  const echoOrdinary =
+    echo && sources.some((fact) => !fact.nativeAudio && resolveMediaFactKind(fact) === "audio");
+  if (!captionTargets.size && !echoOrdinary) {
+    return undefined;
+  }
   params.assertCurrent();
   const transcript = await audioPreflightLoader
     .load()
-    .then(({ transcribeAudioAttachments }) =>
-      transcribeAudioAttachments({
+    .then(async (preflight) => {
+      const request = {
         ctx: params.ctx,
         ...(params.cfg
           ? {
@@ -99,14 +120,59 @@ async function resolveChatUiTranscriptEcho(params: {
           },
         },
         assertCurrent: params.assertCurrent,
-      }),
-    )
+      };
+      if (!captionTargets.size) {
+        return preflight.transcribeAudioAttachments(request);
+      }
+      const automatic = !audio?.preferredModel?.trim();
+      const local =
+        automatic && params.cfg
+          ? await import("../talk/session-config.js")
+              .then(({ resolveLocalRecordingCaptionModel }) =>
+                resolveLocalRecordingCaptionModel(request.cfg, params.agentId),
+              )
+              .catch(() => undefined)
+          : undefined;
+      if (automatic && !local) {
+        return echoOrdinary ? preflight.transcribeAudioAttachments(request) : undefined;
+      }
+      params.assertCurrent();
+      const result = await preflight.transcribeAudioWithCaptions({
+        ...request,
+        cfg: local
+          ? {
+              ...request.cfg,
+              tools: {
+                ...request.cfg.tools,
+                media: {
+                  ...request.cfg.tools.media,
+                  models: [{ ...local, capabilities: ["audio"] }],
+                  audio: {
+                    ...request.cfg.tools.media.audio,
+                    preferredModel: `${local.provider}/${local.model}`,
+                  },
+                },
+              },
+            }
+          : request.cfg,
+        captionIndexes: new Set(captionTargets.keys()),
+        includeOrdinaryAudio: !local && echo,
+      });
+      for (const [index, audioCaption] of result.captions) {
+        const factIndex = captionTargets.get(index);
+        if (factIndex !== undefined) {
+          params.media[factIndex] = { ...params.media[factIndex], audioCaption };
+        }
+      }
+      return local && echoOrdinary
+        ? preflight.transcribeAudioAttachments(request)
+        : result.transcript;
+    })
     .catch(() => undefined);
   params.assertCurrent();
-  if (!transcript) {
+  if (!echoOrdinary || !transcript) {
     return undefined;
   }
-
   params.ctx.Transcript = transcript;
   return echoFormat.replace("{transcript}", () => transcript);
 }
@@ -138,12 +204,32 @@ export function applyChatSendManagedMedia(
 function buildChatSendPromptMedia(
   attachments: PreparedChatSendAttachments,
 ): MediaFact[] | undefined {
-  if (!attachments.imageOrder.includes("offloaded")) {
-    return undefined;
+  const includeImages = attachments.imageOrder.includes("offloaded");
+  const media: MediaFact[] = [];
+  for (const ref of attachments.offloadedRefs) {
+    if (ref.nativeAudio || (includeImages && ref.mimeType.startsWith("image/"))) {
+      media.push({
+        path: ref.path,
+        url: ref.mediaRef,
+        contentType: ref.mimeType,
+        ...(ref.nativeAudio ? { nativeAudio: true } : {}),
+        ...(ref.audioUpload ? { audioUpload: true } : {}),
+      });
+    }
   }
-  const media = attachments.offloadedRefs
-    .filter((ref) => ref.mimeType.startsWith("image/"))
-    .map((ref) => ({ path: ref.path, url: ref.mediaRef, contentType: ref.mimeType }));
+  if (!attachments.offloadedRefs.length) {
+    for (const {
+      path,
+      url,
+      contentType,
+      nativeAudio,
+      audioUpload,
+    } of attachments.mediaPathOffloads) {
+      if (nativeAudio) {
+        media.push({ path, url, contentType, nativeAudio, audioUpload });
+      }
+    }
+  }
   return media.length > 0 ? media : undefined;
 }
 
@@ -343,7 +429,13 @@ export function prepareChatSendUserTurn(params: {
     transferGatewayLocalUserIngress(client, ctx);
   }
   if (attachments.mediaPathOffloads.length > 0) {
-    ctx.media = attachments.mediaPathOffloads;
+    ctx.media = attachments.mediaPathOffloads.map((fact) => {
+      if (!fact.audioCaption) {
+        return fact;
+      }
+      const { audioCaption: _caption, ...source } = fact;
+      return source;
+    });
   }
   const mediaPathOffloadsIncludeImages = attachments.mediaPathOffloads.some((fact) =>
     fact.contentType?.startsWith("image/"),
@@ -364,12 +456,14 @@ export function prepareChatSendUserTurn(params: {
           admission.assertWorkAdmissionCurrent?.();
           admission.assertClientUploadAllowed?.();
         });
-      const transcriptEcho = await resolveChatUiTranscriptEcho({
-        clientInfo: request.clientInfo,
+      const transcriptEcho = await prepareChatUiAudio({
         agentId: session.agentId,
         cfg: session.cfg,
         ctx,
         assertCurrent: assertTranscriptCurrent,
+        clientInfo: request.clientInfo,
+        entries: result.entries,
+        media,
       });
       if (transcriptEcho !== undefined && ctx.Transcript) {
         transcriptEchoForAgent = transcriptEcho;
@@ -450,6 +544,7 @@ export function prepareChatSendUserTurn(params: {
         if (!retainedEcho) {
           ctx.Transcript = undefined;
         }
+        ctx.MediaUnderstandingTranscriptText = retainedEcho ? text : undefined;
         ctx.BodyForCommands = approvedContext.BodyForCommands;
         ctx.CommandBody = approvedContext.CommandBody;
         ctx.RawBody = approvedContext.RawBody;

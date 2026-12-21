@@ -102,8 +102,20 @@ declared as an environment variable reference and never as a value.
 The agent can prepare the Template itself. The review opens in the Control UI
 and needs an administrator connection.
 
-1. Choose **Create template** in the agent's menu, or ask it to create a
-   template from itself. Review the private copy in the same conversation.
+1. Choose **Create template** in the agent's menu or ask the agent in chat
+   to make a private copy of itself. If the agent has the `create-template`
+   skill, you can ask for the copy directly with this command.
+
+   ```text
+   /skill create-template Copy this agent into a private draft and open it for review.
+   ```
+
+   To draft a different agent, describe its role in the same command.
+
+   ```text
+   /skill create-template Draft a new assistant for a chess club from this description. Open the private draft for review.
+   ```
+
 2. If the card asks you to **Sign in**, approve ClawHub access in your browser.
    When the draft is ready, its card appears in the same chat. Select **Preview**
    to inspect the exact files, skills, plugins, MCP servers, and automations. The preview is

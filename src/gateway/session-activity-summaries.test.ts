@@ -50,6 +50,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../state/openclaw-agent-write-admission-state.js";
 import { prepareCurrentUserProfileIdentity } from "../state/user-profile-reads.js";
 import {
@@ -62,6 +63,7 @@ import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../test-utils/retention.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
@@ -234,19 +236,12 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const profile = await ensureCanonicalUserProfileForEmail("recap-owner@example.test");
     cfg = {
       ...cfg,
-      gateway: {
-        roles: {
-          default: "member",
-          definitions: {
-            member: {
-              agents: "*",
-              sessions: { others: "none" },
-              scopes: ["operator.read", "operator.write"],
-              modelPolicy: { allow },
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("member", {
+        agents: "*",
+        sessions: { others: "none" },
+        scopes: ["operator.read", "operator.write"],
+        modelPolicy: { allow },
+      }),
     };
     setRuntimeConfigSnapshot(cfg);
     prepare.mockResolvedValue({ ...prepared, useUtilityModel: true });
@@ -546,13 +541,26 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     },
   );
 
+  const prepareOwnedRecap = async (profileId: string) => {
+    cfg.gateway!.roles!.definitions.member!.sessions = { others: "invited" };
+    setRuntimeConfigSnapshot(cfg);
+    await addSessionMemberInWorker(scope, {
+      identityId: profileId,
+      addedBy: (await ensureCanonicalGatewayOwnerProfile("Synthetic owner")).id,
+    });
+    await assignSessionOwnerInWorker(scope, {
+      expectedSessionId: scope.sessionId,
+      owner: { type: "human", id: profileId },
+      assignedBy: { type: "system", id: "gateway" },
+    });
+    await messages(2);
+    expect(read()?.lifecycleRevision).toBe("lifecycle-1");
+  };
+
   it("fences access-loss recap Stop to the admitted session lifecycle", async () => {
     const { profile } = await operatorRecaps(["test/utility"]);
     const revision = "lifecycle-1";
-    await seedConversation(scope, "The irrigation checklist is complete.", {
-      lifecycleRevision: revision,
-      createdActor: { type: "human", source: "profile", id: profile.id },
-    });
+    await prepareOwnedRecap(profile.id);
     const { completion, start } = holdCompletion();
     const work = new AsyncWorkScope();
     await work.track(start);
@@ -563,7 +571,10 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     const context = sessionSharingTestContext(vi.fn(), cfg);
     context.sessionActivitySummaries = service;
     const stopMatching = vi.spyOn(service, "stopMatching");
-    const session = { ...scope, storePath: currentStore() };
+    const session = {
+      ...scope,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: scope.agentId }),
+    };
     const fence = {
       lifecycleRevision: revision,
       assertCurrent: () => expect(read()?.lifecycleRevision).toBe(revision),
@@ -604,34 +615,36 @@ describe("Activity recap lifecycle with the canonical session store", () => {
 
   it("does not stop an older recap when an audience Stop selects the replacement lifecycle", async () => {
     const { profile } = await operatorRecaps(["test/utility"]);
-    await seedConversation(scope, "The irrigation checklist is complete.", {
-      lifecycleRevision: "lifecycle-1",
-      createdActor: { type: "human", source: "profile", id: profile.id },
-    });
+    await prepareOwnedRecap(profile.id);
     const { completion, start } = holdCompletion();
     const work = new AsyncWorkScope();
     await work.track(start);
     const request = complete.mock.calls[0]![0];
     expect(request.abortSignal?.aborted).toBe(false);
-    await patchSessionEntryCore(scope, () => ({
-      lifecycleRevision: "recap-after-reset",
-      activitySummary: undefined,
-    }));
-    expect(read()?.lifecycleRevision).toBe("recap-after-reset");
+    expect(request.operatorAuthority?.profileId).toBe(profile.id);
+    // Select a different lifecycle before changing storage. An actual reset independently
+    // cancels the old recap, which would hide an incorrect selection by audience Stop.
+    const assertCurrent = vi.fn();
     const context = sessionSharingTestContext(vi.fn(), cfg);
     context.sessionActivitySummaries = service;
 
     await stopWorkStartedBy(context, {
       profileId: profile.id,
-      session: { ...scope, storePath: currentStore() },
+      session: { ...scope, storePath: resolveOpenClawAgentSqlitePath({ agentId: scope.agentId }) },
       sessionLifecycleFence: {
         lifecycleRevision: "recap-after-reset",
-        assertCurrent: () => expect(read()?.lifecycleRevision).toBe("recap-after-reset"),
+        assertCurrent,
       },
       lostWriteAccess: (initiator) => !initiator.grant.owner,
       stopReason: "access-removed",
     });
     expect(request.abortSignal?.aborted).toBe(false);
+    expect(assertCurrent).toHaveBeenCalled();
+    await patchSessionEntryCore(scope, () => ({
+      lifecycleRevision: "recap-after-reset",
+      activitySummary: undefined,
+    }));
+    expect(read()?.lifecycleRevision).toBe("recap-after-reset");
     completion.resolve(result("An old recap must not be stored after reset."));
     await work.drain();
     expect(read()?.activitySummary).toBeUndefined();
