@@ -17,6 +17,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Looper
+import android.view.inspector.WindowInspector
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
@@ -298,9 +299,13 @@ class ChatRealtimeTalkTest {
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
       desktopCommand(true)
-      composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
-      composeRule.waitForIdle()
-      composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+      composeRule.mainClock.autoAdvance = false
+      try {
+        composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+      } finally {
+        composeRule.mainClock.autoAdvance = true
+      }
     }
     composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     duringTalkStartup {
@@ -318,6 +323,9 @@ class ChatRealtimeTalkTest {
     showTalkChat()
     requestDesktopStep()
     composeRule.onNode(hasContentDescription("Back") and hasAnyAncestor(isDialog())).performClick()
+
+    fun attachedWindows() = composeRule.runOnIdle { WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow } }
+    val chatWindows = attachedWindows()
     duringTalkStartup {
       composeRule
         .onNode(hasText("Open desktop"))
@@ -325,7 +333,10 @@ class ChatRealtimeTalkTest {
         .assertIsDisplayed()
         .assertIsEnabled()
         .performClick()
+      composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
     }
+    assertEquals(chatWindows, attachedWindows())
+    composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     composeRule.onAllNodes(isDialog()).assertCountEquals(1)
     composeRule.onNode(hasText("Ready to recheck") and hasAnyAncestor(isDialog())).assertExists()
     assertFalse(gateway.requests.any { it.method == "question.resolve" })

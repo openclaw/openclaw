@@ -262,6 +262,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -576,33 +577,39 @@ internal fun ChatScreen(
   val desktopQuestions = sessionQuestions.filter { it.desktopHandoffQuestion() != null }
   var desktopPromptOwner by remember(composerOwner, controlPage) { mutableStateOf<Any?>(null) }
   var dismissedDesktopOwners by remember(composerOwner, controlPage) { mutableStateOf<Set<Any>>(emptySet()) }
-  val canPresentDesktop = allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
   val foreground = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-  val acceptsDesktopCommand = foreground && composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
+  val canPresentDesktop = foreground && composerOwnerReady && allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
+  val acceptsDesktopCommand = composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     mutableStateOf<NodeRuntime.DesktopCommandPresentation?>(null)
   }
-  LaunchedEffect(composerOwner, controlPage, desktopQuestions, foreground, composerOwnerReady, canPresentDesktop) {
+  LaunchedEffect(composerOwner, controlPage, desktopQuestions, canPresentDesktop) {
     val owners = desktopQuestions.map { it.promptOwner }.toSet()
     dismissedDesktopOwners = dismissedDesktopOwners.intersect(owners)
     if (desktopPromptOwner !in owners) desktopPromptOwner = null
-    if (foreground && composerOwnerReady && canPresentDesktop && desktopPromptOwner == null && presentedDesktopCommand == null) {
+    if (canPresentDesktop && desktopPromptOwner == null && presentedDesktopCommand == null) {
       desktopPromptOwner = desktopQuestions.firstOrNull { it.promptOwner !in dismissedDesktopOwners }?.promptOwner
     }
   }
-  LaunchedEffect(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
+  LaunchedEffect(lifecycleOwner, composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
     if (!acceptsDesktopCommand) return@LaunchedEffect
-    viewModel.desktopCommands.collect { intent ->
-      if (intent.page === controlPage && intent.selectionGeneration == selectionGeneration &&
-        intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
-      ) {
-        presentedDesktopCommand = intent.takeIf { it.open }
-        if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
-        desktopPromptOwner = null
+    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      try {
+        viewModel.desktopCommands.collect { intent ->
+          if (intent.page === controlPage && intent.selectionGeneration == selectionGeneration &&
+            intent.agentId == composerOwner.agentId && viewModel.isCurrentChatSelection(composerOwner, intent.selectionGeneration)
+          ) {
+            presentedDesktopCommand = intent.takeIf { it.open }
+            if (!intent.open) desktopPromptOwner?.let { dismissedDesktopOwners = dismissedDesktopOwners + it }
+            desktopPromptOwner = null
+          }
+        }
+      } finally {
+        presentedDesktopCommand = null
       }
     }
   }
-  presentedDesktopCommand?.takeIf { composerOwnerReady && canPresentDesktop }?.let { intent ->
+  presentedDesktopCommand?.takeIf { canPresentDesktop }?.let { intent ->
     key(intent.id) {
       ChatDesktopCommand(
         sourceID = intent.sourceID ?: return@let,
@@ -613,7 +620,7 @@ internal fun ChatScreen(
       )
     }
   }
-  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { composerOwnerReady && canPresentDesktop }?.let { prompt ->
+  desktopQuestions.firstOrNull { it.promptOwner === desktopPromptOwner }?.takeIf { canPresentDesktop }?.let { prompt ->
     key(prompt.promptOwner) {
       ChatDesktopHandoff(
         prompt = prompt,
