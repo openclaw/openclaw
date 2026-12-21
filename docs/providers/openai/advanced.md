@@ -194,6 +194,13 @@ OpenClaw fallback even with `agentRuntime.id: "codex"`. `fastMode` /
     `priority`, Ultrafast `ultrafast`). `/fast default` clears the session
     override. Speed changes apply to later requests, not one in flight.
 
+    `flex` is OpenAI's slower, discounted tier, which OpenAI is
+    [winding down](https://developers.openai.com/api/docs/guides/flex-processing)
+    (not on GPT-6.2 Astra or Sol, nor future models). Flex responses can
+    outlast the 120-second first-event and idle watchdogs: raise
+    `models.providers.openai.timeoutSeconds` (OpenAI's examples use 900). It
+    applies to every `openai/*` model; lower run or agent timeouts still win.
+
     <Warning>
     `params.serviceTier` is forwarded only by the embedded runtime on OpenAI
     Responses routes (including compatible base URLs) and ChatGPT endpoints
