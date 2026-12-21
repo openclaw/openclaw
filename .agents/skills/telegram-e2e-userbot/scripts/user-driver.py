@@ -1955,6 +1955,7 @@ def write_ndjson(payload):
 
 
 def command_serve(args):
+    startup_deadline = time.monotonic() + args.timeout_ms / 1000
     config, bot_config = load_config()
     driver = UserDriver(config, bot_config)
     driver.client.set_startup_phase("authorize")
@@ -1968,7 +1969,16 @@ def command_serve(args):
     selected_chats = {chat_id}
     for target in getattr(args, "observe_chat", []):
         driver.client.set_startup_phase("observer-chat")
-        selected = driver.resolve_chat(target)
+        # The selected group can exhaust the main list before an archived forum is loaded.
+        try:
+            selected = driver.resolve_chat(target, credential_deadline=startup_deadline)
+        except DriverError as error:
+            if error.diagnostic_code != CREDENTIAL_STATE_MISSING_GROUP:
+                raise
+            raise DriverError(
+                "Observer chat missing after exhausting main and archived chats. "
+                "Ask the QA pool owner to verify the forum ID and tester membership."
+            ) from error
         driver.client.set_startup_phase("observer-chat-access")
         driver.check_group_write_access(selected, tester["id"])
         selected_chats.add(selected)

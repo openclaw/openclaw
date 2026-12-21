@@ -912,6 +912,33 @@ class PhotoContentTest(unittest.TestCase):
         self.assertNotIn("-100987654321", stderr.getvalue())
         self.assertNotIn("private-config", stderr.getvalue())
 
+    def test_serve_requires_observer_access_after_main_list_exhaustion(self):
+        for archived in (True, False):
+            with self.subTest(archived=archived):
+                exhausted = self.lookup_error("loadChats", 404, "Not Found")
+                instance = self.lookup_driver(
+                    ("getChat", {"id": -1001}), ("getMe", {"id": 303}),
+                    ("getChat", self.lookup_error()), ("chatListMain", exhausted),
+                    ("chatListArchive", {"@type": "ok"} if archived else exhausted),
+                    *([("getChat", {"id": -2002})] if archived else []),
+                )
+                instance.authorize = Mock()
+                instance.client.set_startup_phase = Mock()
+                instance.check_group_write_access = Mock(return_value=True)
+                args = SimpleNamespace(chat="-1001", observe_chat=["-2002"], timeout_ms=1000)
+                with patch.object(driver, "load_config", return_value=({}, {})), \
+                        patch.object(driver, "UserDriver", return_value=instance), \
+                        patch.object(driver, "write_ndjson", side_effect=StopIteration) as ready:
+                    if archived:
+                        with self.assertRaises(StopIteration):
+                            driver.command_serve(args)
+                        self.assertEqual(ready.call_args.args[0]["type"], "ready")
+                        self.assertEqual(instance.check_group_write_access.call_args.args, (-2002, 303))
+                    else:
+                        with self.assertRaisesRegex(driver.DriverError, "exhausting"):
+                            driver.command_serve(args)
+                        ready.assert_not_called()
+
     def test_ordinary_numeric_chat_refreshes_the_main_chat_list(self):
         instance = self.lookup_driver(
             ("getChat", self.lookup_error(error_type=driver.DriverError)),
@@ -1310,7 +1337,7 @@ class ServeTargetTest(unittest.TestCase):
                 message["topic_id"] = {"@type": "messageTopicForum", "forum_topic_id": forum_topic_id}
             return message
         instance = SimpleNamespace(client=client, authorize=lambda *_: None,
-            resolve_chat=lambda value: int(value), check_group_write_access=Mock(return_value=True),
+            resolve_chat=lambda value, *, credential_deadline=None: int(value), check_group_write_access=Mock(return_value=True),
             send_text=Mock(side_effect=send))
         commands = [
             {"id": "1", "method": "send", "text": "dm", "chatId": "200"},
