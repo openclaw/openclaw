@@ -94,7 +94,7 @@ export function resolveChatModelSetup(
       ),
     };
   } else {
-    const reason = resolveChatModelUnavailableReason(model, provider, catalog, agentRuntime);
+    const reason = resolveChatModelUnavailableReason(model, undefined, catalog, agentRuntime);
     const message = chatModelUnavailableMessage(reason, inference);
     modelUnavailableBanner = !message
       ? undefined

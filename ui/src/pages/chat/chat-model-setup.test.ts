@@ -98,6 +98,37 @@ it.each(["missing-auth", "auth-failed"] as const)(
   },
 );
 
+it.each([true, false])(
+  "checks the selected model, not its provider-prefixed sibling (ready: %s)",
+  (ready) => {
+    const model = (id: string, available: boolean) => ({
+      id,
+      name: id,
+      provider: "acme",
+      available,
+      ...(!available ? { unavailableReason: "missing-auth" as const } : {}),
+    });
+    const result = resolveChatModelSetup({
+      ...loaded,
+      selectedAgent: agentWithModel("acme/foo-1"),
+      chatModelCatalog: [model("foo-1", ready), model("acme/foo-1", !ready)],
+      activeSession: {
+        key: "main",
+        kind: "direct",
+        updatedAt: 1,
+        modelProvider: "acme",
+        model: "foo-1",
+      },
+      modelOverrides: {},
+      sessionKey: "main",
+      sessionsResult: null,
+      onSetup: () => {},
+      onOpenModels: () => {},
+    });
+    expect(Boolean(result.requiredReason)).toBe(!ready);
+  },
+);
+
 it("does not replace a hidden locked selection with a permitted default", () => {
   const setup = (locked: boolean, visible: boolean) =>
     resolveChatModelSetup({
