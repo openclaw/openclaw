@@ -16,14 +16,15 @@ afterEach(() => {
 
 function stubDownloadURL() {
   const createObjectURL = vi.fn(() => "blob:notes");
+  const revokeObjectURL = vi.fn();
   vi.stubGlobal(
     "URL",
     class extends URL {
       static override createObjectURL = createObjectURL;
-      static override revokeObjectURL = vi.fn();
+      static override revokeObjectURL = revokeObjectURL;
     },
   );
-  return createObjectURL;
+  return { createObjectURL, revokeObjectURL };
 }
 
 function selectTab(page: Element, tab: "text" | "summary") {
@@ -533,6 +534,7 @@ describe("meeting transcript library", () => {
   });
 
   it("renders complete large saved Markdown notes and exports them when a transcript page exceeds its budget", async () => {
+    vi.useFakeTimers();
     const data = "# Synthetic notes\n\nComplete text and stored summary.\n";
     const markdown = [
       "# Design review",
@@ -568,7 +570,7 @@ describe("meeting transcript library", () => {
         summary: { ...meetingPage.summary, markdown },
       };
     });
-    const createObjectURL = stubDownloadURL();
+    const { createObjectURL, revokeObjectURL } = stubDownloadURL();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
@@ -610,6 +612,8 @@ describe("meeting transcript library", () => {
     expect(new TextDecoder().decode(parts![0] as Uint8Array)).toBe(data);
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(page.textContent).toContain("Download started");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:notes");
     selectTab(page, "summary");
     await waitForSavedNotes();
     expect(page.textContent).not.toContain("Transcript page exceeds its byte limit");
@@ -1019,7 +1023,7 @@ describe("meeting transcript library", () => {
       const more = deferred<unknown>();
       const filtered = deferred<unknown>();
       const exported = deferred<unknown>();
-      const createObjectURL = stubDownloadURL();
+      const { createObjectURL } = stubDownloadURL();
       const blob = vi.spyOn(globalThis, "Blob");
       const request = vi.fn((method: string, params: { cursor?: string; query?: string }) => {
         if (method === "transcripts.export") {

@@ -321,8 +321,9 @@ Handles stop working when the account, connection, plugin activation, or view
 changes; acquire a new one and reauthorize the server resource before restoring
 private content. Do not fall back to an account-independent browser storage key.
 
-**Messages.** `onEvent("session.message", listener)` receives complete messages;
-delivery begins once the Gateway confirms full-body delivery for the connection.
+**Messages.** `onEvent("session.message", listener)` receives complete messages,
+`custom` included ([roster bodies](/gateway/protocol/rpc-bootstrap-and-events#message-bodies-in-roster-events)),
+once the Gateway confirms full-body delivery for the connection.
 
 **Session queries.** `host.sessions.rows` is the current filtered, paginated
 navigation list and can stay empty on mobile until the drawer opens;

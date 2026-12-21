@@ -21,12 +21,14 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { resolveCliAssistantRows } from "./assistant-identity.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
-import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
+import { collectCliNativeReplies, persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -63,6 +65,7 @@ function screenshotMedia(ids: string[]) {
 const forkAt = it.for([
   "reply",
   "reply with caption",
+  "native trailing thinking",
   "reply with stopped screenshot",
   "reply with image-only stopped screenshot",
   "reply with stopped screenshot image budget",
@@ -73,6 +76,7 @@ const forkAt = it.for([
 
 forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFinished }) => {
   const captioned = scenario === "reply with caption";
+  const trailingThinking = scenario === "native trailing thinking";
   const imageOnly = scenario === "reply with image-only stopped screenshot";
   const byteBudget = scenario === "reply with stopped screenshot byte budget";
   const imageBudget = scenario === "reply with stopped screenshot image budget" || byteBudget;
@@ -83,7 +87,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     : scenario === "reply with stopped screenshot" || imageOnly
       ? 1
       : 0;
-  const checkpoint = captioned || stoppedImageCount ? "reply" : scenario;
+  const checkpoint = captioned || trailingThinking || stoppedImageCount ? "reply" : scenario;
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   onTestFinished(() => {
@@ -95,7 +99,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     resumeArgs: ["--resume", "{sessionId}"],
   });
   onTestFinished(closePluginTestAdmissions);
-  const native = { sessionId: "native-parent", resumeCheckpointId: "completed-checkpoint" };
+  const native = {
+    sessionId: "native-parent",
+    resumeCheckpointId: trailingThinking ? "held-thinking" : "completed-checkpoint",
+  };
   const parent = {
     agentId: "main",
     sessionKey: "agent:main:parent",
@@ -117,14 +124,60 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     return SessionManager.appendMessageToTranscriptAsync(parent, message);
   };
   await appendUser("already at checkpoint");
-  const seed = await persistCliAssistantTranscript({
-    runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
-    text: "saved anchor",
-    modelId: "sonnet",
-    stopReason: "stop",
-    nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
-  });
-  assert(seed.owned);
+  if (trailingThinking) {
+    const runParams = { ...context.params, ...parent, persistAssistantTranscript: true };
+    const collector = collectCliNativeReplies(runParams, context.modelId);
+    const parser = createClaudeParser(collector.callbacks);
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      type: "assistant",
+      session_id: native.sessionId,
+      uuid,
+      message: { id: "parent-response", content, stop_reason: null },
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("held-a", [{ type: "text", text: "saved anchor one" }]),
+        snapshot("held-b", [{ type: "text", text: "saved anchor two" }]),
+        snapshot("held-thinking", [
+          { type: "thinking", thinking: "Internal.", signature: "fixture" },
+        ]),
+        {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "saved anchor onesaved anchor two",
+          session_id: native.sessionId,
+          terminal_reason: "completed",
+        },
+      ),
+    );
+    parser.finish();
+    const output = parser.getOutput();
+    assert(output);
+    expect(output.resumeCheckpointId).toBe("held-thinking");
+    const seed = await persistCliAssistantTranscript({
+      runParams,
+      ...resolveCliAssistantRows({
+        output,
+        finalMessageText: output.text,
+        cliSessionId: native.sessionId,
+        nativeReplies: collector.replies.values(),
+        sourceReplyWasDelivered: false,
+      }),
+      modelId: context.modelId,
+      stopReason: "stop",
+    });
+    assert(seed.owned);
+  } else {
+    const seed = await persistCliAssistantTranscript({
+      runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
+      text: "saved anchor",
+      modelId: "sonnet",
+      stopReason: "stop",
+      nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
+    });
+    assert(seed.owned);
+  }
   if (checkpoint !== "reply") {
     await appendUser("before compaction", "old-stop:user");
     const before = await appendInjectedAssistantMessageToTranscript({
@@ -196,6 +249,7 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   if (middle && saved) {
     const message = {
       ...makeUserMessage(captioned ? openingRequest : "", Date.now()),
+      ...(captioned && { idempotencyKey: "captioned-stop:user" }),
       __openclaw: screenshotMedia(captioned ? [saved.id, middle.id] : [saved.id]),
     };
     requesterId = await SessionManager.appendMessageToTranscriptAsync(parent, message);
@@ -204,6 +258,14 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       __openclaw: { steerTargetRunId: context.params.runId },
     };
     await SessionManager.appendMessageToTranscriptAsync(parent, correction);
+    if (captioned) {
+      const stopped = await appendInjectedAssistantMessageToTranscript({
+        ...parent,
+        message: "Stopped screenshot reply",
+        abortMeta: { aborted: true, origin: "rpc", runId: "captioned-stop" },
+      });
+      assert(stopped.ok);
+    }
   }
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
@@ -230,12 +292,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
   };
   context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
   const load = (
-    rawTranscriptReseedReason: "session-expired" | "auth-unknown",
+    rawTranscriptReseedReason: "session-expired" | "auth-unknown" | "missing-transcript",
     resumeCheckpointId = binding.resumeCheckpointId,
   ) =>
     loadCliSessionPromptContext({
       ...context.params,
-      nativeSessionId: binding.sessionId,
+      nativeSessionId:
+        rawTranscriptReseedReason === "missing-transcript" ? undefined : binding.sessionId,
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
       allowRawTranscriptReseed: true,
@@ -356,6 +419,39 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     await retry();
     expect(execute.mock.lastCall?.[0].args).not.toContain("--resume");
     expectStoppedImages(execute.mock.lastCall?.[0]);
+    const fresh = await load("missing-transcript");
+    context.reusableCliSession = { mode: "invalidate", invalidatedReason: "missing-transcript" };
+    Object.assign(
+      context,
+      fresh,
+      await prepareCliSessionHistoryInput({
+        messages: fresh.reseedMessages,
+        prompt: context.params.prompt,
+        workspaceDir: dir,
+      }),
+    );
+    context.promptContext = {
+      prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
+        ...fresh,
+        privateContext: true,
+      }).prependContext,
+    };
+    context.params.cliSessionResumeAt = undefined;
+    await executePreparedCliRun(context, undefined, { forkImages: fresh.forkImages });
+    const freshRequest = execute.mock.lastCall?.[0];
+    expect(freshRequest?.args).not.toContain("--resume");
+    if (imageBudget) {
+      expect(
+        freshRequest?.promptContext?.forkInputImages?.map((image) =>
+          sha256Hex(Buffer.from(image.data, "base64")),
+        ),
+      ).toEqual([sha256Hex(png)]);
+      expect(freshRequest?.promptContext?.appendContext).toContain(
+        "Attached screenshots in order: 1.",
+      );
+    } else {
+      expectStoppedImages(freshRequest);
+    }
     return;
   }
   if (requesterId) {
@@ -602,6 +698,13 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     expect(quotedImages.map(({ content }) => content).join("").length).toBeLessThanOrEqual(
       12 * 1024,
     );
+    if (captioned) {
+      for (const sent of [opening.forkImages.slice(0, 1), []]) {
+        await executePreparedCliRun(context, undefined, { forkImages: sent });
+        expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual(sent);
+        expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual([...steered, ...sent]);
+      }
+    }
     const checkpointOpening = await loadCliSessionPromptContext({
       ...context.params,
       nativeSessionId: binding.sessionId,
@@ -619,6 +722,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
       ...opening.forkImages,
     ]);
     rememberCliForkRequester(requesterTarget, checkpointLeaf, requester);
+    expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
+    await executePreparedCliRun(context, binding.sessionId, { forkImages: [] });
+    expect(execute.mock.lastCall?.[0].args).toContain("--resume");
+    expect(execute.mock.lastCall?.[0].promptContext?.forkInputImages ?? []).toEqual([]);
     expect((await fresh("cwd", leaf, taskId)).forkImages).toEqual(steered);
     await executePreparedCliRun(context, binding.sessionId, {
       forkImages: checkpointOpening.forkImages,

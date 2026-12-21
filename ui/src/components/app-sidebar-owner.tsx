@@ -6,6 +6,7 @@ import { finishBootFrame } from "../app/boot-composer.ts";
 import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { listSelectableAgents } from "../lib/agents/display.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
@@ -283,7 +284,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.sidebarPluginSnapshot = null;
     }
     if (this.sidebarMenus.agentMenuPosition !== null) {
-      this.ensureAgentIdentities(this.activeChipAgent().agents.map((agent) => agent.id));
+      this.ensureAgentMenuIdentities();
       return;
     }
     const context = this.context;
@@ -307,7 +308,15 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.ensureAgentIdentities([this.expandedAgentId()]);
   }
 
-  ensureAgentIdentities(agentIds: readonly string[]): void {
+  selectableAgents() {
+    return listSelectableAgents(this.context.agents.state.agentsList?.agents ?? []);
+  }
+
+  ensureAgentMenuIdentities(): void {
+    this.ensureAgentIdentities(this.selectableAgents().map((agent) => agent.id));
+  }
+
+  private ensureAgentIdentities(agentIds: readonly string[]): void {
     if (this.connected) {
       void this.context.agentIdentity.ensure(agentIds);
     }
@@ -555,6 +564,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     Sessions: () => JSX.Element,
     scroll: ReturnType<typeof createSidebarScroll>,
     snapshot: { pending(): boolean; saved(): boolean },
+    notifications: JSX.Element,
   ): JSX.Element {
     const SidebarFrame = () => {
       const scrollRef = scroll.createRef();
@@ -660,6 +670,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 </Show>
               </Show>
             </div>
+            {notifications}
             <Show when={this.devGitBranch}>
               <div class="sidebar-shell__footer">
                 <openclaw-tooltip prop:content={this.devGitBranch ?? undefined}>

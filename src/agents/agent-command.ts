@@ -377,7 +377,10 @@ async function agentCommandInternalOwned(
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
       }

@@ -37,7 +37,7 @@ import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { VERSION } from "../version.js";
 import * as serviceConversion from "./convert-service.js";
 import { checkUpdateInstallationSlot } from "./installation-identity.js";
-import { bin, node, repository, root } from "./prepare.test-support.js";
+import { bin, executable, node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { createTrialPending, readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as updateStore from "./store.js";
@@ -69,6 +69,52 @@ it("refuses before staging when npm is on PATH but not beside the selected Node"
     expect(diagnostic).toContain(`${npm} --version`);
     expect(diagnostic).toContain("ENOENT");
     expect(record?.steps.some((step) => step.step === "staging")).toBe(false);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
+});
+
+it.each([
+  { stopped: true, reason: "interrupted", next: "Update interrupted." },
+  { stopped: false, reason: "package-install-failed", next: "could not be built" },
+])("reports a failed package download as $reason", async ({ stopped, reason, next }) => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  const runningRoot = path.join(root, "global-package");
+  await fs.mkdir(runningRoot);
+  await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
+  await executable(
+    "npm",
+    'if (process.argv.includes("--version")) console.log("11.0.0"); else process.exit(1);',
+  );
+  vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+    kind: "package",
+    version: "2026.11.21",
+    spec: "openclaw@2026.11.21",
+    engines: {},
+  });
+  const controller = new AbortController();
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "api" });
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node,
+      signal: controller.signal,
+      onProgress: (record) => {
+        if (stopped && record.steps.some((step) => step.step === "prepare:pack")) {
+          controller.abort();
+        }
+      },
+    });
+    expect(outcome).toMatchObject({ status: "failed", reason });
+    const record = await getUpdateRunAsync(run.runId);
+    expect(record).toMatchObject({ status: "failed", reason });
+    expect(record?.origin.nextAction).toContain(next);
+    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
   } finally {
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();

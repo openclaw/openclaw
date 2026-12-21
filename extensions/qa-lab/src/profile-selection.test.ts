@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { resolveLiveTransportQaScenarioIds as transportScenarios } from "./live-transports/shared/scenario-selection.js";
+import { createQaProfileEvidenceShardPlan } from "./profile-evidence-sharding.js";
 import {
   resolveQaProfileScenarios,
   resolveQaRunProfileMembership,
@@ -93,6 +94,31 @@ it("selects the packaged first-run journey for release container setup", () => {
   expect(profile?.scenarioRefs).toContain(onboarding?.sourcePath);
 });
 
+it("runs one Google Ultra scenario in full beta QA and keeps release live admission explicit", () => {
+  const id = "google-ai-ultra-oauth";
+  const scenario = readQaScenarioById(id);
+  const beta = createQaProfileEvidenceShardPlan("beta");
+  expect(beta.channelDriver).toBe("crabline");
+  expect(
+    beta.shards.flatMap(({ scenarioIds }) => scenarioIds).filter((idInShard) => idInShard === id),
+  ).toEqual([id]);
+  const release = createQaProfileEvidenceShardPlan("release");
+  expect(release.channelDriver).toBe("live");
+  expect(release.shards.flatMap(({ scenarioIds }) => scenarioIds)).not.toContain(id);
+  const ordinary = resolveQaProfileScenarios({ profile: "release", providerMode: "live-frontier" });
+  expect(ordinary.excludedScenarios).toContainEqual({
+    scenario,
+    reasons: ["requires explicit scenario selection"],
+  });
+  expect(
+    resolveQaProfileScenarios({
+      profile: "release",
+      providerMode: "live-frontier",
+      primaryModel: "google/gemini-3.5-flash-lite",
+      scenarioIds: [id],
+    }).scenarios,
+  ).toEqual([scenario]);
+});
 it("selects direct recovery, scheduling, UI and tool proofs without broadening smoke", () => {
   const { catalog, report } = readProfile("release");
   const members = (id: string) => new Set(report.profiles.find((p) => p.id === id)?.scenarioRefs);

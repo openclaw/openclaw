@@ -18,6 +18,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/amazon-bedrock-ergo",
   "openclaw/amazon-bedrock-claude-cache",
   "openclaw/anthropic-haiku-5-5",
+  "openclaw/anthropic-opus-sonnet-5-6",
   "openclaw/anthropic-opus-sonnet-5",
   "openclaw/anthropic-fable-5",
   "openclaw/anthropic-mythos-5",

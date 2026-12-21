@@ -37,6 +37,7 @@ import {
   annotateInterSessionPromptText,
   normalizeInputProvenance,
 } from "../../sessions/input-provenance.js";
+import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
   classifyTranscriptForModel,
@@ -617,13 +618,15 @@ function renderCliPreservedTurns(
     }
     const row = modelRow(entry);
     if (
-      (entry.message.role !== "user" && entry.message.role !== "assistant") ||
       row === "omit" ||
       (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
-    const message = typeof row === "object" ? row : entry.message;
+    const message = typeof row === "object" ? row : projectRecordedModelPrompt(entry.message);
+    if (message.role !== "user" && message.role !== "assistant") {
+      return undefined;
+    }
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
     );
@@ -665,19 +668,27 @@ function renderCliPreservedTurns(
           source.entryId === entry.id &&
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
-  const candidates = freshOpening
-    ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
-    : selectCliResumeEntries(
-        entries,
-        inherited && binding ? { ...binding, sessionId: inherited.checkpointSessionId } : binding,
-        params.sessionId,
-        replies.findLast((reply) => reply.kind === "ordinary")?.index,
-        eligible,
-        isRequesterInput,
-        modelRow,
-      );
+  const replayFork = freshOpening
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager && !params.cliSessionBinding && !sentImages)
+    : binding?.forkNextResume === true;
+  const candidates =
+    freshOpening && !replayFork
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selectCliResumeEntries(
+          entries,
+          inherited && binding
+            ? { ...binding, sessionId: inherited.checkpointSessionId }
+            : params.cliSessionBinding,
+          replayFork,
+          params.sessionId,
+          replies.findLast((reply) => reply.kind === "ordinary")?.index,
+          eligible,
+          isRequesterInput,
+          modelRow,
+        );
   const isImageInput =
-    binding?.forkNextResume && !inherited
+    replayFork && !inherited
       ? (entry: SessionMessageEntry) => entry.message.role === "user"
       : isRequesterInput;
   const turns = candidates.flatMap((entry) => {
@@ -687,7 +698,7 @@ function renderCliPreservedTurns(
   if (!turns.length && !binding?.forkNextResume) {
     return undefined;
   }
-  const truncatedFork = binding?.forkNextResume && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
+  const truncatedFork = replayFork && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
     : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
@@ -836,7 +847,6 @@ export async function loadCliSessionPromptContext(
     params.allowRawTranscriptReseed &&
     params.rawTranscriptReseedReason &&
     params.forkImageInput &&
-    (params.forkRequesterUserEntryId || params.cliSessionBinding?.forkNextResume) &&
     params.userTurnTranscriptRecorder
       ? findInheritedBranchEnd(manager, entries)
       : -1;
@@ -974,8 +984,9 @@ export async function loadCliSessionPromptContext(
       }
       entry.message.timestamp = timestamp;
     }
-    const message = projectSessionContextMessage(selected);
-    if (message) {
+    const stored = projectSessionContextMessage(selected);
+    if (stored) {
+      const message = projectRecordedModelPrompt(stored);
       historyMessages.push(
         anchoredOpening &&
           entry.type === "message" &&

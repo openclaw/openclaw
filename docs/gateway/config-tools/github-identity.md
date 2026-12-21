@@ -19,6 +19,9 @@ their own conversation in a public project without a worktree, a PR, or GitHub
 credentials in the sandbox. Success returns the issue URL. If the result is
 unconfirmed, check the project’s issues before trying again.
 
+If needed, ask an administrator to [register the repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository).
+Open a conversation in that project or unarchive an existing one.
+
 To leave a top-level comment in that project's repository, call `github_publish`
 with `action: "create_comment"`, `issueNumber`, and a Markdown `body`. Eligible sessions,
 including guest sessions, post directly to any issue or PR in the registered
@@ -229,19 +232,17 @@ whether this conversation had already published the PR before its first binding
 and preserves that fact through refresh and recovery. Existing bindings retain
 their continuation behavior.
 
-To update a specific PR, pass `pullRequestUrl` to `github_publish` from its
-publishing workspace (`workspacePath` when needed). OpenClaw checks the PR and
-publisher's write access, then binds an unbound shared managed worktree.
-The URL selects no arbitrary branch, grants no access, and never creates a
-replacement for an unmatched or closed PR.
+To update a specific PR, pass its URL as `pullRequestUrl` to `github_publish`.
+Use `workspacePath` to select the workspace with your committed changes.
+OpenClaw checks the repository, the publisher’s write access and whether your
+work includes the current PR head. It never creates a replacement PR.
 
-Automatic binding of the selected shared publisher's PR also requires its
-publication marker to identify a retained published record for that exact PR and
-publisher, requested by your verified profile or a merged alias. Full operator
-write or linked branch-write access doesn't replace this check. Missing or
-unverifiable records block binding. Explicit `prepare_pr` and already-bound
-workspaces keep their existing rules. Before pushing, OpenClaw checks that the
-accepted workspace includes the PR's current head.
+You can update the shared publisher’s PR from another workspace when GitHub
+verifies your linked account as a contributor. This includes PRs opened through
+the CLI or for another person. In an existing publishing workspace, OpenClaw
+also accepts a matching publication record for your profile or a merged alias.
+Full operator or branch write access alone doesn’t qualify. Participant and
+already-bound workspaces keep their existing rules.
 
 To import your own existing PR into a local conversation, use `github_publish` with
 `action: "prepare_pr"` and `pullRequestUrl`. This action is offered only in

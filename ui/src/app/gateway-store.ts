@@ -744,6 +744,8 @@ export function createApplicationGateway(
       };
     },
     loadSelfProfile: selfProfile.load,
+    readSelfProfile: selfProfile.read,
+    invalidateSelfProfile: selfProfile.invalidate,
     updateSelfUser: (patch) => {
       if (!snapshot.selfUser) {
         return;

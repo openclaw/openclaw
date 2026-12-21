@@ -226,6 +226,46 @@ describe("subagent registry query regressions", () => {
     },
   );
 
+  it("retains an unresolved child by run without scanning siblings after memory patches", () => {
+    const now = Date.UTC(2026, 9, 25);
+    const child = makeRun("child", {
+      childSessionKey: "legacy",
+      createdAt: now - STALE_UNENDED_SUBAGENT_RUN_MS - 1,
+    });
+    const resident = { ...child, sessionStartedAt: now };
+    let siblingReads = 0;
+    const sibling = {
+      ...resident,
+      get runId() {
+        siblingReads++;
+        return "sibling";
+      },
+    };
+    let index = buildSubagentRunReadIndexFromRuns({
+      runs: toRunMap([child]),
+      inMemoryRuns: [sibling, resident],
+      now,
+    });
+    const expectRetention = (expected: boolean) => {
+      siblingReads = 0;
+      expect(index.retainsChildRun(child.requesterSessionKey, child.childSessionKey)).toBe(
+        expected,
+      );
+      expect(siblingReads).toBe(0);
+    };
+    expectRetention(true);
+
+    index = index.patch(new Map(), new Map([[sibling.runId, undefined]]), now);
+    expectRetention(true);
+    const moved = { ...resident, childSessionKey: "moved" };
+    index = index.patch(new Map(), toRunMap([sibling, moved]), now);
+    expectRetention(false);
+    index = index.patch(new Map(), toRunMap([resident]), now);
+    expectRetention(true);
+    index = index.patch(new Map(), new Map([[resident.runId, undefined]]), now);
+    expectRetention(false);
+  });
+
   it("patches one sibling without reading others and preserves group order after removal", () => {
     let unrelatedReads = 0;
     const first = {
@@ -477,6 +517,8 @@ describe("subagent registry query regressions", () => {
       expect(read()).toEqual([subagentRuns.get(child.runId), subagentRuns.get(sibling.runId)]);
       expect(get).not.toHaveBeenCalledWith(otherAgent.runId);
       expect(get).not.toHaveBeenCalledWith(controllerOnly.runId);
+      expect(listSubagentRunsForRequester(root, undefined, [])).toEqual([]);
+      expect(listSubagentRunsForRequester(root, undefined, [sibling.runId])).toEqual([sibling]);
       const lookup = getSubagentSessionReadLookup(subagentRuns);
       expect(lookup.selectReadScope([root], lookup, false)).toEqual(rows.map((row) => row.runId));
       subagentRuns.set(child.runId, { ...child, task: "updated task" });
@@ -488,22 +530,33 @@ describe("subagent registry query regressions", () => {
     }
   });
 
-  it.each([true, false])("tracks a published in-place requester move (targeted %s)", (targeted) => {
-    const root = "agent:main:requester-before";
-    const moved = "agent:main:requester-after";
-    const child = makeRun("published-move", { requesterSessionKey: root });
-    try {
-      subagentRuns.set(child.runId, child);
-      expect(listSubagentRunsForRequester(root)).toEqual([child]);
-      child.requesterSessionKey = moved;
-      publishSubagentRunChanges(undefined, targeted ? [child.runId] : undefined, "persistence");
-      expect(listSubagentRunsForRequester(root)).toEqual([]);
-      expect(listSubagentRunsForRequester(moved)).toEqual([child]);
-    } finally {
-      child.requesterSessionKey = root;
-      subagentRuns.delete(child.runId);
-    }
-  });
+  it.each(["targeted", "full restore"] as const)(
+    "tracks a requester move on %s publication",
+    (mode) => {
+      const root = "agent:main:requester-before";
+      const moved = "agent:main:requester-after";
+      const child = makeRun("published-move", { requesterSessionKey: root });
+      try {
+        subagentRuns.set(child.runId, child);
+        expect(listSubagentRunsForRequester(root)).toEqual([child]);
+        child.requesterSessionKey = moved;
+        if (mode === "full restore") {
+          // Full readback installs the restored rows before publishing without IDs.
+          subagentRuns.set(child.runId, child);
+        }
+        publishSubagentRunChanges(
+          undefined,
+          mode === "targeted" ? [child.runId] : undefined,
+          "persistence",
+        );
+        expect(listSubagentRunsForRequester(root)).toEqual([]);
+        expect(listSubagentRunsForRequester(moved)).toEqual([child]);
+      } finally {
+        child.requesterSessionKey = root;
+        subagentRuns.delete(child.runId);
+      }
+    },
+  );
 
   it("keeps a requester run with no physical ID under its cache alias", () => {
     const root = "agent:main:requester-legacy";
@@ -618,6 +671,27 @@ describe("subagent registry query regressions", () => {
 
 describe("hasDescendantRunAwaitingSettleFromRuns", () => {
   const requester = "agent:main:main";
+
+  it("stops a scoped existence check before visiting a later descendant", () => {
+    const first = makeRun("first", { endedAt: 20, delivery: { status: "pending" } });
+    const later = makeRun("later", { requesterSessionKey: first.childSessionKey, endedAt: 30 });
+    const index = buildSubagentRunReadIndexFromRuns({
+      runs: toRunMap([first, later]),
+      requesterScope: { sessionKey: requester, agentId: "main" },
+      now: 40,
+    });
+    const laterId = later.runId;
+    const readLaterId = vi.fn(() => laterId);
+    Object.defineProperty(later, "runId", { get: readLaterId });
+
+    expect(index.hasDescendantRunAwaitingSettle(requester, "other", 10)).toBe(true);
+    expect(readLaterId).not.toHaveBeenCalled();
+    expect(index.readDescendantSettleFacts(requester, "other", 10)).toEqual({
+      unsettled: true,
+      active: 0,
+      latestEnd: 30,
+    });
+  });
 
   it("scopes descendants ended during the batch without pruning an old parent", () => {
     const batchCreatedAt = Date.now() - 1_000;
