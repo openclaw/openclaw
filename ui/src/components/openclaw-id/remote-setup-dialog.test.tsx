@@ -306,6 +306,44 @@ it.each([null, "archived"])("reviews a replacement for former role %s", async (r
   );
 });
 
+it("keeps the private link available when dismissed during invitation creation", async () => {
+  const { request, result } = open(active, active, {
+    ownerDevices: [],
+    members: [{ accountId: "sam", label: "Sam", role: "operator", state: "not_invited" }],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  await shows("Invite again");
+  const invite = Promise.withResolvers<void>();
+  const respond = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) => {
+    if (params.action === "inviteMember") {
+      await invite.promise;
+    }
+    return respond(method, params);
+  });
+  await click("Invite again");
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith(
+      "openclawId.membership",
+      expect.objectContaining({ action: "inviteMember" }),
+    ),
+  );
+  const dialog = document.querySelector("openclaw-modal-dialog")!;
+  for (const label of ["Finish later", "Dismiss list"]) {
+    expect(
+      [...dialog.querySelectorAll("button")].find((button) => button.textContent?.trim() === label)
+        ?.disabled,
+    ).toBe(true);
+  }
+  dialog.dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
+  invite.resolve();
+  await shows("Send this private link");
+  expect(dialog.querySelector("textarea")?.value).toBe("https://studio.example.test/join");
+  await click("Finish later");
+  expect(await result).toBe(false);
+});
+
 it("targets former accounts and nodes with new invitations and dismisses explicitly", async () => {
   const { request, result } = open(active, active, {
     ownerDevices: [{ label: "Phone", state: "waiting" }],

@@ -18,13 +18,14 @@ import { EnrollmentReview } from "./enrollment-dialog.tsx";
 type Person = FormerPeople["members"][number] | FormerPeople["nodes"][number];
 export function ReconnectPeople(props: {
   people: FormerPeople;
+  busy: boolean;
+  run: (work: () => Promise<void>) => Promise<void>;
   gateway: ApplicationGateway;
   client: GatewayBrowserClient;
   hostname: string;
   clawId: string;
   current: () => boolean;
 }) {
-  const [busy, setBusy] = createSignal(false);
   const [results, setResults] = createSignal(new Map<string, string>());
   const [error, setError] = createSignal("");
   const [picker, setPicker] = createSignal<{
@@ -33,10 +34,6 @@ export function ReconnectPeople(props: {
     selected: string;
   }>();
   const invite = async (person: Person, key: string, selected?: string) => {
-    if (busy() || !props.current()) {
-      return;
-    }
-    setBusy(true);
     setError("");
     try {
       const request = props.client.request.bind(props.client);
@@ -101,8 +98,6 @@ export function ReconnectPeople(props: {
       }
     } catch {
       setError(t("openclawId.remoteInviteError"));
-    } finally {
-      setBusy(false);
     }
   };
   const [copied, setCopied] = createSignal<string>();
@@ -198,7 +193,7 @@ export function ReconnectPeople(props: {
                               aria-label={t("openclawId.remoteRoleFor", {
                                 name: "accountId" in person ? person.label : person.name,
                               })}
-                              disabled={busy()}
+                              disabled={props.busy}
                               value={draft().selected}
                               onChange={(event) =>
                                 setPicker({ ...draft(), selected: event.currentTarget.value })
@@ -214,8 +209,10 @@ export function ReconnectPeople(props: {
                         <button
                           type="button"
                           class="btn"
-                          disabled={busy() || choice()?.selected === ""}
-                          onClick={() => void invite(person, key(), choice()?.selected)}
+                          disabled={props.busy || choice()?.selected === ""}
+                          onClick={() =>
+                            void props.run(() => invite(person, key(), choice()?.selected))
+                          }
                         >
                           {t(
                             unassigned && !choice()

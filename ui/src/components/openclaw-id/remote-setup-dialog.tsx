@@ -889,6 +889,8 @@ export function showRemoteSetupDialog(options: Options) {
                       </Show>
                       <ReconnectPeople
                         people={snapshot()}
+                        busy={busy()}
+                        run={run}
                         gateway={gateway}
                         client={client}
                         current={current}
