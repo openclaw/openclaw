@@ -44,7 +44,10 @@ export function resolveHostedEnvironments(
         ...(selectable
           ? { model: value }
           : {
-              disabledReason: `${t("newSession.hostedUnavailable")} ${t("newSession.hostedSetupHint")}`,
+              disabledReason:
+                runtime.id === "agentsapi"
+                  ? `${t("newSession.hostedUnavailable")} ${t("newSession.hostedSetupHint")}`
+                  : t("newSession.hostedUnavailable"),
             }),
       });
     }
