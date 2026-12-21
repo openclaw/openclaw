@@ -1,6 +1,10 @@
 // Typed runtime preparation tests cover the runtime owners the prepare step restores.
 import { describe, expect, it } from "vitest";
-import { BUILD_ALL_STEPS, resolveBuildAllStep } from "../../scripts/build-all.mts";
+import {
+  BUILD_ALL_STEPS,
+  resolveBuildAllStep,
+  resolveBuildAllSteps,
+} from "../../scripts/build-all.mts";
 import {
   buildTsgoCoreTestTypedRuntimeDist,
   listRestoredRuntimeSteps,
@@ -12,9 +16,37 @@ describe("typed runtime declaration preparation", () => {
       "plugins:assets:build",
       "tsdown-ai",
       "external-plugins:local-dist",
+      "write-unified-entry-dts",
       "plugins:assets:copy",
       "runtime-postbuild",
     ]);
+  });
+
+  it("publishes the declarations through build-all's unified declaration owner", async () => {
+    const declarationStep = (await listRestoredRuntimeSteps()).find(
+      (step) => step.label === "write-unified-entry-dts",
+    );
+    expect(declarationStep).toBeDefined();
+    if (!declarationStep) {
+      throw new Error("write-unified-entry-dts owner is missing");
+    }
+    const resolved = resolveBuildAllStep(declarationStep, {
+      env: { OPENCLAW_BUILD_ALL_NO_PNPM: "1" },
+    });
+    expect(resolved.args.join(" ")).toContain("scripts/write-unified-entry-dts.ts");
+    // The owner writes declarations, so the compile's skip flag must not reach it.
+    expect(resolved.options.env?.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
+  });
+
+  it("publishes the declarations in the full build's order", async () => {
+    const labels = (await listRestoredRuntimeSteps()).map((step) => step.label);
+    // The full profile, not the step table, orders the declaration publish after
+    // the isolated plugin dists.
+    const fullOrder = resolveBuildAllSteps("full", {}).map((step) => step.label);
+    expect(labels.every((label) => fullOrder.includes(label))).toBe(true);
+    expect(labels.map((label) => fullOrder.indexOf(label))).toEqual(
+      labels.map((label) => fullOrder.indexOf(label)).toSorted((left, right) => left - right),
+    );
   });
 
   it("keeps every restored owner a step build-all still defines", async () => {
@@ -86,7 +118,7 @@ describe("typed runtime declaration preparation", () => {
     );
 
     expect(status).toBe(0);
-    // The compile, the five restored owners, and the declaration writer.
+    // The compile and the six canonical owners, the declaration writer among them.
     expect(calls).toHaveLength(7);
     for (const call of calls) {
       // A Windows shell routes arguments through cmd.exe, which rejects the
@@ -101,7 +133,8 @@ describe("typed runtime declaration preparation", () => {
     });
     expect(calls[1]?.args.join(" ")).toContain("bundled-plugin-assets.mts");
     expect(calls[1]?.args.join(" ")).toContain("build");
-    expect(calls.at(-1)?.args.join(" ")).toContain("write-typed-runtime-entry-dts.ts");
+    expect(calls[4]?.args.join(" ")).toContain("write-unified-entry-dts.ts");
+    expect(calls[4]?.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD).toBe("0");
   });
 
   it("stops before restoring owners when the compile fails", async () => {
@@ -129,6 +162,6 @@ describe("typed runtime declaration preparation", () => {
 
     expect(status).toBe(3);
     expect(phases.at(-1)).toContain("copy");
-    expect(phases.some((phase) => phase.includes("write-typed-runtime-entry-dts.ts"))).toBe(false);
+    expect(phases.some((phase) => phase.includes("runtime-postbuild.mts"))).toBe(false);
   });
 });

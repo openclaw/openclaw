@@ -7,11 +7,13 @@
 //
 // The runtime entries are built with the declaration skip flag set, which keeps
 // the output cleaner from removing declared outputs it does not regenerate. The
-// declarations the shard needs are then published through the canonical staged
-// writer, which replaces only the base partition. Cleaning the shared output
-// roots instead, with declarations unprotected, is what removed the SDK and
-// extension declarations of an existing full build and broke later consumers
-// such as scripts/check-plugin-sdk-exports.mts.
+// declarations the shard needs are then published by build-all's own
+// write-unified-entry-dts step, the one writer for the unified declaration
+// group, so this preparation shares the full build's declaration cache and
+// output inventory instead of compiling a private copy. Cleaning the shared
+// output roots instead, with declarations unprotected, is what removed the SDK
+// and extension declarations of an existing full build and broke later
+// consumers such as scripts/check-plugin-sdk-exports.mts.
 //
 // That clean also removes runtime artifacts the unified graph does not rebuild:
 // isolated plugin dists, copied plugin assets and the runtime postbuild outputs.
@@ -27,8 +29,9 @@ import { TSDOWN_UNIFIED_CONFIG_GROUP } from "./tsdown-config-groups.mts";
 
 /**
  * Owners of the runtime artifacts the unified build's clean removes and the
- * unified graph does not regenerate, named by their canonical build-all labels
- * so the preparation restores them through the same steps the full build runs.
+ * unified graph does not regenerate, and of the declarations the shard reads,
+ * named by their canonical build-all labels so the preparation runs the same
+ * steps the full build runs, in the full build's order.
  */
 const RESTORED_RUNTIME_STEP_LABELS = [
   // The copy phase runs each plugin's assetScripts.copy, and the canvas copy
@@ -42,6 +45,9 @@ const RESTORED_RUNTIME_STEP_LABELS = [
   // import @openclaw/ai/dist, and the clean removes the package output too.
   "tsdown-ai",
   "external-plugins:local-dist",
+  // The unified declaration group carries the typed runtime entries, and the
+  // full build publishes it at this point, after the isolated plugin dists.
+  "write-unified-entry-dts",
   "plugins:assets:copy",
   "runtime-postbuild",
 ] as const;
@@ -100,9 +106,9 @@ async function resolveRestoredRuntimeInvocation(
 }
 
 /**
- * Build the unified runtime entries, restore the runtime artifacts that build's
- * clean removes through their canonical owners, and publish the base
- * declaration partition that owns the typed runtime entries.
+ * Build the unified runtime entries, then restore the runtime artifacts that
+ * build's clean removes and publish the unified declarations through their
+ * canonical build-all owners.
  */
 export async function buildTsgoCoreTestTypedRuntimeDist(
   env: NodeJS.ProcessEnv,
@@ -123,8 +129,8 @@ export async function buildTsgoCoreTestTypedRuntimeDist(
       TSDOWN_UNIFIED_CONFIG_GROUP,
     ]),
     cwd: repoRoot,
-    // The declarations the shard needs come from the staged writer below, so a
-    // clean here must not remove declared outputs it cannot regenerate.
+    // The declarations the shard needs come from the write-unified-entry-dts
+    // owner below, so a clean here must not remove declared outputs.
     env: {
       ...env,
       OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
@@ -157,12 +163,5 @@ export async function buildTsgoCoreTestTypedRuntimeDist(
       return status;
     }
   }
-  return runCommand({
-    bin: process.execPath,
-    args: distArtifactEntryArgs(path.join(repoRoot, "scripts/write-typed-runtime-entry-dts.ts")),
-    cwd: repoRoot,
-    env,
-    shell: false,
-    requireProcessTreeExit: process.platform !== "win32",
-  });
+  return 0;
 }
