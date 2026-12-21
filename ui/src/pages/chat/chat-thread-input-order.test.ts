@@ -288,6 +288,38 @@ describe("transcript input order", () => {
     }
   });
 
+  it("does not attach a restored session correction to a later turn", () => {
+    const restored = {
+      ...queuedInput("Change", 1, "waiting-reconnect"),
+      queueMode: "steer" as const,
+      displayTargetRunId: null,
+      waitingForInjection: true as const,
+    };
+    for (const item of [
+      restored,
+      { ...restored, sendState: "sending" as const, sendAttempts: 2 },
+    ]) {
+      const items = buildCachedChatItems(
+        createInput({
+          runActive: true,
+          runWorking: true,
+          runId: "later",
+          messages: [
+            nativeMessage("user", "New request", 3, { seq: 3, idempotencyKey: "later:user" }),
+          ],
+          queue: [item],
+        }),
+      );
+      const correction = items.findLast((row) => row.kind === "group" && row.role === "user");
+      expect(correction?.kind).toBe("group");
+      if (correction?.kind === "group") {
+        const message = correction.messages[0]?.message;
+        expect(message).toMatchObject({ __openclaw: { awaitingInjection: true } });
+        expect(causalBoundary.steerTargetRunId(message)).toBeUndefined();
+      }
+    }
+  });
+
   it("keeps a late prompt before a correction seen before acknowledgment", () => {
     const input = createInput({
       messages: [],
