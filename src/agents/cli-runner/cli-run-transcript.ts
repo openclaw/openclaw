@@ -175,6 +175,18 @@ export async function persistApprovedCliUserTurnTranscript(
   if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
     recorder.markBlocked();
   }
+  const replayPrompt = params.imagePrompt ?? params.prompt;
+  if (
+    recorder.hasPersisted() &&
+    !recorder.isBlocked() &&
+    !reusingPersistedTurn &&
+    recorder.getPersistedMessage?.()?.content !== replayPrompt
+  ) {
+    await recorder.captureModelPromptProjection?.(replayPrompt, () => {
+      params.abortSignal?.throwIfAborted();
+      params.assertCurrent?.();
+    });
+  }
   if (persisted && !reusingPersistedTurn) {
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
   }
