@@ -50,6 +50,7 @@ it("retains row measurements across hidden and detached observer receipts", asyn
   });
   const bind = refs.forKey("retained");
   bind(row);
+  expect(refs.elementForKey("retained")).toBe(row);
   await Promise.resolve();
   expect(virtualizer.elementsCache.get("retained")).toBe(row);
 
@@ -75,6 +76,7 @@ it("retains row measurements across hidden and detached observer receipts", asyn
 
   row.remove();
   bind();
+  expect(refs.elementForKey("retained")).toBeUndefined();
   await Promise.resolve();
   expect([...refs.elements]).toEqual([]);
   expect(virtualizer.elementsCache.has("retained")).toBe(false);

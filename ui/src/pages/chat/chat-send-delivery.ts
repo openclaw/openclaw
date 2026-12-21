@@ -45,7 +45,7 @@ import {
 } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
-import { scheduleChatScroll } from "./scroll.ts";
+import { isChatScrolledUpForSend, scheduleChatScroll } from "./scroll.ts";
 
 export async function sendQueuedChatMessage(
   host: ChatHost,
@@ -326,7 +326,11 @@ export async function deliverChatQueueItem(
         )
       : await drain(item);
   }
-  if (deliveryConnectionIsCurrent() && routeVisible(deliveryAgentId)) {
+  if (
+    deliveryConnectionIsCurrent() &&
+    routeVisible(deliveryAgentId) &&
+    !((isChatBusy(host) || hasDirectSessionRun(host)) && isChatScrolledUpForSend(host))
+  ) {
     scheduleChatScroll(host, true, true);
   }
   if (result === "sent" && routeVisible(deliveryAgentId) && !host.chatRunId) {

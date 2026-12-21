@@ -77,7 +77,11 @@ import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 import { createChatTranscript } from "./components/chat-transcript-controller.ts";
 import type { ComposerActivityLayout } from "./components/chat-transcript-layout-owner.ts";
 import type { SessionDiscussionPanelConfig } from "./components/session-discussion-panel.tsx";
-import { canAutoFollowChat, handleChatScrollTakeover } from "./scroll.ts";
+import {
+  canAutoFollowChat,
+  handleChatScrollTakeover,
+  hasPendingManualChatScroll,
+} from "./scroll.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
@@ -492,6 +496,8 @@ export abstract class ChatPaneStateOwner {
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
     canFollowEnd: () => this.state !== undefined && canAutoFollowChat(this.state),
+    hasPendingManualScroll: () =>
+      this.state !== undefined && hasPendingManualChatScroll(this.state),
     onReaderScroll: (towardEnd) => this.state && handleChatScrollTakeover(this.state, towardEnd),
     onRequestEnd: () => this.state?.scrollToBottom({ smooth: true }),
     onNativeScroll: (event) => this.handleTranscriptScroll(event),

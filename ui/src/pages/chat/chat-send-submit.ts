@@ -101,7 +101,7 @@ import {
   isChatBusy,
   isChatStopCommand,
 } from "./run-lifecycle.ts";
-import { scheduleChatScroll } from "./scroll.ts";
+import { isChatScrolledUpForSend, scheduleChatScroll } from "./scroll.ts";
 
 registerChatComposerEnglish();
 registerChatGoalsEnglish();
@@ -483,7 +483,14 @@ export async function handleSendChat(
           ? undefined
           : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
-        if (isRunCommand) {
+        if (
+          isRunCommand &&
+          !(
+            key === "steer" &&
+            (isChatBusy(host) || hasDirectSessionRun(host)) &&
+            isChatScrolledUpForSend(host)
+          )
+        ) {
           scheduleChatScroll(host, true, false, { source: "manual" });
         }
         const dispatchResult = await dispatchChatSlashCommand(
@@ -700,7 +707,9 @@ export async function handleSendChat(
     recordHistory();
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
-    if (!inlineEdit) {
+    const preserveScrolledUpReader =
+      (isChatBusy(host) || hasDirectSessionRun(host)) && isChatScrolledUpForSend(host);
+    if (!inlineEdit && !preserveScrolledUpReader) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
     const admissionResult = chatOutboxOwner(host).admit(
