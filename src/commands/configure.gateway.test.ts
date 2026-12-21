@@ -19,7 +19,8 @@ const mocks = vi.hoisted(() => ({
   isContainerEnvironment: vi.fn(() => false),
 }));
 
-vi.mock("../infra/container-environment.js", () => ({
+vi.mock("../infra/container-environment.js", async (importActual) => ({
+  ...(await importActual<typeof import("../infra/container-environment.js")>()),
   isContainerEnvironment: mocks.isContainerEnvironment,
 }));
 
@@ -83,7 +84,7 @@ async function runGatewayPrompt(params: {
   mocks.randomToken.mockReturnValue(params.randomToken ?? "generated-token");
   mocks.confirm.mockImplementation(async (input) => params.confirmResult ?? input.initialValue);
   return promptGatewayConfig(params.baseConfig ?? {}, {
-    configExists: params.baseConfig?.gateway !== undefined,
+    previousLocalGateway: params.baseConfig?.gateway,
   });
 }
 

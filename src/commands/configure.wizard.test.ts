@@ -138,6 +138,13 @@ describe("runConfigureWizard", () => {
       warning: true,
     },
     { name: "first container setup", exists: false, container: true, warning: false },
+    {
+      name: "previous remote Gateway",
+      gateway: { mode: "remote", bind: "lan" },
+      exists: true,
+      container: false,
+      warning: false,
+    },
     { name: "implicit host loopback", gateway: {}, exists: true, container: false, warning: false },
     {
       name: "implicit Tailscale loopback",

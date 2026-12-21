@@ -39,7 +39,8 @@ type GatewayTokenInputMode = "plaintext" | "ref";
 
 export async function promptGatewayConfig(
   cfg: OpenClawConfig,
-  options: { configExists: boolean },
+  /** The last saved local Gateway; omitted for first-time setup or a previously remote Gateway. */
+  options: { previousLocalGateway?: OpenClawConfig["gateway"] },
 ): Promise<{
   config: OpenClawConfig;
   port: number;
@@ -135,11 +136,12 @@ export async function promptGatewayConfig(
 
   // Compare the listeners the Gateway would actually use, so auto on a host (already
   // loopback) stays quiet and a custom 127.0.0.1 bind still warns.
-  const previousBind = cfg.gateway?.bind ?? defaultGatewayBindMode(cfg.gateway?.tailscale?.mode);
+  const previous = options.previousLocalGateway;
+  const previousBind = previous?.bind ?? defaultGatewayBindMode(previous?.tailscale?.mode);
   if (
-    options.configExists &&
+    previous &&
     isLoopbackAddress(await resolveGatewayBindHost(bind, customBindHost)) &&
-    !isLoopbackAddress(await resolveGatewayBindHost(previousBind, cfg.gateway?.customBindHost))
+    !isLoopbackAddress(await resolveGatewayBindHost(previousBind, previous.customBindHost))
   ) {
     note(
       [
