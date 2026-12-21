@@ -3,6 +3,10 @@ name: Published driver update
 on:
   workflow_call:
     inputs:
+      measurement_baseline:
+        description: "Opt in to ten successful-update timing cells; sealed baseline JSON (run, artifact, package, manifest). B must be the exact harness source."
+        type: string
+        default: ""
       cutover_manifest_sha256:
         description: "Install-smoke producer manifest SHA-256; use candidate.tgz and its inner SHA-256 for this payload"
         default: ""
@@ -43,6 +47,10 @@ on:
 
   workflow_dispatch:
     inputs:
+      measurement_baseline:
+        description: "Opt in to ten successful-update timing cells; sealed baseline JSON (run, artifact, package, manifest). B must be the exact harness source."
+        type: string
+        default: ""
       cutover_manifest_sha256:
         description: "Install-smoke producer manifest SHA-256; use candidate.tgz and its inner SHA-256 for this payload"
         default: ""
@@ -75,7 +83,7 @@ permissions:
 jobs:
   update:
     name: Published driver update
-    if: inputs.shell_installer_ref == '' && inputs.cutover_source_sha == ''
+    if: inputs.shell_installer_ref == '' && inputs.cutover_source_sha == '' && !inputs.measurement_baseline
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -288,10 +296,13 @@ jobs:
 
   postgres-cutover:
     name: Installed PostgreSQL cutover
-    if: inputs.cutover_source_sha != ''
+    if: inputs.cutover_source_sha != '' || (inputs.measurement_baseline || '') != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
+      - name: Start measurement job budget
+        if: inputs.measurement_baseline != ''
+        run: echo "MEASUREMENT_JOB_DEADLINE=$(( $(date +%s) + 7050 ))" >> "$GITHUB_ENV"
       - name: Resolve exact cutover workflow identity
         id: workflow
         env:
@@ -343,6 +354,19 @@ jobs:
         with:
           node-version: "24.22.1"
           package-manager-cache: false
+      - name: Validate paired package inputs
+        if: inputs.measurement_baseline != ''
+        id: baseline
+        env:
+          MEASUREMENT_BASELINE: ${{ inputs.measurement_baseline }}
+          CUTOVER_HARNESS_SHA: ${{ steps.workflow.outputs.sha }}
+          T_SOURCE: ${{ inputs.cutover_source_sha }}
+          T_FILENAME: ${{ inputs.candidate_file_name }}
+          T_SHA256: ${{ inputs.candidate_sha256 }}
+          CUTOVER_ARTIFACT_ID: ${{ inputs.candidate_artifact_id }}
+          CUTOVER_ARTIFACT_RUN_ID: ${{ inputs.candidate_run_id }}
+          CUTOVER_MANIFEST_SHA256: ${{ inputs.cutover_manifest_sha256 }}
+        run: node .release-harness/scripts/perf/postgres-recovery-series.mjs baseline
       - name: Authenticate Install Smoke producer
         if: inputs.cutover_manifest_sha256 != ''
         id: producer
@@ -363,7 +387,47 @@ jobs:
           run-id: ${{ inputs.candidate_run_id || github.run_id }}
           digest-mismatch: error
           merge-multiple: true
+      - name: Authenticate baseline Install Smoke producer
+        if: inputs.measurement_baseline != ''
+        id: baseline_producer
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUTOVER_HARNESS_SHA: ${{ steps.workflow.outputs.sha }}
+          CUTOVER_ARTIFACT_ID: ${{ steps.baseline.outputs.artifact }}
+          CUTOVER_ARTIFACT_RUN_ID: ${{ steps.baseline.outputs.run }}
+          T_SOURCE: ${{ steps.baseline.outputs.source }}
+        run: node .release-harness/scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs authenticate-producer
+      - name: Download sealed baseline package
+        if: inputs.measurement_baseline != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.baseline.outputs.artifact }}
+          run-id: ${{ steps.baseline.outputs.run }}
+          path: ${{ runner.temp }}/measurement-baseline
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Measure successful PostgreSQL updates
+        id: measure
+        if: inputs.measurement_baseline != ''
+        working-directory: .release-harness
+        timeout-minutes: 110
+        env:
+          MEASUREMENT_BASELINE: ${{ inputs.measurement_baseline }}
+          BASELINE_PRODUCER_BINDING: ${{ steps.baseline_producer.outputs.binding }}
+          CUTOVER_HARNESS_SHA: ${{ steps.workflow.outputs.sha }}
+          CUTOVER_REPOSITORY: ${{ github.repository }}
+          CUTOVER_MANIFEST_SHA256: ${{ inputs.cutover_manifest_sha256 }}
+          CUTOVER_PRODUCER_BINDING: ${{ steps.producer.outputs.binding }}
+          CUTOVER_ARTIFACT_ID: ${{ inputs.candidate_artifact_id }}
+          CUTOVER_ARTIFACT_RUN_ID: ${{ inputs.candidate_run_id || github.run_id }}
+          T_SOURCE: ${{ inputs.cutover_source_sha }}
+          T_SHA256: ${{ inputs.candidate_sha256 }}
+          T_FILENAME: ${{ inputs.candidate_file_name }}
+        run: timeout --signal=TERM --kill-after=90s 105m python3 -IB scripts/e2e/lib/upgrade-survivor/postgres-cutover/measure.py
       - name: Qualify installed reuse and recapture
+        if: inputs.measurement_baseline == ''
         id: cutover
         working-directory: .release-harness
         timeout-minutes: 110
@@ -384,7 +448,7 @@ jobs:
       - name: Record missing cutover failure phase
         if: failure() || cancelled()
         env:
-          PROOF_OUTCOME: ${{ steps.cutover.outcome }}
+          PROOF_OUTCOME: ${{ inputs.measurement_baseline && steps.measure.outcome || steps.cutover.outcome }}
         run: |
           set -euo pipefail
           public="$RUNNER_TEMP/postgres-cutover/public"
@@ -405,7 +469,7 @@ jobs:
 
   shell-installer:
     name: npm shell installer / native systemd
-    if: inputs.shell_installer_ref != '' && inputs.cutover_source_sha == ''
+    if: inputs.shell_installer_ref != '' && inputs.cutover_source_sha == '' && !inputs.measurement_baseline
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

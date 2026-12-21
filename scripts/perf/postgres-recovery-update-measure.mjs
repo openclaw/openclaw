@@ -85,7 +85,10 @@ if (pairedInputs) {
 const stateFile = path.join(state, "state/openclaw.sqlite");
 const statePreimage = stateFile + ".pre-" + expected.buildId;
 const port = 18789;
-const dsn = "postgresql://postgres@localhost/postgres?host=" + encodeURIComponent(socket);
+const connectionRole =
+  paired && process.env.CUTOVER_MEASURE_LIMITED_ROLE === "1" ? "measure" : "postgres";
+const dsn =
+  `postgresql://${connectionRole}@localhost/${connectionRole}?host=` + encodeURIComponent(socket);
 const pg = createRequire(path.join(baselineRoot, "package.json"))("pg");
 const rowsPerMiB = 64;
 const marker = "issue196154-" + randomUUID();

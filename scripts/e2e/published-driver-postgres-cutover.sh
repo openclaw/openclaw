@@ -101,6 +101,10 @@ chmod 644 "$public/admission.json"
 source "$ROOT_DIR/scripts/lib/docker-e2e-image.sh"
 export DOCKER_E2E_HARNESS_ROOT_DIR="$ROOT_DIR"
 nonce=$(tr -d '-' </proc/sys/kernel/random/uuid)
+if [[ "${MEASUREMENT_INPUTS_ONLY:-}" == 1 ]]; then
+  [[ "${MEASUREMENT_NONCE:-}" =~ ^[a-f0-9]{32}$ ]] || die 'missing measurement ownership'
+  nonce=$MEASUREMENT_NONCE
+fi
 label="org.openclaw.cutover=$nonce"
 tag="openclaw-cutover-bare:$nonce"
 pg='pgvector/pgvector:pg17@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d'
@@ -249,12 +253,20 @@ chmod 644 "$work/projected/"*.mjs
 image_list=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag")
 [[ -z "$image_list" ]] || die 'cutover image tag collision'
 owned_image=true
-stage='bare-image'
-OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare >"$work/bare-build.log" 2>&1
-bare=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$tag")
-stage='postgres-image'
-docker_e2e_docker_cmd pull "$pg" >"$work/postgres-pull.log" 2>&1
-pg_id=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$pg")
+if [[ -n "${MEASUREMENT_INPUTS_ONLY:-}" ]]; then
+  [[ "$MEASUREMENT_INPUTS_ONLY" == 1 && -n "$manifest_sha" && "$producer_digest" == sha256:* ]] || die 'missing measurement package admission'
+  bare=${MEASUREMENT_BARE_IMAGE:?}; pg_id=${MEASUREMENT_PG_IMAGE:?}
+  [[ "$bare" =~ ^sha256:[0-9a-f]{64}$ && "$pg_id" =~ ^sha256:[0-9a-f]{64}$ ]] || die 'invalid measurement images'
+  [[ $(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$bare") == "$bare" &&
+     $(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$pg") == "$pg_id" ]] || die 'measurement image identity mismatch'
+else
+  stage='bare-image'
+  OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare >"$work/bare-build.log" 2>&1
+  bare=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$tag")
+  stage='postgres-image'
+  docker_e2e_docker_cmd pull "$pg" >"$work/postgres-pull.log" 2>&1
+  pg_id=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$pg")
+fi
 stage='successor-build'
 docker_e2e_docker_run_cmd run --rm --init --label "$label" --cap-drop ALL --security-opt=no-new-privileges \
   --env CI=true --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/source \
@@ -272,6 +284,8 @@ jq -n --arg harness "$harness" --arg source "$CUTOVER_T_COMMIT" --arg t "$CUTOVE
   --argjson builds "$builds" \
   '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds}' >"$public/provenance.json"
 chmod 644 "$public/provenance.json"
+
+if [[ "${MEASUREMENT_INPUTS_ONLY:-}" == 1 ]]; then exit 0; fi
 
 for CUTOVER_MODE in reuse recapture; do
   active_mode=$CUTOVER_MODE
