@@ -51,7 +51,7 @@ export function resolveLegacyCompactionMatch(
   };
 }
 
-const workingProgressBySession = new Map<string, WorkingProgress>();
+const workingProgressBySession = new Map<string, WorkingProgress & { timerRunId?: string }>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
 
@@ -211,6 +211,7 @@ export function resolveWorkingProgress(
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
   placementTurnId: string | null = null,
+  session?: { soleActiveRunId?: string; activeRunStartedAt?: number },
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
@@ -242,9 +243,12 @@ export function resolveWorkingProgress(
       ? queuedRunId
       : undefined;
   const explicitRunId = runId ?? submittedRunId ?? segmentRunId ?? toolRunId ?? queuedRunId;
+  const timerRunId = explicitRunId ?? session?.soleActiveRunId;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
-    cached && (!explicitRunId || !cached.runId || cached.runId === explicitRunId) ? cached : null;
+    cached && (!timerRunId || !cached.timerRunId || cached.timerRunId === timerRunId)
+      ? cached
+      : null;
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
@@ -265,20 +269,24 @@ export function resolveWorkingProgress(
     ...toolProgress
       .filter((message) => !explicitRunId || message?.runId === explicitRunId)
       .map((message) => message?.["__openclawToolStreamReceivedAt"]),
-  ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
-  const startedAt = candidates.length > 0 ? Math.min(...candidates) : Date.now();
+  ].filter((value): value is number => typeof value === "number" && value >= 0);
+  const startedAt = Math.min(Date.now(), ...candidates);
   const key =
     compatibleCached?.key ??
     `stream-working:${JSON.stringify([
       sessionKey,
       explicitRunId ?? `anonymous-${++anonymousWorkingProgressId}`,
     ])}`;
+  const progress = { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
   setSessionCacheValue(workingProgressBySession, sessionKey, {
-    key,
-    runId: explicitRunId ?? compatibleCached?.runId ?? null,
-    startedAt,
+    ...progress,
+    timerRunId: timerRunId ?? compatibleCached?.timerRunId,
   });
-  return { key, runId: explicitRunId ?? compatibleCached?.runId ?? null, startedAt };
+  const recovered = session?.activeRunStartedAt;
+  if (recovered != null && recovered > 0 && timerRunId && timerRunId === session?.soleActiveRunId) {
+    progress.startedAt = Math.min(startedAt, recovered);
+  }
+  return progress;
 }
 
 export function clearWorkingProgress(sessionKey: string): void {

@@ -664,6 +664,21 @@ describe("buildCachedChatItems row identity", () => {
 describe("buildCachedChatItems working spark", () => {
   const readingIndicator = (props: Partial<CachedChatItemsProps>) =>
     buildItems(props).find((item) => item.kind === "reading-indicator");
+  it("does not carry recovered time into a different active turn", () => {
+    const indicator = (soleActiveRunId: string, activeRunStartedAt: number, runId?: string) =>
+      readingIndicator({ runWorking: true, soleActiveRunId, activeRunStartedAt, runId });
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    expect(indicator("first", 25_000)?.startedAt).toBe(25_000);
+    expect(indicator("first", 80_000)?.startedAt).toBe(80_000);
+    expect(indicator("second", 90_000)?.startedAt).toBe(90_000);
+    expect(indicator("second", 90_000, "third")?.startedAt).toBe(100_000);
+  });
+
+  it.each([-1, 110_000])("ignores an out-of-range working start of %i", (streamStartedAt) => {
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    expect(readingIndicator({ stream: "", streamStartedAt })?.startedAt).toBe(100_000);
+  });
+
   it("keeps one working row from optimistic send through acknowledgement", () => {
     const sessionKey = "agent:main:working-row";
     const failed = queuedSend("failed", "Earlier failure", 0, "failed", {

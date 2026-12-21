@@ -3,17 +3,22 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
+import { refreshPageChat } from "./chat-state-refresh.ts";
 import { renderChatPropsInto } from "./chat-view.test-helpers.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { applySessionMessagePayload } from "./session-message-apply.ts";
 
 function sessionsResult(rows: GatewaySessionRow[]): SessionsListResult {
   return sessionListResult(1, rows);
@@ -103,6 +108,87 @@ describe.each([false, true])("chat run activity (recovery ready: %s)", (recovery
     });
   });
 });
+
+it.each([
+  { name: "session only", stream: false, startedAt: undefined, expected: "1m 15s" },
+  { name: "untimed snapshot", stream: true, startedAt: undefined, expected: "1m 15s" },
+  { name: "timed snapshot", stream: true, startedAt: 90_000, expected: "10s" },
+  { name: "future snapshot", stream: true, startedAt: 110_000, expected: "1m 15s" },
+  { name: "overlapping turns", stream: true, startedAt: undefined, expected: "1s", overlap: true },
+])(
+  "restores the live turn timer when reopening a chat ($name)",
+  async ({ stream, startedAt, expected, overlap }) => {
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    const runId = "recovered";
+    const row: GatewaySessionRow = {
+      key: "agent:main:recovered",
+      sessionId: "recovered-session",
+      kind: "direct",
+      updatedAt: 99_000,
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: overlap ? ["earlier", runId] : [runId],
+      startedAt: 25_000,
+    };
+    let snapshotStart = startedAt;
+    const client = createTestGatewayClient((method) =>
+      method === "chat.history"
+        ? {
+            messages: [],
+            sessionInfo: row,
+            inFlightRun: stream ? { runId, text: "", startedAt: snapshotStart } : undefined,
+          }
+        : { models: [], commands: [] },
+    );
+    const { pane, state, context } = createRefreshChatPane(client);
+    state.sessionKey = row.key;
+    await refreshPageChat(state, { awaitHistory: true, scheduleScroll: false });
+    if (overlap) {
+      state.sessionsResult = reconcileSessionRunTerminal(state.sessionsResult, {
+        sessionKeys: [row.key],
+        runId: "earlier",
+        status: "done",
+        endedAt: 95_000,
+      });
+    }
+    const container = createApplicationContextProvider(context);
+    const checkTimer = async (step: string) => {
+      pane.render();
+      renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+      await waitForSolid(() => {
+        expect(container.querySelector(".chat-working-indicator__elapsed")?.textContent, step).toBe(
+          expected,
+        );
+      });
+    };
+    await checkTimer("history");
+    const message = { role: "assistant", content: "Checking files.", phase: "commentary" };
+    handleChatGatewayEvent(state, { sessionKey: row.key, runId, state: "delta", message });
+    await checkTimer("delta");
+    applySessionMessagePayload(
+      state,
+      {
+        runId,
+        messageId: "progress",
+        messageSeq: 1,
+        message: {
+          ...message,
+          stopReason: "toolUse",
+          __openclaw: { id: "progress", seq: 1, runId },
+        },
+      },
+      true,
+      { kind: "live", activeRunId: runId },
+    );
+    expect(state.chatStream).toBeNull();
+    await checkTimer("persisted");
+    if (startedAt != null) {
+      snapshotStart = undefined;
+      await refreshPageChat(state, { awaitHistory: true, scheduleScroll: false });
+      await checkTimer("untimed refresh");
+    }
+  },
+);
 
 describe("composer run status", () => {
   it.each(["editable", "view-only subagent", "read-only shared"] as const)(

@@ -199,8 +199,15 @@ export async function loadChatHistory(
         if (opts.deferBranches !== true) {
           void refreshChatBranches(state, { ifStale: true });
         }
+        const snapshot = result.inFlightRun;
         setChatHistoryLoad(state, {
           phase: "committed",
+          inFlightStart:
+            snapshot?.startedAt != null &&
+            snapshot.startedAt > 0 &&
+            snapshot.startedAt <= Date.now()
+              ? { runId: snapshot.runId, startedAt: snapshot.startedAt }
+              : undefined,
           sessions,
           client,
           connectionEpoch,

@@ -11,6 +11,7 @@ import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
+import { getChatRunStartedAt } from "../chat-history-state.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -102,6 +103,7 @@ export function projectChatTranscript(
   const realtimeConversation = projectRealtimeTalkConversation(props);
   const { asyncQuestions, selectedSession: activeSession } = props;
   const activeRunIds = activeSession?.hasActiveRun ? activeSession.activeRunIds : undefined;
+  const soleActiveRunId = activeRunIds?.length === 1 ? activeRunIds[0] : undefined;
   const { showOwnSenderName, replyPeople } = resolveTranscriptParticipants(props);
   const mediaPolicyKey = assistantMediaPolicyKey(activeSession, props.mediaPolicyEpoch);
   const { showReasoning, reasoning } = projectChatReasoning(props);
@@ -125,7 +127,8 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
-    soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
+    soleActiveRunId,
+    activeRunStartedAt: getChatRunStartedAt(props.historyState, activeSession, soleActiveRunId),
     compactionStatus: props.compactionStatus,
     locale,
     messages: props.messages,
