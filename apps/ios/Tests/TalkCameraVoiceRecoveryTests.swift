@@ -7,11 +7,9 @@ import XCTest
 
 @MainActor
 struct TalkCameraVoiceRecoveryTests {
+    #if targetEnvironment(simulator)
     @Test(arguments: ["close", "video"])
     func `failed camera replacement resumes through audio and native fallback`(failure: String) async throws {
-        #if !targetEnvironment(simulator)
-        throw XCTSkip("Uses the simulator's existing hardware-free native recognition fixture")
-        #else
         let gateway = GatewayNodeSession()
         let manager = TalkModeManager(allowSimulatorCapture: true)
         let requests = CameraRecoveryRequests()
@@ -72,8 +70,8 @@ struct TalkCameraVoiceRecoveryTests {
             await gateway.disconnect()
             throw error
         }
-        #endif
     }
+    #endif
 
     @Test(arguments: ["end", "background"])
     func `retired camera replacement cannot restart an ended or backgrounded call`(action: String) async throws {
