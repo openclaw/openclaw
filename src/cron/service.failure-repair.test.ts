@@ -842,15 +842,26 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       expectNotifications(f, 1, 1);
 
-      vi.setSystemTime(Date.now() + 60_000);
-      fail("2026-11-25T10:02:00Z sync helper (pid=7744, req=123e4567) failed after 4.8s");
+      const reminderAt = Date.now() + 24 * 60 * 60_000;
+      vi.setSystemTime(reminderAt - 1);
+      fail(
+        "2026-11-26T10:00:59.999Z sync helper (pid=7744, req=12345678-e29b-41d4-a716-446655440000) failed after 4.8s",
+      );
       await f.cron.run(job.id, "force");
       expectNotifications(f, 1, 1);
+
+      // A suppressed failure must not move the reminder deadline.
+      vi.setSystemTime(reminderAt);
+      fail(
+        "2026-11-26T10:01:00Z sync helper (pid=8201, req=87654321-9dad-41d1-80b4-00c04fd430c8) failed after 2s",
+      );
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 2);
 
       vi.setSystemTime(Date.now() + 60_000);
       fail("SyntaxError: unexpected token in helper.mjs");
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 1, 2);
+      expectNotifications(f, 1, 3);
     }),
   );
 });
