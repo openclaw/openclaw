@@ -38,6 +38,8 @@ function upgradeFailure(error: unknown) {
       return "openclawId.remoteMembersChanged";
     case "upgrade_binding_changed":
       return "openclawId.remoteBindingChanged";
+    case "upgrade_work_unconfirmed":
+      return "openclawId.remoteWorkUnconfirmed";
     case "upgrade_inventory_unavailable":
       return "openclawId.remoteInventoryUnavailable";
     case "upgrade_gateway_key_unavailable":
@@ -256,7 +258,7 @@ export function showRemoteSetupDialog(options: Options) {
           return;
         }
         setStatus(next);
-        setMessage("");
+        setMessage(next.upgrade?.reason ?? "");
         const state = next.upgrade?.state;
         if (next.channel !== "local_operator") {
           modal.finish(false);
@@ -315,10 +317,11 @@ export function showRemoteSetupDialog(options: Options) {
         if (interrupted) {
           options.attempt(false);
           setMessage(
-            t(
-              refusal ??
-                (state === "available" ? "openclawId.remoteRetry" : "openclawId.remoteError"),
-            ),
+            next.upgrade?.reason ??
+              t(
+                refusal ??
+                  (state === "available" ? "openclawId.remoteRetry" : "openclawId.remoteError"),
+              ),
           );
           setStep("failed");
           return;

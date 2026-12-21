@@ -51,7 +51,7 @@ function upgrade(
         { accountId: "sam", label: "Sam", role: "reader" },
       ],
       impact: { ownerDevices: 1, members: 2, nodes: 3, pendingInvites: 4, automations: null },
-      reason: "Check Discovery",
+      reason: state === "failed" ? "Check Discovery" : undefined,
     },
   };
 }
@@ -178,6 +178,15 @@ it.each([
   await shows("Remote access is ready");
   expect(request).not.toHaveBeenCalledWith("openclawId.authority", expect.anything());
 });
+it.each(["available", "switching", "retiring"] as const)(
+  "shows Gateway instructions while the upgrade is %s",
+  async (state) => {
+    const status = upgrade(state);
+    status.upgrade!.reason = "Stop build-1 on worker-17.";
+    open(status);
+    await shows("Stop build-1 on worker-17.");
+  },
+);
 it("shows the failure reason and starts again", async () => {
   open(upgrade("failed"));
   await shows("Check Discovery");
@@ -430,10 +439,12 @@ it("returns to the first step when setup_key reports an insecure address", async
 });
 
 it.each([
-  ["upgrade_binding_changed", "Check the address and start again."],
-  ["upgrade_inventory_unavailable", "Check Automations and try again."],
-  ["upgrade_gateway_key_unavailable", "Restore the original Gateway key"],
-])("keeps the reason for %s after the Gateway discards the attempt", async (code, reason) => {
+  ["upgrade_work_unconfirmed", "Reconnect the affected workers", undefined],
+  ["upgrade_work_unconfirmed", "Stop build-1 on worker-17.", "Stop build-1 on worker-17."],
+  ["upgrade_binding_changed", "Check the address and start again.", undefined],
+  ["upgrade_inventory_unavailable", "Check Automations and try again.", undefined],
+  ["upgrade_gateway_key_unavailable", "Restore the original Gateway key", undefined],
+] as const)("explains %s after a discarded attempt: %s", async (code, reason, projected) => {
   vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
   vi.spyOn(setup, "prepareRemoteSetup").mockResolvedValue({
     kit: "private",
@@ -442,7 +453,9 @@ it.each([
     expiresAtMs: Date.now() + 60000,
     prove: async () => "proof",
   });
-  const { request } = open(upgrade("available"), upgrade("available"));
+  const latest = upgrade("available");
+  latest.upgrade!.reason = projected;
+  const { request } = open(upgrade("available"), latest);
   await click("Sign in to continue");
   await click("Download recovery kit");
   document.querySelector<HTMLInputElement>("input[type=checkbox]")?.click();

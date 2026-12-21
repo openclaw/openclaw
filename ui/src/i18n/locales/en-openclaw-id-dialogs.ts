@@ -7,6 +7,8 @@ const enOpenClawIdDialogs = {
       "Remote access needs a secure (https) Discovery address. Check gateway.openclawId.discoveryUrl.",
     remoteBindingChanged:
       "The claw no longer matches the setup you approved. Check the address and start again.",
+    remoteWorkUnconfirmed:
+      "Reconnect the affected workers and stop running processes, or move or retire their placements. Then start the upgrade again.",
     remoteInventoryUnavailable:
       "The list of automations changed or couldn’t be loaded. Check Automations and try again.",
     remoteGatewayKeyUnavailable: "Restore the original Gateway key before upgrading remote access.",
