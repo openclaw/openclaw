@@ -520,6 +520,7 @@ export function prepareChatSendUserTurn(params: {
         if (!retainedEcho) {
           ctx.Transcript = undefined;
         }
+        ctx.MediaUnderstandingTranscriptText = retainedEcho ? text : undefined;
         ctx.BodyForCommands = approvedContext.BodyForCommands;
         ctx.CommandBody = approvedContext.CommandBody;
         ctx.RawBody = approvedContext.RawBody;

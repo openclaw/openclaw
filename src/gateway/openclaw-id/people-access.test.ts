@@ -32,12 +32,14 @@ const lan = { internal: {} };
 
 async function call(
   service: OpenClawIdService,
-  method: "openclawId.status" | "openclawId.people",
+  method: "openclawId.status" | "openclawId.people" | "openclawId.formerPeople",
   client: unknown,
+  params: Record<string, unknown> = {},
 ): Promise<Response> {
   let response: Response | undefined;
   await openclawIdHandlers[method]!({
-    params: {},
+    req: { type: "req", id: "people", method, params },
+    params,
     client,
     respond: (ok: boolean, payload?: Response["payload"], error?: Response["error"]) => {
       response = { ok, payload, error };
@@ -85,7 +87,64 @@ afterEach(() => {
 describe("OpenClaw ID people access", () => {
   it("needs the admin scope as well as an owner", () => {
     expect(resolveCoreOperatorGatewayMethodScope("openclawId.people")).toBe("operator.admin");
+    expect(resolveCoreOperatorGatewayMethodScope("openclawId.formerPeople")).toBe("operator.admin");
     expect(resolveCoreOperatorGatewayMethodScope("openclawId.status")).toBe("operator.read");
+  });
+
+  it("reports protocol to everyone but limits upgrade impact to owners", async () => {
+    const claw = await linkedClaw();
+    const { service } = serviceFor(claw.authority);
+    const protocol = { active: "v1", offered: "v2" } as const;
+    const upgrade = {
+      state: "available" as const,
+      hostname: "studio.example.test",
+      impact: { ownerDevices: 1, members: 2, nodes: 3, pendingInvites: 4, automations: null },
+    };
+    vi.spyOn(service, "protocolStatus").mockResolvedValue({ protocol, upgrade });
+    expect((await call(service, "openclawId.status", loopback)).payload).toMatchObject({
+      protocol,
+      upgrade,
+    });
+    expect((await call(service, "openclawId.status", lan)).payload).toMatchObject({
+      protocol,
+      upgrade: null,
+    });
+  });
+
+  it("restricts reconnect reads and explicit dismissal to local owners", async () => {
+    const claw = await linkedClaw();
+    const { service } = serviceFor(claw.authority);
+    const method = "openclawId.formerPeople";
+    const snapshot = {
+      ownerDevices: [{ label: "phone", state: "waiting" as const }],
+      members: [],
+      nodes: [],
+      pendingInvites: 2,
+    };
+    const former = vi
+      .spyOn(service, "formerPeople")
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValue(null);
+    for (const client of [lan, tunnel(claw.w1)]) {
+      for (const params of [{}, { dismiss: true }]) {
+        expect(await call(service, method, client, params)).toMatchObject({
+          ok: false,
+          error: { details: { code: "not_local_operator" } },
+        });
+      }
+    }
+    expect(await call(service, method, loopback, { dismiss: "true" })).toMatchObject({
+      ok: false,
+      error: { details: { code: "malformed" } },
+    });
+    expect(former).not.toHaveBeenCalled();
+    expect(await call(service, method, loopback)).toMatchObject({ ok: true, payload: snapshot });
+    expect(former).toHaveBeenLastCalledWith(false, expect.any(Function));
+    expect(await call(service, method, loopback, { dismiss: true })).toMatchObject({
+      ok: true,
+      payload: null,
+    });
+    expect(former).toHaveBeenLastCalledWith(true, expect.any(Function));
   });
 
   it("admits a verified viewer status read through the dispatcher without granting owner methods", async () => {
@@ -119,7 +178,7 @@ describe("OpenClaw ID people access", () => {
     expect(JSON.stringify(payload)).not.toMatch(
       /acct-other|ownerDevices|sessionKey|runId|lastSeenAt/,
     );
-    for (const method of ["openclawId.people", "openclawId.authority"]) {
+    for (const method of ["openclawId.people", "openclawId.formerPeople", "openclawId.authority"]) {
       const response = await sendAuthorizationRequest(method, {}, { client, context });
       expect(response).toHaveBeenCalledWith(
         false,

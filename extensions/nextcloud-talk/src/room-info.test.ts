@@ -44,6 +44,46 @@ function lookup(account: string | ResolvedNextcloudTalkAccount, runtime?: Runtim
 
 describe("nextcloud talk room info", () => {
   it.each([
+    { type: 2, token: "shared-room", status: "ok", expected: "group" },
+    { type: "3", token: "shared-room", status: "ok", expected: "group" },
+    { type: 1, token: "shared-room", status: "ok", expected: undefined },
+    { type: 4, token: "shared-room", status: "ok", expected: undefined },
+    { type: 99, token: "shared-room", status: "ok", expected: undefined },
+    { type: 2, token: "other-room", status: "ok", expected: undefined },
+    { type: 2, token: "shared-room", status: "failure", expected: undefined },
+  ])(
+    "requires a successful matching group response: $type/$token/$status",
+    async ({ type, token, status, expected }) => {
+      const account = lookupAccount(`verified-${type}-${token}-${status}`);
+      mockResponse(
+        roomResponse(2),
+        Response.json({ ocs: { meta: { status }, data: { type, token } } }),
+      );
+      await expect(lookup(account)).resolves.toBe("group");
+      await expect(
+        resolveNextcloudTalkRoomKind({ account, roomToken: "shared-room", verifyGroupRoom: true }),
+      ).resolves.toBe(expected);
+      expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("refreshes inbound room classification after verifying a group route", async () => {
+    const account = lookupAccount("changed-to-group");
+    mockResponse(
+      roomResponse(1),
+      Response.json({
+        ocs: { meta: { status: "ok" }, data: { token: "shared-room", type: 2 } },
+      }),
+    );
+    await expect(lookup(account)).resolves.toBe("direct");
+    await expect(
+      resolveNextcloudTalkRoomKind({ account, roomToken: "shared-room", verifyGroupRoom: true }),
+    ).resolves.toBe("group");
+    await expect(lookup(account)).resolves.toBe("group");
+    expect(fetchWithSsrFGuard).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
     { dimension: "server", baseUrl: "https://other.example.com" },
     { dimension: "user", config: { apiUser: "other-bot", apiPassword: "secret" } },
     { dimension: "password", config: { apiUser: "bot", apiPassword: "other-secret" } },

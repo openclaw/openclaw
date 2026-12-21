@@ -110,6 +110,9 @@ const RUN_NODE_SKIP_DTS_BUILD = process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD ===
 const workerDeployEntries = shouldBuildWorkerDeployBundle()
   ? Object.entries(runtimeProcessDeployManifest)
   : [];
+const sharedWorkerDeployEntries = workerDeployEntries.filter(
+  ([, entry]) => entry.split === "shared",
+);
 const TSDOWN_DECLARATIONS = !RUN_NODE_SKIP_DTS_BUILD;
 const TSDOWN_PACKAGE_DECLARATIONS = TSDOWN_DECLARATIONS
   ? { tsconfig: "tsconfig.packages.json" }
@@ -1179,8 +1182,18 @@ const configs: UserConfig[] = [
     },
     false,
   ),
+  ...(sharedWorkerDeployEntries.length > 0
+    ? [
+        workerDeployBuildConfig(
+          Object.fromEntries(
+            sharedWorkerDeployEntries.map(([name, entry]) => ["worker/" + name, entry.source]),
+          ),
+          true,
+        ),
+      ]
+    : []),
   ...workerDeployEntries
-    .filter(([name]) => name !== "sqlite-store.worker")
+    .filter(([name, entry]) => name !== "sqlite-store.worker" && entry.split !== "shared")
     .map(([name, entry]) =>
       workerDeployBuildConfig(
         {
@@ -1225,7 +1238,7 @@ const configs: UserConfig[] = [
                 },
               ],
             }
-          : entry.split,
+          : entry.split === true,
       ),
     ),
   ...createManagedHandoffBuildConfigs().map((config) =>

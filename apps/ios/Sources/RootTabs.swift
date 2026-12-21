@@ -370,7 +370,8 @@ struct RootTabs: View {
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
                 openSessionDashboard: self.openSessionDashboard,
-                floatingHeaderHasVerticalToolbar: self.hasVerticalToolbar,
+                isCurrentRoute: self.subagentChat == nil,
+                hasVerticalToolbar: self.hasVerticalToolbar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
