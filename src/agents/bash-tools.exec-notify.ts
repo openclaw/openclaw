@@ -382,34 +382,41 @@ export async function captureOwedRequesterTarget(
   return { target, release: authorized.release };
 }
 
-// Saved results whose wake queue is full. Each queue has one capacity wait, and every
-// parked result retries together so the batch can fold them into one wake.
+// Saved results whose wake queue is full, oldest first. Each queue has one capacity wait.
+// Results resumed together share the batch lane, so the batch can fold them into one wake.
 const parkedForCapacity = new Map<string, Set<() => void>>();
 
-function retryWhenWakeQueueHasRoom(queueKey: string, retry: () => void): () => boolean {
-  let parked = parkedForCapacity.get(queueKey);
-  if (!parked) {
-    const waiting = new Set<() => void>();
-    parked = waiting;
-    parkedForCapacity.set(queueKey, waiting);
-    // No wait means the queue already has room; retry on the next settle tick, never in a loop.
-    const room =
-      waitForSystemEventWakeCapacity(queueKey) ??
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 1_000).unref?.();
-      });
-    void room.then(() => {
-      parkedForCapacity.delete(queueKey);
-      const ready = [...waiting];
-      waiting.clear();
-      for (const resume of ready) {
-        resume();
-      }
+function awaitWakeQueueRoom(queueKey: string, waiting: Set<() => void>) {
+  parkedForCapacity.set(queueKey, waiting);
+  // No wait means the queue has room again; retry one after a short delay, never in a loop.
+  const room =
+    waitForSystemEventWakeCapacity(queueKey) ??
+    new Promise<number>((resolve) => {
+      setTimeout(() => resolve(1), 1_000).unref?.();
     });
+  void room.then((slots) => {
+    // Resume only as many as can fit; the rest stay parked without re-reading their rows.
+    for (const resume of [...waiting].slice(0, slots)) {
+      waiting.delete(resume);
+      resume();
+    }
+    if (waiting.size > 0) {
+      awaitWakeQueueRoom(queueKey, waiting);
+    } else {
+      parkedForCapacity.delete(queueKey);
+    }
+  });
+}
+
+function retryWhenWakeQueueHasRoom(queueKey: string, retry: () => void): () => boolean {
+  let waiting = parkedForCapacity.get(queueKey);
+  if (!waiting) {
+    waiting = new Set();
+    awaitWakeQueueRoom(queueKey, waiting);
   }
-  const waiting = parked;
   waiting.add(retry);
-  return () => waiting.delete(retry);
+  const parked = waiting;
+  return () => parked.delete(retry);
 }
 
 export function wakeOwedExec(

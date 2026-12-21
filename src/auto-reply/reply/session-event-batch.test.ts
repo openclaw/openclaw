@@ -205,8 +205,7 @@ test("keeps later retries waiting when the first batch releases one slot", async
   const reads = read.mock.calls.slice();
   await vi.advanceTimersByTimeAsync(2_000);
   await Promise.all([first.settled, ...burst.map((receipt) => receipt.settled), ...wakes]);
-  // Both retry on the first free slot; the one that does not fit parks again.
-  expect(reads).toEqual([[item], [later]]);
+  expect(reads).toEqual([[item]]);
   expect(withheld).not.toHaveBeenCalled();
   expect(fold).toHaveBeenCalledTimes(1);
   expect(mocks.enqueue).toHaveBeenCalledTimes(3);
@@ -249,8 +248,12 @@ test("parks every saved result behind one capacity wait, however many there are"
   await vi.advanceTimersByTimeAsync(500);
   const before = read.mock.calls.map(([entry]) => entry.id);
   await vi.advanceTimersByTimeAsync(500);
+  // Twenty free slots resume the twenty oldest; the last waits for the next opening.
+  const resumed = read.mock.calls.map(([entry]) => entry.id);
+  await vi.advanceTimersByTimeAsync(1_500);
   await Promise.all([...burst.map((receipt) => receipt.settled), ...exits]);
   expect(before).toEqual([]);
+  expect(resumed).toEqual(Array.from({ length: 20 }, (_, index) => `exec:overflow-${index}`));
   expect(read).toHaveBeenCalledTimes(21);
   expect(mocks.enqueue).toHaveBeenCalledTimes(1);
 });

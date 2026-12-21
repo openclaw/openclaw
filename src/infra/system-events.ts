@@ -65,7 +65,7 @@ type SessionQueue = {
   saturation?: SystemEventCapacity;
   queue: SystemEvent[];
   lastContextKey: string | null;
-  capacityWaiters?: Array<() => void>;
+  capacityWaiters?: Array<(slots: number) => void>;
 };
 
 const SYSTEM_EVENT_QUEUES_KEY = Symbol.for("openclaw.systemEvents.queues");
@@ -261,16 +261,17 @@ function wakeSlots(entry: SessionQueue) {
 
 function resumeCapacityWaiters(entry: SessionQueue) {
   const waiters = entry.capacityWaiters;
-  if (waiters && wakeSlots(entry) > 0) {
+  const slots = wakeSlots(entry);
+  if (waiters && slots > 0) {
     delete entry.capacityWaiters;
     for (const resume of waiters) {
-      resume();
+      resume(slots);
     }
   }
 }
 
-// Resolves once the session's wake queue has room. Undefined means it has room now.
-export function waitForSystemEventWakeCapacity(sessionKey: string): Promise<void> | undefined {
+// Resolves with the free wake slots once the session's queue has room. Undefined means it has room now.
+export function waitForSystemEventWakeCapacity(sessionKey: string): Promise<number> | undefined {
   const entry = getSessionQueue(sessionKey);
   if (!entry || wakeSlots(entry) > 0) {
     return undefined;
@@ -420,6 +421,10 @@ function enqueueOwnedSystemEventEntry(
     trace.pending++;
   }
   retireSystemEvents(replaced, entry, "replaced");
+  if (replaced.length > 0) {
+    // A passive replacement can free a wake slot.
+    resumeCapacityWaiters(entry);
+  }
   return event;
 }
 
