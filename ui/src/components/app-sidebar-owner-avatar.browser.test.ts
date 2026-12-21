@@ -32,7 +32,13 @@ async function mountOwners() {
   const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
   sidebar.setSessionOwnerFilter("profile-frank");
   await sidebar.updateComplete;
-  const trigger = sidebar.querySelector<HTMLElement>("#sidebar-session-owner-title")!;
+  const trigger = await vi.waitFor(() => {
+    const title = sidebar.querySelector<HTMLElement>("#sidebar-session-owner-title");
+    if (!title) {
+      throw new Error("Waiting for the session owner trigger");
+    }
+    return title;
+  });
   const avatar = () => trigger.querySelector<HTMLElement>(".viewer-avatar");
   await expect.poll(() => avatar()?.textContent).toBe("F");
   expect(trigger.textContent).toContain("My sessions");
