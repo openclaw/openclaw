@@ -9,6 +9,7 @@ import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path
 import { formatErrorMessage, hasErrnoCode } from "../infra/errors.js";
 import { copyFileHandle } from "../infra/file-descriptor.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
   isSqlitePathOnBtrfs,
@@ -599,6 +600,13 @@ export function applyPlan(plan: UpgradePlan): void {
   }
 }
 
+const RECOVERY_IMAGE =
+  /^(.+)\.pre-((\d{4}\.\d+\.\d+(?:-(?:alpha|beta)\.\d+|-\d+)?)(?:-release)?(?:-[0-9a-f]{12})?(?:-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d{3})?Z)?(?:\.convergence)?(?:\.tmp-\d+)?)(-wal|-shm|-journal|\.seal)?$/u;
+function parseRecoveryImage(name: string) {
+  const match = RECOVERY_IMAGE.exec(name);
+  return match && parseOpenClawReleaseVersion(match[3]!) ? match : undefined;
+}
+
 /** Keep one prior generation of owned files only. Operator recovery is never pruned. */
 export function pruneGenerations(
   root: string,
@@ -611,7 +619,7 @@ export function pruneGenerations(
   const directories = new Set([...ownedFiles].map((file) => path.dirname(file)));
   for (const directory of directories) {
     for (const name of fs.readdirSync(directory)) {
-      const match = /^(.*)\.pre-(\d[^/]*)$/u.exec(name);
+      const match = parseRecoveryImage(name);
       if (!match || RETIRED_BACKUP_NAME.test(name)) {
         continue;
       }

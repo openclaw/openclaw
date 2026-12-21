@@ -610,29 +610,29 @@ describe("startup copy ownership", () => {
     dirs.push(root);
     fs.mkdirSync(path.join(root, "worktrees"));
     const owned = path.join(root, "openclaw.sqlite");
-    for (const name of [
+    const retained = [
       "openclaw.sqlite",
-      "openclaw.sqlite.pre-1",
-      "openclaw.sqlite.pre-2",
-      "openclaw.sqlite.pre-3",
+      "openclaw.sqlite.pre-2026.11.33",
+      "openclaw.sqlite.pre-2026.11.33-wal",
+      "openclaw.sqlite.pre-2026.11.34",
+      "openclaw.sqlite.pre-2026.11.34.seal",
+      "openclaw.sqlite.pre-2026-manual",
+      "openclaw.sqlite.pre-2026.11.32-operator",
+      "openclaw.sqlite.pre-update",
       "openclaw.sqlite.bak",
-      "operator.sqlite.pre-1",
-      "worktrees/openclaw.sqlite.pre-1",
-    ]) {
+      "operator.sqlite.pre-2026.11.32",
+      "worktrees/openclaw.sqlite.pre-2026.11.32",
+    ];
+    const stale = ["openclaw.sqlite.pre-2026.11.32", "openclaw.sqlite.pre-2026.11.32-shm"];
+    for (const name of [...retained, ...stale]) {
       fs.writeFileSync(path.join(root, name), "kept");
     }
     const reads = vi.spyOn(fs, "readdirSync");
-    expect(pruneGenerations(root, "3", new Set(["2"]), new Set([owned]))).toEqual([
-      "openclaw.sqlite.pre-1",
-    ]);
+    expect(
+      pruneGenerations(root, "2026.11.34", new Set(["2026.11.33"]), new Set([owned])).sort(),
+    ).toEqual(stale);
     expect(reads.mock.calls.map(([file]) => file)).toEqual([root]);
-    for (const name of [
-      "openclaw.sqlite.pre-2",
-      "openclaw.sqlite.pre-3",
-      "openclaw.sqlite.bak",
-      "operator.sqlite.pre-1",
-      "worktrees/openclaw.sqlite.pre-1",
-    ]) {
+    for (const name of retained) {
       expect(fs.readFileSync(path.join(root, name), "utf8")).toBe("kept");
     }
   });
