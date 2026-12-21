@@ -49,6 +49,16 @@ background audio; an unfinished startup stops if backgrounded. See [Watch setup 
 
 ## Android UI
 
+Tap **Live camera** in the Chat composer. Connect the conversation, then choose
+**Share camera** and allow camera and microphone access. Use **Switch camera**,
+**Mute**, and **Stop sharing camera** during the call; **End** closes it.
+The full-screen call centers the agent identity and status, with the actual
+camera feed in a bottom-right tile and call controls at the top.
+Camera and microphone capture stop when you close the dialog, change
+conversations, disconnect, or leave the app. Voice-only Talk remains available
+through its existing controls. Live camera requires Android System WebView
+with H.264 WebRTC support and a Gateway configured with GPT-Live-1.2 API access.
+
 - Android's main navigation is **Home**, **Chat**, and **Settings**. Voice input
   lives in the Chat composer rather than a separate Voice tab.
 - Tap the composer microphone for on-device dictation. Long-press it to record

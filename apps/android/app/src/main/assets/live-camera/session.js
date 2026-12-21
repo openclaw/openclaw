@@ -1,0 +1,168 @@
+(() => {
+  const preview = document.getElementById("preview");
+  const audio = new Audio();
+  audio.autoplay = true;
+  let peer;
+  let microphone;
+  let videoSender;
+  let videoTransceiver;
+  let camera;
+  let front = false;
+  let stopped = false;
+  let cameraOperation = 0;
+
+  const emit = (message) => OpenClawLiveCamera.postMessage(JSON.stringify(message));
+  const state = (value) => emit({ type: "state", ...value });
+
+  async function stopCamera() {
+    cameraOperation += 1;
+    camera?.stop();
+    camera = undefined;
+    preview.hidden = true;
+    preview.srcObject = null;
+    try { await videoSender?.replaceTrack(null); } catch {}
+    state({ camera: false });
+  }
+
+  async function shareCamera(switchCamera = false) {
+    if (stopped || !videoSender || peer?.connectionState !== "connected") return;
+    const operation = ++cameraOperation;
+    const facing = switchCamera ? !front : front;
+    const previous = camera;
+    camera = undefined;
+    previous?.stop();
+    preview.hidden = true;
+    preview.srcObject = null;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: facing ? "user" : "environment" },
+          width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 15, max: 24 },
+        },
+        audio: false,
+      });
+      const [track] = stream.getVideoTracks();
+      if (stopped || operation !== cameraOperation) {
+        stream.getTracks().forEach((item) => item.stop());
+        return;
+      }
+      camera = track;
+      await videoSender.replaceTrack(track);
+      if (stopped || operation !== cameraOperation) {
+        track.stop();
+        return;
+      }
+      front = facing;
+      preview.srcObject = stream;
+      preview.style.transform = front ? "scaleX(-1)" : "none";
+      await preview.play();
+      if (stopped || operation !== cameraOperation) {
+        track.stop();
+        return;
+      }
+      preview.hidden = false;
+      track.addEventListener("ended", () => { if (camera === track) void stopCamera(); });
+      state({ camera: true });
+    } catch {
+      await stopCamera();
+      emit({ type: "camera-error" });
+    }
+  }
+
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    void stopCamera();
+    microphone?.getTracks().forEach((track) => track.stop());
+    peer?.close();
+    audio.srcObject = null;
+  }
+
+  async function start() {
+    try {
+      microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+      if (stopped) {
+        microphone.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      peer = new RTCPeerConnection();
+      peer.ontrack = (event) => { audio.srcObject = new MediaStream([event.track]); };
+      peer.onconnectionstatechange = () => {
+        if (stopped) return;
+        const connected = peer.connectionState === "connected";
+        state({ connected });
+        if (["disconnected", "failed", "closed"].includes(peer.connectionState)) {
+          stop();
+          emit({ type: "connection-error" });
+        }
+      };
+      microphone.getTracks().forEach((track) => peer.addTrack(track, microphone));
+      const video = peer.addTransceiver("video", { direction: "sendonly" });
+      videoTransceiver = video;
+      const codecs = RTCRtpSender.getCapabilities("video").codecs.filter((codec) => codec.mimeType.toLowerCase() === "video/h264");
+      if (!codecs.length) throw new Error("h264-unavailable");
+      videoSender = video.sender;
+      await peer.setLocalDescription(await peer.createOffer());
+      if (peer.iceGatheringState !== "complete") {
+        await new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error("ice-timeout")), 15000);
+          peer.addEventListener("icegatheringstatechange", function gathered() {
+            if (peer.iceGatheringState === "complete") {
+              clearTimeout(timeout);
+              peer.removeEventListener("icegatheringstatechange", gathered);
+              resolve();
+            }
+          });
+        });
+      }
+      if (!stopped) emit({ type: "offer", sdp: peer.localDescription.sdp });
+    } catch (error) {
+      stop();
+      emit({ type: "start-error", reason: error.message === "h264-unavailable" ? "h264" : "media" });
+    }
+  }
+
+  window.OpenClawCamera = {
+    async answer(sdp) {
+      if (stopped) return;
+      try {
+        await peer.setRemoteDescription({ type: "answer", sdp });
+        if (!["sendonly", "sendrecv"].includes(videoTransceiver.currentDirection)) {
+          stop();
+          emit({ type: "video-error" });
+        }
+      } catch { stop(); emit({ type: "connection-error" }); }
+    },
+    mute(muted) { microphone?.getAudioTracks().forEach((track) => { track.enabled = !muted; }); },
+    share: () => shareCamera(),
+    switchCamera: () => shareCamera(true),
+    stopCamera,
+    stop,
+    async mediaStats() {
+      const result = {
+        connected: peer?.connectionState === "connected",
+        camera: camera?.readyState === "live",
+        bytesSent: 0,
+        framesEncoded: 0,
+        framesSent: 0,
+        videoCodec: null,
+      };
+      if (!peer || stopped) return result;
+      const reports = await peer.getStats();
+      for (const report of reports.values()) {
+        if (report.type !== "outbound-rtp" || report.kind !== "video") continue;
+        result.bytesSent += report.bytesSent ?? 0;
+        result.framesEncoded += report.framesEncoded ?? 0;
+        result.framesSent += report.framesSent ?? 0;
+        result.videoCodec = reports.get(report.codecId)?.mimeType ?? result.videoCodec;
+      }
+      return result;
+    },
+  };
+  window.addEventListener("pagehide", stop);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+  void start();
+})();

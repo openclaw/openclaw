@@ -47,8 +47,10 @@ import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -360,6 +362,7 @@ class GatewaySession(
     val controlUiCredential: NativeControlUiCredential? = null,
     private val advertisedCapabilities: Set<String> = emptySet(),
     private val reconnectIfCurrentImpl: () -> Unit = {},
+    private val exchangeRealtimeOfferImpl: (suspend (String, String, Map<String, String>, String) -> String)? = null,
     private val requestImpl: suspend (method: String, paramsJson: String?, timeoutMs: Long, withEnqueue: (() -> Unit) -> Unit) -> String,
   ) {
     fun isCurrent(): Boolean = isCurrentImpl()
@@ -367,6 +370,16 @@ class GatewaySession(
     fun supportsMethod(method: String): Boolean = method in advertisedMethods
 
     fun supportsCapability(capability: String): Boolean = capability in advertisedCapabilities
+
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String {
+      check(isCurrent()) { "Reconnect the Gateway before starting live camera." }
+      return checkNotNull(exchangeRealtimeOfferImpl) { "Live camera transport is unavailable." }(offerUrl, clientSecret, headers, sdp)
+    }
 
     suspend fun closeTalkSession(
       sessionId: String,
@@ -892,6 +905,10 @@ class GatewaySession(
         advertisedMethods = conn.advertisedMethods,
         controlUiCredential = conn.controlUiCredential,
         advertisedCapabilities = conn.advertisedCapabilities,
+        exchangeRealtimeOfferImpl = { url, secret, headers, sdp ->
+          check(currentConnection === conn && conn.isReady()) { "Gateway connection changed." }
+          conn.exchangeRealtimeOffer(url, secret, headers, sdp)
+        },
         reconnectIfCurrentImpl = {
           synchronized(lifecycleLock) {
             if (currentConnection === conn && conn.isReady()) reconnect()
@@ -1379,6 +1396,43 @@ class GatewaySession(
           delay(retryDelayMs ?: return@withContext media)
         }
         null
+      }
+
+    suspend fun exchangeRealtimeOffer(
+      offerUrl: String,
+      clientSecret: String,
+      headers: Map<String, String>,
+      sdp: String,
+    ): String =
+      withContext(Dispatchers.IO) {
+        val route = URI(offerUrl)
+        check(!route.isAbsolute && route.rawAuthority == null && route.rawQuery == null && route.rawFragment == null && route.rawPath == "/plugins/openai/realtime/calls") {
+          "Gateway returned an unsupported live camera offer route."
+        }
+        val scheme = if (tlsConfig != null) "https" else "http"
+        val url = "$scheme://${formatGatewayAuthority(target.endpoint.host, target.endpoint.port)}${target.endpoint.contextPath}${route.rawPath}"
+        val request = Request.Builder().url(url)
+        for ((name, value) in mediaTransportHeaders() + headers) request.header(name, value)
+        request.header("Authorization", "Bearer $clientSecret")
+        request.post(sdp.toRequestBody("application/sdp".toMediaType()))
+        check(currentConnection === this@Connection && isReady()) { "Gateway connection changed." }
+        val call =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+            .newCall(request.build())
+        call.timeout().timeout(45, java.util.concurrent.TimeUnit.SECONDS)
+        call.useCancellableResponse { response ->
+          check(response.isSuccessful) { "Live camera connection failed (${response.code}). Verify OpenAI Platform model access." }
+          val body = checkNotNull(response.body) { "Gateway returned no live camera answer." }
+          val source = body.source()
+          source.request(256 * 1024L + 1)
+          val answer = source.buffer.readUtf8()
+          check(answer.isNotBlank() && answer.toByteArray().size <= 256 * 1024) { "Gateway returned an invalid live camera answer." }
+          answer
+        }
       }
 
     private suspend fun <T> Call.useCancellableResponse(block: (Response) -> T): T =

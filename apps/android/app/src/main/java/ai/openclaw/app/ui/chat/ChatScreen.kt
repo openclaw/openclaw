@@ -41,6 +41,7 @@ import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionBranch
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.chatOutboxQueueFailureText
@@ -367,6 +368,10 @@ internal fun ChatScreen(
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
 ) {
+  var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
+  liveCameraTarget?.let { target ->
+    key(target) { LiveCameraDialog(viewModel, target, onDismiss = { liveCameraTarget = null }) }
+  }
   val messages by viewModel.chatMessages.collectAsState()
   val sideAnswers by viewModel.chatSideAnswers.collectAsState()
   val messageReactions by viewModel.chatMessageReactions.collectAsState()
@@ -413,6 +418,9 @@ internal fun ChatScreen(
   val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
   val sessionKey by viewModel.chatSessionKey.collectAsState()
   val selectionGeneration by viewModel.chatSelectionGeneration.collectAsState()
+  LaunchedEffect(activeGatewayStableId, sessionKey, selectionGeneration, gatewayConnectionDisplay.isConnected) {
+    if (liveCameraTarget != null && (!gatewayConnectionDisplay.isConnected || liveCameraTarget != viewModel.selectedTalkTarget())) liveCameraTarget = null
+  }
   val gatewayCatalogRevision by viewModel.gatewayCatalogRevision.collectAsState()
   val sessionDiffAvailable by viewModel.sessionDiffAvailable.collectAsState()
   val sessionOwnerAgentId by viewModel.chatSessionOwnerAgentId.collectAsState()
@@ -1235,6 +1243,7 @@ internal fun ChatScreen(
       },
       talkActive = talkActive,
       onToggleTalk = onToggleTalk,
+      onStartLiveCamera = { liveCameraTarget = viewModel.selectedTalkTarget() },
       onFixConnection = onOpenGatewaySettings,
       onOpenProvidersModels = ::openProviderSignIn,
       onCopyDiagnostics = {
@@ -3388,6 +3397,7 @@ private fun ChatComposer(
   onToggleDictation: () -> Unit,
   talkActive: Boolean,
   onToggleTalk: () -> Unit,
+  onStartLiveCamera: () -> Unit,
   onFixConnection: () -> Unit,
   onOpenProvidersModels: () -> Unit,
   onCopyDiagnostics: () -> Unit,
@@ -3606,6 +3616,13 @@ private fun ChatComposer(
               }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(
+                enabled = ownerReady && inputEnabled && !dictationState.isActive,
+                onClick = { if (ownerReady) onStartLiveCamera() },
+                modifier = Modifier.size(ClawTheme.spacing.touchTarget),
+              ) {
+                Icon(Icons.Default.Videocam, contentDescription = nativeString("Start live camera"), tint = ClawTheme.colors.textMuted)
+              }
               if (talkActive) {
                 LiveTalkButton(active = true, onClick = { if (ownerReady) onToggleTalk() })
               } else {

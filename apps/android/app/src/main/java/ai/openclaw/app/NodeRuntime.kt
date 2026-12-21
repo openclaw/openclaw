@@ -3859,6 +3859,23 @@ class NodeRuntime internal constructor(
 
   internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
+  private var liveCameraSession: ai.openclaw.app.voice.LiveCameraSession? = null
+
+  internal fun prepareLiveCameraSession(target: SelectedTalkTarget): ai.openclaw.app.voice.LiveCameraSession {
+    check(_isForeground.value && chat.selectedTalkTarget() == target) { "Select a conversation before starting live camera." }
+    val lease = checkNotNull(operatorSession.captureRequestLease(target.gatewayId)) { "Connect the Gateway before starting live camera." }
+    check(lease.supportsMethod("talk.client.create")) { "Update the Gateway to use live camera." }
+    setVoiceCaptureMode(VoiceCaptureMode.Off)
+    check(setCameraAudioCaptureActive(true)) { "Microphone is busy. Stop other recording and try again." }
+    return ai.openclaw.app.voice
+      .LiveCameraSession(
+        lease = lease,
+        target = target,
+        isSelected = { _isForeground.value && chat.selectedTalkTarget() == target },
+        releaseMicrophone = { setCameraAudioCaptureActive(false) },
+      ).also { liveCameraSession = it }
+  }
+
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
   private suspend fun handleTalkPttStart(): InvokeResult =
@@ -6147,6 +6164,7 @@ class NodeRuntime internal constructor(
     }
     handleExecApprovalGatewayEvent(event = event, payloadJson = payloadJson)
     micCapture.handleGatewayEvent(event, payloadJson)
+    liveCameraSession?.handleGatewayEvent(event, payloadJson)
     talkMode.handleGatewayEvent(event, payloadJson)
     if (event == "config.changed" && voiceReplySpeakerLazy.isInitialized()) {
       voiceReplySpeaker.handleGatewayEvent(event, payloadJson)
