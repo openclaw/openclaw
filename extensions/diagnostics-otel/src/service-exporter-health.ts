@@ -192,15 +192,18 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
     }
     try {
       if (succeeded) {
-        if (failing) {
-          logger.info(`${label} recovered after ${failuresInOutage} failed batch(es)`);
-        } else if (!succeededOnce) {
-          logger.info(`${label} succeeded`);
-        }
+        const message = failing
+          ? `${label} recovered after ${failuresInOutage} failed batch(es)`
+          : !succeededOnce
+            ? `${label} succeeded`
+            : undefined;
         succeededOnce = true;
         failing = false;
         failuresInOutage = 0;
         failuresSinceSummary = 0;
+        if (message) {
+          logger.info(message);
+        }
         return;
       }
       failuresInOutage += 1;
@@ -217,13 +220,15 @@ export function observeOtlpExporterHealth<TExporter extends ObservableOtlpExport
       }
       failuresSinceSummary += 1;
       if (at - lastSummaryAt >= EXPORT_FAILURE_SUMMARY_INTERVAL_MS) {
-        logger.warn(
-          `${label} still failing: ` +
-            `${failuresSinceSummary} batch(es) failed in the last ${Math.round((at - lastSummaryAt) / 1000)}s, ` +
-            `${failuresInOutage} since the first failure (last error: ${summarizeExportError(error)})`,
-        );
+        const failures = failuresSinceSummary;
+        const seconds = Math.round((at - lastSummaryAt) / 1000);
         lastSummaryAt = at;
         failuresSinceSummary = 0;
+        logger.warn(
+          `${label} still failing: ` +
+            `${failures} batch(es) failed in the last ${seconds}s, ` +
+            `${failuresInOutage} since the first failure (last error: ${summarizeExportError(error)})`,
+        );
       }
     } catch {}
   };

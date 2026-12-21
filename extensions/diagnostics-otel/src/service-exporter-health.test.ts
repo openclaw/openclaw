@@ -162,6 +162,53 @@ it("logs first success, rate-limited outage summaries, and recovery to the gatew
   );
 });
 
+it("keeps success and failure suppression when the logger throws", () => {
+  let now = 0;
+  let nextResult: ExportResult = { code: ExportResultCode.SUCCESS };
+  const exporter = {
+    export(_items: unknown, cb: (result: ExportResult) => void) {
+      cb(nextResult);
+    },
+    shutdown: vi.fn(async () => undefined),
+  };
+  const brokenSink = () => {
+    throw new Error("logger sink broken");
+  };
+  const logger = { info: vi.fn(brokenSink), warn: vi.fn(brokenSink) };
+  const readCode = vi.fn(() => "ETIMEDOUT");
+  const error = Object.defineProperty(new Error("collector unavailable"), "code", {
+    get: readCode,
+  });
+  observeOtlpExporterHealth(exporter, {
+    emitExporterEvent: createExporterHealthEventEmitter(publish),
+    signal: "logs",
+    logger,
+    now: () => now,
+  });
+  const resultCb = vi.fn();
+  exporter.export([], resultCb);
+  exporter.export([], resultCb);
+  expect(logger.info).toHaveBeenCalledOnce();
+
+  nextResult = { code: ExportResultCode.FAILED, error };
+  exporter.export([], resultCb);
+  exporter.export([], resultCb);
+  now += 300_000;
+  exporter.export([], resultCb);
+  exporter.export([], resultCb);
+  expect(logger.warn).toHaveBeenCalledTimes(2);
+  expect(readCode).toHaveBeenCalledTimes(2);
+
+  nextResult = { code: ExportResultCode.SUCCESS };
+  exporter.export([], resultCb);
+  exporter.export([], resultCb);
+  expect(logger.info).toHaveBeenCalledTimes(2);
+  expect(logger.info).toHaveBeenLastCalledWith(
+    "diagnostics-otel: OTLP logs export to the default OTLP endpoint recovered after 4 failed batch(es)",
+  );
+  expect(resultCb).toHaveBeenCalledTimes(8);
+});
+
 it("redacts sensitive values in failure messages and isolates logger errors", () => {
   const exporter = {
     export(_items: unknown, cb: (result: ExportResult) => void) {
