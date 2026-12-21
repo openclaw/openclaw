@@ -205,16 +205,13 @@ describe("Codex runtime plugin install repair", () => {
 
   it("aborts an in-flight runtime plugin install when a CLI signal drains the exit barrier", async () => {
     const entered = createDeferred();
+    const cleanup = createDeferred();
     let observedSignal: AbortSignal | undefined;
     mocks.repairMissingPluginInstallsForIds.mockImplementation(async () => {
       observedSignal = resolveCommandProcessSignal();
       entered.resolve();
-      await new Promise<void>((_resolve, reject) => {
-        observedSignal?.addEventListener("abort", () => reject(new Error("install aborted")), {
-          once: true,
-        });
-      });
-      return { changes: [], warnings: [] };
+      await cleanup.promise;
+      throw new Error("install aborted");
     });
 
     const repairing = repairModelSelectionRuntimePlugins({
@@ -225,10 +222,16 @@ describe("Codex runtime plugin install repair", () => {
     try {
       await entered.promise;
       expect(observedSignal).toBeDefined();
-      await waitForSignalExitBarriers("SIGTERM");
+      const drained = vi.fn();
+      const exit = waitForSignalExitBarriers("SIGTERM").then(drained);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       expect(observedSignal?.aborted).toBe(true);
+      expect(drained).not.toHaveBeenCalled();
+      cleanup.resolve();
+      await exit;
       expect(await repairing).toBeInstanceOf(Error);
     } finally {
+      cleanup.resolve();
       await waitForCliSignalExit();
     }
   });
