@@ -403,13 +403,22 @@ function AppSidebarContent(
       renderDefault={() => <SessionBody />}
     />
   );
-  const content = hostView.renderSidebar(Sessions, scroll, {
-    pending: snapshotPending,
-    saved: () => {
-      prepared();
-      return snapshotProjection.read().saved;
+  const content = hostView.renderSidebar(
+    Sessions,
+    scroll,
+    {
+      pending: snapshotPending,
+      saved: () => {
+        prepared();
+        return snapshotProjection.read().saved;
+      },
     },
-  });
+    <Show when={applicationConfig.read().openclawIdEnabled}>
+      <Loading>
+        <OpenClawIdNotifications />
+      </Loading>
+    </Show>,
+  );
   const subtitleRefresh = createTimeout(() => {
     owner.sessionProjection.invalidate();
     owner.invalidate();
@@ -455,16 +464,7 @@ function AppSidebarContent(
       disconnectSidebarOwner(host);
     };
   });
-  return (
-    <>
-      {content}
-      <Show when={applicationConfig.read().openclawIdEnabled}>
-        <Loading>
-          <OpenClawIdNotifications />
-        </Loading>
-      </Show>
-    </>
-  );
+  return content;
 }
 
 export type AppSidebarMethods = {

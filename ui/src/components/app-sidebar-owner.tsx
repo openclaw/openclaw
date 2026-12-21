@@ -564,6 +564,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     Sessions: () => JSX.Element,
     scroll: ReturnType<typeof createSidebarScroll>,
     snapshot: { pending(): boolean; saved(): boolean },
+    notifications: JSX.Element,
   ): JSX.Element {
     const SidebarFrame = () => {
       const scrollRef = scroll.createRef();
@@ -669,6 +670,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 </Show>
               </Show>
             </div>
+            {notifications}
             <Show when={this.devGitBranch}>
               <div class="sidebar-shell__footer">
                 <openclaw-tooltip prop:content={this.devGitBranch ?? undefined}>
