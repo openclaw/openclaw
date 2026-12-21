@@ -35,7 +35,8 @@
       "acp-grok-build",
       "acp-qoder",
       "acp-antigravity",
-      "acp-vibe"
+      "acp-vibe",
+      "acp-throng"
     ]
   },
   "enabledByDefault": true,
@@ -166,7 +167,8 @@
           "grok-build": { "type": "boolean" },
           "qoder": { "type": "boolean" },
           "antigravity": { "type": "boolean" },
-          "vibe": { "type": "boolean" }
+          "vibe": { "type": "boolean" },
+          "throng": { "type": "boolean" }
         }
       },
       "agents": {

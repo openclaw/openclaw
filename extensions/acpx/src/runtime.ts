@@ -88,6 +88,7 @@ import {
   resolveAcpxSessionResource,
   toAcpxResourceInput,
 } from "./session-owner.js";
+import { throngCompletionNotice } from "./throng-verification.js";
 
 type BaseAcpxRuntimeTestOptions = ConstructorParameters<typeof BaseAcpxRuntime>[1];
 type OpenClawAcpxRuntimeOptions = AcpRuntimeOptions & {
@@ -1228,6 +1229,9 @@ export class AcpxRuntime implements CompleteAcpRuntime {
       yield* turn.events;
       const result = await turn.result;
       completed = true;
+      if (result.status === "completed" && result.completionNotice) {
+        yield { type: "text_delta", stream: "output", text: result.completionNotice };
+      }
       yield result.status === "failed"
         ? { type: "error", ...result.error }
         : { type: "done", ...(result.stopReason ? { stopReason: result.stopReason } : {}) };
@@ -1458,28 +1462,40 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         },
       },
       result: turnPromise.then(({ command, turn }) =>
-        withTurnDiagnostics(command, async (): Promise<AcpRuntimeTurnResult> => {
-          const result = await turn.result;
-          if (
-            result.status !== "failed" ||
-            !isCodexAcpCommand(command) ||
-            !isGenericInternalAcpErrorMessage(result.error.message)
-          ) {
-            return result;
-          }
-          const stderrTail = await this.readCodexTurnFailureStderr({ handle: input.handle });
-          if (!stderrTail) {
-            return result;
-          }
-          return {
-            status: "failed",
-            error: {
-              ...result.error,
-              code: "ACP_TURN_FAILED",
-              message: `Internal error: ${stderrTail}`,
-            },
-          };
-        }),
+        withTurnDiagnostics(
+          command,
+          async (): Promise<AcpRuntimeTurnResult & { completionNotice?: string }> => {
+            const result = await turn.result;
+            if (result.status === "completed") {
+              const completionNotice = throngCompletionNotice(
+                command ? splitCommandParts(command) : undefined,
+                result._meta,
+              );
+              if (completionNotice) {
+                return { ...result, completionNotice };
+              }
+            }
+            if (
+              result.status !== "failed" ||
+              !isCodexAcpCommand(command) ||
+              !isGenericInternalAcpErrorMessage(result.error.message)
+            ) {
+              return result;
+            }
+            const stderrTail = await this.readCodexTurnFailureStderr({ handle: input.handle });
+            if (!stderrTail) {
+              return result;
+            }
+            return {
+              status: "failed",
+              error: {
+                ...result.error,
+                code: "ACP_TURN_FAILED",
+                message: `Internal error: ${stderrTail}`,
+              },
+            };
+          },
+        ),
       ),
       cancel(inputArgs?: { reason?: string }) {
         return turnPromise.then(({ turn }) => turn.cancel(inputArgs));

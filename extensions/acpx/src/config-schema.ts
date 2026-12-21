@@ -11,6 +11,7 @@ export const ACPX_NATIVE_AGENT_IDS = [
   "qoder",
   "antigravity",
   "vibe",
+  "throng",
 ] as const;
 export type AcpxNativeAgentId = (typeof ACPX_NATIVE_AGENT_IDS)[number];
 export const AcpxNativeAgentsSchema = z
@@ -24,6 +25,7 @@ export const AcpxNativeAgentsSchema = z
     qoder: z.boolean().optional(),
     antigravity: z.boolean().optional(),
     vibe: z.boolean().optional(),
+    throng: z.boolean().optional(),
   })
   .optional();
 

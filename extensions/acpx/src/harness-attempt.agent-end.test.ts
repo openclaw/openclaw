@@ -30,6 +30,7 @@ import {
   withProcessRuntime,
 } from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { resolveBundledThrongLaunch } from "./throng-verification.js";
 
 const streamMock = vi.hoisted(() => ({
   consume: vi.fn(),
@@ -251,6 +252,21 @@ async function runAttempt(
     }),
   );
 }
+
+it("uses the configured Throng model without sending an unsupported model switch", async () => {
+  const command = resolveBundledThrongLaunch();
+  if (!command) {
+    return;
+  }
+  const runtime = makeRuntime();
+  vi.mocked(runtime.getStatus).mockResolvedValue({});
+  streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+  const input = makeInput({ provider: "acp-throng", modelId: "configured" });
+  const result = await runAttempt(input, runtime, command, "throng");
+  expect(result.terminal).toEqual({ kind: "ok" });
+  expect(runtime.setModel).not.toHaveBeenCalled();
+  expect(streamMock.consume).toHaveBeenCalledTimes(1);
+});
 
 it("refreshes ACP profile and hook instructions across review mode, compaction and cold resume", async () => {
   await withProcessRuntime("acpx-profile", async ({ runtime, create, store, directory }) => {

@@ -31,14 +31,17 @@ export function listAcpxNativeAgents(
   agents: readonly NativeAgentDescriptor[],
 ): AcpxNativeAgentStatus[] {
   const config = resolveAcpxPluginConfig({ rawConfig });
-  const registry = createAgentRegistry({ overrides: config.agents });
+  const registry = createAgentRegistry({ overrides: withNativeCliLaunches(config.agents) });
   return agents.map((agent): AcpxNativeAgentStatus => {
     const cli = Object.hasOwn(config.agents, agent.id)
       ? undefined
       : resolveNativeCliLaunch(agent.id);
     return {
       ...agent,
-      installation: cli ? "installed" : (registry.inspect(agent.id)?.launch.kind ?? "unverified"),
+      installation: cli
+        ? "installed"
+        : (registry.inspect(agent.id)?.launch.kind ??
+          (agent.id === "throng" ? "missing" : "unverified")),
       enabled: isAcpxNativeAgentEnabled(rawConfig?.nativeAgents, agent.id),
       ...(cli
         ? {

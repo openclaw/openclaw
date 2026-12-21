@@ -240,6 +240,34 @@ describe("AcpSessionManager turn results", () => {
     },
   );
 
+  it("delivers a completed runtime's contextual notice before the terminal event", async () => {
+    await withStateDirEnv("openclaw-acp-manager-", async () => {
+      const state = setupRuntime();
+      const notice = "Independent verification did not establish proof.";
+      state.start(() => ({
+        events: (async function* () {
+          yield { type: "text_delta", stream: "output", text: "result" } as const;
+        })(),
+        result: Promise.resolve({
+          status: "completed",
+          stopReason: "end_turn",
+          completionNotice: notice,
+        }),
+      }));
+      const events: AcpRuntimeEvent[] = [];
+      await state.run({
+        onEvent: (event) => {
+          events.push(event);
+        },
+      });
+      expect(events).toEqual([
+        { type: "text_delta", stream: "output", text: "result" },
+        { type: "text_delta", stream: "output", text: notice },
+        { type: "done", status: "completed", stopReason: "end_turn" },
+      ]);
+    });
+  });
+
   it.each([
     ["incomplete stream", "ACP turn ended without a terminal done event."],
     ["generic Internal error without resume-required detail", "Internal error"],

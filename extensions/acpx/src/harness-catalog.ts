@@ -6,6 +6,7 @@ import {
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
+import { THRONG_CONFIGURED_MODEL, usesConfiguredThrongModel } from "./throng-verification.js";
 
 export async function inspectNativeModelCatalog(
   agent: string,
@@ -44,6 +45,18 @@ export async function inspectNativeModelCatalog(
     const entries: ModelCatalogEntry[] = (status.models?.availableModels ?? []).map(
       ({ modelId: id, name }) => ({ provider, id, name, nativeRuntime: provider, input }),
     );
+    if (!status.models && usesConfiguredThrongModel(agent, agentCommand)) {
+      return [
+        {
+          provider,
+          id: THRONG_CONFIGURED_MODEL,
+          name: "Throng configured model",
+          nativeRuntime: provider,
+          input,
+          reasoning: false,
+        },
+      ];
+    }
     const initial = status.details?.configOptions;
     const model = readAcpSelectOption(initial, "model");
     if (model && model.currentValue !== status.models?.currentModelId) {

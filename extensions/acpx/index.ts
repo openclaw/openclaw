@@ -12,6 +12,7 @@ import type { OpenClawPluginApi } from "./runtime-api.js";
 import { ACPX_NATIVE_AGENT_IDS } from "./src/config-schema.js";
 import { createAcpAgentHarness, createAcpNativeSessionControls } from "./src/harness.js";
 import { isAcpxNativeAgentEnabled, listAcpxNativeAgents } from "./src/native-agents.js";
+import { withNativeCliLaunches } from "./src/native-cli-launch.js";
 import {
   createAcpxNativeSessionCommand,
   type AcpxSessionAgent,
@@ -235,20 +236,20 @@ const plugin = {
     };
     api.registerService(service);
     const currentConfig = () => api.runtime.config.current().plugins?.entries?.acpx?.config;
-    const registry = createAgentRegistry();
+    const registry = createAgentRegistry({ overrides: withNativeCliLaunches({}) });
     const sessionAgents = new Map<string, AcpxSessionAgent>();
     const nativeAgents = ACPX_NATIVE_AGENT_IDS.map((agentId) => {
-      const agent = registry.inspect(agentId);
-      if (!agent) {
+      const label = agentId === "throng" ? "Throng" : registry.inspect(agentId)?.name;
+      if (!label) {
         throw new Error(`Unknown ACP harness: ${agentId}`);
       }
       const runtimeId = `acp-${agentId}`;
       const isEnabled = () => isAcpxNativeAgentEnabled(currentConfig()?.nativeAgents, agentId);
       sessionAgents.set(runtimeId, {
-        label: agent.name,
+        label,
         controls: createAcpNativeSessionControls({
           agent: agentId,
-          label: agent.name,
+          label,
           api,
           getRuntime: service.getRuntime,
         }),
@@ -258,14 +259,14 @@ const plugin = {
       api.registerAgentHarness(
         createAcpAgentHarness({
           agent: agentId,
-          label: agent.name,
+          label,
           isEnabled,
           api,
           getRuntime: service.getRuntime,
           shutdown: () => stopPromise ?? (ctx ? service.stop?.(ctx) : undefined),
         }),
       );
-      return { id: agentId, name: agent.name, runtimeId };
+      return { id: agentId, name: label, runtimeId };
     });
     api.registerCommand(createAcpxNativeSessionCommand({ api, agents: sessionAgents }));
     api.registerReload({ noopPrefixes: ["plugins.entries.acpx.config.nativeAgents"] });

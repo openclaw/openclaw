@@ -88,6 +88,7 @@ import {
   resolveAcpPermissionRequest,
 } from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { THRONG_CONFIGURED_MODEL, usesConfiguredThrongModel } from "./throng-verification.js";
 import { resolveVibeMistralModelId } from "./vibe-model.js";
 
 type ToolLoopback = NonNullable<
@@ -937,7 +938,11 @@ export async function runAcpHarnessAttempt(params: {
         `${params.label} does not advertise mistral/${input.modelId}. Refresh models and choose an advertised model.`,
       );
     }
-    const modelChanged = status.models?.currentModelId !== nativeModelId;
+    const configuredThrong =
+      !status.models &&
+      nativeModelId === THRONG_CONFIGURED_MODEL &&
+      usesConfiguredThrongModel(params.agent, params.command);
+    const modelChanged = !configuredThrong && status.models?.currentModelId !== nativeModelId;
     if (modelChanged) {
       await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
     }

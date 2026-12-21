@@ -10,10 +10,19 @@
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "0.99.1",
     "@agentclientprotocol/codex-acp": "2.3.0",
+    "@mattbusel/throng-acp-host": "https://codeload.github.com/Mattbusel/throng/tar.gz/f6e939f14db770e93f3656ba97d15137328aa25c",
     "@openclaw/fs-safe": "0.28.2",
     "acpx": "0.26.0",
     "smol-toml": "1.9.1",
     "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "@mattbusel/throng-acp-darwin-arm64": "https://codeload.github.com/Mattbusel/throng/tar.gz/e033cdeca6e01865cf80c88b38f4f857c2d39a33",
+    "@mattbusel/throng-acp-darwin-x64": "https://codeload.github.com/Mattbusel/throng/tar.gz/a9e208960669acf47e46198356d8e2e0e910646b",
+    "@mattbusel/throng-acp-linux-arm64": "https://codeload.github.com/Mattbusel/throng/tar.gz/6eeab95a05381583315453a1d1d97627938cfbd2",
+    "@mattbusel/throng-acp-linux-x64": "https://codeload.github.com/Mattbusel/throng/tar.gz/abfb132b803802543631aa571665ae582cff9ffa",
+    "@mattbusel/throng-acp-win32-arm64": "https://codeload.github.com/Mattbusel/throng/tar.gz/4f8303ef7f09700b4f2b901229931ce18f8af789",
+    "@mattbusel/throng-acp-win32-x64": "https://codeload.github.com/Mattbusel/throng/tar.gz/47a52dcd940947168df6d41e31559d17966bdff1"
   },
   "devDependencies": {
     "@openclaw/plugin-sdk": "workspace:*"
@@ -36,6 +45,12 @@
         "@anthropic-ai/claude-agent-sdk-darwin-arm64",
         "@anthropic-ai/claude-agent-sdk-win32-x64",
         "@anthropic-ai/claude-agent-sdk-win32-arm64",
+        "@mattbusel/throng-acp-linux-x64",
+        "@mattbusel/throng-acp-linux-arm64",
+        "@mattbusel/throng-acp-darwin-x64",
+        "@mattbusel/throng-acp-darwin-arm64",
+        "@mattbusel/throng-acp-win32-x64",
+        "@mattbusel/throng-acp-win32-arm64",
         "@openai/codex-linux-x64",
         "@openai/codex-linux-arm64",
         "@openai/codex-darwin-x64",

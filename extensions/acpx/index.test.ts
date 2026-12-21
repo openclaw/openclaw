@@ -226,6 +226,19 @@ describe("acpx plugin", () => {
     expect(detected).toHaveProperty(
       "agents",
       expect.arrayContaining([
+        expect.objectContaining({ id: "throng", name: "Throng", runtimeId: "acp-throng" }),
+      ]),
+    );
+    expect(
+      getHarness("throng").supports({
+        provider: "acp-throng",
+        requestedRuntime: "acp-throng",
+        modelProvider: { endpointOverrides: "none" },
+      }).supported,
+    ).toBe(true);
+    expect(detected).toHaveProperty(
+      "agents",
+      expect.arrayContaining([
         {
           id: "grok-build",
           name: "Grok Build",
