@@ -301,11 +301,6 @@
     box-shadow: 0 0 0 2px var(--details-surface);
   }
 
-  .chat-details-people__preview .viewer-avatar,
-  .chat-details-people__overflow {
-    border-color: var(--details-surface);
-  }
-
   .task-progress-details__count {
     color: var(--muted);
   }
@@ -372,25 +367,8 @@
     height: var(--details-row-icon-size);
   }
 
-  :is(.chat-details-people__preview .viewer-avatar, .chat-details-people__overflow) {
-    flex: none;
-    width: 20px;
-    height: 20px;
-  }
-
-  :is(
-    .chat-details-people__avatar .viewer-avatar,
-    .chat-details-people__preview .viewer-avatar,
-    .chat-details-people__overflow
-  ) {
+  .chat-details-people__avatar .viewer-avatar {
     font-size: 8px;
-  }
-
-  :is(
-    .chat-details-people__preview-avatar + .chat-details-people__preview-avatar,
-    .chat-details-people__preview-avatar + .chat-details-people__overflow
-  ) {
-    margin-inline-start: -7px;
   }
 
   .chat-environment__branch-controls {
