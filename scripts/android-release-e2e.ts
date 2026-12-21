@@ -7,7 +7,6 @@ import {
   realpath,
   rename,
   rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -17,8 +16,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { callGateway } from "../src/gateway/call.js";
-import { registerSealedRuntimeProcessEntrypoints } from "../src/infra/runtime-process-url.js";
-import { writeSealedRuntimeProcessFixture } from "../src/test-utils/sealed-runtime-process-fixture.js";
 import { createOpenClawTestInstance } from "../test/helpers/openclaw-test-instance.js";
 import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
 import {
@@ -37,14 +34,11 @@ import {
   requireAndroidReleaseTransportEvidence,
   type AndroidReleaseTransportSnapshot,
 } from "./lib/android-release-e2e-evidence.js";
+import { prepareAndroidGatewayProcessOwner } from "./lib/android-release-process-owner.js";
 import { prepareIOSReleaseGateway } from "./lib/ios-release-gateway.js";
 import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mjs";
 import { parseReleaseVersion } from "./lib/release-version.mjs";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
-import {
-  getStandaloneRuntimeProcessOutputOptions,
-  standaloneRuntimeProcessBuildEntries,
-} from "./lib/runtime-process-core-build-entries.mts";
 import { resolveAndroidSdkEnv } from "./run-android-gradle.mts";
 
 const repo = resolveRepoRoot(import.meta.url);
@@ -536,37 +530,7 @@ export async function main(argv = process.argv.slice(2)) {
     let mockOutput = "";
     if (process.platform === "linux") {
       phase("gateway-process-owner");
-      const name = "process/supervisor/service-child-group-anchor";
-      const entry = standaloneRuntimeProcessBuildEntries[name];
-      if (!entry) {
-        throw new Error("gateway-process-owner-entry-missing");
-      }
-      const outDir = path.join(root, "process-owner", "dist");
-      await symlink(path.join(repo, "node_modules"), path.join(root, "node_modules"), "dir");
-      const { build } = await import("tsdown");
-      await build({
-        config: false,
-        cwd: repo,
-        entry: { [name]: entry },
-        outDir,
-        format: "esm",
-        platform: "node",
-        tsconfig: path.join(repo, "tsconfig.json"),
-        dts: false,
-        envPrefix: [],
-        clean: false,
-        outExtensions: () => ({ js: ".js" }),
-        outputOptions: getStandaloneRuntimeProcessOutputOptions(name),
-        logLevel: "warn",
-      });
-      const bootstrap = await writeSealedRuntimeProcessFixture(
-        path.join(root, "process-owner", "sealed"),
-        "serviceChildRelay",
-        {
-          serviceChildGroupAnchor: pathToFileURL(path.join(outDir, `${name}.js`)),
-        },
-      );
-      registerSealedRuntimeProcessEntrypoints("serviceChildRelay", bootstrap);
+      await prepareAndroidGatewayProcessOwner(repo, root);
     }
     phase("gateway-start");
     service(
