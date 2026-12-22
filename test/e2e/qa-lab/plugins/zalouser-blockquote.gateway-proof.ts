@@ -112,7 +112,7 @@ async function identity(input: string, sha: string) {
     }
   }
   assert.equal(entries.length, 1, "prepared CLI entry missing");
-  const plugin = path.join(root, "dist", "extensions", "zalouser");
+  const plugin = await realpath(path.join(root, "dist", "extensions", "zalouser"));
   const files = runtimeFiles(plugin);
   const require = createRequire(path.join(plugin, "package.json"));
   const sdk = await realpath(require.resolve("zca-js"));
@@ -123,6 +123,7 @@ async function identity(input: string, sha: string) {
     entry: entries[0]!,
     entryHash: hash(await readFile(entries[0]!)),
     runtimeHash: hash(JSON.stringify(files)),
+    runtimeRoot: plugin,
     files,
     sdkSha256: hash(await readFile(sdk)),
   };
@@ -355,7 +356,7 @@ async function inspectorClient(url: string, deadline: number, signal: AbortSigna
 async function profileBinding(
   profile: Record<string, unknown>,
   target: Identity,
-  stagedRoot: string,
+  runtimeRoot: string,
   requireSelectedSamples: boolean,
 ) {
   assert(Array.isArray(profile.nodes) && Array.isArray(profile.samples));
@@ -379,7 +380,7 @@ async function profileBinding(
     }
     try {
       const file = await realpath(fileURLToPath(frame.url));
-      const relative = path.relative(stagedRoot, file);
+      const relative = path.relative(runtimeRoot, file);
       if (relative.startsWith("..") || path.isAbsolute(relative)) {
         continue;
       }
@@ -768,6 +769,7 @@ async function sample(
         assert.equal(witness.pid, gateway.pid);
         assert.equal(witness.threadId, 0);
         assert.equal(witness.runtimeHash, target.runtimeHash);
+        assert.equal(witness.runtimeRoot, target.runtimeRoot);
         assert.equal(witness.sdkSha256, target.sdkSha256);
         assert(Array.isArray(witness.caller) && witness.caller.length > 0);
         return witness;
@@ -780,6 +782,7 @@ async function sample(
         threadId: execution.threadId,
         node: execution.node,
         sdkSha256: execution.sdkSha256,
+        runtimeRoot: execution.runtimeRoot,
         caller: execution.caller,
       };
       async function deliver(text: string, label: string, observation: RpcResult) {
@@ -1149,7 +1152,7 @@ async function sample(
                 profileBinding(
                   profile,
                   target,
-                  string(witness.data.stagedRoot),
+                  string(witness.data.runtimeRoot),
                   side === "baseline",
                 ),
                 profileDeadline,

@@ -375,9 +375,16 @@ function installZalouserFixture() {
     return;
   }
   assert.equal(process.versions.node.split(".")[0], "24");
-  const bundled = process.env.OPENCLAW_BUNDLED_PLUGINS_DIR;
-  assert(bundled);
-  const root = realpathSync(path.join(bundled, "zalouser"));
+  const cliEntry = realpathSync(process.argv[1]);
+  assert(["index.mjs", "index.js"].includes(path.basename(cliEntry)));
+  const distRoot = path.dirname(cliEntry);
+  assert.equal(path.basename(distRoot), "dist");
+  const packageRoot = realpathSync(path.dirname(distRoot));
+  assert.equal(packageRoot, realpathSync(process.cwd()));
+  const root = realpathSync(path.join(distRoot, "extensions", "zalouser"));
+  assert.equal(root, path.join(distRoot, "extensions", "zalouser"));
+  const stagedRoot = process.env.OPENCLAW_BUNDLED_PLUGINS_DIR;
+  const fixturePath = realpathSync(fileURLToPath(import.meta.url));
   const inventory = runtimeFiles(root);
   const runtimeHash = hash(JSON.stringify(inventory));
   assert.equal(runtimeHash, process.env.OPENCLAW_QA_ZALOUSER_RUNTIME_HASH);
@@ -402,35 +409,75 @@ function installZalouserFixture() {
   /** @param {string} phase @param {string} [requestPath] */
   function witness(phase, requestPath) {
     const caller = [];
-    // Use physical call sites; formatted or source-mapped stacks cannot attest the staged files.
+    /** @type {Array<Record<string, string>>} */
+    const rejected = [];
+    let rejectedCount = 0;
+    /** @param {string} value */
+    const clip = (value) => value.replace(/\s+/gu, " ").slice(0, 96);
+    /** @param {string} filename */
+    const label = (filename) => {
+      const relative = path.relative(packageRoot, filename);
+      return relative.startsWith("..") || path.isAbsolute(relative)
+        ? "external:" + clip(path.basename(filename))
+        : "package:" + clip(relative);
+    };
+    /** @param {string} scriptName @param {string} reason
+     * @param {string} [relative] @param {string} [digest] @param {string} [expected] */
+    const reject = (scriptName, reason, relative = "", digest = "", expected = "") => {
+      rejectedCount++;
+      if (scriptName !== fixturePath && rejected.length < 3) {
+        rejected.push({
+          script: path.isAbsolute(scriptName) ? label(scriptName) : clip(scriptName),
+          reason,
+          relative: clip(relative),
+          sha256: digest.slice(0, 12),
+          expected: expected.slice(0, 12),
+        });
+      }
+    };
+    // The loader executes canonical build files, not the raw QA staging override.
     for (const { scriptName } of getCallSites(40, { sourceMap: false })) {
       if (!scriptName.startsWith("file:") && !path.isAbsolute(scriptName)) {
+        reject(scriptName.startsWith("node:") ? scriptName : "virtual", "non-physical");
         continue;
       }
+      let filename = scriptName;
       try {
-        const filename = realpathSync(
+        filename = realpathSync(
           scriptName.startsWith("file:") ? fileURLToPath(scriptName) : scriptName,
         );
         const relative = path.relative(root, filename);
         if (relative.startsWith("..") || path.isAbsolute(relative)) {
+          reject(filename, "outside-runtime");
           continue;
         }
         const digest = hash(readFileSync(filename));
-        if (files.get(relative) === digest) {
+        const expected = files.get(relative);
+        if (expected === digest) {
           caller.push({ path: relative, sha256: digest });
+        } else {
+          reject(filename, "hash-mismatch", relative, digest, expected);
         }
       } catch {
-        /* Native and virtual frames have no physical file. */
+        reject(filename.startsWith("file:") ? "file-url" : filename, "unreadable");
       }
     }
-    assert(caller.length > 0, "caller outside the selected staged Zalo runtime");
+    const detail = JSON.stringify({
+      root: "canonical:dist/extensions/zalouser",
+      staging: stagedRoot ? "present-diagnostic-only" : "absent",
+      rejected,
+      omitted: rejectedCount - rejected.length,
+    });
+    assert(detail.length <= 1600, "caller diagnostics exceeded their bound");
+    assert(caller.length > 0, "caller outside canonical Zalo runtime: " + detail);
     return {
       phase,
       path: requestPath,
       pid: process.pid,
       threadId,
       isMainThread,
-      stagedRoot: root,
+      runtimeRoot: root,
+      stagingOverride: stagedRoot ? "present-diagnostic-only" : "absent",
       node: process.versions.node,
       runtimeHash,
       sdkSha256,
