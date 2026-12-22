@@ -250,6 +250,7 @@ export async function applyNonInteractivePluginProviderChoice(
       [
         `Auth choice "${params.authChoice}" requires interactive mode.`,
         `The ${providerChoice.provider.label} provider plugin does not implement non-interactive setup.`,
+        `Run ${formatCliCommand("openclaw onboard")} for interactive setup.`,
       ].join("\n"),
     );
   }
