@@ -243,8 +243,12 @@ export function createConfiguredOllamaCompatStreamWrapper(
     });
     const think = resolveOllamaThink(model, baseUrl, ctx.thinkingLevel, ctx.provider);
     if (think !== undefined) {
-      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload }) => {
-        payload.think = think;
+      streamFn = createLazyPayloadPatchStreamWrapper(streamFn, ({ payload, options }) => {
+        // The native serializer already maps a per-call level, including
+        // intentional omission for a model that cannot enable thinking.
+        if (options?.reasoning === undefined) {
+          payload.think = think;
+        }
       });
     }
   }
