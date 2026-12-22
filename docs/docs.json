@@ -3776,6 +3776,7 @@
                       "plugins/manifest/setup-and-auth",
                       "plugins/manifest/capabilities",
                       "plugins/manifest/surfaces",
+                      "plugins/manifest/supervisor-guidance",
                       "plugins/manifest/config-and-secrets",
                       "plugins/manifest/package-json"
                     ]

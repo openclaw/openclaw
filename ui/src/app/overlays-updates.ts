@@ -67,6 +67,7 @@ export function createApplicationUpdateOverlays(
     updateStatusBanner: null,
     updateStatusCheckBanner: null,
     recordedUpdateAttempt: null,
+    externalSupervisorGuidance: null,
     diagnosableUpdateFailureId: null,
     reportableUpdateFailureId: null,
     updateFailureReportBusy: false,
@@ -374,17 +375,21 @@ export function createApplicationUpdateOverlays(
     },
     onStatus: applyUpdateStatusResponse,
     onError: (error, mode) => {
-      if (mode === "completion" && snapshot.updateStatusCheckBanner?.mode === "manual") {
+      const externalSupervisorGuidance =
+        error === null ? snapshot.externalSupervisorGuidance : null;
+      const updateStatusCheckBanner =
+        mode === "completion" && snapshot.updateStatusCheckBanner?.mode === "manual"
+          ? snapshot.updateStatusCheckBanner
+          : error === null
+            ? null
+            : { ...resolveUpdateStatusCheckBanner(error), mode };
+      if (
+        externalSupervisorGuidance === snapshot.externalSupervisorGuidance &&
+        updateStatusCheckBanner === snapshot.updateStatusCheckBanner
+      ) {
         return;
       }
-      if (error === null && snapshot.updateStatusCheckBanner === null) {
-        return;
-      }
-      snapshot = {
-        ...snapshot,
-        updateStatusCheckBanner:
-          error === null ? null : { ...resolveUpdateStatusCheckBanner(error), mode },
-      };
+      snapshot = { ...snapshot, externalSupervisorGuidance, updateStatusCheckBanner };
       publish();
     },
   });
@@ -438,6 +443,7 @@ export function createApplicationUpdateOverlays(
         updateStatusBanner: null,
         updateStatusCheckBanner: null,
         recordedUpdateAttempt: null,
+        externalSupervisorGuidance: null,
         heldUpdateCampaignId: null,
       };
     }
@@ -455,7 +461,12 @@ export function createApplicationUpdateOverlays(
     if (connectedSourceChanged) {
       connectionSerial++;
       updateFailureReporter.invalidate();
-      snapshot = { ...snapshot, updateFailureReportBusy: false, updateStatusRefreshing: false };
+      snapshot = {
+        ...snapshot,
+        updateFailureReportBusy: false,
+        updateStatusRefreshing: false,
+        externalSupervisorGuidance: null,
+      };
       if (
         updateAttempt?.requestSent &&
         !runId &&
@@ -596,6 +607,7 @@ export function createApplicationUpdateOverlays(
         updateStatusBanner: null,
         updateStatusCheckBanner: null,
         recordedUpdateAttempt: null,
+        externalSupervisorGuidance: null,
       };
       publish();
       const isCurrent = () => generation === updateRunGeneration && isCurrentClient(client);
@@ -606,7 +618,7 @@ export function createApplicationUpdateOverlays(
         }
         const response = await client.request<UpdateRunResponse>(
           "update.run",
-          {},
+          { includeSupervisorGuidance: true },
           {
             onSent: () => {
               attempt.requestSent = true;
@@ -616,6 +628,10 @@ export function createApplicationUpdateOverlays(
         if (!isCurrent()) {
           return;
         }
+        snapshot = {
+          ...snapshot,
+          externalSupervisorGuidance: response.externalSupervisorGuidance ?? null,
+        };
         if (response.runId) {
           runId = response.runId;
           await refreshRun();

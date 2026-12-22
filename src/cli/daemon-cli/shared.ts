@@ -17,6 +17,8 @@ import { hasSudoToRootSystemdUserManagerMismatch } from "../../daemon/systemd-us
 import { formatGatewayCrash, type GatewayCrashRecord } from "../../infra/gateway-crash.js";
 import { resolveGatewayServiceMutationError } from "../../infra/gateway-supervision.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
+import { resolveExternalSupervisorGuidance } from "../../plugins/supervisor-guidance-runtime.js";
+import type { SupervisorDisplayGuidance } from "../../plugins/supervisor-guidance.js";
 import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
@@ -45,6 +47,7 @@ export function createDaemonInstallActionContext(
 export function resolveDaemonInstallBlockMessage(
   service: "gateway" | "node",
   env: NodeJS.ProcessEnv = process.env,
+  guidance?: SupervisorDisplayGuidance,
   checkDeadline?: () => void,
 ): string | undefined {
   if (resolveIsNixMode(env)) {
@@ -56,6 +59,7 @@ export function resolveDaemonInstallBlockMessage(
   const mutationError = resolveGatewayServiceMutationError(
     "install or rewrite the gateway service",
     env,
+    guidance,
     checkDeadline,
   );
   checkDeadline?.();
@@ -75,11 +79,15 @@ export function resolveDaemonInstallBlockMessage(
   return undefined;
 }
 
-export function assertGatewayServiceActionAllowed(
+export async function assertGatewayServiceActionAllowed(
   label: "start" | "stop" | "uninstall" | "restart",
   action: string,
-): void {
-  const refusal = resolveGatewayServiceMutationError(action);
+): Promise<void> {
+  const refusal = resolveGatewayServiceMutationError(
+    action,
+    process.env,
+    await resolveExternalSupervisorGuidance(label),
+  );
   if (refusal) {
     throw new ExpectedCliError({
       message: refusal.message,
@@ -111,7 +119,7 @@ export function resolveDaemonServiceInstallGuidance(
   if (targetRole === "diagnostic-only") {
     return undefined;
   }
-  const block = resolveDaemonInstallBlockMessage("gateway", env, service?.checkDeadline);
+  const block = resolveDaemonInstallBlockMessage("gateway", env, undefined, service?.checkDeadline);
   if (block) {
     return block;
   }

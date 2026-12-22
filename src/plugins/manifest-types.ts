@@ -15,6 +15,7 @@ import type {
   TRANSCRIPT_SOURCE_LOCATOR_FIELDS,
 } from "./manifest-contract-keys.js";
 import type { PluginKind } from "./plugin-kind.types.js";
+import type { SupervisorGuidanceV1 } from "./supervisor-guidance.js";
 
 export type PluginConfigUiHint = Pick<
   ConfigUiHint,
@@ -386,6 +387,7 @@ export type PluginManifest = {
   dashboard?: PluginManifestDashboard;
   controlUi?: PluginManifestControlUi;
   uiCapabilities?: PluginUiCapability[];
+  supervisorGuidance?: SupervisorGuidanceV1;
   themes?: PluginManifestTheme[];
   mcpServers?: Record<string, PluginManifestMcpServer>;
   skills?: string[];

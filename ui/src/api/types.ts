@@ -214,3 +214,6 @@ export type {
 export type ProviderLoginOption = NonNullable<
   NonNullable<ModelAuthStatusResult["providerCapabilities"]>[number]["loginOptions"]
 >[number];
+export type ExternalSupervisorGuidance = NonNullable<
+  import("@openclaw/gateway-protocol").UpdateStatusResult["externalSupervisorGuidance"]
+>;

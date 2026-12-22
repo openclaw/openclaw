@@ -371,3 +371,12 @@ Gateway sources cannot supply original links. Receivers use the advertised catal
 pair for every list/read, and the legacy pair only when the catalog pair is absent.
 These selectors narrow publication, not reader authority.
 See [Session Share](/plugins/session-share) for numbered setup and disclosure.
+
+## Supervisor guidance contracts
+
+`openclaw/plugin-sdk/plugin-entry` exports `SupervisorAction`,
+`SupervisorGuidanceV1`, `SupervisorDisplayGuidance`, and `parseSupervisorGuidance`.
+The manifest's `supervisorGuidance` field uses `SupervisorGuidanceV1`; the parser
+returns validated guidance or `undefined`. Runtime imports need a host that provides
+them; declare the [plugin API compatibility floor](/plugins/manifest/package-json).
+See [Supervisor guidance](/plugins/manifest/supervisor-guidance) for the format.
