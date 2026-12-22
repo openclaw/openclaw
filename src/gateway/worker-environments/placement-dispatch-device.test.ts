@@ -283,7 +283,7 @@ describe("device worker placement dispatch", () => {
       bootstrapReceipt: {
         bundleHash: "a".repeat(64),
         openclawVersion: VERSION,
-        protocolFeatures: [],
+        protocolFeatures: [] as string[],
         installKind: "local",
       },
     } as const;
