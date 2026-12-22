@@ -86,6 +86,12 @@ const writeEnvironmentKeys = [
   "OPENCLAW_CONFIG_READONLY",
 ];
 
+export class SqliteSessionWriteSupersededError extends Error {
+  readonly code = "SQLITE_SESSION_WRITE_SUPERSEDED";
+
+  override name = "SqliteSessionWriteSupersededError";
+}
+
 export function transcriptWriteScopeIsCurrent(
   entry:
     | Pick<InternalSessionEntry, "sessionId" | "activeWriterRunId" | "lifecycleRevision">
@@ -226,7 +232,7 @@ export async function runExclusiveSqliteSessionWrite<T>(
     storePath,
   });
   let completedAt = startedAt;
-  let outcome: "ok" | "error" = "ok";
+  let outcome: "ok" | "cancelled" | "error" = "ok";
   const admitted = () => {
     assertAgentSessionWriteAdmission(databaseOptions, scope.agentId);
     return fn();
@@ -266,18 +272,26 @@ export async function runExclusiveSqliteSessionWrite<T>(
     }
     return result;
   } catch (error) {
-    outcome = "error";
     completedAt = performance.now();
-    getChildLogger({ subsystem: "session-sqlite" }).warn(
-      {
-        ...logFields(completedAt),
-        error: truncateUtf16Safe(
-          formatErrorMessageWithCode(error),
-          SQLITE_SESSION_WRITE_ERROR_MAX_CHARS,
-        ),
-      },
-      "SQLite session write failed",
-    );
+    if (error instanceof SqliteSessionWriteSupersededError) {
+      outcome = "cancelled";
+      getChildLogger({ subsystem: "session-sqlite" }).info(
+        { ...logFields(completedAt), outcome, reason: error.code },
+        "SQLite session write superseded",
+      );
+    } else {
+      outcome = "error";
+      getChildLogger({ subsystem: "session-sqlite" }).warn(
+        {
+          ...logFields(completedAt),
+          error: truncateUtf16Safe(
+            formatErrorMessageWithCode(error),
+            SQLITE_SESSION_WRITE_ERROR_MAX_CHARS,
+          ),
+        },
+        "SQLite session write failed",
+      );
+    }
     throw error;
   } finally {
     if (sessionWriteDiagnostics.hasSubscribers) {
