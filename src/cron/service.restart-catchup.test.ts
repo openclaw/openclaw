@@ -92,6 +92,36 @@ async function restartFixture(jobs: Partial<CronJob> | CronJob[]) {
 }
 
 describe("CronService restart catch-up", () => {
+  it.each(["force", "due"] as const)(
+    "runs a deferred overdue one-shot exactly once (%s)",
+    async (mode) => {
+      const dueAt = Date.now() - 60_000;
+      await using h = await restartFixture({
+        schedule: { kind: "at", at: new Date(dueAt).toISOString() },
+        sessionTarget: "isolated",
+        payload: { kind: "agentTurn", message: "Reminder" },
+        delivery: { mode: "none" },
+        state: { nextRunAtMs: dueAt },
+        deleteAfterRun: true,
+      });
+      const { cron, deps, state } = h;
+      const retryAt = cron.getJob("restart-job")?.state.admissionDeferred?.retryAtMs;
+      expect(retryAt).toBeGreaterThan(Date.now());
+      cron.stop();
+      await cron.start();
+      expect(cron.getJob("restart-job")?.state.admissionDeferred?.retryAtMs).toBe(retryAt);
+      if (mode === "force") await cron.run("restart-job", "force");
+      vi.setSystemTime(Date.now() + 120_000);
+      await onTimer(state);
+      await cron.waitForIdle();
+      vi.setSystemTime(Date.now() + 120_000);
+      await onTimer(state);
+      await cron.waitForIdle();
+      expect(deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+      expect(cron.getJob("restart-job")).toBeUndefined();
+    },
+  );
+
   it.each(["ok", "error"] as const)(
     "starts before a catch-up command settles with %s",
     async (status) => {
@@ -424,9 +454,11 @@ describe("CronService restart catch-up", () => {
     expect(deps.runSessionEvent).not.toHaveBeenCalled();
     const firstAt = time("2025-12-13T17:02:00Z");
     expect(cron.getJob("recurring")?.state.nextRunAtMs).toBe(firstAt);
-    expect(cron.getJob("one-shot")?.state.nextRunAtMs).toBe(firstAt + 5_000);
+    expect(cron.getJob("one-shot")?.state.nextRunAtMs).toBe(dueAt);
+    expect(cron.getJob("one-shot")?.state.admissionDeferred?.retryAtMs).toBe(firstAt + 5_000);
     vi.setSystemTime(firstAt);
     await onTimer(state);
+    expect(deps.runSessionEvent).toHaveBeenCalledTimes(1);
     vi.setSystemTime(firstAt + 5_000);
     await onTimer(state);
     expect(deps.runSessionEvent).toHaveBeenCalledTimes(2);

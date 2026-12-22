@@ -377,16 +377,27 @@ function boundedCatchup(
       const overflow = new Map<string, StartupOverflow>();
       for (const [index, { job, delayMs }] of deferred.entries()) {
         const candidate = nowMs + (delayMs ?? staggerMs) + index * staggerMs;
-        job.state.nextRunAtMs = resolveNextRunAtMsOrDisable({
+        const wakeAtMs = resolveNextRunAtMsOrDisable({
           state,
           job,
           candidate,
           deferredNotifications: notifications,
         });
-        job.state.startupCatchupAtMs = job.state.nextRunAtMs;
-        if (delayMs === undefined && job.state.nextRunAtMs !== undefined) {
+        if (wakeAtMs !== undefined && job.schedule.kind === "at") {
+          job.state.admissionDeferred = {
+            reason: "Waiting after restart",
+            sinceMs: nowMs,
+            attempts: 1,
+            retryAtMs: wakeAtMs,
+          };
+          job.state.startupCatchupAtMs = undefined;
+        } else {
+          job.state.nextRunAtMs = wakeAtMs;
+          job.state.startupCatchupAtMs = wakeAtMs;
+        }
+        if (delayMs === undefined && wakeAtMs !== undefined) {
           overflow.set(job.id, {
-            catchupAtMs: job.state.nextRunAtMs,
+            catchupAtMs: wakeAtMs,
             delayMs: (index + 1) * staggerMs,
             lastRunAtMs: job.state.lastRunAtMs,
           });
