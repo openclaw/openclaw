@@ -199,14 +199,19 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     return;
   }
 
-  const route = data.activeProvider ? `${data.activeProvider}/${data.activeModel}` : active;
+  const route =
+    typeof data.activeProvider === "string" && typeof data.activeModel === "string"
+      ? `${data.activeProvider}/${data.activeModel}`
+      : active;
   const completed = isCompletedModelFallback(data);
   if (!completed && host.fallbackClearTimer != null) {
     window.clearTimeout(host.fallbackClearTimer);
     host.fallbackClearTimer = null;
   }
   if (phase === "fallback" && !completed) {
-    host.fallbackStatus = null;
+    if (host.fallbackStatus) {
+      host.fallbackStatus = null;
+    }
     reconcileChatRunStartup(host, {
       state: "status",
       phase: "fallback",
