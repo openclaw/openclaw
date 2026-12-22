@@ -960,15 +960,7 @@ export async function finalizeSetupWizard(
             ? {
                 config: nextConfig,
                 boundGateway: {
-                  url: usesLocalPassword
-                    ? resolveLocalControlUiProbeLinks({
-                        bind: nextConfig.gateway?.bind ?? "loopback",
-                        port: settings.port,
-                        customBindHost: nextConfig.gateway?.customBindHost,
-                        basePath: undefined,
-                        tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
-                      }).wsUrl
-                    : displayLinks.wsUrl,
+                  url: probeLinks.wsUrl,
                   ...(settings.authMode === "token" && settings.gatewayToken
                     ? { token: settings.gatewayToken }
                     : {}),

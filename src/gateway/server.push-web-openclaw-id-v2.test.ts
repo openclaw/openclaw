@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import webPush from "web-push";
 import { getRuntimeConfig, writeConfigFile } from "../config/config.js";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 import { createTunnelChannelOwner } from "./openclaw-id/tunnel-channel-owner.js";
@@ -114,6 +115,7 @@ test("a v2 channel-admitted browser subscribes to Web Push bound to its current 
     origin: BROWSER_ORIGIN,
     [TEST_PEER_HEADER]: browserPeer,
   });
+  const caller = await started!.openWs({ origin: BROWSER_ORIGIN });
   const endpoint = "https://push.example.test/v2-owner";
   try {
     const connected = await connectReq(ws, {
@@ -143,8 +145,27 @@ test("a v2 channel-admitted browser subscribes to Web Push bound to its current 
     });
     expect(target?.principal).toMatchObject({ kind: "owner", peerKey: browserPeer });
 
+    const local = await connectReq(caller, {
+      client: CONTROL_UI_CLIENT,
+      scopes: ["operator.read", "operator.write"],
+      deviceIdentityPath: makeIdentityPath("local-push"),
+      token: "v2-push-secret",
+      browserOrigin: BROWSER_ORIGIN,
+    });
+    expect(local.ok, JSON.stringify(local.error)).toBe(true);
+    const send = vi.spyOn(webPush, "sendNotification").mockResolvedValue({
+      statusCode: 201,
+      headers: {},
+      body: "",
+    });
+    expect((await rpcReq(caller, "push.web.test", {})).ok).toBe(true);
+    expect(send.mock.calls.map(([subscription]) => subscription.endpoint)).toEqual([endpoint]);
+
     liveGrantId = "owner-2";
-    expect(await currentTargets()).toEqual([]);
+    send.mockClear();
+    const result = await rpcReq(caller, "push.web.test", {});
+    expect(send).not.toHaveBeenCalled();
+    expect(result.error?.code).toBe("INVALID_REQUEST");
     await expect(
       rpcReq(ws, "push.web.subscribe", {
         endpoint,
@@ -154,6 +175,7 @@ test("a v2 channel-admitted browser subscribes to Web Push bound to its current 
     liveGrantId = undefined;
     expect(await currentTargets()).toEqual([]);
   } finally {
+    caller.close();
     ws.close();
     browserChannel = undefined;
     liveGrantId = "owner-1";
