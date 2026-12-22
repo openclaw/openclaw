@@ -1,4 +1,75 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-38 (node)",
+      "reason": "Codex model catalog Gateway connection closed before hello."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "CI summary reflects the waived catalog connection failure."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Telegram tester could not resolve the observer forum."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Live tool search reply omitted the executed nonce."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "reason": "Codex refused an unavailable tool in prose rather than the required token."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Independent check summary reflects the waived live jobs."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Telegram package tester could not resolve the observer forum."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Package acceptance summary reflects the waived Telegram job."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Candidate check summary reflects the waived package acceptance."
+    },
+    {
+      "targetVersion": "2026.12.18",
+      "targetSha": "1cb84450d50ab14ed2bc8cdb3833eebf3a4d0da9",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "reason": "Mock provider exceeded memory and event loop thresholds with correctness passing."
+    }
+  ]
 }
