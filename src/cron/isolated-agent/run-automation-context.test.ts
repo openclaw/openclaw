@@ -1,0 +1,184 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { CronStoredJob } from "../types.js";
+import { prepareCronAutomationPrompt } from "./run-automation-context.js";
+
+const manualSkill = {
+  name: "manual_skill",
+  skillName: "manual-skill",
+  description: "Manual only",
+  modelVisible: false,
+  skillFile: "/workspace/skills/manual-skill/SKILL.md",
+};
+const normalSkill = {
+  name: "normal_skill",
+  skillName: "normal-skill",
+  description: "Normal",
+  skillFile: "/workspace/skills/normal-skill/SKILL.md",
+};
+const hiddenSkill = {
+  name: "hidden_skill",
+  skillName: "hidden-skill",
+  description: "Not allowlisted",
+  modelVisible: false,
+  skillFile: "/workspace/skills/hidden-skill/SKILL.md",
+};
+
+const prepareSkillCommandsMock = vi.hoisted(() => vi.fn());
+const skillFilterMock = vi.hoisted(() => vi.fn());
+
+// mock-isolation: cron prompt tests control the discovered skill catalog and
+// allowlist without scanning a real workspace or plugin registry.
+vi.mock("../../skills/discovery/chat-commands.runtime.js", async () => {
+  const invocation = await import("../../skills/discovery/chat-command-invocation.js");
+  return {
+    expandExplicitSkillReferences: invocation.expandExplicitSkillReferences,
+    hasSkillReferenceCandidate: invocation.hasSkillReferenceCandidate,
+    prepareSkillCommandsForWorkspace: prepareSkillCommandsMock,
+    resolveEffectiveAgentSkillFilter: skillFilterMock,
+  };
+});
+
+// mock-isolation: scratch state is covered by scratch-store tests; here it
+// would only add filesystem state to prompt-shape assertions.
+vi.mock("../scratch-read.js", () => ({
+  readCronScratchSnapshot: vi.fn(async () => undefined),
+}));
+
+vi.mock("./run-current-context.js", () => ({
+  buildCurrentConversationContextBlock: vi.fn(
+    async () => "Conversation context mentions $manual-skill literally.",
+  ),
+}));
+
+function makeJob(message: string, sessionTarget: CronStoredJob["sessionTarget"] = "isolated") {
+  return {
+    id: "job-1",
+    name: "Daily",
+    sessionTarget,
+    payload: { kind: "agentTurn", message },
+    createdAtMs: 1,
+  } as unknown as CronStoredJob;
+}
+
+function prepare(message: string, overrides: Record<string, unknown> = {}) {
+  return prepareCronAutomationPrompt({
+    cfg: {},
+    job: makeJob(message),
+    agentId: "main",
+    runSessionKey: "agent:main:cron:job-1",
+    message,
+    storePath: "/tmp/sessions.json",
+    cronStorePath: "/tmp/jobs.json",
+    assertCurrent: () => {},
+    baseSessionKey: "agent:main:main",
+    formattedTime: "2026-12-22T09:00:00Z",
+    timeLine: "Current time: 2026-12-22",
+    workspaceDir: "/workspace",
+    ...overrides,
+  } as Parameters<typeof prepareCronAutomationPrompt>[0]);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  skillFilterMock.mockReturnValue(["manual-skill", "normal-skill"]);
+  prepareSkillCommandsMock.mockImplementation(
+    async (params: { includeAllowlistHidden?: boolean }) =>
+      params.includeAllowlistHidden
+        ? [manualSkill, normalSkill, hiddenSkill]
+        : [manualSkill, normalSkill],
+  );
+});
+
+describe("prepareCronAutomationPrompt explicit skill references", () => {
+  it("expands an explicit manual-only skill reference with its SKILL.md path", async () => {
+    const { commandBody } = await prepare("Run $manual-skill now.");
+    expect(commandBody).toContain(
+      "Use the following explicitly referenced skills for this request. Read each skill's SKILL.md before acting:\n" +
+        "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
+    expect(commandBody).toContain("User request:\nRun $manual-skill now.");
+  });
+
+  it("expands a normal skill reference by name only", async () => {
+    const { commandBody } = await prepare("Run $normal-skill now.");
+    expect(commandBody).toContain("- normal-skill\n");
+    expect(commandBody).not.toContain("normal-skill (SKILL.md:");
+  });
+
+  it("deduplicates repeated references", async () => {
+    const { commandBody } = await prepare("$manual-skill then $manual-skill again");
+    expect(commandBody.match(/^- manual-skill \(SKILL\.md:/gmu)).toHaveLength(1);
+  });
+
+  it("expands a leading slash skill invocation", async () => {
+    const { commandBody } = await prepare("/manual_skill do it");
+    expect(commandBody).toContain(
+      "- manual-skill (SKILL.md: /workspace/skills/manual-skill/SKILL.md)",
+    );
+  });
+
+  it("rejects a skill outside the agent allowlist instead of silently skipping it", async () => {
+    await expect(prepare("Run $hidden-skill now.")).rejects.toThrow(
+      'Skill "hidden-skill" is not available for this agent.',
+    );
+  });
+
+  it("leaves unknown and escaped references literal", async () => {
+    const unknown = await prepare("Cost is $unknown-skill today.");
+    expect(unknown.commandBody).not.toContain("explicitly referenced skills");
+    const escaped = await prepare(String.raw`Literal \$manual-skill only.`);
+    expect(escaped.commandBody).not.toContain("explicitly referenced skills");
+  });
+
+  it("does not discover skills when the job message has no reference candidate", async () => {
+    const { commandBody } = await prepare("Summarize the day.");
+    expect(commandBody).toContain("Summarize the day.");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("does not expand references inside external hook content", async () => {
+    const { commandBody, isExternalHook } = await prepare("Run $manual-skill now.", {
+      baseSessionKey: "hook:webhook:daily",
+      hookExternalContentSource: "webhook",
+    });
+    expect(isExternalHook).toBe(true);
+    expect(commandBody).toContain("Run $manual-skill now.");
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("expands only the job message, not prepended conversation context", async () => {
+    const { commandBody } = await prepare("Run $manual-skill now.", {
+      job: makeJob("Run $manual-skill now.", "current"),
+      sourceSessionKey: "agent:main:main",
+      sourceEntry: { sessionId: "source" },
+    });
+    expect(commandBody.match(/explicitly referenced skills/gu)).toHaveLength(1);
+    expect(commandBody.indexOf("Conversation context mentions")).toBeLessThan(
+      commandBody.indexOf("explicitly referenced skills"),
+    );
+  });
+
+  it("does not expand references in non-agentTurn payloads", async () => {
+    const job = {
+      ...makeJob("ignored"),
+      payload: { kind: "systemEvent", text: "Run $manual-skill now." },
+    } as unknown as CronStoredJob;
+    const { commandBody } = await prepare("Run $manual-skill now.", { job });
+    expect(commandBody).not.toContain("explicitly referenced skills");
+    expect(prepareSkillCommandsMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects more references than the shared expansion limit", async () => {
+    const many = Array.from({ length: 9 }, (_, index) => ({
+      name: `skill_${index + 1}`,
+      skillName: `skill-${index + 1}`,
+      description: "Demo",
+    }));
+    skillFilterMock.mockReturnValue(undefined);
+    prepareSkillCommandsMock.mockResolvedValue(many);
+    await expect(prepare(many.map((skill) => `$${skill.skillName}`).join(" "))).rejects.toThrow(
+      "Too many skill references.",
+    );
+  });
+});
