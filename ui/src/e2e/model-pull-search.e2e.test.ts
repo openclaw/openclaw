@@ -53,6 +53,39 @@ async function capture(page: Page, card: Locator, targets: Locator[], name: stri
 }
 
 suite.define(() => {
+  it("guides successful Ollama downloads to local model connection", async () => {
+    await suite.withPage(
+      {
+        viewport: { width: 1280, height: 1000 },
+        locale: "en-US",
+        colorScheme: "light",
+        serviceWorkers: "block",
+      },
+      async ({ page }) => {
+        const { gateway, card } = await openPullCard(page);
+        await card.getByRole("radio", { name: "Ollama", exact: true }).check();
+        const model = "gemma4:e4b";
+        const match = { provider: "ollama", model };
+        await card.getByRole("textbox", { name: "Model" }).fill(model);
+        const after = await gateway.deferNext("ollama.pull.start", match);
+        await card.getByRole("button", { name: "Pull", exact: true }).click();
+        await gateway.waitForRequest("ollama.pull.start", { after, match });
+        await gateway.resolveDeferred(
+          "ollama.pull.start",
+          { outcome: "succeeded", ...match },
+          { match },
+        );
+        const alert = card
+          .getByRole("status")
+          .filter({ hasText: "gemma4:e4b was pulled to Ollama." });
+        await alert.waitFor();
+        await capture(page, card, [alert], "ollama-pull-success");
+        expect(await alert.textContent()).toContain(
+          "Find local models → Ollama → Choose connection → Local only",
+        );
+      },
+    );
+  });
   for (const colorScheme of ["light", "dark"] as const) {
     it(`reserves no result space before a query (${colorScheme})`, async () => {
       await suite.withPage(

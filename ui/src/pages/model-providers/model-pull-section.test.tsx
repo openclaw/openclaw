@@ -153,7 +153,7 @@ it("shows live progress for the chosen server and refreshes models after success
   await waitForSolid(() =>
     expect(
       view.getByText(
-        "gemma4:e4b was pulled to Ollama. The model lists on this page are refreshed.",
+        "gemma4:e4b was pulled to Ollama. If the local server is not connected yet, choose Find local models → Ollama → Choose connection → Local only, then select your model.",
       ),
     ).toBeTruthy(),
   );
@@ -170,6 +170,14 @@ it("pulls through llmman by default", async () => {
 
   await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
   expect(request.mock.calls[0]![1]).toMatchObject({ provider: "llmman", model: "hf.co/org/model" });
+  await waitForSolid(() =>
+    expect(
+      view.getByText(
+        "hf.co/org/model was pulled to llmman. The model lists on this page are refreshed.",
+      ),
+    ).toBeTruthy(),
+  );
+  expect(view.queryByText(/Find local models/)).toBeNull();
 });
 
 it("reports a server failure visibly and does not refresh models", async () => {

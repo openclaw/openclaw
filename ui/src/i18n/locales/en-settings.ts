@@ -1297,6 +1297,8 @@ const enSettings = {
       progressLabel: "Download progress for {model}",
       bytes: "{completed} of {total}",
       succeeded: "{model} was pulled to {provider}. The model lists on this page are refreshed.",
+      succeededOllama:
+        "{model} was pulled to Ollama. If the local server is not connected yet, choose Find local models → Ollama → Choose connection → Local only, then select your model.",
       failed:
         "Could not pull {model} ({reason}). Check that the {provider} server is running, reachable and has free disk space, then press Pull again.",
       cancelled: "Pull of {model} was cancelled.",
