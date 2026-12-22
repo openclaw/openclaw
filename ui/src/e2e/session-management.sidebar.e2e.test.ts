@@ -12,6 +12,7 @@ import { revealSidebarTarget } from "../test-helpers/control-ui-sidebar-window.t
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { replaceGatewayClient } from "./new-session-page.test-support.ts";
+import { withSessionPage } from "./session-management.compact.test-support.ts";
 import {
   actionOpacity,
   actionPointerEvents,
@@ -60,6 +61,72 @@ function sessionActionPresentation(button: Locator) {
 }
 
 suite.define(() => {
+  it.each(["menu", "keyboard", "other session"])(
+    "restores a refused promotion from %s without stealing focus",
+    async (via) => {
+      await withSessionPage(
+        suite,
+        async (page) => {
+          const parent = "agent:main:plan";
+          const child = "agent:main:verify";
+          const sibling = "agent:main:review";
+          const rows = [
+            sessionRow(parent, "Plan", 3, { childSessions: [child, sibling] }),
+            sessionRow(child, "Verify", 2, { spawnedBy: parent, parentSessionKey: parent }),
+            sessionRow(sibling, "Review", 1, { spawnedBy: parent, parentSessionKey: parent }),
+          ];
+          const gateway = await installMockGateway(page, { sessions: rows, sessionKey: child });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, child));
+          const row = (key: string) =>
+            page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+          const nested = (key: string) =>
+            row(key).evaluate((el) => el.classList.contains("sidebar-recent-session--child"));
+          await row(child).waitFor({ state: "visible" });
+          expect(await nested(child)).toBe(true);
+          expect(await nested(sibling)).toBe(true);
+          await gateway.deferNext("sessions.patch", { key: child, sidebarRoot: true });
+          const link = ".sidebar-recent-session__link";
+          const trigger = row(child).locator(via === "menu" ? "[data-sidebar-session-menu]" : link);
+          if (via === "menu") {
+            await trigger.tap();
+          } else {
+            await trigger.focus();
+            await page.keyboard.press("Shift+F10");
+          }
+          const move = page.getByRole("menuitem", { name: "Move to top level" });
+          if (via === "menu") {
+            await move.click();
+          } else {
+            await move.focus();
+            await page.keyboard.press("Enter");
+          }
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key: child, sidebarRoot: true },
+          });
+          await expect.poll(() => nested(child)).toBe(false);
+          expect(await row(child).count()).toBe(1);
+          expect(await row(child).locator("[data-sidebar-session-pin]:enabled").count()).toBe(0);
+          expect(await nested(sibling)).toBe(true);
+          const expected = via === "other session" ? row(sibling).locator(link) : trigger;
+          if (via === "other session") {
+            await expected.focus();
+          }
+          await gateway.rejectDeferred("sessions.patch", {
+            code: "INVALID_REQUEST",
+            message: "Move refused",
+          });
+          await expect.poll(() => nested(child)).toBe(true);
+          await expect
+            .poll(() => expected.evaluate((el) => el === document.activeElement))
+            .toBe(true);
+          expect(await nested(sibling)).toBe(true);
+          expect(await row(parent).count()).toBe(1);
+        },
+        { hasTouch: via === "menu" },
+      );
+    },
+  );
+
   it.each([false, true])("nests spawned sessions (personal pin: %s)", async (pinned) => {
     const baseTime = Date.parse("2026-07-01T16:00:00.000Z");
     const parentKey = "agent:main:release-plan";
@@ -113,7 +180,6 @@ suite.define(() => {
     });
     await seedPersonalSessionPins(page, pinned ? [parentKey] : []);
     const gateway = await installMockGateway(page, {
-      // Direct routes resolve canonical identity before the sidebar list arrives.
       sessions: [parentRow, ...children],
       methodResponses: {
         "sessions.list": {
@@ -135,12 +201,10 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, parentKey));
       const parent = page.locator(`[data-session-key="${parentKey}"]`);
       await parent.waitFor({ state: "visible", timeout: 10_000 });
-      // Linking directly to a parent doesn't open the child list.
       const initialToggle = parent.locator("[data-child-session-toggle]");
       await initialToggle.waitFor();
       expect(await initialToggle.getAttribute("aria-expanded")).toBe("false");
       await expect.poll(() => page.locator(".sidebar-recent-session--child").count()).toBe(0);
-      // Collapsed child work stays off the idle parent row; expanded child rows show it.
       expect(await initialToggle.locator(".session-run-spinner").count()).toBe(0);
       expect(await parent.locator(".sidebar-session-indicator .session-glyph__ring").count()).toBe(
         0,
@@ -178,7 +242,6 @@ suite.define(() => {
 
       const staleRunningChild = page.locator(`[data-session-key="${staleRunningChildKey}"]`);
       const failedChild = page.locator(`[data-session-key="${failedChildKey}"]`);
-      // A previously read failure gets the same quiet treatment as a root chat.
       expect(await failedChild.getByRole("img", { name: "Failed" }).count()).toBe(0);
       await expect.poll(() => childRows.getByRole("img", { name: "Active run" }).count()).toBe(1);
 
@@ -200,7 +263,6 @@ suite.define(() => {
       await captureUiProof(suite, page, "child-sessions-run-state-precedence.png");
 
       const tree = page.locator(`[data-session-tree="${parentKey}"]`);
-      // A personal pin moves the whole session tree, children included, into Pinned.
       expect(await tree.locator("xpath=ancestor::nav").count()).toBe(0);
       expect(await tree.count()).toBe(1);
       expect(
@@ -275,7 +337,6 @@ suite.define(() => {
       },
       sessionKey: "agent:main:main",
     });
-    // Control UI confirms in-app; a native dialog here would be a regression.
     const nativeDialogs: string[] = [];
     page.on("dialog", (dialog) => {
       nativeDialogs.push(dialog.message());
@@ -296,7 +357,6 @@ suite.define(() => {
       await row.waitFor({ state: "visible", timeout: 10_000 });
 
       const openSessionMenu = async () => {
-        // Keep dismissal setup independent of hover while the sidebar expands.
         await row.locator(".sidebar-recent-session__link").focus();
         await page.keyboard.press("Shift+F10");
         await page
@@ -349,8 +409,6 @@ suite.define(() => {
         expect(await hiddenActionCounts()).toEqual(before);
       };
 
-      // Keyboard collapse bypasses the menu's outside-pointer handler. The shell
-      // must explicitly unmount it before the session panel becomes display:none.
       await openSessionMenu();
       const beforeKeyboardCollapse = await hiddenActionCounts();
       await page.keyboard.press("ControlOrMeta+B");
@@ -361,7 +419,6 @@ suite.define(() => {
       await sidebarToggle.click();
       await expect.poll(() => sidebar.locator(".sidebar-shell").isVisible()).toBe(true);
 
-      // The visible desktop control follows the same focus handoff contract.
       await openSessionMenu();
       await sidebar.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
       await expectDesktopCollapsed();
@@ -369,8 +426,6 @@ suite.define(() => {
       await sidebarToggle.click();
       await expect.poll(() => sidebar.locator(".sidebar-shell").isVisible()).toBe(true);
 
-      // Crossing into drawer layout hides the desktop sidebar without toggling
-      // persisted collapse state, so resize owns this dismissal and focus move.
       await openSessionMenu();
       const beforeNarrowTransition = await hiddenActionCounts();
       await page.setViewportSize({ height: 900, width: 900 });
@@ -387,8 +442,6 @@ suite.define(() => {
         .poll(() => shellNav.evaluate((element) => element.getBoundingClientRect().left))
         .toBe(0);
 
-      // Leaving an open drawer must close its fixed menu and clear the drawer
-      // before the same sidebar moves back into the desktop navigation slot.
       await openSessionMenu();
       const beforeWideTransition = await hiddenActionCounts();
       await page.setViewportSize({ height: 900, width: 1280 });
@@ -398,7 +451,6 @@ suite.define(() => {
       await expect.poll(() => sessionMenu.count()).toBe(0);
       await expectHiddenShortcutsInert(beforeWideTransition);
 
-      // Returning to drawer layout must not resurrect the prior open drawer.
       await page.setViewportSize({ height: 900, width: 900 });
       await expectDrawerClosed();
       await expect.poll(() => sessionMenu.count()).toBe(0);
@@ -575,7 +627,6 @@ suite.define(() => {
         sessionRow(otherSessionKeys[0], "Other A", Date.parse("2026-07-01T15:59:00.000Z")),
         sessionRow(otherSessionKeys[1], "Other B", Date.parse("2026-07-01T15:58:00.000Z")),
       ]);
-      // Reconnect descriptors and roster reads must observe the same Gateway-owned rows.
       await gateway.setSessionsListResponse(refreshedResponse);
       await gateway.deferNext("sessions.list", rosterPreviewMatch);
       const reconnectPreviewCount = (await gateway.getRequests("sessions.list", rosterPreviewMatch))
@@ -588,7 +639,6 @@ suite.define(() => {
         })
         .toBeGreaterThan(reconnectPreviewCount);
       await sidebarRow.waitFor({ state: "visible" });
-      // A replacement client retires membership; only the fresh route descriptor is ready.
       expect(await sidebarRows.count()).toBe(1);
       for (const otherKey of otherSessionKeys) {
         expect(
@@ -664,7 +714,6 @@ suite.define(() => {
       );
       await gateway.deferNext("sessions.subscribe");
       await gateway.deferNext("sessions.list", rosterPreviewMatch);
-      // Capture after disconnect so late requests from the old client cannot satisfy this wait.
       const reconnectPreviewCount = (await gateway.getRequests("sessions.list", rosterPreviewMatch))
         .length;
       await gateway.setOnline(true);
@@ -699,6 +748,43 @@ suite.define(() => {
     } finally {
       await context.close();
     }
+  });
+
+  it("reorders personal pins but nests an existing child dropped on a pinned chat", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const target = sessionRow("agent:main:dashboard:target", "Target", 4);
+        const first = sessionRow("agent:main:dashboard:first", "First", 3);
+        const child = sessionRow("agent:main:dashboard:child", "Child", 2, {
+          parentSessionKey: first.key,
+        });
+        const other = sessionRow("agent:main:dashboard:other", "Other", 1);
+        await seedPersonalSessionPins(page, [target.key]);
+        const gateway = await installMockGateway(page, {
+          sessions: [target, { ...first, childSessions: [child.key] }, child, other],
+          sessionKey: child.key,
+          sessionInfo: child,
+        });
+        const row = (key: string) =>
+          page.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
+        const pins = page.locator('[data-session-section="pinned"] .sidebar-recent-session');
+        const order = () =>
+          pins.evaluateAll((rows) =>
+            rows.map((element) => element.getAttribute("data-session-key")),
+          );
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, child.key));
+        await row(other.key).dragTo(row(target.key), { targetPosition: { x: 40, y: 3 } });
+        await expect.poll(order).toEqual([other.key, target.key]);
+        await row(target.key).dragTo(row(other.key), { targetPosition: { x: 40, y: 14 } });
+        await expect.poll(order).toEqual([target.key, other.key]);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+        await row(child.key).dragTo(row(other.key));
+        await expect
+          .poll(async () => (await gateway.getRequests("sessions.patch")).map((r) => r.params))
+          .toEqual([expect.objectContaining({ key: child.key, sidebarParentKey: other.key })]);
+      },
+    );
   });
 
   it("lists a personal pin once in Pinned and presents its pin state", async () => {
@@ -748,7 +834,6 @@ suite.define(() => {
         })
         .toBe(true);
 
-      // Unpinning returns the row to the ordinary list without patching the shared row.
       const patchCount = (await gateway.getRequests("sessions.patch")).length;
       await pin.click();
       await expect.poll(() => pinnedSection.count()).toBe(0);
@@ -757,6 +842,42 @@ suite.define(() => {
     } finally {
       await context.close();
     }
+  });
+
+  it("unpins a conversation moved from Pinned through the group menu", async () => {
+    const key = "agent:main:release-checklist";
+    await withSessionPage(
+      suite,
+      async (page) => {
+        await seedPersonalSessionPins(page, ["agent:main:notes", key]);
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessionGroups: ["Planning"],
+          sessions: [
+            sessionRow(key, "Release checklist", 3),
+            sessionRow("agent:main:notes", "Team notes", 2),
+            sessionRow("agent:main:review", "Design review", 1, { category: "Planning" }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const pinned = page.locator('[data-session-section="pinned"]');
+        const planning = page.locator('[data-session-section="category:Planning"]');
+        const label = "Release checklist";
+        await pinned.getByText(label, { exact: true }).click({ button: "right" });
+        await openSessionMenuSubmenu(page, "Move to group");
+        await page.getByRole("menuitemradio", { name: "Planning", exact: true }).click();
+        await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: "Planning" });
+        await page
+          .getByRole("menuitemradio", { name: "Planning", exact: true })
+          .waitFor({ state: "hidden" });
+        await captureUiProof(suite, page, "group-menu-result.png");
+        await expect.poll(() => pinned.getByText(label, { exact: true }).count()).toBe(0);
+        await planning.getByText(label, { exact: true }).waitFor();
+        await pinned.getByText("Team notes", { exact: true }).waitFor();
+      },
+      { viewport: { width: 1280, height: 800 } },
+      "group-menu-move.webm",
+    );
   });
 
   it("personally pins a session dropped on the Pinned section without changing its group", async () => {
@@ -785,6 +906,7 @@ suite.define(() => {
         "chat.metadata",
         "chat.startup",
         "sessions.groups.list",
+        "sessions.groups.create",
         "sessions.groups.put",
         "sessions.patch",
       ],
@@ -804,8 +926,6 @@ suite.define(() => {
       if (!pinnedBox) {
         throw new Error("expected the pinned row to be laid out");
       }
-      // The drop slot is decided by which half of the row the pointer is in, so
-      // aim below its midpoint instead of the default centre landing on the edge.
       await researchGroup
         .locator('.sidebar-recent-session[data-session-key="agent:main:candidate"]')
         .dragTo(pinnedEntry, {
@@ -888,8 +1008,6 @@ suite.define(() => {
       await expect
         .poll(() => page.locator(".sidebar-recent-session").count(), { timeout: 15_000 })
         .toBeGreaterThan(0);
-      // Add work metadata only after first layout so the WebKit overlap
-      // regression still exercises in-place row growth.
       const listRequests = (await gateway.getRequests("sessions.list", rosterMatch)).length;
       await gateway.setSessionsListResponse(sessionsListResponse(rows(true)));
       await gateway.emitGatewayEvent("sessions.changed", {
@@ -899,21 +1017,16 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("sessions.list", rosterMatch)).length)
         .toBeGreaterThan(listRequests);
-      const codingToggle = page.locator(
-        '[data-session-section="work"] .sidebar-session-group-toggle',
+      const namesLocator = page.locator(
+        '[data-session-section="ungrouped"] .sidebar-recent-session__name',
       );
-      await codingToggle.waitFor({ state: "visible" });
-      await expect.poll(() => codingToggle.getAttribute("aria-expanded")).toBe("false");
-      await codingToggle.click();
-      const namesLocator = page.locator(".sidebar-recent-session__name");
       await expect
         .poll(() => trimmedTextContents(namesLocator))
-        .toContain("clawdbot ⎇ wt-1 · …0357");
+        .toContain("clawdbot · wt-1 · …0357");
 
-      // Names and subtitles never show raw node ids or raw agent keys.
       const names = await trimmedTextContents(page.locator(".sidebar-recent-session__name"));
       expect(names).toContain("New session");
-      expect(names).toContain("clawdbot ⎇ wt-1 · …0357");
+      expect(names).toContain("clawdbot · wt-1 · …0357");
       expect(names).toContain("node-mcp-debug-…8b2e");
       const subtitles = await trimmedTextContents(
         page.locator(".sidebar-recent-session__subtitle"),
@@ -924,7 +1037,6 @@ suite.define(() => {
         expect(text).not.toContain("agent:main:");
       }
 
-      // Sections must lay out below the rows above them, not paint over them.
       const overlaps = () =>
         page.evaluate(() => {
           const rects = [
@@ -947,6 +1059,83 @@ suite.define(() => {
           return bad;
         });
       await expect.poll(overlaps).toBe(0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  it("keeps both paging buttons still while hidden activity changes", async () => {
+    const context = await suite.browser.newContext({
+      viewport: { width: 1440, height: 1600 },
+      serviceWorkers: "block",
+    });
+    try {
+      const page = await context.newPage();
+      const key = "agent:main:status-34";
+      const rows = (busy: boolean, attention = busy) =>
+        Array.from({ length: 35 }, (_, i) => ({
+          ...sessionRow(`agent:main:status-${i}`, `Status ${i}`, 100 - i),
+          ...(i === 0 ? { category: "Planning" } : {}),
+          ...(busy && i === 34 ? { yieldWaitReasons: ["background-command"] } : {}),
+          ...(attention && i === 33
+            ? {
+                status: "failed",
+                lastRunError: "Fixture failed",
+                agentStatus: { note: "Review", attention: "key", expiresAt: Date.now() + 120000 },
+              }
+            : {}),
+        }));
+      const gateway = await installMockGateway(page, {
+        sessionKey: "agent:main:main",
+        methodResponses: { "sessions.list": sessionsListResponse(rows(false)) },
+      });
+      await page.goto(`${suite.server.baseUrl}chat`);
+      const other = page.locator('[data-session-section="ungrouped"]');
+      const more = other.getByRole("button", { name: "Show more", exact: true });
+      const less = other.getByRole("button", { name: "Collapse", exact: true });
+      const setActivity = async (busy: boolean, attention = busy) => {
+        await gateway.setSessionsListResponse(sessionsListResponse(rows(busy, attention)));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          reason: "update",
+          sessionKey: key,
+          agentId: "main",
+        });
+      };
+      const toggle = other.locator(".sidebar-session-group-toggle");
+      await toggle.click();
+      const spinner = other.locator(".sidebar-session-group-status .sidebar-session-group-running");
+      await setActivity(true, false);
+      await spinner.waitFor();
+      await setActivity(false);
+      await spinner.waitFor({ state: "detached" });
+      expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+      await toggle.click();
+      await more.click();
+      await less.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      const boxes = () => Promise.all([more.boundingBox(), less.boundingBox()]);
+      const before = await boxes();
+      for (const busy of [true, false]) {
+        await setActivity(busy);
+        for (const kind of ["running", "attention"]) {
+          await more
+            .locator(`.sidebar-session-group-${kind}`)
+            .waitFor({ state: busy ? "visible" : "hidden" });
+        }
+        expect(await boxes()).toEqual(before);
+      }
+      await setActivity(true);
+      await more.locator(".sidebar-session-group-running").waitFor();
+      await gateway.setOnline(false);
+      await waitForControlUiGatewayReconnecting(page);
+      await expect.poll(() => more.getAttribute("aria-description")).toBeNull();
+      expect(await more.isVisible()).toBe(true);
+      expect(await more.locator(".sidebar-session-group-running").isVisible()).toBe(false);
+      expect(await more.locator(".sidebar-session-group-attention").isVisible()).toBe(false);
+      await gateway.setOnline(true);
+      await waitForControlUiGatewayReady(page);
+      await more.locator(".sidebar-session-group-running").waitFor();
+      await more.locator(".sidebar-session-group-attention").waitFor();
     } finally {
       await context.close();
     }
@@ -978,10 +1167,14 @@ suite.define(() => {
     });
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator('[data-session-section="work"] .sidebar-session-group-toggle').click();
+      await page
+        .locator('[data-session-section="ungrouped"] [data-session-key="agent:main:work-0"]')
+        .waitFor();
+      expect(await page.locator('[data-session-section="work"]').count()).toBe(0);
       const loadMore = page
         .locator('[data-session-section="ungrouped"]')
         .getByRole("button", { name: "Show more" });
+      await loadMore.waitFor({ state: "visible" });
       const viewport = page.locator(".sidebar-shell__body");
       for (let pageIndex = 0; pageIndex < 3 && (await loadMore.isVisible()); pageIndex += 1) {
         const before = await viewport.evaluate((element) => element.scrollHeight);
@@ -995,14 +1188,12 @@ suite.define(() => {
         page.locator('.sidebar-recent-session[data-session-key="agent:main:chat-29"]'),
       );
       await viewport.evaluate((element) => element.scrollTo(0, 0));
-      // Coding follows the chat list, so reveal its row through the real viewport.
       await revealSidebarTarget(
         viewport,
         page.locator('.sidebar-recent-session[data-session-key="agent:main:work-0"]'),
       );
       await captureUiProof(suite, page, "short-window-session-sections.png");
 
-      // Sections must stack below each other, not paint over the rows above.
       const overlaps = await page.evaluate(() => {
         const rects = [
           ...document.querySelectorAll(".sidebar-recent-session, .sidebar-recent-sessions__head"),
@@ -1025,8 +1216,6 @@ suite.define(() => {
       });
       expect(overlaps).toBe(0);
 
-      // The squeeze regression compressed sections into the viewport with no
-      // overflow; a healthy sidebar body is taller than its viewport and scrolls.
       const scroll = await page.evaluate(() => {
         const list = document.querySelector(".sidebar-shell__body");
         if (!list) {

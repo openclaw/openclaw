@@ -1,5 +1,5 @@
 import { AssistantMessageEventStream, type Message, type Model } from "openclaw/plugin-sdk/llm";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   consumeGoogleGenerateContentStream,
   type GoogleStreamChunk,
@@ -7,12 +7,12 @@ import {
 import { createResponsesAssistantOutput } from "../../packages/ai/src/providers/openai-responses-shared.js";
 import { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
 import { processResponsesStream } from "../../packages/ai/src/transports/openai-responses-stream-internal.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { copyReplyPayloadMetadata, getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { isAudioPayload } from "../auto-reply/reply/agent-runner-helpers.js";
 import { createBlockReplyPipeline } from "../auto-reply/reply/block-reply-pipeline.js";
 import { createBlockReplyDeliveryHandler } from "../auto-reply/reply/reply-delivery.js";
-import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
+import * as replyDirectives from "../auto-reply/reply/reply-directives.js";
 import { createReplyToModeFilterForChannel } from "../auto-reply/reply/reply-threading.js";
 import { createTypingSignaler } from "../auto-reply/reply/typing-mode.js";
 import { createTypingController } from "../auto-reply/reply/typing.js";
@@ -30,6 +30,7 @@ import {
 } from "./embedded-agent-subscribe.e2e-harness.js";
 import { resolveManagedStreamMediaUrls } from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import { createStreamingReplyResolver } from "./embedded-agent-subscribe.handlers.messages.stream.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -252,6 +253,46 @@ function emitText(
   });
 }
 
+it.each(["", "\nReady", " is literal"])(
+  "prepares a split tagged silent final with suffix %j",
+  async (suffix) => {
+    const partials: string[] = [];
+    const blocks: string[] = [];
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: "tagged-final",
+      onPartialReply: (payload) => {
+        partials.push(payload.text ?? "");
+      },
+      onBlockReply: (payload) => {
+        blocks.push(payload.text ?? "");
+      },
+    });
+    onTestFinished(() => subscription.unsubscribe());
+    emit({ type: "message_start", message: textMessage("") });
+    let text = "";
+    for (const delta of [
+      "<think>Already sent.</think><fi",
+      "nal>NO_",
+      "REPLY",
+      suffix,
+      "</fi",
+      "nal>",
+    ]) {
+      text += delta;
+      emitText(emit, "text_delta", text, { delta });
+      await subscription.waitForPendingEvents();
+    }
+    emitText(emit, "text_end", text);
+    emit({ type: "message_end", message: textMessage(text) });
+    await subscription.waitForPendingEvents();
+    const expected = suffix === " is literal" ? "NO_REPLY is literal" : suffix.trim();
+    expect(partials.filter(Boolean)).not.toContain("NO_");
+    expect(partials.filter(Boolean)).not.toContain("NO_REPLY");
+    expect(partials.at(-1) ?? "").toBe(expected);
+    expect(blocks.join("")).toBe(expected);
+  },
+);
+
 const replacementChunks = [
   "The current value is one for this item. Continue. ",
   "Keep this sentence unchanged. Retain each result. ",
@@ -281,7 +322,7 @@ it.each([...blockDirectiveCases, ...inlineDirectiveCases, prefixCorrection])(
       ...("terminalText" in scenario ? [] : [nextParagraph]),
       ...(hasAudio ? [`MEDIA:${audioUrl}`] : []),
     ];
-    const beforeEnd = createDeferred();
+    const beforeEnd = createTestCheckpoint();
     const releaseTerminal = createDeferred();
     async function* googleEvents() {
       for (const text of chunks) {
@@ -305,11 +346,7 @@ it.each([...blockDirectiveCases, ...inlineDirectiveCases, prefixCorrection])(
     });
     const settled = Promise.all([producing, running]);
     try {
-      await awaitGateBeforeSettlement(
-        beforeEnd.promise,
-        settled,
-        "transport ended before the pre-terminal checkpoint",
-      );
+      await beforeEnd.waitBefore(settled, "transport ended before the pre-terminal checkpoint");
       expect(delivered.length).toBeGreaterThan(0);
       const beforeTerminalCount = delivered.length;
       if ("terminalText" in scenario) {
@@ -543,7 +580,7 @@ function resolveReplyFrames(frames: readonly { text: string; delta?: string }[],
   });
 }
 const literalVoice = "`[[audio_as_voice]]`";
-const reclassifiedVoice = parseReplyDirectives(literalVoice + "`");
+const reclassifiedVoice = replyDirectives.parseReplyDirectives(literalVoice + "`");
 it("keeps raw XML and directive ownership canonical across replacements", () => {
   const xmlText = "<tool_call>{}</tool_call>Visible\n";
   const frames = [
@@ -572,7 +609,7 @@ it.each([
   const frames = chunks.filter(Boolean).map((delta) => ({ text: (text += delta), delta }));
   const started = performance.now();
   const results = resolveReplyFrames(frames);
-  expect(results.at(-1)?.text).toBe(parseReplyDirectives(text).text);
+  expect(results.at(-1)?.text).toBe(replyDirectives.parseReplyDirectives(text).text);
   expect(performance.now() - started).toBeLessThan(1_000);
 });
 it("streams a long reply-tagged answer without a quadratic slowdown", () => {
@@ -584,11 +621,12 @@ it("streams a long reply-tagged answer without a quadratic slowdown", () => {
     onPartialReply: (payload) => void partials.push(payload),
   });
   emit({ type: "message_start", message: textMessage("") });
-  const started = performance.now();
+  using parse = vi.spyOn(replyDirectives, "parseReplyDirectives");
   for (let end = 40; end - 40 < text.length; end += 40) {
     emitText(emit, "text_delta", text.slice(0, end), { delta: text.slice(end - 40, end) });
   }
   emitText(emit, "text_end", text);
-  expect(performance.now() - started).toBeLessThan(1_000);
   expect(partials.at(-1)?.text).toBe(`Intro.\n\n${body}`);
+  const parsedChars = parse.mock.calls.reduce((sum, [source]) => sum + source.length, 0);
+  expect(parsedChars).toBeLessThan(text.length * 8);
 });

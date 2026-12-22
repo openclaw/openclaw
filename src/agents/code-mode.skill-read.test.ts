@@ -18,12 +18,14 @@ import {
   createCanonicalFixtureSkill,
   createFixtureSkillEntry,
 } from "../skills/test-support/test-helpers.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import { resolveCodeModeSkills } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
   createCodeModeTools,
+  hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
@@ -34,6 +36,7 @@ import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 import { clearToolSearchCatalog, createToolSearchCatalogRef } from "./tool-search-catalog.js";
 import { createCronTool } from "./tools/cron-tool.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
+import { createProgressCardTool } from "./tools/progress-card-tool.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -394,6 +397,45 @@ it("keeps tool schemas stable across run catalogs", () => {
   expect(serializeRun("second", "lookup")).toBe(serializeRun("first", "exec"));
 });
 
+it("keeps shell guidance off when a client owns the exec binding", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([createStubTool("exec")]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const shell = entries.find((entry) => entry.name === "exec")!;
+  expect(hasCallableCodeModeShell(entries)).toBe(true);
+  const shadowed = [...entries, { ...shell, id: "client:exec", source: "client" as const }];
+  expect(hasCallableCodeModeShell(shadowed)).toBe(false);
+  expect(buildCodeModeCatalogPrompt(ctx, shadowed)).not.toContain("Use the shell tool");
+});
+
+it("only recommends skill helpers for callable OpenClaw bindings", () => {
+  const { ctx, catalogRef } = createCatalogCodeModeHarness([
+    createStubTool("skills_search"),
+    createStubTool("skills_read"),
+  ]);
+  onTestFinished(() => clearToolSearchCatalog(ctx));
+  const entries = catalogRef.current!.entries;
+  const search = entries.find((entry) => entry.name === "skills_search")!;
+  const render = () => buildCodeModeCatalogPrompt(ctx, entries);
+  const first = render();
+  expect(first).toContain("await skills.list()");
+  expect(first).toContain("await skills.read(name)");
+  markAgentToolExecutionUnavailable(search.tool);
+  expect(render()).not.toContain("await skills.search(");
+  expect(render()).not.toContain("await skills.list()");
+  expect(render()).toContain("await skills.read(name)");
+  const shadow = buildCodeModeCatalogPrompt(ctx, [
+    ...entries,
+    {
+      ...entries.find((entry) => entry.name === "skills_read")!,
+      id: "client:skills_read",
+      source: "client",
+    },
+  ]);
+  expect(shadow).not.toContain("await skills.read(name)");
+  expect(shadow).toContain("- skills_read ");
+});
+
 it("keeps core signatures visible when the catalog overflows", () => {
   const targets = createOpenClawCodingTools({
     config: { tools: { codeMode: true, exec: { mode: "full" } } },
@@ -445,12 +487,15 @@ it("keeps core signatures visible when the catalog overflows", () => {
   expect(render()).not.toContain("For multiline commands");
 });
 
-it("keeps the admitted native scheduler visible in a crowded catalog", () => {
+it.each([
+  { name: "native scheduler", create: createCronTool },
+  { name: "progress card", create: createProgressCardTool },
+])("keeps the admitted $name visible in a crowded catalog", ({ create }) => {
   const fillers = Array.from({ length: 150 }, (_, i) => {
     const tool = createStubTool(`a_${i}_${"x".repeat(44)}`);
     return { ...tool, outputSchema: tool.parameters };
   });
-  const scheduler = createCronTool();
+  const scheduler = create();
   const pluginTool = { ...scheduler };
   setPluginToolMeta(pluginTool, { pluginId: "fixture", optional: false });
   for (const candidate of [scheduler, pluginTool, undefined]) {
@@ -472,7 +517,6 @@ it("keeps the admitted native scheduler visible in a crowded catalog", () => {
       const firstFiller = index.indexOf("\n- a_");
       const schedulerRow = index.indexOf(`\n- ${scheduler.name} `);
       expect(firstFiller).toBeGreaterThan(0);
-      // A short plugin row can still fit at the end. Only the admitted core tool is pinned.
       expect(schedulerRow >= 0 && schedulerRow < firstFiller).toBe(candidate === scheduler);
       if (!candidate) {
         expect(schedulerRow).toBe(-1);

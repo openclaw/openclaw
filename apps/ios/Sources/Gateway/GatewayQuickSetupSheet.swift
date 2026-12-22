@@ -184,6 +184,7 @@ struct GatewayQuickSetupSheet: View {
             Text(title)
                 .font(OpenClawType.subhead)
         }
+        .tint(OpenClawBrand.switchOn)
         .contentShape(Rectangle())
         .overlay {
             Button {

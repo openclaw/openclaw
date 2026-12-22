@@ -23,7 +23,6 @@ import {
   uiSessionEventMatches,
 } from "../../lib/sessions/session-key.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
-import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { ChatPaneReactions } from "./chat-pane-reactions.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import {
@@ -45,8 +44,6 @@ const TYPING_DRAFT_EXIT_MS = 300;
 const TYPING_PREVIEW_INTERVAL_MS = 250;
 
 export abstract class ChatPaneSharing extends ChatPaneReactions {
-  // The existing actor/timer owner also owns this bounded presentation cache.
-  // Every mutation below refreshes it; reconnect, route, and teardown clear it.
   private readonly typingActiveIds = new Set<string>();
   private typingRequestTimer?: number;
   private typingRequestSentAt?: number;
@@ -64,7 +61,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       if (event && !uiConversationMatches(state, sessionKey, event.key, event.agentId, agentId)) {
         continue;
       }
-      // A fresh slot fences reads started before the change; the roster stays until its reload.
       states.set(cacheKey, {
         loading: false,
         sessionId: current.sessionId,
@@ -97,15 +93,15 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     ) {
       return;
     }
-    this.sessionSharingHydrationTargets.set(cacheKey, sessionId);
-    // Only this generation's roster stays visible until its reload replaces it.
-    const states = new Map(this.collaboration.sharingStates);
-    if (states.get(cacheKey)?.sessionId !== sessionId && states.delete(cacheKey)) {
+    const current = this.collaboration.sharingStates.get(cacheKey);
+    if (current && current.sessionId !== sessionId) {
+      const states = new Map(this.collaboration.sharingStates);
+      states.delete(cacheKey);
       this.collaboration.sharingStates = states;
     }
-    // Selecting a new generation under the same key must supersede an older
-    // in-flight read. loadSessionSharing owns the connection and instance guards.
-    void this.loadSessionSharing(session, true);
+    if (!this.sessionDetailsDeferred) {
+      void this.loadSessionSharing(session, true);
+    }
   }
 
   protected sessionSuggestionChatProps(
@@ -119,7 +115,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       sessionSuggestions:
         multiIdentity ||
         (this.state && selectedChatSessionRow(this.state)?.invitedAccess === "suggest")
-          ? this.collaboration.suggestions
+          ? this.visibleSessionSuggestions
           : [],
       onCloseSessionSuggestion: (id: string) => {
         this.collaboration.liveResolutions = new Map(this.collaboration.liveResolutions).set(
@@ -129,7 +125,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       },
       sessionSuggestionLiveResolutions: this.collaboration.liveResolutions,
       sessionSuggestionRole: this.collaboration.role,
-      sessionSuggestionBusyIds: this.collaboration.busyIds,
+      sessionSuggestionBusyIds: this.collaboration.resolutions,
       sessionSuggestionsArchived: archived,
       canResolveSessionSuggestions:
         canWrite && isGatewayMethodAdvertised(snapshot, "session.suggestions.resolve") === true,
@@ -159,13 +155,20 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     return hasMultiplePresenceIdentities(this.presence.snapshot);
   }
 
+  protected get visibleSessionSuggestions(): SessionSuggestion[] {
+    const { suggestions, resolutions } = this.collaboration;
+    return resolutions.size
+      ? suggestions.filter((row) => !resolutions.get(row.id)?.hideRow)
+      : suggestions;
+  }
+
   protected resetSessionSuggestions(): void {
     this.sessionSuggestionsRequestVersion += 1;
     this.sessionSuggestionsRefreshQueued = false;
     this.collaboration.suggestions = [];
     this.collaboration.liveResolutions = new Map();
     this.collaboration.role = undefined;
-    this.collaboration.busyIds = new Set();
+    this.collaboration.resolutions = new Map();
     this.collaboration.addOperation = undefined;
     this.collaboration.editOperation = undefined;
   }
@@ -215,8 +218,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     const targetSignature = this.sessionSuggestionTargetSignature;
     const scope = this.captureConnectionScope();
     const row = scope ? selectedChatSessionRow(scope.state) : undefined;
-    // Solo dormancy intentionally hides persisted rows too; when a second identity
-    // returns, the presence transition below triggers a fresh authoritative list.
     if (
       !scope ||
       !row ||
@@ -299,8 +300,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
         (item) => item.id !== event.suggestion.id,
       );
     }
-    this.collaboration.busyIds.delete(event.suggestion.id);
-    this.collaboration.busyIds = new Set(this.collaboration.busyIds);
     if (shouldRefresh) {
       void this.refreshSessionSuggestions();
     }
@@ -325,7 +324,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
             ? "chat.mentions.unsupported"
             : "chat.sessionSuggestions.attachmentsUnsupported",
         ),
-        EXPECTED_CHAT_REFUSAL,
       );
       return;
     }
@@ -369,11 +367,12 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
   protected async resolveCurrentSessionSuggestion(
     suggestion: SessionSuggestion,
     resolution: SessionSuggestionResolution,
+    beforeHide?: (composer: HTMLTextAreaElement | null) => void,
   ): Promise<void> {
     const scope = this.captureConnectionScope();
     if (
       !scope ||
-      this.collaboration.busyIds.has(suggestion.id) ||
+      this.collaboration.resolutions.has(suggestion.id) ||
       (resolution === "edit" && this.collaboration.editOperation !== undefined) ||
       !this.suggestionMatchesCurrentSession(suggestion)
     ) {
@@ -384,7 +383,12 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     }
     const sessionKey = scope.state.sessionKey;
     const targetSignature = this.sessionSuggestionTargetSignature;
+    const selfId = this.context.gateway.snapshot.selfUser?.id;
+    const operation = {
+      hideRow: resolution === "dismiss" && Boolean(selfId) && selfId !== suggestion.author.id,
+    };
     const isCurrentTarget = () =>
+      this.collaboration.resolutions.get(suggestion.id) === operation &&
       this.isConnectionScopeCurrent(scope) &&
       scope.state.sessionKey === sessionKey &&
       this.sessionSuggestionTargetSignature === targetSignature;
@@ -399,15 +403,17 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
     if (editOperation) {
       this.collaboration.editOperation = editOperation;
     }
-    this.collaboration.busyIds = new Set(this.collaboration.busyIds).add(suggestion.id);
+    const composer = getChatComposerState(this.presentationId);
+    if (operation.hideRow) {
+      beforeHide?.(composer.composerTextarea);
+    }
+    this.collaboration.resolutions = new Map(this.collaboration.resolutions).set(
+      suggestion.id,
+      operation,
+    );
     if (resolution === "edit") {
       scope.state.handleChatDraftChange(suggestion.text, []);
-      // The native pane hands focus to the composer renderer after publishing the draft.
-      queueMicrotask(() =>
-        focusComposerInput(getChatComposerState(this.presentationId).composerTextarea, {
-          preventScroll: true,
-        }),
-      );
+      queueMicrotask(() => focusComposerInput(composer.composerTextarea, { preventScroll: true }));
     }
     try {
       const result = await scope.client.request<{ suggestion: SessionSuggestion }>(
@@ -421,6 +427,10 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       );
       if (!isCurrentTarget()) {
         return;
+      }
+      if (operation.hideRow && this.sessionSuggestionsRefreshPromise) {
+        this.sessionSuggestionsRequestVersion += 1;
+        void this.refreshSessionSuggestions();
       }
       const remaining = this.collaboration.suggestions.filter((item) => item.id !== suggestion.id);
       this.collaboration.suggestions =
@@ -450,8 +460,8 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
         if (this.collaboration.editOperation === editOperation) {
           this.collaboration.editOperation = undefined;
         }
-        this.collaboration.busyIds.delete(suggestion.id);
-        this.collaboration.busyIds = new Set(this.collaboration.busyIds);
+        this.collaboration.resolutions.delete(suggestion.id);
+        this.collaboration.resolutions = new Map(this.collaboration.resolutions);
       }
     }
   }
@@ -533,7 +543,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       ...(event.preview ? { preview: event.preview, cursor: event.cursor } : {}),
     };
     this.typingActiveIds.add(event.actor.id);
-    // Updating a Map entry preserves its arrival order and the two preview slots.
     this.typingActors.set(event.actor.id, actor);
     const advance = () => {
       if (this.typingActors.get(event.actor.id) !== actor) {
@@ -543,10 +552,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
       const remaining = idleDeadline - Date.now();
       if (!actor.preview || remaining <= 0) {
         this.removeTypingActor(event.actor.id);
-        // Native timers run separate tasks. Retire every already-due peer before
-        // projecting, rather than promoting expired previews and rendering once
-        // per callback during a busy-room expiry burst. Renewed peers keep their
-        // new deadlines. Stop, send, and session cleanup still settle immediately.
         const retireBefore = Date.now();
         for (const [id, peer] of this.typingActors) {
           if (peer.retireAt <= retireBefore) {
@@ -554,12 +559,7 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
           }
         }
       } else {
-        // Keep one cancellable timer for active, draft, and exit phases. The
-        // animation finishes inside the idle limit, even after a delayed timer.
         if (!actor.paused) {
-          // Timers for the same input burst fire as separate tasks. Retire all
-          // already-idle active peers before projecting the bounded overflow,
-          // rather than shifting its avatar sample once per expired peer.
           for (const id of this.typingActiveIds) {
             const peer = this.typingActors.get(id);
             if (
@@ -614,7 +614,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
 
   private refreshTypingPresentation(): void {
     const views: ChatTypingActorView[] = [];
-    // The first two actors retain the original preview slots and draft lifecycle.
     for (const [id, actor] of this.typingActors) {
       views.push({
         id,
@@ -628,8 +627,6 @@ export abstract class ChatPaneSharing extends ChatPaneReactions {
         break;
       }
     }
-    // Overflow is a projection of active typing only. Paused previews retain
-    // their own timers but never keep the shared row or its avatars alive.
     let activeOverflow = 0;
     for (const id of this.typingActiveIds) {
       if (id === views[0]?.id || id === views[1]?.id) {

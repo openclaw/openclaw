@@ -25,7 +25,11 @@ describe("worker placement session admission", () => {
       const finishCleanup = createDeferredCore();
       const controller = new AbortController();
       const terminalError = new Error(`dispatch ${outcome}`);
-      const request = { ...REQUEST, deviceId: "node-one" };
+      const request = {
+        ...REQUEST,
+        deviceId: "node-one",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      };
       const dispatch = vi.fn<DispatchService["dispatch"]>(
         async (current, _report, _authorize, signal) => {
           const active = {
@@ -58,7 +62,7 @@ describe("worker placement session admission", () => {
       const remote = coordinated.dispatch({
         ...request,
         sessionId: "remote",
-        executionMode: "remote-exec",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
       });
       const otherDevice = coordinated.dispatch({
         ...request,
@@ -104,6 +108,25 @@ describe("worker placement session admission", () => {
     await expect(
       coordinated.waitForInitialPlacement(PROVISIONING_PLACEMENT, AbortSignal.abort()),
     ).rejects.toThrow();
+  });
+
+  it.each([
+    { sessionKey: "agent:main:other" },
+    { agentId: "other" },
+    { executionMode: "remote-exec" as const },
+  ])("refuses to join setup with a different identity: %j", async (identity) => {
+    const gate = createOperationGate(ACTIVE_PLACEMENT);
+    const coordinated = createCoordinatedService({ dispatch: gate.run });
+    const dispatch = coordinated.dispatch(REQUEST);
+    try {
+      await gate.entered;
+      await expect(
+        coordinated.waitForInitialPlacement({ ...ACTIVE_PLACEMENT, ...identity }),
+      ).rejects.toThrow("no matching live dispatch owner");
+    } finally {
+      gate.release();
+      await dispatch;
+    }
   });
 
   it("joins same-session recovery before acknowledging a targeted pass", async () => {

@@ -88,6 +88,12 @@ export type WorkboardSessionsBoardRead = {
   people?: SessionPerson[];
   warning?: string;
 };
+export type WorkboardSessionsBoardMoveResult = WorkboardSessionsBoardRead & {
+  placement?: Pick<
+    WorkboardSessionsBoardRead["sessions"][number],
+    "key" | "sessionId" | "columnId" | "source" | "reason"
+  >;
+};
 
 export function createDefaultWorkboardSessionsBoardSpec(
   scope?: unknown,
@@ -238,7 +244,6 @@ function normalizeColumn(value: unknown) {
   };
 }
 
-/** Hidden keys outlive their sessions, so the list is capped rather than left to grow. */
 const MAX_HIDDEN_SESSIONS = 500;
 
 const SCOPE_KEYS = [
@@ -322,7 +327,6 @@ function normalizeScope(value: unknown) {
 
 const SPEC_KEYS = ["columns", "scope", "agentSessionKey"];
 
-/** Shared validation for durable specifications, agent tools, and the board editor. */
 export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSessionsBoardSpec {
   const input = record(value, "sessions board specification", [...SPEC_KEYS, "instructions"]);
   if (!Array.isArray(input.columns) || input.columns.length < 2 || input.columns.length > 12) {
@@ -344,7 +348,6 @@ export function normalizeWorkboardSessionsBoardSpec(value: unknown): WorkboardSe
   };
 }
 
-/** Full scope replacement remains available; board controls change only their own fields. */
 export function patchWorkboardSessionsBoardSpec(
   current: WorkboardSessionsBoardSpec,
   value: unknown,
@@ -370,7 +373,6 @@ export function patchWorkboardSessionsBoardSpec(
       text(hideSessionKey, "hidden session key", 1),
     ];
   }
-  // Merge in the existing write transaction, not against the snapshot from when the editor opened.
   return normalizeWorkboardSessionsBoardSpec({
     ...current,
     ...patch,

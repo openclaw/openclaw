@@ -27,7 +27,6 @@ export const streamSimpleOpenAICompletions: StreamFunction<
   const clampedReasoning = options?.reasoning
     ? clampThinkingLevel(model, options.reasoning)
     : undefined;
-  // Host session streams attach selection intent without changing the public provider options.
   const completionsOptions = options as OpenAIThinkingProvenanceOptions | undefined;
 
   const providerOptions = {
@@ -38,5 +37,5 @@ export const streamSimpleOpenAICompletions: StreamFunction<
     openclawThinkingExplicit:
       completionsOptions?.openclawThinkingExplicit ?? options?.reasoning !== undefined,
   } satisfies OpenAIThinkingProvenanceOptions;
-  return streamOpenAICompletions(model, context, providerOptions);
+  return streamOpenAICompletionsRequest(model, context, providerOptions, "simple");
 };

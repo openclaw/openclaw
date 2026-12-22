@@ -10,7 +10,13 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
-import { maybeGenerateSessionTitle } from "./dashboard-session-title.js";
+import {
+  maybeGenerateDashboardSessionTitle,
+  maybeGenerateSessionTitle,
+} from "./dashboard-session-title.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { runChatSendWithStorage } from "./server-methods/chat-send-storage.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 
 const generate = vi.hoisted(() => vi.fn());
 // mock-isolation: Supply inference results without loading model runtimes; title persistence uses the real memory actor.
@@ -22,7 +28,10 @@ const cfg: OpenClawConfig = {
   agents: { entries: { main: {} }, defaults: { model: { primary: "openai/gpt-5.5" } } },
 };
 const env = { OPENCLAW_STATE_DIR: "/synthetic/dashboard-title" };
-afterEach(() => memorySessionActorOwners.reset());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  memorySessionActorOwners.reset();
+});
 
 async function fixture() {
   const sessionKey = "agent:main:dashboard:incognito-title";
@@ -36,10 +45,13 @@ async function fixture() {
   return {
     scope,
     title: () => owner.readSession(sessionKey, authority)?.entry?.displayName,
-    generate: () =>
+    generate: (openingReply?: Promise<string>) =>
       withPluginMetadataSnapshotScope(
         createPluginMetadataSnapshotFixture(),
-        () => maybeGenerateSessionTitle(params),
+        () =>
+          openingReply
+            ? maybeGenerateDashboardSessionTitle({ ...params, openingReply })
+            : maybeGenerateSessionTitle(params),
         { config: cfg, trustConfigIdentity: true },
       ),
   };
@@ -52,7 +64,6 @@ it("titles an unbound memory session and commits without session SQL", async () 
   try {
     expect(await target.generate()).toBe(true);
     expect(target.title()).toBe("Workspace planning");
-    // Metadata snapshot preparation may read global plugin policy, never session storage.
     expect(sql.queries.filter(isSessionEntryDataSql)).toEqual([]);
   } finally {
     sql.restore();
@@ -80,3 +91,52 @@ it("keeps a user title saved while automatic title inference is running", async 
     await settled;
   }
 });
+
+it.each([false, true])(
+  "retains incognito storage through naming after dispatch cleanup (joined: %s)",
+  async (joined) => {
+    const target = await fixture();
+    const entered = createDeferred();
+    const resume = createDeferred<string>();
+    generate.mockImplementation(() => {
+      entered.resolve();
+      return resume.promise;
+    });
+    vi.stubEnv("OPENCLAW_STATE_DIR", env.OPENCLAW_STATE_DIR);
+    const params = { sessionKey: target.scope.sessionKey };
+    let pending: Promise<boolean> | undefined;
+    await runChatSendWithStorage(
+      {
+        req: { type: "req", id: "title", method: "chat.send", params },
+        params,
+        client: null,
+        respond: vi.fn(),
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        isWebchatConnect: () => true,
+      },
+      async (storage) => {
+        storage?.retain();
+        const prior = createDeferred<boolean>();
+        if (joined) {
+          void sessionTitleRequests.run(
+            { ...target.scope, sessionId: "title" },
+            () => prior.promise,
+          );
+        }
+        pending = target.generate(Promise.resolve("Plan a workspace layout"));
+        storage?.trackTitle(pending);
+        if (joined) {
+          storage?.release();
+          prior.resolve(false);
+        }
+        await awaitGateBeforeSettlement(entered.promise, pending, "title inference was skipped");
+        if (!joined) {
+          storage?.release();
+        }
+      },
+    );
+    resume.resolve("Workspace layout");
+    expect(await pending).toBe(true);
+    expect(target.title()).toBe("Workspace layout");
+  },
+);

@@ -38,7 +38,6 @@ export function resolveModelProviderCapabilities(params: {
   const loginOptions = listProviderLoginOptions(loginChoices);
   for (const choice of resolveManifestProviderAuthChoices(lookup)) {
     const provider = resolveProvider(choice.providerId);
-    // Setup descriptors also include tools and media-only services, not just model accounts.
     if (!modelProviders.has(provider) || !supportsSetupTextInference(choice.onboardingScopes)) {
       continue;
     }
@@ -47,6 +46,8 @@ export function resolveModelProviderCapabilities(params: {
     const quickApiKeySetup = apiKeySupported && supportsSetupManualSecret(choice);
     const quickApiKeyGroupLabel =
       current?.quickApiKeyGroupLabel ?? (quickApiKeySetup ? choice.groupLabel : undefined);
+    const quickApiKeyLabel =
+      current?.quickApiKeyLabel ?? (quickApiKeySetup ? choice.choiceLabel : undefined);
     const groupId = current?.groupId ?? choice.groupId?.trim();
     const providerLoginOptions = loginOptions.filter(
       (option) => resolveProvider(option.brandId) === provider,
@@ -56,6 +57,7 @@ export function resolveModelProviderCapabilities(params: {
       apiKeySupported: current?.apiKeySupported === true || apiKeySupported,
       quickApiKeySetup: current?.quickApiKeySetup === true || quickApiKeySetup,
       ...(quickApiKeyGroupLabel ? { quickApiKeyGroupLabel } : {}),
+      ...(quickApiKeyLabel ? { quickApiKeyLabel } : {}),
       ...(groupId ? { groupId } : {}),
       ...(current?.featured || choice.onboardingFeatured === true ? { featured: true } : {}),
       ...(providerLoginOptions.length > 0 ? { loginOptions: providerLoginOptions } : {}),

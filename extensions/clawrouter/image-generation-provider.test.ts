@@ -8,11 +8,10 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { acquireTestPortBlock, useIsolatedStateGuard } from "openclaw/plugin-sdk/test-env";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./index.js";
 
 const MODEL = "openai/gpt-image-2.5-flare";
-// A valid 1x1 PNG, independent of the adapter's parser.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=",
   "base64",
@@ -129,7 +128,6 @@ describe("registered ClawRouter image generation over HTTP", () => {
         if (resultLength) {
           response.setHeader("Content-Length", resultLength);
         }
-        // Exercise the real streaming byte cap, not a false Content-Length alone.
         response.end(resultLength ? Buffer.alloc(resultLength) : PNG);
       } else {
         response.statusCode = 404;
@@ -196,7 +194,6 @@ describe("registered ClawRouter image generation over HTTP", () => {
         prompt: "Synthetic blue square",
         modelOverride: "clawrouter/" + MODEL,
         autoProviderFallback: false,
-        timeoutMs: 2000,
         ...overrides,
       },
       {
@@ -206,8 +203,6 @@ describe("registered ClawRouter image generation over HTTP", () => {
         log: { warn() {} },
       },
     );
-  // Generation can settle before the held response arrives (for example, its deadline expires during
-  // pre-dispatch work); surface that settlement instead of waiting for a response that never comes.
   const awaitHeld = async (held: Promise<ServerResponse>, pending: Promise<unknown>) => {
     const first = await Promise.race([
       held,
@@ -401,11 +396,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
     },
   );
 
-  it("rejects unsupported models before network dispatch", async () => {
+  it("lets the key's live catalog answer for a model outside it", async () => {
     await expect(generate({ modelOverride: "clawrouter/openai/gpt-image-2" })).rejects.toThrow(
-      /Unsupported ClawRouter image model/,
+      /catalog/,
     );
-    expect(calls).toHaveLength(0);
+    expect(calls.map((call) => call.url)).toEqual(["/v1/catalog"]);
   });
 
   it("requires an edit offer and rejects streaming before purchase", async () => {
@@ -499,10 +494,13 @@ describe("registered ClawRouter image generation over HTTP", () => {
     ["/v1/images/edits", false],
     ["/v1/images/edits", true],
   ] as const)("releases held %s (deadline=%s) without retry", async (path, deadline) => {
+    const deadlineMs = 500;
     if (deadline) {
-      // Warm auth/catalog before spending the existing 500 ms body deadline.
-      await generate();
-      calls.length = 0;
+      // Keep real loopback I/O, but start spending the deadline only once the body is held.
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
     }
     holdPath = path;
     inventory = catalog(MODEL, path === "/v1/images/edits");
@@ -513,7 +511,7 @@ describe("registered ClawRouter image generation over HTTP", () => {
     onHeld = held.resolve;
     const controller = new AbortController();
     const pending = generate({
-      ...(deadline ? { timeoutMs: 500 } : { signal: controller.signal }),
+      ...(deadline ? { timeoutMs: deadlineMs } : { signal: controller.signal }),
       ...(path === "/v1/images/edits"
         ? { inputImages: [{ buffer: PNG, mimeType: "image/png" }] }
         : {}),
@@ -521,7 +519,11 @@ describe("registered ClawRouter image generation over HTTP", () => {
     const settled = pending.catch(() => undefined);
     const response = await awaitHeld(held.promise, pending);
     const closed = once(response, "close");
-    if (!deadline) {
+    if (deadline) {
+      await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+      expect(response.destroyed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    } else {
       controller.abort(new Error("synthetic caller cancelled"));
     }
     await expect(pending).rejects.toThrow(deadline ? /timeout|timed out|abort/i : /abort|cancel/i);
@@ -534,7 +536,6 @@ describe("registered ClawRouter image generation over HTTP", () => {
   });
 
   it("publishes only same-key entitled image modes through the registered catalog family", async () => {
-    // Catalog discovery uses a literal synthetic key; runtime tests above use a real profile binding.
     cfg.models!.providers!.clawrouter!.apiKey = "synthetic-router-key";
     const selected = captured.modelCatalogProviders.find((provider) =>
       provider.kinds.includes("image_generation"),

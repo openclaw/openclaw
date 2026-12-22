@@ -51,6 +51,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     status: { enabled: true, triggersEnabled: true, jobs: overrides.jobs?.length ?? 0 },
     jobs: [],
     error: null,
+    statusError: null,
     notice: null,
     busy: false,
     form: { ...DEFAULT_CRON_FORM },
@@ -62,6 +63,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     cloning: false,
     createOpen: false,
     activityOpen: false,
+    unresolvedJob: false,
     detailTab: "settings",
     channels: [],
     channelLabels: {},
@@ -80,17 +82,17 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     deliveryToSuggestions: [],
     failureAlertToSuggestions: [],
     accountSuggestions: [],
-    onDetailTabChange: () => undefined,
+    onOpenJobSettings: () => undefined,
     onCancelEdit: () => undefined,
     onFormChange: () => undefined,
     onRefresh: () => Promise.resolve(),
     onSubmit: () => undefined,
-    onSelectJob: () => undefined,
     onOpenCreate: () => undefined,
     onClosePanel: () => undefined,
     onClone: () => undefined,
     onToggle: () => undefined,
     onRun: () => undefined,
+    onApplyReviewOffer: () => undefined,
     onRemove: async () => undefined,
     onLoadMoreRuns: () => undefined,
     onRetryRuns: () => undefined,
@@ -147,7 +149,6 @@ const SENTENCE_FREQUENCY: Record<string, string> = {
   event: "event",
 };
 
-/** Chooses a schedule kind from the frequency menu. */
 export function chooseSchedule(root: Pick<ParentNode, "querySelector">, kind: string) {
   getElement(root, '[data-test-id="cron-schedule-frequency"]', HTMLElement).click();
   getElement(

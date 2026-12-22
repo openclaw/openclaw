@@ -1,7 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
-import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
-import { isRouteId, pluginTabLocation, pluginTabKey } from "../app-route-paths.ts";
+import { isRouteId, pluginTabLocation, pluginTabKey, routeIdFromPath } from "../app-route-paths.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import type { NativeGateway, NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
@@ -17,13 +16,20 @@ import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
+import { projectOwner } from "../lib/reactive/projection.ts";
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { HoverMarquee } from "../lib/solid/hover-marquee.tsx";
+import {
+  navigationDestination,
+  type NavigationDestination,
+} from "../plugins/navigation-sections.ts";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
-import { iconData, type IconName } from "./icon-data.ts";
+import { isIconName } from "./icon-data.ts";
 import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import { SidebarAttention } from "./sidebar-attention.tsx";
 import { formatSidebarBuildSubtitle } from "./sidebar-build-chip-format.ts";
+import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { GatewayIdentityPlaceholder } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus, gatewayStatusLabel } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -47,12 +53,24 @@ function readSidebarNativeGateway(host: AppSidebarRenderHost): NativeGateway | n
   return snapshot?.gateways.find((gateway) => gateway.id === snapshot.currentId) ?? null;
 }
 
-/**
- * The saved collapse choice. The page decides whether a sidebar shows at all, so a page
- * without one reads as collapsed; only this choice may expand or collapse the sidebar.
- */
 export function sidebarCollapsedByChoice(host: AppSidebarRenderHost): boolean {
   return host.navigationCollapsedByChoice ?? host.navigationCollapsed;
+}
+
+const sidebarMarqueeOptions = { loop: true, delay: 300, speed: 35 };
+function SidebarMenuTitle(props: { name: string }) {
+  return (
+    <span class="sidebar-agent-card__name">
+      <HoverMarquee
+        content={props.name}
+        class="sidebar-agent-card__name-text"
+        options={sidebarMarqueeOptions}
+      />
+      <span class="sidebar-agent-card__chevron" aria-hidden="true">
+        <Icon name="chevronsUpDown" />
+      </span>
+    </span>
+  );
 }
 
 export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Element {
@@ -83,7 +101,7 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
     host.sidebarSnapshot?.mode === "chip" && host.sidebarSnapshot.brand.agentId === cardAgentId()
       ? host.sidebarSnapshot.brand
       : null;
-  const menuUnread = createMemo(() => host.otherAgentsHaveUnread());
+  const menuUnread = createMemo(() => host.otherAgentsHaveUnread(cardAgents()));
   const cardName = createMemo(() => {
     const agent = cardAgent();
     return cached()?.name ?? (agent ? normalizeAgentLabel(agent, cardIdentity()) : "");
@@ -115,7 +133,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
     const avatarGateway = useAvatarGatewayContext();
     const avatar = () => {
       const url = avatarUrl();
-      // Keep the sidebar's canonical-route policy; the avatar owns image loading.
       return url?.startsWith("/") ? resolveTrustedAvatarUrl(url, avatarGateway().origin) : url;
     };
     const menuLabel = () =>
@@ -150,8 +167,6 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
             }}
             onPointerLeave={() => host.sidebarMenus.handleAgentMenuTriggerPointerLeave()}
             onPointerDown={(event: PointerEvent) => {
-              // The portaled menu has a hidden trigger; keep its outside-click
-              // handler from dismissing hover-open state before click can pin it.
               event.stopPropagation();
             }}
             onClick={(event) => {
@@ -187,16 +202,7 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
               ) : null}
             </span>
             <span class="sidebar-agent-card__text">
-              <span class="sidebar-agent-card__name">
-                <HoverMarquee
-                  content={cardName()}
-                  class="sidebar-agent-card__name-text"
-                  options={{ loop: true, delay: 300, speed: 35 }}
-                />
-                <span class="sidebar-agent-card__chevron" aria-hidden="true">
-                  <Icon name="chevronsUpDown" />
-                </span>
-              </span>
+              <SidebarMenuTitle name={cardName()} />
               {environment() ? (
                 <span class="sidebar-agent-card__subtitle-row">
                   <span class="control-ui-environment-pill">{environment()?.label}</span>
@@ -220,22 +226,17 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
 
 export function readSidebarBrandPresentation(host: AppSidebarRenderHost) {
   const config = host.sessionDataContext?.config.current;
-  const chip = host.activeChipAgent();
+  const { agent, identity } = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : {};
   const branding = host.sessionDataContext?.theme.branding ?? currentThemeBranding();
   return {
-    agentId: host.sidebarAgentsMode === "chip" ? chip.agent?.id : undefined,
-    textAvatar:
-      host.sidebarAgentsMode === "chip" && chip.agent
-        ? resolveAgentTextAvatar(chip.agent, chip.identity)
-        : undefined,
-    name:
-      host.sidebarAgentsMode === "chip" && chip.agent
-        ? normalizeAgentLabel(chip.agent, chip.identity)
-        : readSidebarNativeGateway(host)?.name.trim() || branding.brandName,
-    avatar:
-      host.sidebarAgentsMode === "chip" && chip.agent
-        ? resolveAgentAvatarUrl(chip.agent, chip.identity)
-        : (config?.assistantIdentity.avatar ?? null),
+    agentId: agent?.id,
+    textAvatar: agent ? resolveAgentTextAvatar(agent, identity) : undefined,
+    name: agent
+      ? normalizeAgentLabel(agent, identity)
+      : readSidebarNativeGateway(host)?.name.trim() || branding.brandName,
+    avatar: agent
+      ? resolveAgentAvatarUrl(agent, identity)
+      : (config?.assistantIdentity.avatar ?? null),
     icon: branding.brandIcon,
     iconUrl: branding.artwork?.icons?.[branding.brandIcon]?.url,
     environment: config?.environment?.label ?? null,
@@ -318,16 +319,7 @@ function renderSidebarWorkspaceHeader(host: AppSidebarRenderHost): SolidJSX.Elem
           </span>
         )}
         <span class="sidebar-agent-card__text">
-          <span class="sidebar-agent-card__name">
-            <HoverMarquee
-              content={name()}
-              class="sidebar-agent-card__name-text"
-              options={{ loop: true, delay: 300, speed: 35 }}
-            />
-            <span class="sidebar-agent-card__chevron" aria-hidden="true">
-              <Icon name="chevronsUpDown" />
-            </span>
-          </span>
+          <SidebarMenuTitle name={name()} />
           {host.sessionDataContext?.config.current.environment ? (
             <span class="control-ui-environment-pill">
               {host.sessionDataContext.config.current.environment.label}
@@ -365,8 +357,19 @@ export function SidebarNewSessionAction(props: {
 
 export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.Element {
   const context = useApplication();
+  const railCreatePresented = createMemo<boolean>(
+    (previous) => host.newSessionInRail && (host.navigationVisible || previous === true),
+  );
   const profileGateway = projectGateway(context.gateway);
   const home = () => host.visibleHomeSession(host.expandedAgentId());
+  const homeIsPage = () =>
+    host.activeRouteId === "chat" &&
+    areUiSessionKeysEquivalent(host.getRouteSessionKey(), host.selectedAgentMainSessionKey());
+  const homeDock = projectOwner(
+    context.assistantDock,
+    (dock) => dock.homeOpen,
+    (previous, next) => previous === next,
+  );
   const connectionStatus = () => host.connectionStatus;
   const selfUser = createMemo(() => {
     profileGateway.read();
@@ -385,21 +388,25 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   const buildSubtitle = () => formatSidebarBuildSubtitle(CONTROL_UI_BUILD_INFO);
   const gatewayPrimaryTag = () => (gateway()?.isPrimary ? t("nav.gateway.primaryTag") : null);
   const identityMenuLabel = () => t("profilePage.identity.menuButtonLabel", { name: selfLabel() });
+  const connected = () => host.gatewayStatus?.kind === "connected";
   const statusLabel = () =>
-    host.gatewayStatus?.kind && (host.gatewayStatus.kind !== "connected" || host.connectionRecovery)
+    host.gatewayStatus?.kind && (!connected() || host.connectionRecovery)
       ? gatewayStatusLabel(host.gatewayStatus.kind, host.gatewayStatus.queuedCount)
       : connectionStatus()
         ? t(`connection.${connectionStatus()}`)
         : null;
   const identityDetail = () => {
     const status = statusLabel();
+    if (status) {
+      return status;
+    }
     const selectedGateway = gateway();
-    return (
-      status ??
-      (selectedGateway
-        ? `${selectedGateway.name}${gatewayPrimaryTag() ? `, ${gatewayPrimaryTag()}` : ""}`
-        : buildSubtitle())
-    );
+    const detail = selectedGateway
+      ? `${selectedGateway.name}${gatewayPrimaryTag() ? `, ${gatewayPrimaryTag()}` : ""}`
+      : buildSubtitle();
+    return connected()
+      ? [detail, gatewayStatusLabel("connected")].filter(Boolean).join(", ")
+      : detail;
   };
   const identityLabel = () =>
     identityDetail() ? `${identityMenuLabel()}: ${identityDetail()}` : identityMenuLabel();
@@ -413,8 +420,8 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
     () => ({
       kind: flagKind(),
       transition: host.connectionFlagVisible,
-      hover: hovered(),
-      focus: focused(),
+      hover: !connected() && hovered(),
+      focus: !connected() && focused(),
       footerControlsOverlap: host.footerControlsOverlap,
     }),
     (request, previous) => {
@@ -422,7 +429,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
         setFlagOpen(false);
         return;
       }
-      // Measure only new open requests, not exits held open by another input.
       if (
         previous &&
         request.kind === previous.kind &&
@@ -434,7 +440,6 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
       }
       const anchor = identityAnchor.getBoundingClientRect();
       const { width, height } = flag.getBoundingClientRect();
-      // The hidden flag has a box; anchor its resting rect without the slide transform.
       const overlaps = request.footerControlsOverlap?.({
         left: anchor.right,
         right: anchor.right + width,
@@ -464,7 +469,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
             <Icon name="search" />
           </button>
         </openclaw-tooltip>
-        <Show when={host.newSessionInRail}>
+        <Show when={railCreatePresented()}>
           <SidebarNewSessionAction host={host} class="sidebar-rail__button sidebar-new-session" />
         </Show>
         <openclaw-tooltip>
@@ -478,6 +483,8 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
             type="button"
             class="sidebar-brand__icon sidebar-footer-bar__home"
             aria-label={t("assistantPanel.toggle")}
+            aria-current={homeIsPage() ? "page" : undefined}
+            aria-pressed={homeDock.read() ? "true" : "false"}
             disabled={!isHomePanelAvailable(host.sessionDataContext?.gateway)}
             onClick={(event) => {
               window.dispatchEvent(new CustomEvent(HOME_PANEL_TOGGLE_EVENT));
@@ -536,7 +543,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
           class="sidebar-identity-card"
           aria-haspopup="menu"
           aria-expanded={host.sidebarMenus.identityMenuPosition !== null ? "true" : "false"}
-          title={flagOpen() ? "" : (statusLabel() ?? "")}
+          title={flagOpen() || connected() ? "" : (statusLabel() ?? "")}
           data-connection-status={connectionStatus() ?? (host.connected ? "connected" : undefined)}
           aria-label={identityLabel()}
           onClick={(event) => host.sidebarMenus.toggleIdentityMenu(event.currentTarget)}
@@ -554,7 +561,7 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
             <HoverMarquee
               content={selfLabel()}
               class="sidebar-identity-card__name"
-              options={{ loop: true, delay: 300, speed: 35 }}
+              options={sidebarMarqueeOptions}
             />
             {gateway() ? (
               <span class="sidebar-identity-card__gateway" aria-hidden="true">
@@ -580,9 +587,64 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   );
 }
 
-export function renderAppSidebarPluginTab(
+export function sidebarNavigationDestinations(host: AppSidebarRenderHost): NavigationDestination[] {
+  const live: NavigationDestination[] = host.pluginNavigation().map(navigationDestination);
+  const saved = host.sidebarSnapshot ?? host.sidebarPluginSnapshot;
+  if (!saved) {
+    return live;
+  }
+  const registered = new Set(live.map((item) => item.key));
+  return live.concat(
+    saved.plugins.filter(
+      (item): item is typeof item & NavigationDestination =>
+        Boolean(item.href) && !registered.has(item.key),
+    ),
+  );
+}
+
+export function renderAppSidebarPluginEntry(
   host: AppSidebarRenderHost,
-  tab: () => GatewayControlUiPluginTab,
+  key: string,
+  readTab: () => SidebarPluginTab | undefined,
+  section: () => boolean,
+  current: (key: string, section: boolean) => boolean,
+  triggerRef?: (element: HTMLAnchorElement) => void,
+): SolidJSX.Element {
+  const tab = () => {
+    const cached = readTab();
+    return cached && !host.pluginNavigation().some((item) => item.key === key) ? cached : undefined;
+  };
+  const tabEntry = createMemo(tab, { equals: (a, b) => Boolean(a) === Boolean(b) });
+  return (
+    <Show
+      when={tabEntry()}
+      keyed
+      fallback={
+        <openclaw-plugin-contributions
+          prop:kind={"navigation"}
+          prop:navigationKey={key}
+          prop:navigationChildren={false}
+          prop:navigationSection={section()}
+          prop:navigationMenus={host.sidebarMenus}
+        />
+      }
+    >
+      {(initialTab) =>
+        renderAppSidebarPluginTab(
+          host,
+          () => tab() ?? initialTab,
+          () => current(key, section()),
+          triggerRef,
+        )
+      }
+    </Show>
+  );
+}
+
+function renderAppSidebarPluginTab(
+  host: AppSidebarRenderHost,
+  tab: () => SidebarPluginTab,
+  navigationCurrent: () => boolean,
   triggerRef?: (element: HTMLAnchorElement) => void,
 ): SolidJSX.Element {
   const routeId = createMemo(() => {
@@ -590,15 +652,22 @@ export function renderAppSidebarPluginTab(
     const route = placement?.startsWith("route:") ? placement.slice("route:".length) : "";
     return isRouteId(route) ? route : null;
   });
-  const location = createMemo(() => pluginTabLocation(tab(), host.basePath));
+  const location = createMemo(() => {
+    const href = tab().href;
+    if (!href) {
+      return pluginTabLocation(tab(), host.basePath);
+    }
+    const { pathname, search, hash } = new URL(href, window.location.href);
+    return { pathname, search, hash };
+  });
   const iconName = createMemo(() => {
     const icon = tab().icon;
-    return icon && Object.hasOwn(iconData, icon)
-      ? (icon as IconName) // SAFETY: The preceding own-key guard admits only keys of iconData.
-      : "plug";
+    return isIconName(icon) ? icon : "plug";
   });
   const active = () =>
-    host.activeRouteId === "plugin" && host.activePluginTabId === pluginTabKey(tab());
+    tab().href
+      ? navigationCurrent()
+      : host.activeRouteId === "plugin" && host.activePluginTabId === pluginTabKey(tab());
   const link = (
     <SidebarNavLink
       ref={triggerRef}
@@ -606,7 +675,13 @@ export function renderAppSidebarPluginTab(
       icon={<Icon name={iconName()} filled={active()} />}
       label={tab().label}
       active={active()}
-      onNavigate={() => host.onNavigate?.("plugin", location())}
+      onNavigate={() => {
+        const target = location();
+        host.onNavigate?.(
+          (tab().href && routeIdFromPath(target.pathname, host.basePath)) || "plugin",
+          target,
+        );
+      }}
     />
   );
   return (

@@ -38,7 +38,6 @@ function boundSystemContext(value: string | undefined, maxChars: number): string
 }
 
 export function createPluginSystemContextLimiter(logger: HookRunnerOptions["logger"]) {
-  // Bounded process-local diagnostics; an evicted session may warn again.
   const systemContextWarnings = createDedupeCache({ ttlMs: 0, maxSize: 4_096 });
   return (
     next: PluginHookBeforePromptBuildResult,

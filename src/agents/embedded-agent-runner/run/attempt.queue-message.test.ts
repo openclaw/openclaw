@@ -151,7 +151,9 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
     customTools: [
       {
         ...createStubTool("hold"),
-        execute: async () => {
+        interruptible: true,
+        execute: async (_id, _params, signal) => {
+          signal?.addEventListener("abort", () => release.resolve(), { once: true });
           started.resolve();
           await release.promise;
           return { content: [{ type: "text", text: "Tool complete" }], details: {} };
@@ -165,6 +167,7 @@ it("keeps a steer through a long tool and delivers it at the next model boundary
   const accepted = vi.fn();
   const waiting = observe(
     steerActiveSessionWithOptionalDeliveryWait(session, "Pending correction", {
+      steeringTiming: "after-tool",
       waitForTranscriptCommit: true,
       onQueueAccepted: accepted,
     }),
@@ -221,7 +224,7 @@ it.each([
       undefined,
       undefined,
       undefined,
-      closed.signal,
+      { closedSignal: closed.signal, withdrawnYieldMail: [] },
     ),
   );
   await vi.advanceTimersByTimeAsync(0);
@@ -663,7 +666,6 @@ it.each(["claim", "text", "image"] as const)(
         );
       }
       expect(steer).toHaveBeenCalledTimes(kind === "claim" ? 0 : 1);
-      // A later permitted answer must still consume the original pending question.
       await steerActiveSessionWithOptionalDeliveryWait(
         session,
         "Continue",
@@ -681,3 +683,40 @@ it.each(["claim", "text", "image"] as const)(
     }
   },
 );
+
+it("does not consume a recording as a plain text answer to a pending question", async () => {
+  const sessionKey = "agent:main:question-recording";
+  const abort = new AbortController();
+  const pending = runAgentHarnessGatewayQuestion({
+    questions: [
+      { id: "answer", header: "Answer", question: "Continue?", isSecret: true, options: [] },
+    ],
+    sessionKey,
+    timeoutMs: 60000,
+    signal: abort.signal,
+    gatewayCall: vi.fn<AgentHarnessQuestionGatewayCall>(),
+    delivery: { onBlockReply: vi.fn(async () => undefined) },
+  });
+  const steer = vi.fn<Session["steer"]>(async () => undefined);
+  const media = [
+    { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+  ];
+  const options = { isInboundUserMessage: true, media };
+  try {
+    await expect(
+      claimEmbeddedPendingUserInputAnswer("Listen to this", options, sessionKey),
+    ).resolves.toBe(false);
+    await steerActiveSessionWithOptionalDeliveryWait(
+      { steer, subscribe: () => () => {} },
+      "Listen to this",
+      options,
+      sessionKey,
+    );
+    expect(steer).toHaveBeenCalledOnce();
+    expect(steer.mock.calls[0]?.[3]).toBe(media);
+    await expect(pending).resolves.toMatchObject({ status: "cancelled" });
+  } finally {
+    abort.abort();
+    await pending;
+  }
+});

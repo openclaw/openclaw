@@ -1,4 +1,3 @@
-// Session-route ownership is static manifest metadata; no config fields are retired.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 
 type LegacyConfigRule = {

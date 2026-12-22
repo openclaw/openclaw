@@ -2,6 +2,7 @@
 
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModelAuthStatusProvider } from "../../api/types.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -31,6 +32,21 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("keeps the focused catalog search when a configured provider appears", () => {
+    const initial = props({ cards: [], providerQuery: "openai" });
+    const container = mount(initial);
+    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    search.focus();
+    search.value = "Anthropic";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+
+    mount({ ...initial, cards: [card()] }, container);
+
+    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
+    expect(current?.value).toBe("Anthropic");
+    expect(document.activeElement).toBe(current);
+  });
+
   it("keeps the request summary separate from supplied error detail", () => {
     const container = mount(props({ error: "Synthetic provider refusal" }));
     const alert = container.querySelector('[role="alert"]')!;
@@ -193,7 +209,6 @@ describe("renderModelProviders", () => {
     selectSegment(fast, "on");
     expect(onFastModeChange).toHaveBeenCalledWith(true);
     selectSegment(fast, "ultrafast");
-    // Reselecting a saved value must not rewrite it.
     expect(onFastModeChange).toHaveBeenCalledTimes(1);
     mount(
       {
@@ -223,7 +238,7 @@ describe("renderModelProviders", () => {
 
   it.each([
     ["unavailable", "Models unavailable"],
-    ["auth-rejected", "Credentials rejected"],
+    ["auth-rejected", "Can’t access the provider’s model list"],
   ] as const)("shows %s discovery on an unconnected provider", (catalogStatus, label) => {
     const container = mount(
       props({
@@ -260,7 +275,6 @@ describe("renderModelProviders", () => {
     const failure = "Couldn’t load models from acp-opencode, openai. Try again.";
     const alert = (container: HTMLElement) =>
       container.querySelector('.model-providers__catalog-progress[role="alert"]');
-    // Providers that failed discovery still get a row; none is connected on a fresh install.
     const unconnected = card({ apiKey: undefined, modelCount: 0, availableModelCount: 0 });
     const view = (cards: ModelProviderCard[], primary: string) =>
       mount(
@@ -275,14 +289,12 @@ describe("renderModelProviders", () => {
       );
     const fresh = view([unconnected], "");
     const configured = view([unconnected], "openai/gpt-5.5");
-    // Saved credentials with no default yet: the listing failure is why nothing works.
     const signedIn = view(
       [card({ profiles: [{ profileId: "a", type: "oauth", status: "ok" }] })],
       "",
     );
     await waitForFast(() => expect(alert(configured)?.textContent).toContain(failure));
     await waitForFast(() => expect(alert(signedIn)?.textContent).toContain(failure));
-    // All settled the same way; only the fresh install keeps quiet.
     expect(alert(fresh)).toBeNull();
   });
 
@@ -472,7 +484,6 @@ describe("renderModelProviders", () => {
     expect(
       provider?.querySelector<HTMLInputElement>(".model-providers__inline-form input")?.disabled,
     ).toBe(true);
-    // The open form stands in for the button that opened it.
     expect(button(provider!, "Replace")).toBeUndefined();
     expect(button(provider!, "Remove saved access")?.disabled).toBe(true);
     expect(
@@ -659,13 +670,31 @@ describe("renderModelProviders", () => {
     expect(container.querySelector(".model-providers__defaults")).toBeNull();
     button(catalog!, "Connect")?.click();
     expect(onCatalogConnect).toHaveBeenCalledWith("openai");
-    // Connected: the catalog moves below as "Add a provider" and marks the provider in use.
     mount(props({ catalogProviders: [openai] }), container);
     expect(container.querySelector(".model-providers__defaults")).not.toBeNull();
     const later = container.querySelector("[data-models-catalog]");
     expect(text(later)).toContain(t("modelProviders.catalog.title"));
     const openaiRow = later?.querySelector('[data-models-catalog-provider="openai"] p');
     expect(text(openaiRow ?? null)).toContain("Connected");
+
+    const other = { profileId: "openai:other", type: "api_key", status: "static" } as const;
+    const showAccounts = (kind: "missing" | "api-key", status: "missing" | "static") => {
+      const provider = card({
+        auth: { kind },
+        profiles: [other, { ...other, profileId: "openai:key", status }],
+        catalogStatus: "auth-rejected",
+      });
+      mount(props({ catalogProviders: [openai], cards: [provider] }), container);
+    };
+    const summary = () =>
+      text(container.querySelector('[data-models-catalog-provider="openai"] p'));
+    showAccounts("missing", "missing");
+    expect(summary()).not.toContain("Connected");
+    expect(text(container.querySelector('[data-provider-id="openai"]'))).toContain("Test access");
+    showAccounts("api-key", "missing");
+    expect(summary()).toContain("Connected");
+    showAccounts("missing", "static");
+    expect(summary()).toContain("Connected");
   });
 
   it.each([true])(
@@ -689,9 +718,8 @@ describe("renderModelProviders", () => {
       );
 
       const provider = container.querySelector('[data-provider-id="openai"]');
-      expect(text(provider)).toContain("Credentials rejected");
+      expect(text(provider)).toContain("Can’t access the provider’s model list");
       expect(text(provider)).not.toContain("Signed in");
-      // The outcome is card-wide, so no single account takes the blame or the credit.
       expect(text(container.querySelector(".model-providers__profile-status"))).toBe("");
     },
   );
@@ -719,7 +747,7 @@ describe("renderModelProviders", () => {
     summary("anthropic").click();
     flush();
     expect(detail("anthropic")).toBeNull();
-    expect(text(summary("anthropic"))).toContain("Credentials rejected");
+    expect(text(summary("anthropic"))).toContain("Can’t access the provider’s model list");
   });
 
   it("does not invent config key provenance when auth status is unavailable", () => {
@@ -731,7 +759,6 @@ describe("renderModelProviders", () => {
 
     const provider = expand(container).querySelector('[data-provider-id="openai"]');
     expect(text(provider)).not.toContain("API key set in config");
-    // Models are available, so the provider works with credentials OpenClaw does not hold.
     expect(text(provider)).toContain("Account access managed outside OpenClaw");
   });
 
@@ -916,16 +943,27 @@ describe("renderModelProviders", () => {
       }),
     );
     button(expand(container), "Test access")!.click();
-    expect(onProbe).toHaveBeenCalledWith("openai", ["anthropic", "claude-cli"]);
+    expect(onProbe).toHaveBeenCalledWith("openai", "OpenAI", ["anthropic", "claude-cli"]);
   });
 
   it("keeps the key editor focused while typing and uses the original config key for mutations", () => {
     const onSaveKey = vi.fn();
+    const owner: ModelAuthStatusProvider = {
+      provider: "openai",
+      displayName: "OpenAI",
+      status: "static",
+      apiKey: { source: "config" },
+      profiles: [
+        { profileId: "openai:manual", type: "api_key", status: "static", displayName: "Studio" },
+      ],
+    };
     let viewProps = props({
+      authStatus: { ts: 1, providers: [owner] },
       cards: [
         card({
           configKey: "OpenAI",
-          apiKey: { source: "config" },
+          apiKey: owner.apiKey,
+          profiles: owner.profiles,
           configApiKeys: [{ key: "OpenAI", reference: false }],
         }),
       ],
@@ -945,6 +983,18 @@ describe("renderModelProviders", () => {
     const provider = container.querySelector('[data-provider-id="openai"]');
     expect(provider).not.toBeNull();
     const input = provider!.querySelector<HTMLInputElement>(".model-providers__inline-form input")!;
+    const choose = (label: string) => {
+      const select = provider!.querySelector<HTMLSelectElement>(
+        ".model-providers__inline-form select",
+      )!;
+      select.value = [...select.options].find((option) => option.text === label)!.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      flush();
+    };
+    expect(text(provider!.querySelector(".model-providers__inline-form select"))).toContain(
+      "Provider settings and Studio",
+    );
+    choose("Studio");
     input.focus();
     for (const value of ["replacement-1", "replacement-12"]) {
       input.value = value;
@@ -953,8 +1003,14 @@ describe("renderModelProviders", () => {
       expect(document.activeElement).toBe(input);
       expect(input.value).toBe(value);
     }
+    mount(
+      { ...viewProps, authStatus: { ts: 2, providers: [{ ...owner, profiles: [] }] } },
+      container,
+    );
+    expect(button(provider!, "Save")?.disabled).toBe(true);
+    choose("API key set in config");
     button(provider!, "Save")?.click();
-    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI");
+    expect(onSaveKey).toHaveBeenCalledWith("openai", "OpenAI", undefined);
   });
 
   it("removes every saved account and the config API key in one confirmed request", () => {
@@ -969,7 +1025,6 @@ describe("renderModelProviders", () => {
             logoutTargets: [{ provider: "openai-codex", profileIds: ["openai-codex:work"] }],
           }),
         ],
-        // Removal keeps defaults, so the confirmation names the ones this provider serves.
         configuredModels: [
           { id: "gpt-main", provider: "openai", name: "GPT Main", selectionRef: "main" },
         ],
@@ -986,7 +1041,6 @@ describe("renderModelProviders", () => {
       expect.objectContaining({
         cardId: "openai",
         defaultModels: "GPT Main, openai/gpt-backup",
-        // A provider-wide sign-out keeps config keys, so the key needs its own API-key target.
         removeTargets: [
           { provider: "openai-codex" },
           { provider: "OpenAI", credentialType: "api_key" },
@@ -1017,7 +1071,7 @@ describe("renderModelProviders", () => {
     );
     const setKey = button(expand(container), "Replace");
     expect(setKey?.disabled).toBe(true);
-    expect(setKey?.title).toContain("current sign-in method");
+    expect(setKey?.title).toBe("This provider isn’t set up to use an API key.");
   });
 });
 

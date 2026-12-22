@@ -155,11 +155,12 @@ it("shows nested array counts and explicitly sampled heterogeneous shapes", asyn
 });
 
 it("releases an automatic save when a tiny model budget cannot expose its identity", async () => {
-  const { ctx, run } = createResultsHarness({ codeMode: { maxOutputBytes: 1024 } }, 1024);
-  const output = await run(
+  const { ctx, execute } = createResultsHarness({ codeMode: { maxOutputBytes: 1024 } }, 300);
+  const response = await execute(
     'text("progress".repeat(1000)); return Array.from({length:180},(_,id) => ({id,amount:4}));',
   );
-  expectUnretained(output, "Not retained: reference exceeds output budget");
+  expectUnretained(resultDetails(response), "Not retained: reference exceeds output budget");
+  expect(resultText(response)).toContain("Not retained: reference exceeds output budget");
   const ordinary = codeModeRunner(
     createCodeModeTools({ ...ctx, modelContextWindowTokens: undefined }),
   );

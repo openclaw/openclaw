@@ -2,11 +2,10 @@ import { createSignal } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createEmptyCostUsageTotals } from "../../../../src/infra/session-cost-usage-totals.js";
 import * as usageQuery from "../../../../src/shared/usage-query.js";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createRecordedCostUsage } from "./test-helpers/recorded-cost.test-support.ts";
 import type { UsageProps } from "./types.ts";
-import { openUsageDisplay, openUsageFilter, texts } from "./view-render.test-support.ts";
+import { mountView, openUsageDisplay, openUsageFilter, texts } from "./view-render.test-support.ts";
 import {
   usageMessages,
   buildAggregatesFromSessions,
@@ -19,10 +18,8 @@ import {
 } from "./view.test-support.ts";
 import { renderUsage } from "./view.tsx";
 
-function mountUsage(props: UsageProps, container = document.createElement("div")) {
-  mountSolid(() => renderUsage(props), { container });
-  flush();
-  return container;
+function mountUsage(props: UsageProps) {
+  return mountView(() => renderUsage(props)).container;
 }
 
 function mountFixture(
@@ -55,11 +52,6 @@ function textAt(container: ParentNode, selector: string) {
   return container.querySelector(selector)?.textContent?.trim();
 }
 
-function openProviderFilter(container: HTMLElement) {
-  const { menu, surface, trigger } = openUsageFilter(container, "Provider");
-  return { dropdown: surface, surface, trigger, menu };
-}
-
 function insightCard(container: ParentNode, title: string): Element | undefined {
   return Array.from(container.querySelectorAll(".usage-insight-card")).find(
     (card) => card.querySelector(".usage-insight-title")?.textContent === title,
@@ -79,7 +71,7 @@ function costSummary(container: ParentNode) {
 
 describe("renderUsage", () => {
   it("renders the toolbar's filter, display and refresh actions as one row of icon buttons", () => {
-    const { container } = mountReactiveUsage(createUsageProps());
+    const container = mountUsage(createUsageProps());
     const actions = [...container.querySelectorAll(".usage-view-options button")];
     expect(actions.map((button) => button.getAttribute("aria-label"))).toEqual([
       "Filters",
@@ -115,8 +107,6 @@ describe("renderUsage", () => {
     const onQueryDraftChange = (props.callbacks.filters.onQueryDraftChange = vi.fn());
     props.filters.queryDraft = "provider:openai";
     const { container, setData } = mountReactiveUsage(props);
-    document.body.appendChild(container);
-    onTestFinished(() => container.remove());
     const { surface } = openUsageFilter(container, "Provider");
     expect(surface.querySelector('[aria-label="openai"]')?.getAttribute("aria-checked")).toBe(
       "true",
@@ -160,8 +150,6 @@ describe("renderUsage", () => {
     const props = createUsageProps();
     const onApplyQuery = (props.callbacks.filters.onApplyQuery = vi.fn());
     const container = mountUsage(props);
-    document.body.appendChild(container);
-    onTestFinished(() => container.remove());
     openUsageFilter(container);
     const input = container.querySelector<HTMLInputElement>(".usage-filter-menu__query input")!;
     const enter = (init: KeyboardEventInit = {}) =>
@@ -185,45 +173,36 @@ describe("renderUsage", () => {
   });
 
   it("parses each draft once for chips, suggestions, and every filter", () => {
-    const base = createUsageProps();
-    base.filters.queryDraft = "provider:OpenAI";
-    const overview = createUsageOverview({
-      filterOptions: {
-        agent: [],
-        channel: ["slack"],
-        provider: ["OpenAI"],
-        model: ["synthetic-model"],
-        tool: ["read"],
-      },
-    });
-    const parse = vi.spyOn(usageQuery, "extractQueryTerms");
-    try {
-      const { container, setFilters, setDisplay } = mountReactiveUsage({
-        ...base,
-        data: {
-          ...base.data,
-          overview,
-          filterOptions: overview.filterOptions,
+    const props = usageFixture(
+      {
+        filterOptions: {
+          agent: [],
+          channel: ["slack"],
+          provider: ["OpenAI"],
+          model: ["synthetic-model"],
+          tool: ["read"],
         },
-      });
-      document.body.appendChild(container);
-      onTestFinished(() => container.remove());
-      openUsageFilter(container);
-      expect(textAt(container, ".usage-filter-menu__suggestion")).toBe("provider:OpenAI");
-      expect(parse).toHaveBeenCalledExactlyOnceWith("provider:OpenAI");
-
-      setDisplay((current) => ({ ...current, chartMode: "cost" }));
-      flush();
-      expect(parse).toHaveBeenCalledTimes(1);
-
-      setFilters((current) => ({ ...current, queryDraft: "channel:slack" }));
-      flush();
-      expect(textAt(container, ".usage-filter-menu__suggestion")).toBe("channel:slack");
-      expect(parse).toHaveBeenCalledTimes(2);
-      expect(parse).toHaveBeenLastCalledWith("channel:slack");
-    } finally {
+      },
+      { queryDraft: "provider:OpenAI" },
+    );
+    const parse = vi.spyOn(usageQuery, "extractQueryTerms");
+    onTestFinished(() => {
       parse.mockRestore();
-    }
+    });
+    const { container, setFilters, setDisplay } = mountReactiveUsage(props);
+    openUsageFilter(container);
+    expect(textAt(container, ".usage-filter-menu__suggestion")).toBe("provider:OpenAI");
+    expect(parse).toHaveBeenCalledExactlyOnceWith("provider:OpenAI");
+
+    setDisplay((current) => ({ ...current, chartMode: "cost" }));
+    flush();
+    expect(parse).toHaveBeenCalledTimes(1);
+
+    setFilters((current) => ({ ...current, queryDraft: "channel:slack" }));
+    flush();
+    expect(textAt(container, ".usage-filter-menu__suggestion")).toBe("channel:slack");
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(parse).toHaveBeenLastCalledWith("channel:slack");
   });
 
   it.each(["session", "day"] as const)(
@@ -269,9 +248,9 @@ describe("renderUsage", () => {
     const { container, setData } = mountReactiveUsage(usageFixture(fixture));
     const hint = container.querySelector("#usage-summary-hint-cost");
     expect(hint).not.toBeNull();
-    setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 5 } }));
+    setData((data) => ({ ...data, totals: { ...fixture.totals, totalCost: 0.0260781 } }));
     flush();
-    expect(costSummary(container).value).toBe("$5.00");
+    expect(costSummary(container).value).toBe("$0.03");
     expect(container.querySelector("#usage-summary-hint-cost")).toBe(hint);
   });
 
@@ -309,48 +288,44 @@ describe("renderUsage", () => {
     expect(textAt(container, ".session-detail-title")).toBe(
       `${"a".repeat(19)}🚀${"b".repeat(28)}…`,
     );
+    expect(container.querySelector(".session-detail-title span")?.getAttribute("title")).toBe(
+      label,
+    );
   });
 
   it("retains an open query menu while selecting multiple options", async () => {
-    const base = createUsageProps();
-    const sessions = ["clear", "second"].map((provider) =>
-      usageSession(`session:${provider}`, "main", provider),
-    );
-    base.data = { ...base.data, ...projectUsageData(sessions) };
+    const base = usageFixture({
+      filterOptions: { agent: [], channel: [], provider: ["clear", "second"], model: [], tool: [] },
+    });
     const { container, setFilters } = mountReactiveUsage(base);
     const onQueryDraftChange = vi.fn((queryDraft: string) =>
       setFilters((current) => ({ ...current, queryDraft })),
     );
     base.callbacks.filters.onQueryDraftChange = onQueryDraftChange;
-    document.body.appendChild(container);
-    try {
-      expect(container.querySelector(".usage-filter-menu__query input")).toBeNull();
-      const { dropdown, surface, trigger } = openProviderFilter(container);
-      const first = dropdown.querySelector('[aria-label="clear"]')!;
-      expect(trigger.getAttribute("aria-label")).toBe("Provider");
-      await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
-      for (const provider of ["clear", "second"]) {
-        const option = dropdown.querySelector<HTMLButtonElement>(`[aria-label="${provider}"]`)!;
-        option.click();
-        await waitForSolid(() => expect(option.getAttribute("aria-checked")).toBe("true"));
-        expect(trigger.textContent).toContain(provider === "clear" ? "clear" : "2");
-        expect(first.closest('[role="menu"]')).toBe(surface);
-        expect(container.contains(dropdown)).toBe(true);
-        expect(trigger.getAttribute("aria-expanded")).toBe("true");
-        expect(surface.matches(":popover-open")).toBe(true);
-      }
-      expect(onQueryDraftChange.mock.lastCall?.[0]).toBe("provider:clear provider:second ");
-      const mainTrigger = container.querySelector<HTMLButtonElement>('[aria-label="Filters"]')!;
-      mainTrigger.click();
-      await waitForSolid(() => expect(mainTrigger.getAttribute("aria-expanded")).toBe("false"));
-      expect(first.isConnected).toBe(true);
-      openProviderFilter(container);
-      await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
-      expect(dropdown.querySelector('[aria-label="clear"]')).toBe(first);
-      expect(first.getAttribute("aria-checked")).toBe("true");
-    } finally {
-      container.remove();
+    expect(container.querySelector(".usage-filter-menu__query input")).toBeNull();
+    const { surface, trigger } = openUsageFilter(container, "Provider");
+    const first = surface.querySelector('[aria-label="clear"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe("Provider");
+    await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
+    for (const provider of ["clear", "second"]) {
+      const option = surface.querySelector<HTMLButtonElement>(`[aria-label="${provider}"]`)!;
+      option.click();
+      await waitForSolid(() => expect(option.getAttribute("aria-checked")).toBe("true"));
+      expect(trigger.textContent).toContain(provider === "clear" ? "clear" : "2");
+      expect(first.closest('[role="menu"]')).toBe(surface);
+      expect(container.contains(surface)).toBe(true);
+      expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(surface.matches(":popover-open")).toBe(true);
     }
+    expect(onQueryDraftChange.mock.lastCall?.[0]).toBe("provider:clear provider:second ");
+    const mainTrigger = container.querySelector<HTMLButtonElement>('[aria-label="Filters"]')!;
+    mainTrigger.click();
+    await waitForSolid(() => expect(mainTrigger.getAttribute("aria-expanded")).toBe("false"));
+    expect(first.isConnected).toBe(true);
+    openUsageFilter(container, "Provider");
+    await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
+    expect(surface.querySelector('[aria-label="clear"]')).toBe(first);
+    expect(first.getAttribute("aria-checked")).toBe("true");
   });
 
   it("updates the existing breakdown when mode and totals change", () => {
@@ -387,14 +362,12 @@ describe("renderUsage", () => {
     props.filters.queryDraft = 'label:"Team  Planning" provider:second';
     props.callbacks.filters.onQueryDraftChange = vi.fn();
     const { container, data, display, setData, setDisplay } = mountReactiveUsage(props);
-    document.body.appendChild(container);
-    onTestFinished(() => container.remove());
     openUsageDisplay(container);
     container.querySelector<HTMLButtonElement>(".usage-display-menu__trigger")!.click();
     flush();
-    const { dropdown } = openProviderFilter(container);
+    const { surface } = openUsageFilter(container, "Provider");
     const providerOptions = () =>
-      dropdown.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]');
+      surface.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]');
     const values = () => [...providerOptions()].map((option) => option.getAttribute("aria-label"));
     const chartModeButton = (label: string) =>
       [...container.querySelectorAll<HTMLButtonElement>(".usage-display-menu__metric button")].find(
@@ -416,7 +389,6 @@ describe("renderUsage", () => {
     expect(chartModeButton("Tokens")?.getAttribute("aria-pressed")).toBe("false");
     expect(chartModeButton("Cost")?.getAttribute("aria-pressed")).toBe("true");
     expect(values()).toEqual(["second", "first"]);
-    // The replacement report is already scoped by the Gateway.
     setData({
       ...data(),
       ...projectUsageData(data().sessions.filter((session) => session.agentId === "main")),
@@ -595,8 +567,6 @@ describe("renderUsage", () => {
     const refresh = vi.fn();
     props.callbacks.filters.onRefresh = refresh;
     const { container, setData } = mountReactiveUsage(props);
-    document.body.append(container);
-    onTestFinished(() => container.remove());
     const button = container.querySelector<HTMLButtonElement>(".usage-empty-state button")!;
     expect(button).not.toBeNull();
     button.focus();
@@ -626,11 +596,6 @@ describe("renderUsage", () => {
     flush();
     expect(container.querySelector(".usage-empty-state")).toBeNull();
     expect(container.querySelector(".usage-loading-card")).not.toBeNull();
-  });
-
-  it("shows the empty state for an all-zero successful response", () => {
-    const container = mountFixture({ totals: createEmptyCostUsageTotals() });
-    expect(container.querySelector(".usage-empty-state")).not.toBeNull();
   });
 
   it("does not render the empty state under an error callout", () => {

@@ -18,7 +18,6 @@ function readSourceInstallSkillKey(skillDir: string): string | undefined {
     if (!skillDirRealPath) {
       return undefined;
     }
-    // Preserve contained parent aliases while refusing final symlinks.
     const result = readRootJsonObjectSync({
       rootDir: skillDirRealPath,
       rootRealPath: skillDirRealPath,

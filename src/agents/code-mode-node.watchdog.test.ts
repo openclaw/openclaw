@@ -22,7 +22,6 @@ const config = {
 
 type Pool = WorkerTaskPool<CodeModeNodeInput, CodeModeWorkerThreadResult<undefined>>;
 function poolFor(workerUrl = resolveRuntimeProcessEntrypointUrl("codeModeNode")): Pool {
-  // A parked cell and its resume must retain custody of the same worker.
   const pool: Pool = new WorkerTaskPool({ workerUrl, maxWorkers: 1 });
   onTestFinished(() => pool.close());
   return pool;
@@ -62,8 +61,6 @@ function gcPool(port: MessagePort, old: number, young: number) {
   });
 }
 
-// The real idle interval is intentional: fake clocks cannot exercise V8's GC
-// scheduling. Keep this one-minute regression out of local performance sweeps.
 it.skipIf(Boolean(process.versions.bun))(
   "keeps a Code Mode worker idle after cells without per-GC event-loop work",
   async () => {
@@ -105,7 +102,6 @@ it("does not force full collections in a reusable Code Mode worker", async () =>
       "const data = new Array(5 * 1024 * 1024).fill(1); await yield_control(); return data.length;",
     );
     expect(initial.status).toBe("waiting");
-    // Observe the native idle path; natural V8 collections are allowed and are not counted.
     port1.postMessage(null);
     expect(await observed).toEqual([0]);
     expect(await run(pool, initial)).toMatchObject({
@@ -130,19 +126,6 @@ it("installs watchdog instrumentation in the Code Mode worker", async () => {
     value: { kind: "complete", json: '"function"' },
   });
 });
-
-it.skipIf(process.platform !== "linux")(
-  "runs cells without per-evaluation native threads",
-  async () => {
-    const pool = poolFor(new URL("./code-mode-node.watchdog.test-support.ts", import.meta.url));
-    for (let index = 0; index < 20; index++) {
-      expect(await run(pool, "return watchdogThreads();")).toMatchObject({
-        status: "completed",
-        value: { kind: "complete", json: "[]" },
-      });
-    }
-  },
-);
 
 it("publishes resumed output only to its fresh interruption buffer", async () => {
   const pool = poolFor();

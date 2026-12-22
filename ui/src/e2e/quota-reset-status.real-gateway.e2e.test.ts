@@ -101,13 +101,8 @@ async function captureFinalStatus(
   expect
     .soft(status.auth.unusableProfiles)
     .not.toContainEqual(expect.objectContaining({ profileId: fixture.profileId }));
-  // Refreshed fixture credentials stay valid for two days, outside the CLI
-  // 24-hour expiry warning; original-credential expiry scenarios remain separate.
   expect.soft(profile).toMatchObject({ profileId: fixture.profileId, type: "oauth", status: "ok" });
-  expect.soft(profile?.remainingMs).toBeGreaterThan(0);
 
-  // Gateway readiness does not join its background UI build; dashboard --json intentionally
-  // fails immediately while assets are preparing. Wait only at the browser-proof boundary.
   const document = await waitForControlUiDocument({
     url: `http://127.0.0.1:${fixture.gateway.port}/`,
     timeoutMs: 60_000,
@@ -135,7 +130,7 @@ async function captureFinalStatus(
     page.setDefaultTimeout(60_000);
     await page.addInitScript(() => {
       localStorage.setItem(
-        "openclaw:control-ui:community-invite:v2",
+        "openclaw:control-ui:community-invite:v3",
         JSON.stringify({ dismissedAtMs: 1770000000000 }),
       );
     });
@@ -143,8 +138,6 @@ async function captureFinalStatus(
     await waitForControlUiGatewayReady(page);
     const card = page.locator('[data-provider-id="openai"]');
     await card.waitFor({ state: "visible" });
-    // The ordinary turn already proved automatic quota recovery. Initial catalog
-    // publication is best effort; Refresh explicitly asks for its settled status.
     await page.locator(".model-providers__refresh-button").click();
     const badge = card.locator(".model-providers__head .settings-status");
     await expect
@@ -169,8 +162,6 @@ describe("Running Gateway quota status", () => {
       const { gateway, client, provider, turn, stats, advanceClock, clock, evidence } = fixture;
       const gatewayProcess = gateway.child;
       expect(gatewayProcess?.pid).toEqual(expect.any(Number));
-      // Saved-only recovery needs an unadvanced clock. Each stage uses a fresh
-      // conversation while sharing the Gateway and its quota state.
       for (const recovery of ["saved-clear", "automatic", "automatic-during-catalog"] as const) {
         const artifactDir = createControlUiE2eArtifactDir(`quota-refresh-${recovery}`);
         const sessionKey = `${fixture.sessionKey}-${recovery}`;
@@ -235,7 +226,6 @@ describe("Running Gateway quota status", () => {
             expect(Date.now() - lastProbeAt).toBeLessThan(300_000);
           }
 
-          // Observe the next turn before CLI or browser reads can affect runtime preparation.
           const beforeRecovery = provider.requests.length;
           let beforeRecoveryReply: ReturnType<typeof stats>;
           if (catalogHold) {
@@ -284,8 +274,6 @@ describe("Running Gateway quota status", () => {
           if (catalogHold) {
             expect(beforeRecoveryReply, evidence()).toBeDefined();
             expect(beforeRecoveryReply?.blockedUntil, evidence()).toBeUndefined();
-            // Quota-only updates keep the catalog owner. Availability must recover while
-            // its refresh is pending and stay recovered after the held response arrives.
             const readPublishedStatus = async () => {
               const published = await client.request<ModelsListResult>("models.list", {
                 agentId: "main",

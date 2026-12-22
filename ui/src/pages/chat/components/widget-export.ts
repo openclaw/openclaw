@@ -1,6 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { beginClipboardCopy } from "../../../lib/clipboard.ts";
 import { downloadHref } from "../../../lib/download.ts";
+import { copyImageToClipboard } from "../../../lib/image-clipboard.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
 const WIDGET_SNAPSHOT_REQUEST_TYPE = "openclaw:widget-snapshot-request";
@@ -11,7 +11,10 @@ const WIDGET_SNAPSHOT_MAX_DATA_URL_CHARS = 32 * 1024 * 1024;
 type WidgetSnapshotReply = { type?: unknown; id?: unknown; dataUrl?: unknown; error?: unknown };
 class WidgetSnapshotUnavailableError extends Error {}
 
-function requestWidgetSnapshot(frame: HTMLIFrameElement): Promise<string> {
+function requestWidgetSnapshot(frame: HTMLIFrameElement | undefined): Promise<string> {
+  if (!frame) {
+    return Promise.reject(new WidgetSnapshotUnavailableError("widget has no snapshot frame"));
+  }
   const target = frame.contentWindow;
   if (!target) {
     return Promise.reject(new Error("widget frame is unavailable"));
@@ -66,7 +69,7 @@ function requestWidgetSnapshot(frame: HTMLIFrameElement): Promise<string> {
 
 export async function exportWidget(
   action: "copy" | "download",
-  frame: HTMLIFrameElement,
+  frame: HTMLIFrameElement | undefined,
   title: string | undefined,
   options: { documentHtml?: string } = {},
 ): Promise<"png" | "html" | "rerender-required"> {
@@ -84,15 +87,10 @@ export async function exportWidget(
   const snapshot = requestWidgetSnapshot(frame);
 
   if (action === "copy") {
-    beginClipboardCopy();
     try {
-      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-        throw new Error("image clipboard is unavailable");
-      }
-      const blob = snapshot.then(async (value) => (await globalThis.fetch(value)).blob());
-      void blob.catch(() => {});
-      // ClipboardItem keeps the click's transient activation while its PNG promise resolves.
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      await copyImageToClipboard(() =>
+        snapshot.then(async (value) => (await globalThis.fetch(value)).blob()),
+      );
       return "png";
     } catch (error) {
       const snapshotError = await snapshot.then(
@@ -118,7 +116,7 @@ export async function exportWidget(
     if (options.documentHtml !== undefined) {
       blob = new Blob([options.documentHtml], { type: "text/html" });
     } else {
-      const src = frame.getAttribute("src");
+      const src = frame?.getAttribute("src");
       if (!src) {
         throw new Error("widget document URL is unavailable", { cause: error });
       }

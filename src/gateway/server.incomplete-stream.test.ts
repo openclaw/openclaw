@@ -96,7 +96,6 @@ it(
     await runQaGatewayTestFixture(
       context,
       async ({ signal, verifyCleanup }) => {
-        // Reuse the prepared native Gateway instead of transforming its graph again in Vitest.
         gateway = await createOpenClawTestInstance({
           name: "stream-completion",
           entrypoint: resolveRuntimeWorkerArgv(
@@ -117,7 +116,6 @@ it(
         const workspace = gateway.state.workspaceDir;
         const agentDir = gateway.state.agentDir("main");
         await fs.mkdir(agentDir, { recursive: true });
-        // Isolate terminal stream handling from the separate provider recovery policy.
         await fs.writeFile(
           path.join(agentDir, "settings.json"),
           JSON.stringify({ retry: { provider: { maxRetries: 0 } } }),
@@ -200,6 +198,7 @@ it(
             const errors = history.messages.filter(
               (message) => message.openclawRunError?.runId === started.runId,
             );
+            const expectsTimeout = scenario !== "started-tool";
             expect.soft(errors, scenario).toEqual([
               expect.objectContaining({
                 role: "custom",
@@ -208,8 +207,18 @@ it(
                   summary: expect.stringMatching(/\S/),
                   cause: {
                     provider: "stream-fixture",
-                    ...(scenario === "started-tool" ? {} : { failoverReason: "timeout" }),
+                    model: "stream-fixture",
+                    ...(expectsTimeout ? { failoverReason: "timeout" } : {}),
                   },
+                  ...(expectsTimeout
+                    ? {
+                        presentation: {
+                          title: expect.stringMatching(/\S/),
+                          description: expect.stringMatching(/\S/),
+                          recoveries: ["retry"],
+                        },
+                      }
+                    : {}),
                 },
               }),
             ]);

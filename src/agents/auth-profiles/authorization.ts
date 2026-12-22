@@ -20,10 +20,8 @@ import {
   prepareAuthProfileMigrationCandidates,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
-import {
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { capturePersonalAuthProfileAuthorization } from "./personal-authorization.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
 import {
@@ -43,18 +41,11 @@ export type { AuthProfileAuthorization } from "./authorization-contract.js";
 
 const authorizationCaptureTails = new Map<string, Promise<void>>();
 
-/**
- * Capture a persisted credential lifetime through its canonical owner, without bearer material.
- * Personal accounts keep their own owner; env-only and bounded shared-store scopes never
- * substitute an ambient admin credential.
- */
 export async function captureAuthProfileAuthorization(params: {
   profileId: string;
   agentDir?: string;
   cfg?: OpenClawConfig;
-  /** Identify a private upgrade copy by its publication destination; reads stay on the copy. */
   publishedStateDir?: string;
-  /** Doctor only: prove a saved digest using the same live lifetime at a retained swap path. */
   upgradeRecovery?: { recordedId: string; shadowRoots: readonly string[] };
   assertCurrent: () => void;
 }): Promise<AuthProfileAuthorization> {
@@ -87,7 +78,6 @@ export async function captureAuthProfileAuthorization(params: {
       }
     };
     assertSource();
-    // These have separate or bounded owners. Never substitute the ambient shared/admin store.
     if (isEnvOnlyAuthProfileRuntime() || getScopedSharedAuthStore()) {
       throw new AuthProfileAuthorizationError("unavailable");
     }
@@ -158,8 +148,6 @@ export async function captureAuthProfileAuthorization(params: {
     };
     const readCanonical = async () => {
       assertOwners();
-      // The credential writer fences pending, changed, or uncertain publications. Physical
-      // admission generations may change on every cold read without a credential write.
       const publishers = targets.map((target) => target.observation.prepareRead());
       const rows = await Promise.all(
         targets.map(async (target) => {
@@ -170,7 +158,6 @@ export async function captureAuthProfileAuthorization(params: {
             databasePath: target.databasePath,
             agentId: target.agentId,
             env,
-            // Runtime credential projections omit private authorization incarnations.
             source: "canonical",
           });
           target.agentId = target.reader.agentId;
@@ -210,7 +197,6 @@ export async function captureAuthProfileAuthorization(params: {
         retired = true;
         throw new AuthProfileAuthorizationError("retired", { accountGone: true });
       }
-      // Legacy reconciliation can replace a local profile with the shared credential.
       const selectedPath =
         selected === local.profiles[profileId] &&
         effective.runtimeLocalProfileIds?.includes(profileId)
@@ -220,8 +206,6 @@ export async function captureAuthProfileAuthorization(params: {
         selectedPath === requestedPath && selected.type !== "oauth" ? [requestedPath] : paths;
       return { rows, selectedPath, lineagePaths };
     };
-    // First-use enrollment writes owner rows. Overlapping captures must finish enrollment
-    // before another capture reads them; every caller still receives its own live authority.
     return await enqueueKeyedTask({
       tails: authorizationCaptureTails,
       keys: paths,
@@ -266,7 +250,6 @@ export async function captureAuthProfileAuthorization(params: {
           if (params.upgradeRecovery) {
             throw new AuthProfileAuthorizationError("unavailable");
           }
-          // Release absent-file readers before the actual agent owner creates its first-use row.
           await closeReaders();
           for (const { target, store } of enrollment) {
             await enrollOwnedAuthProfileAuthorization({
@@ -292,9 +275,6 @@ export async function captureAuthProfileAuthorization(params: {
           }
         }
         assertFacts();
-        // State-upgrade Doctor runs on a private copy that is then published at the live state
-        // directory. Identify its databases by where they will be published, or every binding
-        // recorded during the upgrade names paths that no longer exist after it.
         const { publishedStateDir, upgradeRecovery } = params;
         const copyStateDir =
           (publishedStateDir || upgradeRecovery) &&
@@ -307,7 +287,6 @@ export async function captureAuthProfileAuthorization(params: {
               ? resolvePathViaExistingAncestorSync(path.join(root, relative))
               : databasePath;
           };
-          // Only opaque owner-issued incarnations. Keep the existing MCP and scheduler namespace.
           return createHash("sha256")
             .update(
               JSON.stringify([
@@ -333,8 +312,6 @@ export async function captureAuthProfileAuthorization(params: {
           authorizationId,
           assertCurrent: assertFacts,
           async revalidate() {
-            // The credential writer publishes replacement, refresh, and revocation facts.
-            // External writers require exclusive offline custody; no foreign-commit probe.
             assertFacts();
           },
           dispose() {

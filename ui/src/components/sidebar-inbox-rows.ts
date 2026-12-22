@@ -24,14 +24,12 @@ export function inboxEntryIdentity(
         connectionRevision,
         recoveryScope,
       ]);
-    case "scopeUpgrade":
     case "update":
       return entry.type;
   }
   return entry satisfies never;
 }
 
-/** Only the departing pixels outlive membership; a new tab or viewer discards the exit. */
 export function createSidebarMentionExit(
   mentionSource: MentionsCapability,
   focus: SidebarAttentionFocus,

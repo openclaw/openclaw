@@ -51,7 +51,6 @@ describe("GitHub OAuth maintenance inventory", () => {
     });
     const config: OpenClawConfig = { agents: { entries: observed } };
     expect(configuredOAuthIdentities(config)).toEqual([]);
-    // Idle maintenance should traverse a large roster a bounded number of times.
     expect(reads).toBeLessThanOrEqual(count * 4);
 
     const system = identity(OLD_PROFILE, { oauth: true, author: true });

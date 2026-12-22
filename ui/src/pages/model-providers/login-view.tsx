@@ -64,7 +64,11 @@ export function ModelProviderLoginView(props: { controller: ModelProviderLogin }
 function CompletionModelSelection(props: { controller: ModelProviderLogin }) {
   let section: HTMLDivElement | undefined;
   const picker = createMemo(() => props.controller.completionModelPicker());
-  onSettled(() => section?.focus({ preventScroll: true }));
+  onSettled(() => {
+    if (props.controller.completionPickerRequested()) {
+      section?.focus({ preventScroll: true });
+    }
+  });
   return (
     <div
       class="field"
@@ -190,7 +194,6 @@ function PickerDialog(props: {
                             provider={group().id}
                             label={group().label}
                             hint={
-                              // A provider with only a key has one way in, so its row stays quiet.
                               group().choices.length
                                 ? [
                                     ...group().choices.map((choice) => choice.label),
@@ -270,12 +273,11 @@ function PickerDialog(props: {
                             }
                           }}
                           label={
-                            // A combined card names each key's owner so the key reaches the right one.
                             provider().apiKeyProviders.length > 1
                               ? t("modelProviders.login.apiKeyFor", {
                                   provider: providerDisplayLabel(apiKeyProvider()),
                                 })
-                              : t("modelProviders.status.apiKey")
+                              : (provider().apiKeyLabel ?? t("modelProviders.status.apiKey"))
                           }
                           hint={t("modelProviders.login.apiKeyHint")}
                           apiKey
@@ -326,7 +328,6 @@ function LoginOption(props: {
   hint?: string;
   provider?: string;
   apiKey?: boolean;
-  /** Connection methods are cards; catalog providers are plain rows. */
   card?: boolean;
   disabled: boolean;
   onClick: () => void;

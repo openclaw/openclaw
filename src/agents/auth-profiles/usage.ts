@@ -1,8 +1,4 @@
-/**
- * Auth profile usage accounting and cooldown mutation.
- * Records failures under the store lock, applies WHAM usage probes for Codex
- * subscription OAuth profiles, and exposes display helpers for unavailable profiles.
- */
+import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   asDateTimestampMs,
@@ -10,6 +6,10 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
@@ -21,6 +21,9 @@ import {
 } from "../../plugin-sdk/provider-openai-chatgpt-auth.js";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
+import { fingerprintResolvedProviderAuth } from "../execution-auth-binding.js";
+import { hasSharedRateLimitEvidence } from "../failover/retry-evidence.js";
+import type { FailoverSignal } from "../failover/signal.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import { readProviderJsonResponse } from "../provider-http-errors.js";
 import { resolveProviderRequestHeaders } from "../provider-request-config.js";
@@ -28,6 +31,7 @@ import { persistInlineAuthFailure } from "./inline-usage.js";
 import { isSettledOAuthRefreshFailure } from "./oauth-refresh-failure.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
+import { serializeAuthProfileCredential } from "./persisted-credential.js";
 import { preparePersonalAuthProfileUsage } from "./personal-usage.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import { logDroppedAuthProfileBookkeeping } from "./state-observation.js";
@@ -53,10 +57,13 @@ import {
   type WhamCooldownProbeResult,
 } from "./usage-reduction.js";
 import {
+  hasPermanentSignInFailure,
   isActiveUnusableWindow,
   isAuthCooldownBypassedForProvider,
   isBlockedWindowActiveForModel,
   isCooldownScopedToDifferentModel,
+  projectVerifiedModelCooldownRecovery,
+  releaseModelCooldown,
   resolveInlineProviderApiKeyUsageId,
 } from "./usage-state.js";
 import {
@@ -91,8 +98,6 @@ async function updateOwnedAuthProfileUsage(
   profileId: string,
   update: Parameters<typeof updateAuthProfileStoreWithLock>[0],
 ) {
-  // Inherited credentials exist only in the owner's SQLite store. A child lock
-  // cannot persist their health state, so resolve the owner before the write.
   let changed = false;
   const updated = await updateAuthProfileStoreWithLock({
     ...update,
@@ -111,6 +116,107 @@ async function updateOwnedAuthProfileUsage(
     store.usageStats = { ...store.usageStats, [profileId]: usage };
   }
   return updated;
+}
+
+export async function recordSetupKeyCheck(params: {
+  store: AuthProfileStore;
+  profileId: string;
+  agentDir?: string;
+  config: OpenClawConfig;
+  model: { provider: string; model: string };
+  rejected: boolean;
+}) {
+  const { store, profileId, rejected } = params;
+  const profile = store.profiles[profileId];
+  if (profile?.type !== "api_key" || !profile.setup) {
+    return false;
+  }
+  const { provider, model } = params.model;
+  const config = resolveMergedModelProviderConfig(params.config, provider);
+  const auth = config?.request?.auth;
+  const selected = findConfiguredProviderModel(config, provider, model);
+  const headers = [config?.headers, config?.request?.headers, selected?.headers];
+  if (
+    (auth && auth.mode !== "provider-default") ||
+    headers.some((values) =>
+      Object.keys(values ?? {}).some((name) =>
+        /^(?:authorization|api-key|x-api-key|x-goog-api-key)$/i.test(name.trim()),
+      ),
+    )
+  ) {
+    return false;
+  }
+  const credential = serializeAuthProfileCredential(profile);
+  const updated = await updateOwnedAuthProfileUsage(store, profileId, {
+    agentDir: params.agentDir,
+    updater(current) {
+      if (!isDeepStrictEqual(current.profiles[profileId], credential)) {
+        return false;
+      }
+      current.usageStats ??= {};
+      current.usageStats[profileId] = {
+        ...current.usageStats[profileId],
+        signInRejected: rejected || undefined,
+      };
+      return true;
+    },
+  });
+  return Boolean(updated) && Boolean(store.usageStats?.[profileId]?.signInRejected) === rejected;
+}
+
+export function prepareAuthProfileModelProbe(params: {
+  store: AuthProfileStore;
+  profileId: string;
+  modelId: string;
+  agentDir?: string;
+}) {
+  const { store, profileId, modelId, agentDir } = params;
+  const stats = store.usageStats?.[profileId];
+  const recovered = projectVerifiedModelCooldownRecovery(stats, modelId);
+  const profile = store.profiles[profileId];
+  const fingerprint = (apiKey?: string) =>
+    fingerprintResolvedProviderAuth({ mode: "token", source: profileId, apiKey });
+  const saved = fingerprint(
+    profile?.type === "oauth"
+      ? profile.access
+      : profile?.type === "token"
+        ? profile.token
+        : undefined,
+  );
+  const binding = {
+    matchesBearer: (sent: string) => saved !== undefined && fingerprint(sent) === saved,
+    async recordSharedLimit({ message, retryAfterMs }: FailoverSignal) {
+      if (retryAfterMs && hasSharedRateLimitEvidence(message)) {
+        await markAuthProfileFailure({ ...params, reason: "rate_limit", message, retryAfterMs });
+      }
+    },
+  };
+  if (!recovered || !profile) {
+    return { ...binding, authStore: store };
+  }
+  const credential = serializeAuthProfileCredential(profile);
+  return {
+    ...binding,
+    authStore: { ...store, usageStats: { ...store.usageStats, [profileId]: recovered } },
+    async settle() {
+      const updated = await updateOwnedAuthProfileUsage(store, profileId, {
+        agentDir,
+        updater(current) {
+          if (
+            !isDeepStrictEqual(current.profiles[profileId], credential) ||
+            !isDeepStrictEqual(current.usageStats?.[profileId], stats)
+          ) {
+            throw new Error("The checked account or its cooldown changed during the check.");
+          }
+          current.usageStats = { ...current.usageStats, [profileId]: recovered };
+          return true;
+        },
+      });
+      if (!updated) {
+        throw new Error("Could not save the checked account's recovery.");
+      }
+    },
+  };
 }
 
 const WHAM_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
@@ -144,8 +250,6 @@ function shouldProbeWhamForFailure(
 ): profile is OAuthCredential {
   return (
     isWhamOAuthProfile(profile) &&
-    // Expired access tokens are routine and refreshable; probing with one
-    // guarantees a 401 that looks like a 12h token-family outage.
     isFutureDateTimestampMs(profile.expires) &&
     (reason === "rate_limit" ||
       reason === "empty_response" ||
@@ -215,7 +319,6 @@ async function probeWhamForCooldown(
     }
     const usage = parsed.data;
     if (usage.account_id != null || usage.user_id != null) {
-      // Codex's external-token login uses the bearer as its ID token when none is saved.
       const identity = asNonArrayRecord(
         decodeOpenAICodexJwtPayload(profile.idToken ?? profile.access)?.[
           "https://api.openai.com/auth"
@@ -230,7 +333,6 @@ async function probeWhamForCooldown(
       }
     }
     const result = classifyWhamUsage(usage, Date.now());
-    // An unscoped usage snapshot can describe exhaustion, but cannot release a saved block.
     return result.available && (!usage.account_id || !usage.user_id)
       ? { cooldownMs: WHAM_PROBE_FAILURE_COOLDOWN_MS }
       : result;
@@ -277,7 +379,6 @@ async function runWhamHalfOpenReprobe(params: {
 }): Promise<WhamReprobeResult> {
   let expectedProfile = params.expectedProfile;
   if (!isFutureDateTimestampMs(expectedProfile.expires)) {
-    // A due quota check may outlive its bearer; the credential owner renews it.
     const { resolveApiKeyForProfile } = await import("./oauth.js");
     const resolved = await resolveApiKeyForProfile({
       store: params.store,
@@ -348,7 +449,6 @@ async function runWhamHalfOpenReprobe(params: {
   return undefined;
 }
 
-/** Reconciles subscription blocks before the caller decides whether to admit a turn. */
 export async function maybeReprobeWhamBlockedProfiles(params: {
   store: AuthProfileStore;
   profileIds: string[];
@@ -411,7 +511,6 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
         });
         outcome = { requiresAuthPreparation: true };
       }
-      // Refresh can rotate a token, and a child can gain its own credential while waiting.
       const settled = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
         profileId,
       });
@@ -433,21 +532,16 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
-  // Join peer work before reporting failure. Storage, admission and incomplete
-  // refresh cleanup cannot authorize another account or model attempt.
   if (failures.length > 0) {
     throw failures.length === 1
       ? failures[0]
       : new AggregateError(failures, "Quota reconciliation failed", { cause: failures[0] });
   }
-  // Both failed refreshes and unavailable credentials belong to normal auth
-  // selection. Neither a stale profile list nor quota state can replace it.
   return results.some((result) => result.status === "fulfilled" && result.value)
     ? { requiresAuthPreparation: true }
     : undefined;
 }
 
-/** Refreshes the selected provider's quota facts before direct runtime admission. */
 export async function reconcileAuthProfileQuotaBlocks(params: {
   authProfileStore?: AuthProfileStore;
   provider: string;
@@ -483,19 +577,16 @@ export async function reconcileAuthProfileQuotaBlocks(params: {
   });
 }
 
-/**
- * Mark a profile as failed for a specific reason. Billing and permanent-auth
- * failures are treated as "disabled" (longer backoff) vs the regular cooldown
- * window.
- */
 export async function markAuthProfileFailure(params: {
   store: AuthProfileStore;
   profileId: string;
   reason: AuthProfileFailureReason;
+  rejectedOAuthAccessHash?: string;
   cfg?: OpenClawConfig;
   agentDir?: string;
   runId?: string;
   modelId?: string;
+  message?: string;
   retryAfterMs?: number;
 }): Promise<void> {
   const { store, profileId, reason, agentDir, modelId } = params;
@@ -509,8 +600,6 @@ export async function markAuthProfileFailure(params: {
   }
 
   const shouldProbeWham = shouldProbeWhamForFailure(profile, reason);
-  // A detail-less provider failure carries no credential-health evidence.
-  // Only Codex subscription OAuth can disambiguate it with the canonical WHAM probe.
   if (reason === "no_error_details" && !shouldProbeWham) {
     return;
   }
@@ -530,9 +619,14 @@ export async function markAuthProfileFailure(params: {
       return persist({
         kind: "failure",
         expectedProfile: profile,
+        rejectedOAuthAccessHash: params.rejectedOAuthAccessHash,
         observedAt,
         reason,
         modelId,
+        sharedRateLimit:
+          reason === "rate_limit" && profile.provider === "anthropic"
+            ? hasSharedRateLimitEvidence(params.message)
+            : undefined,
         retryAfterMs: params.retryAfterMs,
         whamResult,
         probeEligible: shouldProbeWham,
@@ -554,7 +648,6 @@ export async function markAuthProfileFailure(params: {
   }
 }
 
-/** Marks a profile blocked until a provider-reported reset timestamp. */
 export async function markAuthProfileBlockedUntil(params: {
   store: AuthProfileStore;
   profileId: string;
@@ -583,7 +676,6 @@ export async function markAuthProfileBlockedUntil(params: {
       }
       const previousStats = freshStore.usageStats?.[profileId];
       const activeBlockedUntil = resolveActiveWindowUntil(previousStats?.blockedUntil, now);
-      // Mixed or unknown model observations widen an existing block to the profile.
       const blockedModel =
         activeBlockedUntil === 0
           ? modelId
@@ -599,10 +691,8 @@ export async function markAuthProfileBlockedUntil(params: {
         blockedSource: source,
         blockedModel,
         blockedScope: blockedModel ? "model" : undefined,
-        cooldownUntil: undefined,
-        cooldownReason: undefined,
-        cooldownClassification: undefined,
-        cooldownModel: undefined,
+        ...releaseModelCooldown(previousStats, blockedModel),
+        ...(hasPermanentSignInFailure(previousStats) && { signInRejected: true }),
         lastFailureAt: now,
         lastRateLimitAt: now,
       };

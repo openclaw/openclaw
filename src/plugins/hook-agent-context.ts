@@ -1,4 +1,3 @@
-/** Builds plugin hook agent context snapshots from active session and model state. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readInheritedExecRequestOwners } from "../infra/exec-request-context.js";
 import { parseRawSessionConversationRef } from "../sessions/session-key-utils.js";
@@ -39,7 +38,6 @@ function stripConversationPrefix(
   return text;
 }
 
-/** Builds channel/provider fields for plugin agent hook context. */
 export function buildAgentHookContextChannelFields(params: {
   sessionKey?: string | null;
   messageChannel?: string | null;
@@ -75,7 +73,6 @@ export function buildAgentHookContextChannelFields(params: {
     return prefix;
   }
 
-  /** Resolves the channel id exposed to plugin agent hooks. */
   function resolveAgentHookChannelId(): string | undefined {
     const provider = normalizeOptionalString(params.messageProvider);
     const messageChannel = normalizeOptionalString(params.messageChannel);
@@ -115,7 +112,6 @@ export function buildAgentHookContextChannelFields(params: {
   };
 }
 
-/** Host-recorded starters of the commands this run continues, independent of the trigger. */
 export function buildAgentHookContextExecRequestFields(): Pick<
   PluginHookAgentContext,
   "execRequestOwners"
@@ -124,7 +120,6 @@ export function buildAgentHookContextExecRequestFields(): Pick<
   return execRequestOwners ? { execRequestOwners } : {};
 }
 
-/** Sender identity for user turns, plus the exec request owners any run continues. */
 export function buildAgentHookContextIdentityFields(params: {
   trigger?: string | null;
   senderId?: string | null;

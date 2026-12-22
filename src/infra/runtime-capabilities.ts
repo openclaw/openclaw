@@ -15,7 +15,6 @@ type Capability = {
 type ProfileCapability = "cpuProfiling" | "heapSampling" | "heapSnapshot";
 const profileObservations = new Map<ProfileCapability, Capability>();
 
-/** Captures stay with their existing owners; diagnostics only remembers observed support. */
 export async function observeRuntimeProfileCapability<Result>(
   capability: ProfileCapability,
   capture: Promise<DiagnosticProfileOutcome<Result>>,
@@ -40,7 +39,6 @@ function profileCapability(name: ProfileCapability, reason: string): Capability 
   return profileObservations.get(name) ?? { state: "unknown", reason };
 }
 
-/** Read-only facts for this process; never execute generated code or load optional addons. */
 export function collectRuntimeCapabilities() {
   let build: StandaloneBuildInfo | undefined;
   let buildError: string | undefined;

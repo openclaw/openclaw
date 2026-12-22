@@ -12,7 +12,6 @@ export function assertCronStreamExtinction(outcome: ProcessExtinctionResult): vo
 }
 
 export async function stopCronStreamRun(run: ManagedRun, timeoutMs: number): Promise<void> {
-  // Detach first so pipe drains cannot enqueue after the owner starts stopping.
   run.detachOutput?.();
   run.cancel("manual-cancel");
   let timeout: NodeJS.Timeout | undefined;
@@ -39,7 +38,6 @@ export async function stopCronStreamRun(run: ManagedRun, timeoutMs: number): Pro
   }
 }
 
-/** Join supervised completion without letting an observer failure escape its owner. */
 export async function observeCronStreamRun(params: {
   run: ManagedRun;
   now: () => number;
@@ -73,7 +71,5 @@ export async function observeCronStreamRun(params: {
         });
       },
     )
-    .catch(() => {
-      // The serialized owner already records exit handling failures.
-    });
+    .catch(() => {});
 }

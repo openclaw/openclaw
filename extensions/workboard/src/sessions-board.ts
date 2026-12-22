@@ -4,6 +4,7 @@ import {
   patchWorkboardSessionsBoardSpec,
   type WorkboardSessionFacts,
   type WorkboardSessionsBoard,
+  type WorkboardSessionsBoardMoveResult,
   type WorkboardSessionsBoardRead,
   type WorkboardSessionsBoardView,
   type WorkboardSessionsColumn,
@@ -12,11 +13,13 @@ import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawPluginApi, OpenClawPluginService } from "../api.js";
 import {
+  filterReadableSessionFacts,
   presentWorkboardBoard,
   requireReadableSessionReferences,
   SESSION_REFERENCE_FIELDS,
   sessionReferenceKeys,
   type SessionReferenceEdits,
+  type SessionReferenceReader,
 } from "./sessions-board-references.js";
 import type { WorkboardBoardStore } from "./store-boards.js";
 
@@ -59,7 +62,10 @@ type SessionsBoardServiceParams = {
   store: WorkboardBoardStore;
   gateway: Gateway;
 };
-type CallerAuthority = { assertCurrent: () => void };
+type CallerAuthority = {
+  assertCurrent: () => void;
+  canRead?: SessionReferenceReader;
+};
 type Operations = {
   read: (
     boardId: string,
@@ -76,7 +82,7 @@ type Operations = {
     sessionKey: string,
     columnId: string,
     caller?: CallerAuthority,
-  ) => Promise<WorkboardSessionsBoardRead>;
+  ) => Promise<WorkboardSessionsBoardMoveResult>;
 };
 export type WorkboardSessionsBoardService = OpenClawPluginService &
   Operations & { stop: () => Promise<void> };
@@ -121,7 +127,6 @@ function sessionSelection(board: WorkboardSessionsBoard, view?: WorkboardSession
     includeUnknown: false,
     excludeDock: true,
     ...(board.sessions.scope?.includeAutomation ? {} : { excludeCron: true, excludeSystem: true }),
-    // Subagents stay on existing boards unless the scope opts out.
     ...(board.sessions.scope?.includeSubagents === false ? { excludeSubagents: true } : {}),
     archived: board.sessions.scope?.includeArchived ? ("all" as const) : false,
     sortBy: "activity" as const,
@@ -144,7 +149,6 @@ function inScope(
   view?: WorkboardSessionsBoardView,
 ) {
   const scope = board.sessions.scope;
-  // The board's own agent conversation edits the board; it is not work to place on it.
   return (
     facts.key !== board.sessions.agentSessionKey &&
     (!scope?.agentIds?.length || scope.agentIds.includes(facts.agentId)) &&
@@ -217,6 +221,15 @@ function createOwner(
     assertCurrent();
     caller?.assertCurrent();
   };
+  const failCallerFactsAcquisition = (
+    error: unknown,
+    assertCallerCurrent: () => void,
+    message = "Session facts are unavailable. Refresh and retry.",
+  ): never => {
+    assertCallerCurrent();
+    context.logger.warn("Sessions board facts acquisition failed: " + String(error));
+    throw new Error(message);
+  };
   const unsubscribe = params.gateway.subscribeSessionChanges(({ factsInvalidated }) => {
     if (
       stopped ||
@@ -248,6 +261,7 @@ function createOwner(
     placements: Map<string, Placements[number]>,
     view?: WorkboardSessionsBoardView,
     preparedFacts?: Map<string, CachedFacts>,
+    includeFailureDetails = true,
   ) => {
     for (const key of source.missingSessionKeys ?? []) {
       lastKnown.delete(key);
@@ -289,7 +303,6 @@ function createOwner(
         current.stale = row.pullRequestsStale;
       }
       resolved.set(row.key, current);
-      // Concurrent reads may leave an older fallback until the next successful refresh.
       if (!failure) {
         lastKnown.set(row.key, current);
       }
@@ -314,7 +327,6 @@ function createOwner(
       const pinned =
         pin?.source === "operator" &&
         board.sessions.columns.some((column) => column.id === pin.columnId);
-      // Keep availability visible to callers while rules use the last confirmed PR list.
       const ruleFacts =
         facts.pullRequestsUnavailable || facts.pullRequestsRateLimited
           ? { ...facts, pullRequestsUnavailable: !cached.stale }
@@ -340,13 +352,11 @@ function createOwner(
     const warnings: string[] = [];
     if (unavailable.size) {
       const warning = `Session facts are unavailable for ${unavailable.size} sessions: ${[...reasons].join("; ")}. Showing the last known placement.`;
-      warnings.push(warning);
-      if (!factsFailureLogged) {
-        context.logger.warn(warning);
-      }
-      factsFailureLogged = true;
-    } else {
-      factsFailureLogged = false;
+      warnings.push(
+        includeFailureDetails
+          ? warning
+          : `Session facts are unavailable for ${unavailable.size} sessions. Showing the last known placement.`,
+      );
     }
     if (rateLimitedCount > 0) {
       warnings.push(
@@ -392,79 +402,113 @@ function createOwner(
     }
     const board = await boardRead;
     assertReadCurrent();
-    return params.gateway.withSessionFacts(sessionSelection(board, view), async (source) => {
-      assertReadCurrent();
-      scheduleRetryWake(source.retryAt);
-      const key = JSON.stringify([id, view, source.scope ?? source.revision]);
-      const admittedAt = Date.now();
-      const previous = projections.get(key);
-      let projection = previous;
-      if (
-        projection &&
-        (projection.revision !== admittedRevision ||
-          projection.sourceRevision !== source.revision ||
-          projection.expires < admittedAt ||
-          projection.retryAt <= admittedAt)
-      ) {
-        projection = undefined;
-      }
-      if (!projection) {
-        const prepared: PreparedProjection = {
-          revision: admittedRevision,
-          sourceRevision: source.revision,
-          board,
-          expires: source.activityExpiresAt ?? Infinity,
-          retryAt: source.retryAt ?? Infinity,
-          read: Promise.resolve().then(async () => {
-            const placements =
-              (previous?.board === board ? previous.placements : undefined) ??
-              (await params.store.listSessionPlacements(id));
-            prepared.placements = placements;
-            const {
-              snapshot: result,
-              complete,
-              facts,
-            } = project(
-              board,
-              source,
-              new Map(placements.map((pin) => [pin.sessionKey, pin])),
-              view,
-              isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
-                ? previous?.facts
-                : undefined,
-            );
-            const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
-            prepared.expires = result.sessions.reduce(
-              (deadline, row) => Math.min(deadline, row.lastActivityAt + maxAge),
-              prepared.expires,
-            );
-            prepared.facts = complete ? facts : undefined;
-            const snapshot = {
-              ...result,
-              revision: { ...admittedRevision, boardId: id, scope: randomUUID() },
-            };
-            return { snapshot, complete };
-          }),
-        };
-        if (projections.size >= 64) {
-          projections.delete(projections.keys().next().value!);
-        }
-        projections.set(key, prepared);
-        projection = prepared;
-      }
-      try {
-        const { snapshot, complete } = await projection.read;
+    let factsAcquired = false;
+    return params.gateway
+      .withSessionFacts(sessionSelection(board, view), async (selected) => {
         assertReadCurrent();
-        if (!complete || params.store.sessionsRevision !== admittedRevision) {
-          projections.delete(key);
+        const unavailable = selected.sessions.filter((row) => row.unavailable);
+        if (unavailable.length && !factsFailureLogged) {
+          const reasons = new Set(unavailable.map((row) => row.unavailable));
+          context.logger.warn(
+            `Session facts are unavailable for ${unavailable.length} sessions: ${[...reasons].join("; ")}. Showing the last known placement.`,
+          );
         }
-        return snapshot;
-      } catch (error) {
-        projections.delete(key);
-        assertReadCurrent();
-        throw error;
-      }
-    });
+        factsFailureLogged = unavailable.length > 0;
+        const source = caller?.canRead
+          ? {
+              ...selected,
+              sessions: await filterReadableSessionFacts(selected.sessions, caller.canRead, {
+                includeUnavailable: true,
+              }),
+            }
+          : selected;
+        factsAcquired = true;
+        scheduleRetryWake(source.retryAt);
+        const key = JSON.stringify([id, view, source.scope ?? source.revision]);
+        const admittedAt = Date.now();
+        // Tool callers have an additional session policy. Their projections are private.
+        const previous = caller?.canRead ? undefined : projections.get(key);
+        let projection = previous;
+        if (
+          projection &&
+          (projection.revision !== admittedRevision ||
+            projection.sourceRevision !== source.revision ||
+            projection.expires < admittedAt ||
+            projection.retryAt <= admittedAt)
+        ) {
+          projection = undefined;
+        }
+        if (!projection) {
+          const prepared: PreparedProjection = {
+            revision: admittedRevision,
+            sourceRevision: source.revision,
+            board,
+            expires: source.activityExpiresAt ?? Infinity,
+            retryAt: source.retryAt ?? Infinity,
+            read: Promise.resolve().then(async () => {
+              const placements =
+                (previous?.board === board ? previous.placements : undefined) ??
+                (await params.store.listSessionPlacements(id));
+              prepared.placements = placements;
+              const {
+                snapshot: result,
+                complete,
+                facts,
+              } = project(
+                board,
+                source,
+                new Map(placements.map((pin) => [pin.sessionKey, pin])),
+                view,
+                isDeepStrictEqual(previous?.board.sessions.columns, board.sessions.columns)
+                  ? previous?.facts
+                  : undefined,
+                !caller?.canRead,
+              );
+              const maxAge = (board.sessions.scope?.maxAgeHours ?? 72) * 3_600_000;
+              prepared.expires = result.sessions.reduce(
+                (deadline, row) => Math.min(deadline, row.lastActivityAt + maxAge),
+                prepared.expires,
+              );
+              prepared.facts = complete ? facts : undefined;
+              const snapshot = {
+                ...result,
+                revision: { ...admittedRevision, boardId: id, scope: randomUUID() },
+              };
+              return { snapshot, complete };
+            }),
+          };
+          if (!caller?.canRead) {
+            if (projections.size >= 64) {
+              projections.delete(projections.keys().next().value!);
+            }
+            projections.set(key, prepared);
+          }
+          projection = prepared;
+        }
+        try {
+          const { snapshot, complete } = await projection.read;
+          assertReadCurrent();
+          if (
+            !caller?.canRead &&
+            (!complete || params.store.sessionsRevision !== admittedRevision)
+          ) {
+            projections.delete(key);
+          }
+          return snapshot;
+        } catch (error) {
+          if (!caller?.canRead) {
+            projections.delete(key);
+          }
+          assertReadCurrent();
+          throw error;
+        }
+      })
+      .catch((error: unknown) => {
+        if (!caller?.canRead || factsAcquired) {
+          throw error;
+        }
+        return failCallerFactsAcquisition(error, assertReadCurrent);
+      });
   };
   const cancel = () => {
     stopped = true;
@@ -496,7 +540,8 @@ function createOwner(
       let referenceEdits: SessionReferenceEdits | undefined;
       if (
         isRecord(patch) &&
-        ("scope" in patch ||
+        ((caller?.canRead !== undefined && "agentSessionKey" in patch) ||
+          "scope" in patch ||
           (isRecord(patch.scopeChanges) &&
             ("includeSessionKeys" in patch.scopeChanges || "hideSessionKey" in patch.scopeChanges)))
       ) {
@@ -515,12 +560,25 @@ function createOwner(
           removed[field] = [...before].filter((key) => !after.has(key));
         }
         const additions = [...added];
-        await requireReadableSessionReferences(params.gateway, additions);
+        const submitted = caller?.canRead
+          ? sessionReferenceKeys(
+              {
+                sessions: patchWorkboardSessionsBoardSpec(
+                  { columns: saved.columns, scope: {} },
+                  patch,
+                ),
+              },
+              true,
+            )
+          : [];
+        await requireReadableSessionReferences(
+          params.gateway,
+          [...new Set([...additions, ...submitted])],
+          caller?.canRead,
+        );
 
-        // Removals require independent proof of readability or authoritative absence.
         const keys = [...new Set(Object.values(removed).flat())];
         const verified = new Set<string>();
-        // The exact facts reader is bounded to 40 keys per acquisition.
         try {
           for (let offset = 0; offset < keys.length; offset += 40) {
             const requested = keys.slice(offset, offset + 40);
@@ -528,16 +586,20 @@ function createOwner(
               sessionKeys: requested,
               confirmAbsence: true,
             });
-            for (const { key } of sessions) {
+            const readable = await filterReadableSessionFacts(sessions, caller?.canRead);
+            for (const { key } of readable) {
               verified.add(key);
             }
             for (const key of confirmedAbsentSessionKeys ?? []) {
               verified.add(key);
             }
           }
-        } catch {
-          assertWriteCurrent();
-          throw new Error("Could not verify the saved session references. Refresh and retry.");
+        } catch (error) {
+          return failCallerFactsAcquisition(
+            error,
+            assertWriteCurrent,
+            "Could not verify the saved session references. Refresh and retry.",
+          );
         }
         const removable: SessionReferenceEdits["removable"] = {};
         for (const field of SESSION_REFERENCE_FIELDS) {
@@ -559,7 +621,20 @@ function createOwner(
       if (!visible) {
         throw new Error("Session is not available in this board's scope.");
       }
-      const result = await params.gateway.readSessionFacts({ sessionKeys: [sessionKey] });
+      const result = await params.gateway
+        .readSessionFacts({ sessionKeys: [sessionKey] })
+        .then(async (selected) => ({
+          ...selected,
+          sessions: await filterReadableSessionFacts(selected.sessions, caller?.canRead, {
+            includeUnavailable: true,
+          }),
+        }))
+        .catch((error: unknown) => {
+          if (!caller?.canRead) {
+            throw error;
+          }
+          return failCallerFactsAcquisition(error, assertWriteCurrent);
+        });
       const facts = result.sessions.find(
         (entry) =>
           entry.key === sessionKey &&
@@ -589,14 +664,21 @@ function createOwner(
       ) {
         throw new Error("Sessions board changed. Refresh and retry the move.");
       }
-      return await read(id, undefined, caller);
+      const moved = await read(id, undefined, caller);
+      const row = moved.sessions.find(
+        (entry) => entry.key === sessionKey && entry.sessionId === facts.sessionId,
+      );
+      if (!row) {
+        return moved;
+      }
+      const { key, sessionId, columnId: placedColumnId, source, reason } = row;
+      return { ...moved, placement: { key, sessionId, columnId: placedColumnId, source, reason } };
     },
   };
 }
 
 type ParametersOfStart = Parameters<OpenClawPluginService["start"]>[0];
 
-/** Prepared tool registries delegate to the one running plugin service. */
 export function createWorkboardSessionsBoardService(
   params: SessionsBoardServiceParams,
 ): WorkboardSessionsBoardService {
@@ -608,19 +690,21 @@ export function createWorkboardSessionsBoardService(
     }
     return owner;
   };
-  const present = async (result: WorkboardSessionsBoardRead, caller?: CallerAuthority) => {
-    const board = await presentWorkboardBoard(params.gateway, result.board);
+  const present = async <Result extends WorkboardSessionsBoardRead>(
+    result: Result,
+    caller?: CallerAuthority,
+  ) => {
+    const board = await presentWorkboardBoard(params.gateway, result.board, caller?.canRead);
     caller?.assertCurrent();
     const revision = result.revision;
     if (board === result.board) {
       return result;
     }
-    if (!revision || !sessionReferenceKeys(board).length) {
+    if (!revision) {
       return { ...result, board };
     }
-    // The conditional response must change when reference permissions change independently of rows.
     const scope = createHash("sha256")
-      .update(JSON.stringify([revision.scope, board.sessions.scope]))
+      .update(JSON.stringify([revision.scope, board.sessions]))
       .digest("base64url");
     return { ...result, board, revision: { ...revision, scope } };
   };
@@ -649,6 +733,7 @@ export function createWorkboardSessionsBoardService(
       const board = await presentWorkboardBoard(
         params.gateway,
         await current().update(id, patch, caller),
+        caller?.canRead,
       );
       caller?.assertCurrent();
       return board;

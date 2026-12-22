@@ -21,7 +21,6 @@ function absentEntry(parent, specifier, dependency) {
     if (/\.d\.[cm]?ts$/.test(target.pathname)) {
       return true;
     }
-    // Legacy package resolution can return the manifest for a metadata-only package.
     return (
       !dependency.main &&
       dependency.exports == null &&
@@ -50,8 +49,6 @@ function capture(owners) {
           try {
             entries[specifier] = require.resolve(specifier);
           } catch (error) {
-            // A separate filesystem resolver distinguishes absent/import-only entries
-            // from Bun reporting MODULE_NOT_FOUND after its filename store fills.
             if (absentEntry(parent, specifier, dependency)) {
               continue;
             }
@@ -67,7 +64,6 @@ function capture(owners) {
   });
 }
 
-/** Resolve exports in a fresh process, before pruning their installation layout. */
 export function resolveStandaloneNativeExports(owners) {
   const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url)], {
     input: JSON.stringify(owners),

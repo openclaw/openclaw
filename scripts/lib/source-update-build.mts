@@ -1,4 +1,3 @@
-// One output transaction for current source-server scripts and their published first hop.
 import fs from "node:fs";
 import path from "node:path";
 import type { PreManagedServiceStop } from "../../src/cli/update-cli/update-command-service-context-types.js";
@@ -29,7 +28,6 @@ type BuildLifecycle = {
   successRestartOwner: "adapter" | "caller";
 };
 
-/** Published 9.4 shells build first and own their successful restart afterward. */
 export async function runLegacySourceUpdateBuild(
   profile: string,
   build: (env: NodeJS.ProcessEnv) => Promise<SourceUpdateBuildResult>,
@@ -101,7 +99,6 @@ export async function runLegacySourceUpdateBuild(
     if (verdict.kind !== "owned") {
       throw new Error("The original selected Gateway no longer owns this source checkout.");
     }
-    // Builds never rewrite the service definition; refresh permission is not drift permission.
     assertGatewayServiceAdmissionUnchanged(expectedService, verdict);
   };
   const restoreAutoStart = async () => {
@@ -118,7 +115,6 @@ export async function runLegacySourceUpdateBuild(
   };
   return await runSourceUpdateBuild({
     root,
-    // The old shell already prepared its pnpm launcher and workspace environment.
     build: () => build(env),
     lifecycle: {
       successRestartOwner: "caller",
@@ -138,8 +134,6 @@ export async function runLegacySourceUpdateBuild(
             },
           });
         } catch (error) {
-          // The maintenance owner settles its suspension before rejecting. Its
-          // mutation observation carries no open recovery token to complete twice.
           stopped = partialStop;
           if (
             partialStop &&
@@ -149,7 +143,6 @@ export async function runLegacySourceUpdateBuild(
             !(error instanceof ScheduledTaskAutoStartRecoveryError)
           ) {
             try {
-              // Reacquire native custody and recheck the original binding inside it.
               const restarted = await resolveGatewayService().restart({
                 env: selected.env,
                 stdout: process.stdout,
@@ -262,8 +255,6 @@ export async function runSourceUpdateBuild({
     const [outcome] = await Promise.allSettled([
       (async () => {
         const roots = listTsdownOutputRoots();
-        // Validate parents as well as final components before any service effects.
-        // This is the same no-symlink contract as the build cleanup owner.
         assertOutputRoots(root, roots);
         log("stopping gateway before replacing hashed build chunks");
         const stopped = await lifecycle.stop();
@@ -273,7 +264,6 @@ export async function runSourceUpdateBuild({
         try {
           lifecycle.beginMutation?.();
         } catch (error) {
-          // Nothing has changed on disk, but the old caller will exit on this failure.
           try {
             const restarted = await lifecycle.restart();
             if (restarted !== 0) {
@@ -304,8 +294,6 @@ export async function runSourceUpdateBuild({
             if (fs.existsSync(source)) {
               const destination = path.join(backup, output);
               fs.mkdirSync(path.dirname(destination), { recursive: true });
-              // Copy rather than move: the build deliberately preserves UI assets,
-              // signed app bundles and some declarations inside its output roots.
               fs.cpSync(source, destination, {
                 recursive: true,
                 dereference: false,
@@ -335,8 +323,6 @@ export async function runSourceUpdateBuild({
             if (buildStarted && backup && !admissionRefused) {
               log("restoring previous build output");
               try {
-                // Validate the whole replacement set before restoring any root.
-                // Build children have joined; do not follow a replaced root/parent.
                 assertOutputRoots(root, roots);
                 for (const output of roots) {
                   const destination = path.join(root, output);
@@ -385,8 +371,6 @@ export async function runSourceUpdateBuild({
 
         if (lifecycle.successRestartOwner === "caller") {
           restartSafe = true;
-          // The old shell cannot adopt this process's native recovery receipt.
-          // Settle it before returning, but leave the successful restart to that shell.
           await settle();
           fs.rmSync(backup!, { recursive: true, force: true });
           return 0;
@@ -394,8 +378,6 @@ export async function runSourceUpdateBuild({
         log("restarting gateway");
         const restarted = await lifecycle.restart();
         if (restarted !== 0) {
-          // A failed restart can still leave a new Gateway running. Do not replace
-          // its chunks underneath it; keep the previous output for operator recovery.
           throw new Error(
             `New build restart failed (${restarted}); previous output retained at ${backup}`,
           );

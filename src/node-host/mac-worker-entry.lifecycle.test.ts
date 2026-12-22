@@ -2,6 +2,9 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const fixture = vi.hoisted(() => ({
   bootstrap: vi.fn<() => Promise<void>>(),
@@ -29,6 +32,7 @@ const originalExitCode = process.exitCode;
 
 beforeEach(() => {
   vi.resetModules();
+  resetDatabaseEngineSelectionForTest();
   fixture.bootstrap.mockReset().mockResolvedValue();
   fixture.worker.mockReset().mockResolvedValue();
   for (const key of ["VITEST", "VITEST_POOL_ID", "VITEST_WORKER_ID"]) {
@@ -44,6 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetDatabaseEngineSelectionForTest();
   process.argv = originalArgv;
   process.title = originalTitle;
   process.exitCode = originalExitCode;
@@ -91,6 +96,55 @@ it.each([
     expect(cleanup).toHaveBeenCalledOnce();
     expect(process.exitCode).toBe(code);
     expect(exit).not.toHaveBeenCalled();
+  },
+);
+
+it.each([true, false])(
+  "resolves the PostgreSQL policy store before serving (DSN present: %s)",
+  async (available) => {
+    await withOpenClawTestState(
+      {
+        label: "mac-worker-policy-store",
+        env: {
+          OPENCLAW_TEST_WORKER_DSN: available ? "postgresql://127.0.0.1:1/policy" : undefined,
+        },
+      },
+      async (state) => {
+        await state.writeConfig({
+          database: {
+            engine: "postgres",
+            postgres: {
+              connection: { source: "env", provider: "default", id: "OPENCLAW_TEST_WORKER_DSN" },
+              schemaPrefix: "worker_policy",
+            },
+          },
+          plugins: { enabled: false },
+        });
+        const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        let selected: ReturnType<typeof getDatabaseEngineSelection>;
+        fixture.worker.mockImplementation(async () => {
+          selected = getDatabaseEngineSelection();
+        });
+
+        await import("./mac-worker-entry.js");
+
+        if (available) {
+          expect(fixture.worker).toHaveBeenCalledOnce();
+          expect(selected).toMatchObject({
+            effectiveEngines: { state: "postgres" },
+            postgres: {
+              connection: "postgresql://127.0.0.1:1/policy",
+              schemaPrefix: "worker_policy",
+            },
+          });
+          expect(process.exitCode).not.toBe(1);
+        } else {
+          expect(fixture.worker).not.toHaveBeenCalled();
+          expect(process.exitCode).toBe(1);
+          expect(stderr).toHaveBeenCalledWith(expect.stringContaining("PostgreSQL DSN"));
+        }
+      },
+    );
   },
 );
 
