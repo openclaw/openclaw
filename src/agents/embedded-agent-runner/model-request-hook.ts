@@ -8,9 +8,11 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import type { StreamFn } from "../runtime/index.js";
 import {
   checkpointSummaryRequest,
+  type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
 import { buildEmbeddedAgentHookContext } from "./run/agent-hook-context.js";
@@ -130,11 +132,12 @@ export function wrapStreamFnWithModelRequestGate(
 export function createAttemptModelRequestTransformer(
   attempt: EmbeddedRunAttemptParams,
   agentId: string,
+  state: ProviderPromptState,
 ) {
   if (!getGlobalHookRunner()?.hasHooks("before_model_request")) {
     return undefined;
   }
-  return createModelRequestTransformer(
+  const transform = createModelRequestTransformer(
     {
       ...buildEmbeddedAgentHookContext(attempt, agentId, undefined),
       modelProviderId: attempt.model.provider,
@@ -142,4 +145,13 @@ export function createAttemptModelRequestTransformer(
     },
     attempt.sessionForkRequest ? "side_question" : "turn",
   );
+  return async (...args: Parameters<typeof transform>): Promise<unknown> => {
+    state.policyDenial = undefined;
+    try {
+      return await transform(...args);
+    } catch (cause) {
+      state.policyDenial = new AgentHarnessModelRequestPolicyError({ cause });
+      throw state.policyDenial;
+    }
+  };
 }

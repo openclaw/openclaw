@@ -432,6 +432,11 @@ The hook also needs conversation access and prompt modification, like
 `llm_output` observations stay suppressed.
 
 <Warning>
+If the hook blocks a chat request, OpenClaw ends the turn without trying a
+[fallback model](/concepts/model-failover). The blocked message can stay in chat
+history. If your scanner blocks later messages because it sees that text again,
+start a new chat with `/new`.
+
 This hook changes only the outgoing request. A value redacted in `payload` stays in the
 transcript and reaches every later request that is not gated. To keep it out of history,
 redact it on write with `tool_result_persist` or `before_message_write`.
