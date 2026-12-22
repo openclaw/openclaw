@@ -99,6 +99,20 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  it.each([
+    ["ZDOTDIR=fixture; true", { ZDOTDIR: "" }],
+    ["bash +a -c 'ZDOTDIR=fixture; true'", { ZDOTDIR: "prior" }],
+    ["bash -ac 'LD_PRELOAD=fixture; true'", {}],
+    ["bash -ac 'DYLD_LIBRARY_PATH=fixture; true'", {}],
+    ["PATH=bin\n/bin/sh task.sh", {}],
+  ] as const)("requires independent approval for %s", async (command, env) => {
+    const result = await evaluate(command, {
+      env,
+      allowlist: [{ pattern: "/bin/sh" }],
+    });
+    expect(result.allowlistSatisfied).toBe(false);
+  });
+
   it("keeps ordinary locals eligible for the allowlist", async () => {
     const result = await evaluate("random='6+1'; home=$HOME; x=(one two); true");
     expect(result.allowlistSatisfied).toBe(true);
@@ -114,6 +128,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "dash -xc 'PS4=label; true'",
     "bash -o allexport +oo errexit allexport -c 'BASH_ENV=local; true'",
     "bash -ac 'fruit=apple; true'",
+    "bash -a +a -c 'LD_PRELOAD=fixture; true'",
   ])("keeps ordinary values eligible across shell option changes: %s", async (command) => {
     expect((await evaluate(command)).allowlistSatisfied).toBe(true);
   });

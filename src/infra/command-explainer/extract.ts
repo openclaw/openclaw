@@ -8,6 +8,7 @@ import {
 } from "../command-analysis/risks.js";
 import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
+import { isDangerousHostEnvVarName } from "../host-env-security.js";
 import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
@@ -65,6 +66,7 @@ type WalkState = {
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   shellArgv: readonly string[];
+  env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
   afterPathChange?: boolean;
   parentCommandId?: string;
@@ -304,12 +306,15 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "path",
 ]);
 
-function isSpecialAssignmentTarget(name: string, argv: readonly string[]): boolean {
+function isSpecialAssignmentTarget(name: string, { shellArgv: argv, env }: WalkState): boolean {
   if (name === "PS4" || name === "PATH" || name === "HOME") {
     return true;
   }
-  if (name === "BASH_ENV" || name === "ENV" || name === "ZDOTDIR") {
-    return hasPosixAutoExportBeforeInlineCommand(argv);
+  if (
+    (name === "ZDOTDIR" || isDangerousHostEnvVarName(name)) &&
+    (env?.[name] !== undefined || hasPosixAutoExportBeforeInlineCommand(argv))
+  ) {
+    return true;
   }
   const shell = normalizeExecutableToken(argv[0] ?? "");
   if (shell === "dash") {
@@ -342,27 +347,30 @@ function recordStandaloneAssignment(
   if (dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
-  if (!target || !isSpecialAssignmentTarget(target, state.shellArgv)) {
+  if (!target || !isSpecialAssignmentTarget(target, state)) {
     return;
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const word = value && shellWordValue(value);
-  const literal =
+  const parsed =
     !dynamic &&
     word?.kind === "literal" &&
     node.text.startsWith(target + "=") &&
     node.parent?.type === "program" &&
     node.parent.namedChildCount === 2 &&
     node.nextNamedSibling?.type === "command" &&
-    state.wrapperPayloadDepth <= 1 &&
+    state.wrapperPayloadDepth <= 1;
+  const literal =
+    parsed &&
     ((shell === "bash" && target === "RANDOM" && /^[0-9]+$/u.test(word.value)) ||
       (shell === "dash" && target === "PS4" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value)));
-  if (target === "PATH" || target === "path") {
+  const lookup = target === "PATH" || target === "path";
+  if (lookup) {
     state.afterPathChange = true;
   }
   if (state.outerWrapper) {
-    state.outerWrapper.assignment = literal ? "literal" : "effect";
-  } else if (!dynamic && !literal) {
+    state.outerWrapper.assignment = literal ? "reusable" : parsed ? "bindable" : "opaque";
+  } else if (!dynamic && !literal && !(parsed && lookup)) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
 }
@@ -775,7 +783,12 @@ export async function explainShellCommand(
   {
     allowLiteralControlArguments = true,
     shellArgv = [],
-  }: { allowLiteralControlArguments?: boolean; shellArgv?: readonly string[] } = {},
+    env,
+  }: {
+    allowLiteralControlArguments?: boolean;
+    shellArgv?: readonly string[];
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
@@ -793,6 +806,7 @@ export async function explainShellCommand(
       allowLiteralControlArguments,
       parse,
       shellArgv,
+      env,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });

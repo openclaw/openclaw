@@ -1636,19 +1636,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it
     .runIf(process.platform !== "win32")
-    .each(["PATH=bin\nsh task.sh", "bash -c 'PATH=bin\nsh task.sh'"])(
-    "refuses uncertain executable lookup on the node for %j",
-    async (command) => {
-      approvalsStore.saveExecApprovals(allowlistPolicy());
-      const invoke = await runLocal({
-        security: "allowlist",
-        ask: "on-miss",
-        command: ["/bin/sh", "-c", command],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectError(invoke.sendInvokeResult, "executable lookup");
-    },
-  );
+    .each([
+      "PATH=bin\nsh task.sh",
+      "bash -c 'PATH=bin\nsh task.sh'",
+      "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+    ])("refuses uncertain executable lookup on the node for %j", async (command) => {
+    approvalsStore.saveExecApprovals(allowlistPolicy());
+    const invoke = await runLocal({
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["/bin/sh", "-c", command],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectError(invoke.sendInvokeResult, "absolute paths");
+  });
 
   it.runIf(process.platform !== "win32").each(["other", "${PWD}"])(
     "does not trust a special assignment through a skill's shell (%s)",
@@ -1683,18 +1684,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
   });
 
-  it.runIf(process.platform !== "win32").each(["other", "${PWD}"])(
-    "keeps wrapped inline programs visible after a special assignment (%s)",
-    async (value) => {
-      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
-      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
-      const invoke = await runLocal({
-        command: ["/bin/sh", "-c", "bash -c 'HOME=" + value + "; node -e 0'"],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
-    },
-  );
+  it
+    .runIf(process.platform !== "win32")
+    .each([
+      "HOME=other; node -e 0",
+      "HOME=${PWD}; node -e 0",
+      "HOME=${missing:-$(node -e 0)}; true",
+    ])("keeps wrapped inline programs visible after a special assignment (%s)", async (value) => {
+    setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+    approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+    const invoke = await runLocal({
+      command: ["/bin/sh", "-c", "bash -c '" + value + "'"],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+  });
 
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");

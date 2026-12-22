@@ -286,6 +286,7 @@ describe("mutable file operand binding", () => {
         await fsp.writeFile(file, "true\n");
         for (const command of [
           "bash -c 'PATH=bin\nsh task.sh'",
+          "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
           "zsh -c 'path=(bin); sh task.sh'",
         ]) {
           expect(
@@ -295,14 +296,20 @@ describe("mutable file operand binding", () => {
             }),
           ).toMatchObject({ ok: false });
         }
-        const binding = await bind(
-          { kind: "shell", text: "bash -c 'PATH=bin\n/bin/sh task.sh'" },
-          cwd,
-        );
-        expect(scriptPaths(binding)).toEqual([file]);
-        await expectRevalidation(binding, cwd);
-        await fsp.writeFile(file, "false\n");
-        await expectRevalidation(binding, cwd, false);
+        for (const text of [
+          "bash -c 'PATH=bin\n/bin/sh task.sh'",
+          "bash -c 'PATH=bin; /bin/sh task.sh'",
+          "PATH=bin\n/bin/sh task.sh",
+          "PATH=bin\n/usr/bin/env /usr/bin/nice /bin/sh task.sh",
+        ]) {
+          const binding = await bind({ kind: "shell", text }, cwd);
+          expect(scriptPaths(binding)).toEqual([file]);
+          await expectRevalidation(binding, cwd);
+          await fsp.writeFile(file, "false\n");
+          await expectRevalidation(binding, cwd, false);
+          await fsp.writeFile(file, "true\n");
+          await expectRevalidation(binding, cwd);
+        }
       });
     },
   );

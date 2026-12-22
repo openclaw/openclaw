@@ -858,11 +858,15 @@ it("distinguishes a prepared local read from a special write before node dispatc
   expect(invokeCount).toBe(1);
 });
 
-it.each(["PATH=bin\nsh task.sh", "bash -c 'PATH=bin\nsh task.sh'"])(
+it.each([
+  "PATH=bin\nsh task.sh",
+  "bash -c 'PATH=bin\nsh task.sh'",
+  "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+])(
   "refuses uncertain executable lookup before requesting node approval for %j",
   async (command) => {
     resolveDecision({ decision: "deny" });
-    await expect(executeWithApproval({ command })).rejects.toThrow("executable lookup");
+    await expect(executeWithApproval({ command })).rejects.toThrow("absolute paths");
     expect(calledRpc("exec.approval.request")).toBe(false);
     expect(invokeCount).toBe(0);
   },

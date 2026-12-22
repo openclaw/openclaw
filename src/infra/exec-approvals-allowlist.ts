@@ -83,7 +83,7 @@ async function explainShellPolicySegments(params: {
   platform?: string | null;
 }): Promise<ExecCommandSegment[]> {
   try {
-    const explanation = await explainShellCommand(params.command, { shellArgv: params.shellArgv });
+    const explanation = await explainShellCommand(params.command, params);
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
     const segments: ExecCommandSegment[] = [];
     for (const step of steps) {

@@ -44,6 +44,8 @@ export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
+export const APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE =
+  "approval cannot safely bind executable lookup after PATH changes. Remove the PATH change or use absolute paths for every executable in the chain.";
 const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
 const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
@@ -437,8 +439,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (segment.shellBinding === "changed-path") {
       return {
         ok: false,
-        message:
-          "SYSTEM_RUN_DENIED: approval cannot safely bind executable lookup after PATH changes",
+        message: "SYSTEM_RUN_DENIED: " + APPROVAL_EXECUTABLE_LOOKUP_DENIED_MESSAGE,
       };
     }
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];

@@ -310,6 +310,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     ["stable", "RANDOM=2; "],
     ["changed", "RANDOM=2; "],
     ["changed", "RANDOM=2+1\n"],
+    ["stable", "RANDOM=2+1; "],
+    ["changed", "RANDOM=2+1; "],
     ["lookup", "PATH=bin\n"],
   ])(
     "checks the script inside a wrapper before approved dispatch (%s, %j)",
@@ -330,6 +332,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       });
       if (scenario === "lookup") {
         expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(JSON.stringify(result.content)).toContain("absolute paths");
       } else if (scenario === "startup") {
         expect(callGatewayTool).not.toHaveBeenCalled();
         expect(result.content).toContainEqual(
@@ -349,22 +352,25 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     },
   );
 
-  it("requires strict inline approval inside a wrapper with a special assignment", async () => {
-    saveExecApprovals({
-      version: 1,
-      defaults: { security: "full", ask: "off", askFallback: "deny" },
-    });
-    const exec = createExecTool({
-      host: "gateway",
-      mode: "full",
-      strictInlineEval: true,
-      nonInteractiveApproval: true,
-      cwd: root,
-    });
-    const result = await exec.execute("inline", { command: "bash -c 'RANDOM=2 && node -e 0'" });
-    expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
-    expect(boundary.spawn).not.toHaveBeenCalled();
-  });
+  it.each(["RANDOM=2 && node -e 0", "HOME=${missing:-$(node -e 0)}; true"])(
+    "requires strict inline approval inside a wrapper with a special assignment (%s)",
+    async (payload) => {
+      saveExecApprovals({
+        version: 1,
+        defaults: { security: "full", ask: "off", askFallback: "deny" },
+      });
+      const exec = createExecTool({
+        host: "gateway",
+        mode: "full",
+        strictInlineEval: true,
+        nonInteractiveApproval: true,
+        cwd: root,
+      });
+      const result = await exec.execute("inline", { command: "bash -c '" + payload + "'" });
+      expect(result.details).toMatchObject({ status: "failed", failureKind: "approval_required" });
+      expect(boundary.spawn).not.toHaveBeenCalled();
+    },
+  );
 
   it("executes static assignments and blocks recursive assignments before process creation", async () => {
     const echoPath = fs.realpathSync("/bin/echo");

@@ -25,6 +25,7 @@ import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
 } from "./exec-wrapper-resolution.js";
+import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
@@ -121,8 +122,9 @@ export async function commandSegmentFromStep(
   segment.raw = step.text;
   if (
     step.afterPathChange &&
-    (!step.executable.startsWith("/") ||
-      !segment.resolution?.execution.rawExecutable.startsWith("/"))
+    !resolveExecWrapperTrustPlan(step.argv).dispatchChain?.every(([executable]) =>
+      executable?.startsWith("/"),
+    )
   ) {
     segment.shellBinding = "changed-path";
   }
@@ -209,6 +211,9 @@ function wrapperPrefixForStep(step: CommandStep): string {
 }
 
 function hasCommandPrelude(step: CommandStep): boolean {
+  if (step.context === "top-level" && step.afterPathChange) {
+    return true;
+  }
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
 }
 
@@ -409,22 +414,15 @@ async function wrapperPayloadPlan(params: {
   if (!canUseWrapperShellInvocation(wrapper.segment)) {
     return null;
   }
-  if (!params.allowNestedPayload) {
+  if (!params.allowNestedPayload || wrapper.step.assignment === "opaque") {
     return null;
   }
   const carriedSteps = await positionalCarrierSteps({ wrapper, context: params.context });
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
-  if (
-    !carriedSteps &&
-    (params.topLevelSteps.length !== 1 ||
-      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
-  ) {
-    return null;
-  }
-  if (wrapper.step.assignment === "literal") {
-    const child = nestedStepsForWrapper[0];
+  const child = nestedStepsForWrapper[0];
+  if (wrapper.step.assignment) {
     if (
       !child ||
       carriedSteps ||
@@ -433,8 +431,20 @@ async function wrapperPayloadPlan(params: {
     ) {
       return null;
     }
-    wrapper.segment.inspection = undefined;
     wrapper.segment.shellBinding = "parsed";
+    if (wrapper.step.assignment !== "reusable") {
+      return null;
+    }
+  }
+  if (
+    !carriedSteps &&
+    (params.topLevelSteps.length !== 1 ||
+      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
+  ) {
+    return null;
+  }
+  if (child && wrapper.step.assignment === "reusable") {
+    wrapper.segment.inspection = undefined;
     child.segment.inspection = [wrapper.segment];
   }
   const transport: ExecAuthorizationTransport = {
@@ -497,15 +507,21 @@ async function planFromExplanation(params: {
   }
   const nestedSteps: CommandStepWithSegment[] = [];
   for (const step of params.explanation.nestedCommands) {
+    const wrapper = step.parentCommandId && wrappers.get(step.parentCommandId);
+    if (
+      step.context === "function-definition" ||
+      (!wrapper && step.context !== "wrapper-payload")
+    ) {
+      continue;
+    }
+    const segment = await commandSegmentFromStep(step, params.context);
     if (step.context === "wrapper-payload") {
-      const segment = await commandSegmentFromStep(step, params.context);
       nestedSteps.push({ step, segment });
-      const wrapper = step.parentCommandId && wrappers.get(step.parentCommandId);
-      if (wrapper) {
-        (wrapper.inspection ??= []).push(segment);
-        if (step.id) {
-          wrappers.set(step.id, wrapper);
-        }
+    }
+    if (wrapper) {
+      (wrapper.inspection ??= []).push(segment);
+      if (step.id) {
+        wrappers.set(step.id, wrapper);
       }
     }
   }
@@ -528,8 +544,7 @@ async function planFromExplanation(params: {
 
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
-    allowNestedPayload:
-      !blockingRisk && (wrappers.size === 0 || topLevelStep?.assignment === "literal"),
+    allowNestedPayload: !blockingRisk,
     topLevelSteps,
     nestedSteps,
     operators: params.explanation.operators ?? [],
@@ -576,7 +591,7 @@ export async function planShellAuthorization(params: {
     });
   }
   try {
-    const explanation = await explainShellCommand(params.command, { shellArgv: params.shellArgv });
+    const explanation = await explainShellCommand(params.command, params);
     return await planFromExplanation({
       command: params.command,
       explanation,
