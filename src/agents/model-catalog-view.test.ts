@@ -509,7 +509,7 @@ it.each([
     true,
     undefined,
   ],
-  ["native-without-api-fallback", [base], "native-fixture", false, undefined],
+  ["native-without-api-fallback", [base], "native-fixture", false, base.contextWindows],
   [
     "native-before-api",
     [base, { ...base, nativeRuntime: "native-fixture", contextWindows: undefined }],
@@ -531,3 +531,16 @@ it.each([
     expect(view.selectRuntimeEntry({ entry: base, runtimeId, allowApiFallback })).toEqual(selected);
   },
 );
+
+it("lends another runtime declared sizes only, never a measured limit or a native row's sizes", () => {
+  const select = (entry: ModelCatalogEntry) =>
+    selectModelCatalogRuntimeEntry({
+      entry,
+      routeVariants: [entry],
+      runtimeId: "native-fixture",
+      allowApiFallback: false,
+    }).entry;
+  const measured = { ...base, contextWindow: 32_000, contextTokens: 16_000 };
+  expect(select(measured)).toEqual(base);
+  expect(select({ ...measured, nativeRuntime: "other-fixture" }).contextWindows).toBeUndefined();
+});
