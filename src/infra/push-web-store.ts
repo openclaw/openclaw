@@ -183,10 +183,6 @@ export function setWebPushSubscriptionPreferences(
   );
 }
 
-export function listWebPushSubscriptions(stateDir?: string) {
-  return executeWebPushCommand("webPush.listWebPushSubscriptions", undefined, stateDir);
-}
-
 export function hasBoundWebPushSubscriptions(stateDir?: string) {
   const captured = context(stateDir);
   captured.admission.assertCurrent();
