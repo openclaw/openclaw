@@ -1,3 +1,4 @@
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -27,6 +28,7 @@ type Publication = {
   rows: Map<string, DevicePairingBinding | null>;
   devices: Record<string, PairedDevice | null>;
   nodes?: DevicePairingNodeSnapshot;
+  nodeLifetimes: Map<string, Readonly<{ generation: string; principal: string }>>;
   pending: Set<() => void>;
 };
 
@@ -96,6 +98,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       blocked: false,
       complete: false,
       rows: new Map(),
+      nodeLifetimes: new Map(),
       devices: Object.create(null),
       pending: new Set(),
     };
@@ -107,6 +110,14 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   const epoch = captured.epoch;
   const install = (rows: readonly DevicePairingBindingFact[]) => {
     for (const row of rows) {
+      const held = captured.nodeLifetimes.get(row.deviceId);
+      if (
+        held &&
+        (held.generation !== row.binding?.generation ||
+          held.principal !== nodePrincipal(row.device, row.binding))
+      ) {
+        captured.nodeLifetimes.delete(row.deviceId);
+      }
       captured.rows.set(row.deviceId, row.binding ? { ...row.binding } : null);
       captured.devices[row.deviceId] = structuredClone(row.device);
     }
@@ -181,6 +192,13 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       }
       captured.revision = revision;
       install(rows);
+      if (complete) {
+        for (const id of captured.nodeLifetimes.keys()) {
+          if (!captured.rows.has(id)) {
+            captured.nodeLifetimes.delete(id);
+          }
+        }
+      }
       captured.complete ||= complete;
       captured.blocked = false;
       return true;
@@ -254,6 +272,50 @@ export function getPublishedPairedDeviceBinding(
   const publication = currentDevicePublication(deviceId, baseDir);
   const binding = publication.rows.get(deviceId);
   return binding ? { ...binding } : null;
+}
+
+function nodePrincipal(device: PairedDevice | null, binding: DevicePairingBinding | null) {
+  return sha256Hex(
+    JSON.stringify([
+      binding?.identity,
+      ...["node", "operator"].map((role) => {
+        const token = device?.tokens?.[role];
+        return [token?.person?.profileId, token?.approval?.peerKey, token?.issuer?.generation];
+      }),
+    ]),
+  );
+}
+
+export function peekPublishedNodePairingLifetime(deviceId: string) {
+  return publications.get(resolveOpenClawStateSqlitePath())?.nodeLifetimes.get(deviceId);
+}
+
+export function findPublishedNodePairingLifetime(
+  deviceId: string,
+  databasePath = resolveOpenClawStateSqlitePath(),
+) {
+  const publication = publications.get(databasePath);
+  for (const service of publication?.pending ?? []) {
+    service();
+  }
+  if (!publication || publication.blocked || publication.mutation) {
+    return undefined;
+  }
+  const held = publication.nodeLifetimes.get(deviceId);
+  if (held) {
+    return held;
+  }
+  const binding = publication.rows.get(deviceId);
+  const device = publication.devices[deviceId];
+  if (!binding?.generation || !device) {
+    return undefined;
+  }
+  const lifetime = Object.freeze({
+    generation: binding.generation,
+    principal: nodePrincipal(device, binding),
+  });
+  publication.nodeLifetimes.set(deviceId, lifetime);
+  return lifetime;
 }
 
 function resolvePublishedPairedDeviceTokenExact(

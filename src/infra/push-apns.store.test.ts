@@ -1,17 +1,27 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import { pushHandlers } from "../gateway/server-methods/push.js";
+import { registerNodeApnsEvent } from "../gateway/server-node-events-apns.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
-import { persistDevicePairingStoreState } from "./device-pairing-store.js";
+import { captureNodePairingGeneration } from "./device-pairing-node-state.js";
+import {
+  loadDevicePairingStoreState,
+  persistDevicePairingStoreState,
+} from "./device-pairing-store.js";
 import { resolveNodePairingGeneration, type PairedDevice } from "./device-pairing.js";
 import {
   ApnsRegistrationPairingChangedError,
   clearApnsRegistrationIfCurrent,
   loadApnsRegistration,
+  loadApnsRegistrations,
+  sendApnsAlert,
   registerApnsRegistration,
 } from "./push-apns.js";
+import { mockApnsRelayFetch, mockApnsRelayIdentity } from "./push-apns.relay.test-support.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "./sqlite-worker-owner-probe.test-support.js";
 
@@ -33,7 +43,7 @@ beforeEach(async () => {
   baseDir = await tempDirs.make("openclaw-push-apns-store-test-");
 });
 
-function pairDevice(nodeId: string, generation: "a" | "b") {
+function pairDevice(nodeId: string, generation: "a" | "b", profileId?: string) {
   const next = generation === "b" ? 1 : 0;
   const device: PairedDevice = {
     deviceId: nodeId,
@@ -46,6 +56,15 @@ function pairDevice(nodeId: string, generation: "a" | "b") {
         role: "node",
         scopes: [],
         createdAtMs: 100 + next,
+        ...(profileId
+          ? {
+              person: {
+                profileId,
+                deviceScopes: [],
+                authPolicy: { generation: "test", grantGeneration: "test" },
+              },
+            }
+          : {}),
       },
     },
     nodeSurface: { createdAtMs: 200, approvedAtMs: 300 + next },
@@ -53,7 +72,13 @@ function pairDevice(nodeId: string, generation: "a" | "b") {
     approvedAtMs: 300,
   };
   persistDevicePairingStoreState(
-    { pendingById: {}, pairedByDeviceId: { [nodeId]: device } },
+    {
+      pendingById: {},
+      pairedByDeviceId: {
+        ...loadDevicePairingStoreState(baseDir).pairedByDeviceId,
+        [nodeId]: device,
+      },
+    },
     baseDir,
     "paired",
   );
@@ -104,11 +129,165 @@ function queryRegistration(table: string, nodeId = "ios-node-1") {
 
 afterEach(async () => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   await closeStateDatabaseForTest();
   await tempDirs.cleanup();
 });
 
 describe("push APNs registration store", () => {
+  async function pairedRelay(cold = false, nodeId = relayParams.nodeId) {
+    vi.stubEnv("OPENCLAW_STATE_DIR", baseDir);
+    const generation = pairDevice(nodeId, "a");
+    const gatewayDeviceId = mockApnsRelayIdentity().deviceId;
+    const relayOrigin = "https://relay.example.test";
+    const publish = (fields: Record<string, unknown> = {}, key = generation) =>
+      registerNodeApnsEvent(
+        { logGateway: { warn: vi.fn() } },
+        nodeId,
+        { ...relayParams, gatewayDeviceId, relayOrigin, ...fields },
+        {
+          resolveApnsRegistrationGeneration: async () =>
+            (await captureNodePairingGeneration(nodeId))?.key === key ? key : null,
+        },
+      );
+    if (cold) {
+      await registerRelay({ nodeId, relayOrigin, expectedPairingGeneration: generation });
+    } else {
+      await expect(publish()).resolves.toBe("registered");
+    }
+    const push = async () => {
+      const respond = vi.fn();
+      await pushHandlers["push.test"]({
+        params: { nodeId },
+        respond,
+        client: null,
+        req: { type: "req", id: "test", method: "push.test" },
+        isWebchatConnect: () => false,
+        context: createDirectChatContext({
+          getRuntimeConfig: () => ({
+            gateway: { push: { apns: { relay: { baseUrl: relayOrigin } } } },
+          }),
+        }),
+      });
+      expect(respond).toHaveBeenCalledWith(
+        true,
+        expect.objectContaining({ transport: "relay" }),
+        undefined,
+      );
+      return respond.mock.calls[0]?.[1];
+    };
+    const reject = async () => {
+      const rejection = { ok: false, status: 410, reason: "Unregistered" };
+      const send = mockApnsRelayFetch(rejection);
+      await expect(push()).resolves.toMatchObject(rejection);
+      expect(send).toHaveBeenCalledOnce();
+    };
+    return { nodeId, publish, push, reject };
+  }
+
+  it("does not acknowledge the same relay enrollment after APNs reports Unregistered", async () => {
+    const { nodeId, publish, push, reject } = await pairedRelay();
+    for (const [http, body] of [
+      [200, { ok: false, status: 503, reason: "ServiceUnavailable" }],
+      [503, { ok: false, status: 410, reason: "Unregistered" }],
+      [410, { reason: "Unregistered" }],
+      [200, { ok: true, status: 410, reason: "Unregistered" }],
+      [200, { ok: false, status: 410, reason: "Other" }],
+      [200, { ok: false, status: 410.5, reason: "Unregistered" }],
+      [200, { ok: false, status: 410, reason: "Unregistered", environment: "sandbox" }],
+    ] as const) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => Response.json(body, { status: http })),
+      );
+      await push();
+      await expect(publish()).resolves.toBe("registered");
+    }
+    const row = await load(nodeId);
+    await reject();
+    await expect(Promise.all([publish(), publish()])).resolves.toEqual([
+      "relay_renew_once",
+      "relay_registration_stale",
+    ]);
+    await reject();
+    await expect(publish({ sendGrant: "rotated-grant" })).resolves.toBe("relay_registration_stale");
+    await expect(load(nodeId)).resolves.toEqual(row);
+    const replacement = { relayHandle: "replacement", sendGrant: "replacement-grant" };
+    await expect(publish(replacement)).resolves.toBe("registered");
+    await expect(publish()).resolves.toBe("relay_registration_stale");
+    await expect(load(nodeId)).resolves.toMatchObject(replacement);
+    await reject();
+    await expect(publish(replacement)).resolves.toBe("relay_registration_stale");
+    await expect(publish()).resolves.toBe("relay_registration_stale");
+  });
+
+  it("recognizes a fresh rejection of a stored enrollment before the first reconnect", async () => {
+    const { reject, publish } = await pairedRelay(true);
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    await expect(publish()).resolves.toBe("relay_registration_stale");
+  });
+
+  it("scopes rejection from a batch-loaded relay row to its own paired phone", async () => {
+    const one = await pairedRelay(false, "phone-a");
+    const two = await pairedRelay(false, "phone-b");
+    const rows = await loadApnsRegistrations([one.nodeId, two.nodeId]);
+    const registration = rows[0]?.registration;
+    if (!registration || registration.transport !== "relay" || !registration.relayOrigin) {
+      throw new Error("expected relay registration");
+    }
+    const result = { ok: false, status: 410, reason: "Unregistered" };
+    mockApnsRelayFetch(result);
+    await expect(
+      sendApnsAlert({
+        nodeId: one.nodeId,
+        registration,
+        relayConfig: { baseUrl: registration.relayOrigin, timeoutMs: 1000 },
+        title: "Test",
+        body: "Test",
+      }),
+    ).resolves.toMatchObject(result);
+    await expect(one.publish()).resolves.toBe("relay_renew_once");
+    await expect(two.publish()).resolves.toBe("registered");
+    await expect(one.publish()).resolves.toBe("relay_registration_stale");
+  });
+
+  it("discards late relay rejection after a replacement commits", async () => {
+    const { nodeId, publish, push } = await pairedRelay();
+    const entered = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        entered.resolve();
+        return response.promise;
+      }),
+    );
+    const pending = push();
+    await entered.promise;
+    const replacement = { relayHandle: "new" };
+    await expect(publish(replacement)).resolves.toBe("registered");
+    response.resolve(Response.json({ ok: false, status: 410, reason: "Unregistered" }));
+    await pending;
+    await expect(publish(replacement)).resolves.toBe("registered");
+    await expect(load(nodeId)).resolves.toMatchObject(replacement);
+  });
+
+  it("does not transfer a relay rejection across account or pairing replacement", async () => {
+    const { nodeId, publish, reject } = await pairedRelay();
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    pairDevice(nodeId, "a", "new-profile");
+    await expect(publish()).resolves.toBe("registered");
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    const next = pairDevice(nodeId, "b", "new-profile");
+    await expect(publish()).resolves.toBe("pairing-changed");
+    await expect(publish({}, next)).resolves.toBe("registered");
+  });
+
   it("round-trips direct and sandbox relay fields including relay origin", async () => {
     const relay = await registerRelay({
       environment: "sandbox",

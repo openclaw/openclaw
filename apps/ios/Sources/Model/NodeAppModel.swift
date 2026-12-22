@@ -878,6 +878,15 @@ final class NodeAppModel {
     private(set) var completionConfirmationPending = false
     private var pendingCompletion: AgentFinishedNotification?
     private var apnsLastRegisteredGatewayStableID: String?
+    private struct RelayPublicationKey: Equatable {
+        let route: GatewayNodeSessionRoute
+        let generation: UInt64
+        let authority: UInt64
+        let token: String
+        let agentFinished: Bool
+    }
+
+    @ObservationIgnored private var relayPublication: (key: RelayPublicationKey, id: UUID)?
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
@@ -8664,39 +8673,63 @@ extension NodeAppModel {
             return
         }
 
+        let authority = self.operatorAuthorityGeneration
+        let key = RelayPublicationKey(route: nodeRoute, generation: generation, authority: authority,
+                                     token: token, agentFinished: agentFinished)
+        let attemptID = UUID()
+        if usesRelayTransport {
+            guard self.relayPublication?.key != key else { return }
+            self.relayPublication = (key, attemptID)
+        }
+        defer {
+            if usesRelayTransport, self.relayPublication?.id == attemptID { self.relayPublication = nil }
+        }
+        @MainActor @Sendable func current() -> Bool {
+            shouldContinue() && self.gatewayConnected && self.gatewayRouteGeneration == generation &&
+                self.apnsDeviceTokenHex == token && NotificationServingPreference.isEnabled() &&
+                AgentFinishedNotification.enabled == agentFinished &&
+                (!usesRelayTransport || (self.relayPublication?.id == attemptID && self.operatorConnected &&
+                    self.operatorAuthorityGeneration == authority && PushEnrollmentConsent.disclosureAccepted))
+        }
+
         do {
             let gatewayIdentity: PushRelayGatewayIdentity?
             if usesRelayTransport {
-                guard self.operatorConnected else {
-                    GatewayDiagnostics.pushRelay.skipped("operator_offline")
-                    return
-                }
-                gatewayIdentity = try await self.fetchPushRelayGatewayIdentity()
-                guard shouldContinue() else { return }
+                guard let operatorRoute = await self.operatorGateway.currentRoute(), current() else { return }
+                gatewayIdentity = try await self.fetchPushRelayGatewayIdentity(ifCurrentRoute: operatorRoute)
             } else {
                 gatewayIdentity = nil
             }
-            let payloadJSON = try await pushRegistrationManager.makeGatewayRegistrationPayload(
-                apnsTokenHex: token,
-                topic: topic,
-                gatewayIdentity: gatewayIdentity,
-                agentFinished: agentFinished)
+            guard current() else { return }
+            let payload = try await pushRegistrationManager.makeGatewayRegistrationPayload(
+                apnsTokenHex: token, topic: topic, gatewayIdentity: gatewayIdentity,
+                agentFinished: agentFinished, isCurrent: current)
             guard let supportsPreference = await self.nodeGateway.supportsServerCapability(
-                .iosAgentFinished, ifCurrentRoute: nodeRoute),
-                shouldContinue(), self.gatewayRouteGeneration == generation,
-                NotificationServingPreference.isEnabled(), AgentFinishedNotification.enabled == agentFinished
+                .iosAgentFinished, ifCurrentRoute: nodeRoute), current()
             else { return }
             self.apnsRegistrationReceipt = nil
-            let result = try await self.nodeGateway.requestEventResult(
-                event: "push.apns.register",
-                payloadJSON: payloadJSON,
-                ifCurrentRoute: nodeRoute)
-            guard await self.nodeGateway.currentRoute() == nodeRoute,
-                  shouldContinue(), self.gatewayRouteGeneration == generation,
-                  NotificationServingPreference.isEnabled(),
-                  self.apnsDeviceTokenHex == token, AgentFinishedNotification.enabled == agentFinished,
-                  let receipt = PushRegistrationReceipt(
-                      result: result, supportsPreference: supportsPreference, agentFinished: agentFinished)
+            let result = try await RelayRegistrationPublication.publish(payload, usesRelay: usesRelayTransport) { json in
+                guard current() else { throw CancellationError() }
+                let reply = try await self.nodeGateway.requestEventResult(
+                    event: "push.apns.register", payloadJSON: json, ifCurrentRoute: nodeRoute)
+                guard await self.nodeGateway.currentRoute() == nodeRoute, current() else { throw CancellationError() }
+                return reply
+            } renew: { rejected in
+                guard await self.canPublishAPNsRegistration(), current(),
+                      await self.nodeGateway.currentRoute() == nodeRoute, current()
+                else { throw CancellationError() }
+                let replacement = try await self.pushRegistrationManager.makeGatewayRegistrationPayload(
+                    apnsTokenHex: token, topic: topic, gatewayIdentity: gatewayIdentity,
+                    agentFinished: agentFinished, replacing: rejected, isCurrent: current)
+                guard await self.canPublishAPNsRegistration(), current() else { throw CancellationError() }
+                return replacement
+            } onStale: {
+                self.apnsLastRegisteredTokenHex = nil
+                self.apnsLastRegisteredGatewayStableID = nil
+                self.completionConfirmationPending = agentFinished
+            }
+            guard current(), let receipt = PushRegistrationReceipt(
+                result: result, supportsPreference: supportsPreference, agentFinished: agentFinished)
             else { return }
             self.apnsRegistrationReceipt = receipt
             self.completionConfirmationPending = false
@@ -8706,6 +8739,7 @@ extension NodeAppModel {
                 GatewayDiagnostics.pushRelay.stage("gateway registration event published")
             }
         } catch {
+            guard current(), !(error is CancellationError) else { return }
             self.pushWakeLogger.error(
                 "APNs registration publish failed: \(error.localizedDescription, privacy: .public)")
             if usesRelayTransport {

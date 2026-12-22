@@ -19,6 +19,7 @@ import {
   createApnsResponseBodyCapture,
   getApnsResponseBodyCaptureText,
 } from "./push-apns-http2.js";
+import { captureRelayRejection } from "./push-apns-relay-recovery.js";
 import { apnsSendInvalidatedError, requireCurrentApnsSend } from "./push-apns-send-current.js";
 import {
   isLikelyApnsToken,
@@ -522,6 +523,7 @@ async function sendApnsPush(
     const registration = relayParams.registration;
     const gatewayIdentity = await loadOrCreateProcessDeviceIdentityAsync();
     await requireCurrentApnsSend(lifecycleControls);
+    const recordRejection = await captureRelayRejection(registration, gatewayIdentity.deviceId);
     const signedAtMs = Date.now();
     const bodyJson = JSON.stringify({
       relayHandle: registration.relayHandle,
@@ -605,6 +607,15 @@ async function sendApnsPush(
       (controls?.signal || controls?.isCurrent)
     ) {
       await requireCurrentApnsSend(lifecycleControls);
+    }
+    if (
+      (response.ok || response.status === 410) &&
+      body.ok === false &&
+      body.status === 410 &&
+      body.reason === "Unregistered" &&
+      (body.environment === undefined || body.environment === registration.environment)
+    ) {
+      await recordRejection?.(() => requireCurrentApnsSend(lifecycleControls));
     }
     return result;
   }

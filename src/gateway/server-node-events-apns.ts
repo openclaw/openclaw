@@ -3,10 +3,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import {
+  apnsRegistrationQueue,
+  captureRelayPublication,
+  StaleRelayRegistrationError,
+} from "../infra/push-apns-relay-recovery.js";
+import {
   ApnsRegistrationPairingChangedError,
   registerApnsRegistration,
 } from "../infra/push-apns.js";
-import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { NodeEventContext } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -15,15 +19,15 @@ export type NodeApnsRegistrationAuthority = {
   assertApnsRegistrationCurrent?: () => void;
 };
 
-const registrationQueue = new KeyedAsyncQueue();
-
 export function registerNodeApnsEvent(
   ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
 ) {
-  return registrationQueue.enqueue(nodeId, () => applyNodeApnsEvent(ctx, nodeId, obj, authority));
+  return apnsRegistrationQueue.enqueue(nodeId, () =>
+    applyNodeApnsEvent(ctx, nodeId, obj, authority),
+  );
 }
 
 async function applyNodeApnsEvent(
@@ -31,7 +35,13 @@ async function applyNodeApnsEvent(
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
-): Promise<"pairing-changed" | "registration_failed" | "registered" | "revoked"> {
+): Promise<
+  | "pairing-changed"
+  | "registration_failed"
+  | "registered"
+  | "revoked"
+  | StaleRelayRegistrationError["reason"]
+> {
   const transport = normalizeLowercaseStringOrEmpty(obj.transport) || "direct";
   const topic = typeof obj.topic === "string" ? obj.topic : "";
   const environment = obj.environment;
@@ -51,8 +61,8 @@ async function applyNodeApnsEvent(
       ctx.agentFinishedPushVersions.delete(nodeId);
       return "revoked";
     }
+    const gatewayDeviceId = normalizeOptionalString(obj.gatewayDeviceId) ?? "";
     if (transport === "relay") {
-      const gatewayDeviceId = normalizeOptionalString(obj.gatewayDeviceId) ?? "";
       const currentGatewayDeviceId = (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
       if (!gatewayDeviceId || gatewayDeviceId !== currentGatewayDeviceId) {
         ctx.logGateway.warn(
@@ -65,6 +75,7 @@ async function applyNodeApnsEvent(
     if (obj.agentFinished === false) {
       ctx.agentFinishedPushVersions?.delete(nodeId);
     }
+    const recovery = captureRelayPublication(nodeId, gatewayDeviceId, expectedPairingGeneration);
     const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
@@ -81,10 +92,12 @@ async function applyNodeApnsEvent(
       topic,
       environment,
       expectedPairingGeneration,
+      ...(transport === "relay" && recovery ? { admitCandidate: recovery.admit } : {}),
       ...(authority?.assertApnsRegistrationCurrent
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
     });
+    recovery?.replaced();
     const versions = ctx.agentFinishedPushVersions;
     if (obj.agentFinished === true && versions) {
       const destinationHash = createHash("sha256")
@@ -110,6 +123,12 @@ async function applyNodeApnsEvent(
       versions?.delete(nodeId);
     }
   } catch (err) {
+    if (err instanceof StaleRelayRegistrationError) {
+      ctx.logGateway.warn(
+        "APNs relay registration rejected: reconnect iOS with notifications enabled; verify delivery after renewal",
+      );
+      return err.reason;
+    }
     if (err instanceof ApnsRegistrationPairingChangedError) {
       ctx.logGateway.warn(
         `push apns register rejected node=${nodeId}: stale or invalidated pairing session`,
