@@ -59,7 +59,10 @@ export function createOllamaCloudAuthMethod() {
       const id =
         recommended &&
         normalizeOllamaCloudModelId(recommended.slice(OLLAMA_CLOUD_PROVIDER_ID.length + 1));
-      return recommended && !OLLAMA_CLOUD_RETIRED_MODELS.some((model) => model.id === id)
+      return recommended &&
+        id !== "mistral-large-3:675b" &&
+        id !== "nemotron-3-nano:30b" &&
+        !OLLAMA_CLOUD_RETIRED_MODELS.some((model) => model.id === id)
         ? recommended
         : OLLAMA_CLOUD_DEFAULT_MODEL_REF;
     },

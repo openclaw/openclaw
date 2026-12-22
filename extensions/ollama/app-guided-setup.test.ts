@@ -513,6 +513,8 @@ describe("Ollama Cloud API key setup", () => {
 
   it.each([
     ["no recommendation is served", async () => undefined],
+    ["a retired Mistral is recommended", async () => "ollama-cloud/mistral-large-3:675b:cloud"],
+    ["a retired Nemotron is recommended", async () => "ollama-cloud/nemotron-3-nano:30b"],
     ["a stale recommendation names a retired model", async () => "ollama-cloud/minimax-m2.7:cloud"],
     [
       "the live lookup fails",

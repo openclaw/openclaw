@@ -323,23 +323,28 @@ describe("manifest model suppression", () => {
     }
   });
 
-  it.each(["minimax-m2.7", "minimax-m2.7:cloud"])(
-    "blocks retired Ollama Cloud model %s on the hosted route only",
-    (id) => {
-      const manifestUrl = new URL("../../extensions/ollama/openclaw.plugin.json", import.meta.url);
-      const manifest = JSON.parse(fs.readFileSync(manifestUrl, "utf8"));
-      setPlugins(manifest);
-      const resolver = buildManifestBuiltInModelSuppressionResolver({ env: process.env });
-      const input = { provider: "ollama-cloud", id };
-      for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
-        expect(resolver({ ...input, baseUrl })).toMatchObject({
-          suppress: true,
-          errorMessage: expect.stringContaining("openclaw models list --refresh"),
-        });
-      }
-      expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();
-    },
-  );
+  it.each([
+    "minimax-m2.7",
+    "minimax-m2.7:cloud",
+    "mistral-large-3:675b",
+    "mistral-large-3:675b:cloud",
+    "nemotron-3-nano:30b",
+    "nemotron-3-nano:30b:cloud",
+  ])("blocks retired Ollama Cloud model %s on the hosted route only", (id) => {
+    const manifestUrl = new URL("../../extensions/ollama/openclaw.plugin.json", import.meta.url);
+    const manifest = JSON.parse(fs.readFileSync(manifestUrl, "utf8"));
+    setPlugins(manifest);
+    const resolver = buildManifestBuiltInModelSuppressionResolver({ env: process.env });
+    const input = { provider: "ollama-cloud", id };
+    for (const baseUrl of [undefined, "https://ollama.com", "https://ollama.com/v1"]) {
+      expect(resolver({ ...input, baseUrl })).toMatchObject({
+        suppress: true,
+        errorMessage: expect.stringContaining("openclaw models list --refresh"),
+      });
+    }
+    expect(resolver({ provider: "ollama", id })).toBeUndefined();
+    expect(resolver({ ...input, baseUrl: "https://ollama-proxy.example/v1" })).toBeUndefined();
+  });
 
   it.each([
     "subscription.example",
