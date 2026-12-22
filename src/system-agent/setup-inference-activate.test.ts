@@ -663,6 +663,23 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
+  it("retries a sign-in saved with document metadata from the catalog", async () => {
+    const setup = await fixture();
+    const provider = setup.config.models!.providers!.openai!;
+    const models = [{ ...provider.models[0], input: ["text", "image", "document"] }];
+    const configJson = JSON.stringify({
+      models: { providers: { openai: { ...provider, models } } },
+    });
+    await saveProfile(setup, "openai:saved", setup.config, {
+      ...credential,
+      setup: { modelRef, replacement: false, configJson },
+    });
+
+    expect(await setup.activate("saved-auth:openai%3Asaved")).toMatchObject({ ok: true });
+    const verified = setup.run.mock.calls[0]?.[0].config?.models?.providers?.openai;
+    expect(verified?.models[0]?.input).toEqual(["text", "image"]);
+  });
+
   it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
     const setup = await fixture({ primaryModel: "stable/working" });
     const alternateModel = "gpt-5.4";
