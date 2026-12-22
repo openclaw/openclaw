@@ -41,7 +41,7 @@ Run `openclaw doctor --fix` before you move SQLite stores to PostgreSQL. The mov
 
     **Session repairs**
 
-    Doctor backs up the database, then repairs old session records, titles, and thread keys. You need to act in these cases:
+    Doctor backs up the database, then repairs old session records, titles, and thread keys. It also removes empty rows that automatic cleanup in earlier releases left behind for expired automation or sub-agent sessions whose transcripts were in cold storage, along with their cold-storage records. You need to act in these cases:
 
     - **Data at risk**: the same session has conflicting history in two stores. Doctor keeps both originals and backups. Resolve the pending work it names, then retry.
     - **Second store under `~/agents/`**: older systemd installs could create one from a relative `session.store` path. Doctor copies its sessions into the state directory and keeps the original.

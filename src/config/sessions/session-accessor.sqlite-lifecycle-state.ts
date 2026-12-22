@@ -440,7 +440,9 @@ export function deletePlannedLifecycleArtifactEntries(
   entries: readonly SessionEntryRemovalPlan[],
 ): number {
   for (const planned of entries) {
-    deleteSessionEntryRows(database, planned.sessionKey);
+    deleteSessionEntryRows(database, planned.sessionKey, {
+      validatedEntry: planned.expectedEntry ?? null,
+    });
   }
   return entries.length;
 }
