@@ -387,6 +387,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/fetch-runtime` | Wrapped fetch, proxy, EnvHttpProxyAgent option, and pinned lookup helpers |
     | `plugin-sdk/runtime-fetch` | Dispatcher-aware runtime fetch |
     | `plugin-sdk/blob-runtime` | Exact Buffer views for synchronous Blob construction |
+    | `plugin-sdk/image-header-runtime` | Header-only image dimension reader that does not decode pixels, and the shared bounded-downscale source pixel limit |
     | `plugin-sdk/inline-image-data-url-runtime` | Inline image data URL sanitizer and signature sniffing |
     | `plugin-sdk/response-limit-runtime` | Byte-, idle-, and deadline-bounded response-body readers |
     | `plugin-sdk/session-binding-runtime` | Current conversation binding state |

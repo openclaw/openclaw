@@ -32,38 +32,6 @@ export function readScreenshotViewport(value: unknown): ScreenshotCapture["viewp
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE = 2000;
 export const DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES = 5 * 1024 * 1024;
 
-function readPngOrJpegSize(buffer: Buffer): { width: number; height: number } | null {
-  if (
-    buffer.length >= 24 &&
-    buffer.readUInt32BE(0) === 0x89504e47 &&
-    buffer.toString("latin1", 12, 16) === "IHDR"
-  ) {
-    const width = buffer.readUInt32BE(16);
-    const height = buffer.readUInt32BE(20);
-    return width > 0 && height > 0 ? { width, height } : null;
-  }
-  if (buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
-    let offset = 2;
-    while (offset + 9 <= buffer.length && buffer[offset] === 0xff) {
-      const marker = buffer[offset + 1];
-      const length = buffer.readUInt16BE(offset + 2);
-      if (
-        marker >= 0xc0 &&
-        marker <= 0xcf &&
-        marker !== 0xc4 &&
-        marker !== 0xc8 &&
-        marker !== 0xcc
-      ) {
-        const height = buffer.readUInt16BE(offset + 5);
-        const width = buffer.readUInt16BE(offset + 7);
-        return width > 0 && height > 0 ? { width, height } : null;
-      }
-      offset += 2 + length;
-    }
-  }
-  return null;
-}
-
 export async function normalizeBrowserScreenshot(
   buffer: Buffer,
   opts?: {
@@ -76,11 +44,12 @@ export async function normalizeBrowserScreenshot(
 }> {
   const { buildImageResizeSideGrid, getImageMetadata, IMAGE_REDUCE_QUALITY_STEPS, resizeToJpeg } =
     await import("openclaw/plugin-sdk/media-runtime");
+  const { readImageMetadataFromHeader } = await import("openclaw/plugin-sdk/image-header-runtime");
   const maxSide = Math.max(1, Math.round(opts?.maxSide ?? DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE));
   const maxBytes = DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES;
 
   const meta = await getImageMetadata(buffer);
-  const sourceDimensions = meta ?? readPngOrJpegSize(buffer);
+  const sourceDimensions = meta ?? readImageMetadataFromHeader(buffer);
   const width = meta?.width ?? 0;
   const height = meta?.height ?? 0;
   const maxDim = Math.max(width, height);

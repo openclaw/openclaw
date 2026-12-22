@@ -71,6 +71,7 @@
   "image-generation",
   "image-generation-core",
   "image-generation-runtime",
+  "image-header-runtime",
   "inline-image-data-url-runtime",
   "json-schema-runtime",
   "json-unsafe-integers",

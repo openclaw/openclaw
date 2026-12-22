@@ -239,6 +239,7 @@
   "file-lock",
   "fetch-runtime",
   "runtime-fetch",
+  "image-header-runtime",
   "inline-image-data-url-runtime",
   "node-host",
   "computer-use",

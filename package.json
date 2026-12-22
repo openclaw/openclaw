@@ -532,7 +532,8 @@
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
     "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
     "!dist/plugin-sdk/agent-control-runtime.d.ts",
-    "!dist/plugin-sdk/status-page.d.ts"
+    "!dist/plugin-sdk/status-page.d.ts",
+    "!dist/plugin-sdk/image-header-runtime.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -1314,6 +1315,9 @@
     },
     "./plugin-sdk/runtime-fetch": {
       "default": "./dist/plugin-sdk/runtime-fetch.js"
+    },
+    "./plugin-sdk/image-header-runtime": {
+      "default": "./dist/plugin-sdk/image-header-runtime.js"
     },
     "./plugin-sdk/inline-image-data-url-runtime": {
       "default": "./dist/plugin-sdk/inline-image-data-url-runtime.js"
