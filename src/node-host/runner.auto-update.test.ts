@@ -288,8 +288,8 @@ describe("node runner auto-update handoff", () => {
     });
   });
 
-  it("waits when the Gateway refuses a node whose target file is gone", async () => {
-    await withRunningNodeHost({ targetFileConsumed: true }, async () => {
+  it("waits when the Gateway refuses a node whose connect target is used up", async () => {
+    await withRunningNodeHost({ targetConsumed: true }, async () => {
       const refuse = () =>
         mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
           code: 1002,

@@ -59,8 +59,8 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 type NodeHostRunOptions = {
-  /** The original command deleted its target file, so repeating it cannot connect. */
-  targetFileConsumed?: boolean;
+  /** The command used up its target file or join link, so repeating it cannot connect. */
+  targetConsumed?: boolean;
   preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
   gatewayTarget?: NodeHostGatewayConfig;
   gatewayHost: string;
@@ -352,7 +352,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
-  let canRepeatCommand = !opts.targetFileConsumed;
+  let canRepeatCommand = !opts.targetConsumed;
   let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
