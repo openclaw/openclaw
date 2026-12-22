@@ -165,10 +165,6 @@ export async function executeScreenshotAction({
     shown &&
     (shown.width < captured.width || shown.height < captured.height)
   ) {
-    // Full-page and element captures have no viewport note. Compare what the
-    // model gets with what the browser captured, before both reductions (the
-    // 2000px screenshot cap and the agent's image limit), so a tall page is not
-    // read as if its text were legible.
     imageResult.content.push({
       type: "text",
       text: `[This image was downscaled from the ${captured.width}x${captured.height} capture to ${shown.width}x${shown.height} to fit image limits; small text may be unreadable.]`,

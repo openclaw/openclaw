@@ -30,7 +30,6 @@ export type BrowserActionPathResult = {
   targetId: string;
   url?: string;
   viewport?: { width: number; height: number };
-  /** Pixel size the browser captured, before any downscaling. */
   capturedSize?: { width: number; height: number };
   labels?: boolean;
   labelsCount?: number;
