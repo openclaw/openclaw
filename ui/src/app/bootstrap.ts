@@ -20,9 +20,10 @@ import { createAgentCapability } from "../lib/agents/index.ts";
 import type { ChannelCapability, createChannelCapability } from "../lib/channels/index.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
 import { landDueMemberOnNewSession } from "../lib/openclaw-id/member-welcome.ts";
+import { homeVisibleAtStartup } from "../lib/sessions/home-session.ts";
 import { createSessionCapability } from "../lib/sessions/index.ts";
 import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
-import { parseAgentSessionKey } from "../lib/sessions/session-key.ts";
+import { parseAgentSessionKey, resolveUiConfiguredMainKey } from "../lib/sessions/session-key.ts";
 import { sendSessionObserverVisibility } from "../pages/chat/chat-observer.ts";
 import {
   isDefaultChatLanding,
@@ -68,6 +69,7 @@ import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
+import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
 import { startMcpAppRouting } from "./mcp-app-link-routing.ts";
 import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
@@ -129,8 +131,13 @@ export function bootstrapApplication(
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
-      getModelCatalogTarget: (gatewayUrl) =>
-        resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl),
+      getModelCatalogTarget: (gatewayUrl) => {
+        const { hello } = gateway.snapshot;
+        return resolveBootstrapModelCatalogTarget(history.location(), basePath, gatewayUrl, {
+          visible: homeVisibleAtStartup(hello, initial.bootRecord),
+          mainKey: resolveUiConfiguredMainKey({ hello, agentsList: initial.bootRecord?.agents }),
+        });
+      },
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
@@ -600,6 +607,7 @@ export function bootstrapApplication(
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
         () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
+        () => startControlUiInteractionTiming(gateway, router, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;

@@ -5,7 +5,7 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { GatewayClientRequestTimeoutError } from "../../../../packages/gateway-client/src/request-error.js";
-import { withinTest, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
@@ -122,6 +122,58 @@ beforeEach(() => {
 });
 
 const registerCompletion = announcementFixture(fixture, true);
+
+function markExecutionComplete(entry: SubagentRunRecord) {
+  entry.execution = {
+    ...entry.execution,
+    status: "terminal",
+    endedAt: Date.now(),
+    outcome: { status: "ok" },
+  };
+}
+
+function removeChildSession(sessionKey: string) {
+  return removeSubagentSessionEntry({ stateDir: fixture.stateDir, sessionKey, agentId: "main" });
+}
+
+function mockChildDeletion(onDelete?: () => void) {
+  const gateway = fixture.gateway.getMockImplementation()!;
+  fixture.gateway.mockImplementation(async (request) => {
+    if (request.method !== "sessions.delete") {
+      return gateway(request);
+    }
+    await request.prepareDispatchCurrent?.();
+    request.assertDispatchCurrent?.();
+    request.onDispatch?.();
+    onDelete?.();
+    return {};
+  });
+}
+
+function mockRegistryReceipt(
+  run: Pick<SubagentRunRecord, "runId">,
+  receipt: "known" | "lost",
+  matches: (entry: ReturnType<typeof rowToSubagentRunRecord>) => boolean,
+): Parameters<typeof fixture.worker.mockImplementation>[0] {
+  let lost = false;
+  return (context, operation, options) =>
+    withUnreadableReceipt(
+      runWorker,
+      context,
+      operation,
+      options,
+      (command) =>
+        receipt === "lost" &&
+        !lost &&
+        isSubagentRegistryWriteCommand(command) &&
+        command.input.values.some(
+          (row) => row.run_id === run.runId && matches(rowToSubagentRunRecord(row)),
+        ),
+      () => {
+        lost = true;
+      },
+    );
+}
 
 it.each(["announce receipt delete", "announce receipt keep"] as const)(
   "persists registered %s cleanup through the worker before handing off requester settlement",
@@ -470,7 +522,7 @@ it.each([
   },
 );
 
-it.each([
+it.for([
   "idle",
   "active child",
   "pending descendant",
@@ -481,7 +533,7 @@ it.each([
   "expired descendant",
 ] as const)(
   "recovers a delivered announcement after its committed native receipt is unreadable (%s)",
-  async (mode) => {
+  async (mode, { signal }) => {
     const retainedKey =
       mode === "canonical descendant" ||
       mode === "retained descendant" ||
@@ -590,7 +642,7 @@ it.each([
       const error = await completed.promise;
       assert(error instanceof Error, "Expected the retained registry write failure");
       expect(error).toMatchObject({ outcome: "committed" });
-      await withTestTimeout(readbackEntered.promise, 30_000, "delivery readback was not reached");
+      await withinTest(readbackEntered.promise, signal);
       expect(lost).toBe(true);
       expect(storedAnnouncement(run.runId)?.delivery?.status).toBe("delivered");
       expect(currentRun(run.runId)?.delivery?.status).toBe("pending");
@@ -626,11 +678,7 @@ it.each([
         await testing.sweepOnceForTests();
       }
       if (mode === "late descendant") {
-        await withTestTimeout(
-          deletePrepared.promise,
-          30_000,
-          "delete did not reach its effect check",
-        );
+        await withinTest(deletePrepared.promise, signal);
         descendant = await registerCompletion("late-pending-descendant", {
           requesterSessionKey: run.childSessionKey,
           expectsCompletionMessage: false,
@@ -744,11 +792,7 @@ it.each(exhaustedCleanupModes)(
         }
         deletions += 1;
         if (mode === "replaced child database") {
-          await removeSubagentSessionEntry({
-            stateDir: fixture.stateDir,
-            sessionKey: run.childSessionKey,
-            agentId: "main",
-          });
+          await removeChildSession(run.childSessionKey);
         }
       }
       return {};
@@ -851,9 +895,9 @@ it.each(exhaustedCleanupModes)(
   },
 );
 
-it.each(["missing idle", "missing busy", "valid late child"] as const)(
+it.for(["missing idle", "missing busy", "valid late child"] as const)(
   "finishes guarded cleanup when Stop retires a reply during requester lookup (%s)",
-  async (mode) => {
+  async (mode, { signal }) => {
     const busy = mode === "missing busy";
     const validRequester = mode === "valid late child";
     const run = await registerCompletion("stop-during-requester-lookup", { cleanup: "delete" });
@@ -902,7 +946,7 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
     let activeChild: ReturnType<typeof createEmbeddedRunHandle> | undefined;
     try {
       completeRegistered(run);
-      await withTestTimeout(requesterEntered.promise, 10_000, "requester lookup did not start");
+      await withinTest(requesterEntered.promise, signal);
       expect(currentRun(run.runId)?.cleanupHandled).toBe(true);
       expect(
         await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
@@ -916,7 +960,7 @@ it.each(["missing idle", "missing busy", "valid late child"] as const)(
       }
       releaseRequester.resolve();
       if (validRequester) {
-        await withTestTimeout(deletePrepared.promise, 10_000, "child deletion did not prepare");
+        await withinTest(deletePrepared.promise, signal);
       }
       await fixture.settle();
       if (activeChild) {
@@ -1001,11 +1045,7 @@ it.each([
         });
         expect(result.deleted).toBe(true);
       } else {
-        await removeSubagentSessionEntry({
-          stateDir: fixture.stateDir,
-          sessionKey: run.childSessionKey,
-          agentId: "main",
-        });
+        await removeChildSession(run.childSessionKey);
       }
       expect(
         await announceDelivery.loadSessionEntryByKey(run.childSessionKey, "main"),
@@ -1040,7 +1080,9 @@ it.each([
   },
 );
 
-it("retries native announcement cleanup after hosted deletion preparation times out", async () => {
+it("retries native announcement cleanup after hosted deletion preparation times out", async ({
+  signal,
+}) => {
   vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
   const run = await registerCompletion("announcement-delete-preparation", { cleanup: "delete" });
   const failedPreparation = createDeferred();
@@ -1055,11 +1097,7 @@ it("retries native announcement cleanup after hosted deletion preparation times 
     await request.prepareDispatchCurrent?.();
     request.assertDispatchCurrent?.();
     request.onDispatch?.();
-    await removeSubagentSessionEntry({
-      stateDir: fixture.stateDir,
-      sessionKey: run.childSessionKey,
-      agentId: "main",
-    });
+    await removeChildSession(run.childSessionKey);
     return {};
   });
   let preparations = 0;
@@ -1090,8 +1128,8 @@ it("retries native announcement cleanup after hosted deletion preparation times 
   fixture.announce.mockImplementation(nativeAnnounce.runSubagentAnnounceFlow);
   try {
     completeRegistered(run);
-    await withTestTimeout(failedPreparation.promise, 10_000, "deletion preparation did not fail");
-    await withTestTimeout(retryPreparation.promise, 10_000, "deletion cleanup was not retried");
+    await withinTest(failedPreparation.promise, signal);
+    await withinTest(retryPreparation.promise, signal);
     expect(currentRun(run.runId)).toMatchObject({
       delivery: { status: "delivered" },
     });
@@ -1121,12 +1159,7 @@ it("does not reacquire a replaced child database during cleanup retry", async ()
     expectsCompletionMessage: false,
   });
   await updateRun(run.runId, (entry) => {
-    entry.execution = {
-      ...entry.execution,
-      status: "terminal",
-      endedAt: Date.now(),
-      outcome: { status: "ok" },
-    };
+    markExecutionComplete(entry);
     entry.delivery = { status: "delivered", deliveredAt: Date.now() };
   });
   const load = announceDelivery.loadRequesterSessionEntry;
@@ -1159,11 +1192,7 @@ it("does not reacquire a replaced child database during cleanup retry", async ()
     request.assertDispatchCurrent?.();
     request.onDispatch?.();
     deletions += 1;
-    await removeSubagentSessionEntry({
-      stateDir: fixture.stateDir,
-      sessionKey: run.childSessionKey,
-      agentId: "main",
-    });
+    await removeChildSession(run.childSessionKey);
     return {};
   });
   try {
@@ -1223,12 +1252,7 @@ it.each(["retired", "reassigned", "store changed"] as const)(
         task: "retain the original child",
       });
       await updateRun(runId, (entry) => {
-        entry.execution = {
-          ...entry.execution,
-          status: "terminal",
-          endedAt: Date.now(),
-          outcome: { status: "ok" },
-        };
+        markExecutionComplete(entry);
         entry.delivery = { status: "delivered", deliveredAt: Date.now() };
         entry.deleteCleanupDispatchedAt = 123;
         entry.cleanupHandled = false;
@@ -1353,49 +1377,24 @@ it("resumes child deletion after its dispatch guard encounters pending registry 
             : request.prepareDispatchCurrent,
       });
   });
-  let lost = false;
   using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
-  worker.mockImplementation((context, operation, options) =>
-    withUnreadableReceipt(
-      runWorker,
-      context,
-      operation,
-      options,
-      (command) =>
-        !lost &&
-        isSubagentRegistryWriteCommand(command) &&
-        command.input.values.some(
-          (row) =>
-            row.run_id === run.runId &&
-            rowToSubagentRunRecord(row)?.label === "pending guard readback",
-        ),
-      () => {
-        lost = true;
-      },
-    ),
+  worker.mockImplementation(
+    mockRegistryReceipt(run, "lost", (entry) => entry?.label === "pending guard readback"),
   );
-  const gateway = fixture.gateway.getMockImplementation()!;
   let deletions = 0;
-  fixture.gateway.mockImplementation(async (request) => {
-    if (request.method !== "sessions.delete") {
-      return gateway(request);
-    }
-    await request.prepareDispatchCurrent?.();
-    request.assertDispatchCurrent?.();
-    request.onDispatch?.();
+  mockChildDeletion(() => {
     deletions += 1;
-    return {};
   });
   try {
     completeRegistered(run);
-    await withTestTimeout(dispatchPrepared.promise, 10_000, "delete guard did not prepare");
+    await withinTest(dispatchPrepared.promise, signal);
     await expect(
       updateRun(run.runId, (entry) => {
         entry.label = "pending guard readback";
         entry.archiveAtMs = undefined;
       }),
     ).rejects.toMatchObject({ outcome: "committed" });
-    await withTestTimeout(readback.entered, 10_000, "registry readback did not enter");
+    await withinTest(readback.entered, signal);
     releaseDispatch.resolve();
     await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
     expect(deletions).toBe(0);
@@ -1430,38 +1429,13 @@ it("keeps retired history cleanup scheduled while its deletion marker awaits rea
   settlement.mockClear().mockResolvedValueOnce("requesterBusy");
   using readback = holdRegistryReadback();
   using warnings = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
-  let lost = false;
   using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
-  worker.mockImplementation((context, operation, options) =>
-    withUnreadableReceipt(
-      runWorker,
-      context,
-      operation,
-      options,
-      (command) =>
-        !lost &&
-        isSubagentRegistryWriteCommand(command) &&
-        command.input.values.some(
-          (row) =>
-            row.run_id === run.runId &&
-            rowToSubagentRunRecord(row)?.deleteCleanupDispatchedAt !== undefined,
-        ),
-      () => {
-        lost = true;
-      },
-    ),
+  worker.mockImplementation(
+    mockRegistryReceipt(run, "lost", (entry) => entry?.deleteCleanupDispatchedAt !== undefined),
   );
-  const gateway = fixture.gateway.getMockImplementation()!;
   let deletions = 0;
-  fixture.gateway.mockImplementation(async (request) => {
-    if (request.method !== "sessions.delete") {
-      return gateway(request);
-    }
-    await request.prepareDispatchCurrent?.();
-    request.assertDispatchCurrent?.();
-    request.onDispatch?.();
+  mockChildDeletion(() => {
     deletions += 1;
-    return {};
   });
   const releaseHistory = createDeferred();
   const setTimeout = globalThis.setTimeout;
@@ -1528,9 +1502,9 @@ it("keeps retired history cleanup scheduled while its deletion marker awaits rea
   }
 });
 
-it.each(["known", "lost"] as const)(
+it.for(["known", "lost"] as const)(
   "finishes cleanup when Stop retires a suspended reply (%s receipt)",
-  async (receipt) => {
+  async (receipt, { signal }) => {
     const run = await registerCompletion("suspended-stop-cleanup", { cleanup: "delete" });
     const gateway = fixture.gateway.getMockImplementation()!;
     fixture.gateway.mockImplementation(async (request) => {
@@ -1542,12 +1516,7 @@ it.each(["known", "lost"] as const)(
       return gateway(request);
     });
     await updateRun(run.runId, (entry) => {
-      entry.execution = {
-        ...entry.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      };
+      markExecutionComplete(entry);
       entry.delivery = { status: "suspended", suspendedAt: Date.now(), suspendedReason: "expiry" };
       entry.completion = { required: true, resultText: "retained result", capturedAt: Date.now() };
       entry.archiveAtMs = undefined;
@@ -1567,27 +1536,9 @@ it.each(["known", "lost"] as const)(
         return runReadback ? runReadback(gated) : gated();
       }),
     );
-    let lost = false;
     using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
-    worker.mockImplementation((context, operation, options) =>
-      withUnreadableReceipt(
-        runWorker,
-        context,
-        operation,
-        options,
-        (command) =>
-          receipt === "lost" &&
-          !lost &&
-          isSubagentRegistryWriteCommand(command) &&
-          command.input.values.some(
-            (row) =>
-              row.run_id === run.runId &&
-              rowToSubagentRunRecord(row)?.delivery?.status === "not_required",
-          ),
-        () => {
-          lost = true;
-        },
-      ),
+    worker.mockImplementation(
+      mockRegistryReceipt(run, receipt, (entry) => entry?.delivery?.status === "not_required"),
     );
     try {
       const retirement = retireSubagentObligations(currentRun(run.runId)!, () => {}, {
@@ -1596,11 +1547,7 @@ it.each(["known", "lost"] as const)(
       });
       if (receipt === "lost") {
         await expect(retirement).rejects.toMatchObject({ outcome: "committed" });
-        await withTestTimeout(
-          readbackEntered.promise,
-          10_000,
-          "suspended retirement did not request readback",
-        );
+        await withinTest(readbackEntered.promise, signal);
         expect(
           fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
         ).toBe(false);
@@ -1622,17 +1569,12 @@ it.each(["known", "lost"] as const)(
   },
 );
 
-it.each(["subagent-completion", "subagent-completion-notice"])(
+it.for(["subagent-completion", "subagent-completion-notice"])(
   "preserves committed %s history when Stop withdraws the remaining delivery",
-  async (customType) => {
+  async (customType, { signal }) => {
     const run = await registerCompletion(`history-stop-after-${customType}`);
     await updateRun(run.runId, (entry) => {
-      entry.execution = {
-        ...entry.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      };
+      markExecutionComplete(entry);
       entry.delivery = { status: "pending", generation: 1 };
       entry.completion = { required: true, resultText: "saved result", capturedAt: Date.now() };
     });
@@ -1649,9 +1591,11 @@ it.each(["subagent-completion", "subagent-completion-notice"])(
       return result;
     });
     const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
-    void settling.catch(() => {});
     try {
-      await withTestTimeout(entered.promise, 10_000, "history append did not commit");
+      await withinTest(
+        awaitGateBeforeSettlement(entered.promise, settling, "history append did not commit"),
+        signal,
+      );
       expect(
         await retireSubagentObligations(currentRun(run.runId)!, () => {}, {
           requesterNotified: true,
@@ -1686,24 +1630,19 @@ it.each(["subagent-completion", "subagent-completion-notice"])(
   },
 );
 
-it.each([
+it.for([
   { priorMarker: false, requestDispatched: false, failure: "transport" },
   { priorMarker: true, requestDispatched: false, failure: "transport" },
   { priorMarker: false, requestDispatched: true, failure: "transport" },
   { priorMarker: false, requestDispatched: false, failure: "preparation" },
 ])(
   "keeps deletion intent only after uncertain dispatch (prior=$priorMarker, dispatched=$requestDispatched, failure=$failure)",
-  async ({ priorMarker, requestDispatched, failure }) => {
+  async ({ priorMarker, requestDispatched, failure }, { signal }) => {
     const run = await announcementFixture(fixture, false)("failed-child-delete", {
       cleanup: "delete",
     });
     await updateRun(run.runId, (entry) => {
-      entry.execution = {
-        ...entry.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      };
+      markExecutionComplete(entry);
       entry.delivery = { status: "delivered", deliveredAt: Date.now() };
       entry.deleteCleanupDispatchedAt = priorMarker ? 123 : undefined;
     });
@@ -1741,7 +1680,7 @@ it.each([
       });
     });
     resumeSubagentRun(run.runId);
-    await withTestTimeout(attempted.promise, 10_000, "child deletion was not attempted");
+    await withinTest(attempted.promise, signal);
     await vi.waitFor(() => expect(currentRun(run.runId)?.cleanupHandled).toBe(false));
     await fixture.settle();
     const retained = priorMarker || requestDispatched;
@@ -1760,7 +1699,7 @@ it.each([
   },
 );
 
-it.each([
+it.for([
   { priorMarker: false, finalGuard: false, receiptLost: false, incognito: false },
   { priorMarker: true, finalGuard: false, receiptLost: false, incognito: false },
   { priorMarker: false, finalGuard: true, receiptLost: false, incognito: false },
@@ -1768,7 +1707,7 @@ it.each([
   { priorMarker: false, finalGuard: false, receiptLost: true, incognito: true },
 ])(
   "preserves child yield after a pre-dispatch deletion deferral (prior marker=$priorMarker, final guard=$finalGuard, receipt lost=$receiptLost, incognito=$incognito)",
-  async ({ priorMarker, finalGuard, receiptLost, incognito }) => {
+  async ({ priorMarker, finalGuard, receiptLost, incognito }, { signal }) => {
     if (receiptLost) {
       vi.spyOn(registryHelpers, "resolveAnnounceRetryDelayMs").mockReturnValue(1);
     }
@@ -1782,12 +1721,7 @@ it.each([
     const childStorePath = child.storePath;
     const marker = priorMarker ? 123 : undefined;
     await updateRun(run.runId, (entry) => {
-      entry.execution = {
-        ...entry.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      };
+      markExecutionComplete(entry);
       entry.delivery = { status: "delivered", deliveredAt: Date.now() };
       entry.deleteCleanupDispatchedAt = marker;
     });
@@ -1848,65 +1782,32 @@ it.each([
       };
     });
     let attached = false;
-    const gateway = fixture.gateway.getMockImplementation()!;
-    fixture.gateway.mockImplementation(async (request) => {
-      if (request.method === "sessions.delete") {
-        await request.prepareDispatchCurrent?.();
-        request.assertDispatchCurrent?.();
-        request.onDispatch?.();
-        return {};
-      }
-      return gateway(request);
-    });
+    const attachChild = () => {
+      attachActiveEmbeddedRun(`${run.runId}-session`, active, run.childSessionKey, childStorePath);
+      attached = true;
+    };
+    mockChildDeletion();
     try {
       if (priorMarker) {
-        attachActiveEmbeddedRun(
-          `${run.runId}-session`,
-          active,
-          run.childSessionKey,
-          childStorePath,
-        );
-        attached = true;
+        attachChild();
       }
       resumeSubagentRun(run.runId);
       if (readback) {
-        await withTestTimeout(readback.entered, 10_000, "marker readback did not start");
+        await withinTest(readback.entered, signal);
         expect(lost).toBe(true);
         expect(
           fixture.gateway.mock.calls.some(([request]) => request.method === "sessions.delete"),
         ).toBe(false);
-        attachActiveEmbeddedRun(
-          `${run.runId}-session`,
-          active,
-          run.childSessionKey,
-          childStorePath,
-        );
-        attached = true;
+        attachChild();
         readback.release();
         await readback.finished;
       } else if (finalGuard) {
-        await withTestTimeout(
-          dispatchPrepared.promise,
-          10_000,
-          "hosted dispatch preparation was not reached",
-        );
-        attachActiveEmbeddedRun(
-          `${run.runId}-session`,
-          active,
-          run.childSessionKey,
-          childStorePath,
-        );
-        attached = true;
+        await withinTest(dispatchPrepared.promise, signal);
+        attachChild();
         releaseDispatch.resolve();
       } else if (!priorMarker) {
-        await withTestTimeout(ready.promise, 10_000, "deletion marker did not reach the worker");
-        attachActiveEmbeddedRun(
-          `${run.runId}-session`,
-          active,
-          run.childSessionKey,
-          childStorePath,
-        );
-        attached = true;
+        await withinTest(ready.promise, signal);
+        attachChild();
         release.resolve();
       }
       await vi.waitFor(
@@ -2216,12 +2117,7 @@ it.each(["known", "lost"] as const)(
   async (receipt) => {
     const run = await registerCompletion("history-lookup-stop");
     await updateRun(run.runId, (entry) => {
-      entry.execution = {
-        ...entry.execution,
-        status: "terminal",
-        endedAt: Date.now(),
-        outcome: { status: "ok" },
-      };
+      markExecutionComplete(entry);
       entry.delivery = { status: "pending", generation: 1 };
       entry.requesterSettleWake =
         receipt === "known"
@@ -2257,27 +2153,9 @@ it.each(["known", "lost"] as const)(
         return runReadback ? runReadback(gatedReadback) : gatedReadback();
       }),
     );
-    let lost = false;
     using worker = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
-    worker.mockImplementation((context, operation, options) =>
-      withUnreadableReceipt(
-        runWorker,
-        context,
-        operation,
-        options,
-        (command) =>
-          receipt === "lost" &&
-          !lost &&
-          isSubagentRegistryWriteCommand(command) &&
-          command.input.values.some(
-            (row) =>
-              row.run_id === run.runId &&
-              rowToSubagentRunRecord(row)?.delivery?.status === "not_required",
-          ),
-        () => {
-          lost = true;
-        },
-      ),
+    worker.mockImplementation(
+      mockRegistryReceipt(run, receipt, (entry) => entry?.delivery?.status === "not_required"),
     );
     const settling = settleSubagentCompletionInHistory({ subagent: currentRun(run.runId)! });
     void settling.catch(() => {});

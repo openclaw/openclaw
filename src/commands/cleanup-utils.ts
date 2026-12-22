@@ -20,7 +20,8 @@ import {
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveLaunchAgentStatePaths } from "../daemon/launchd-gateway-ownership.js";
+import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
+import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -30,9 +31,13 @@ import {
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { readPackageName } from "../infra/package-json.js";
+import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
+import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
 import {
   lstatIfExists,
   pathEntryExists as pathExists,
+  realpathOrResolve,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -86,7 +91,7 @@ type RemovalOptions = {
 type StateRemovalOptions = {
   dryRun?: boolean;
   preservePaths?: readonly string[];
-  preserveService?: boolean;
+  preserveInstallation?: "cli" | "service";
   preserveDefaultWorkspaces?: boolean;
   removeCompletionHooks?: boolean;
 };
@@ -792,13 +797,29 @@ async function resolveStateCleanupWorkspaces(
       }
     }
   }
-  const service =
-    opts?.preserveService && process.platform === "darwin"
-      ? await resolveLaunchAgentStatePaths(cleanup.env ?? process.env)
+  const kept =
+    opts?.preserveInstallation && process.platform === "darwin"
+      ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
-  const paths = new Set([...workspaceTargets.keys(), ...(service?.preserveInstallations ?? [])]);
+  const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
+  if (opts?.preserveInstallation === "cli") {
+    const launcher = path.join(stateDir, "bin", "openclaw");
+    const tools = path.join(stateDir, "tools");
+    const node = path.join(tools, "node");
+    const prefix = await realpathOrResolve(node);
+    if (
+      path.dirname(prefix) === tools &&
+      isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+      (await lstatIfExists(launcher))?.isFile() &&
+      (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
+        "openclaw"
+    ) {
+      paths.add(launcher);
+      paths.add(node);
+    }
+  }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
-  present.push(...(await existingPaths(service?.preserveEntries ?? [])));
+  present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
   const inputSubtrees = (input: (typeof dependencies.inputs)[number]) => {
     const entry = input.entries.find((candidate) => candidate.requested === input.requested);
@@ -949,6 +970,23 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
+  const resetLoginItems = async () => {
+    if (process.platform !== "win32" || opts?.preserveInstallation !== "cli") {
+      return [];
+    }
+    const env = { ...(cleanup.env ?? process.env), OPENCLAW_STATE_DIR: requestedStateDir };
+    const scriptPath = resolveTaskScriptPath(env);
+    if (!isPathInside(requestedStateDir, scriptPath)) {
+      return [];
+    }
+    const entries = await managedGatewayStartupEntries(env, scriptPath);
+    if (!entries) {
+      throw new Error(
+        "OpenClaw couldn’t verify the Windows login item. Check the Gateway launcher in your Startup folder before resetting.",
+      );
+    }
+    return entries;
+  };
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
@@ -989,6 +1027,9 @@ export async function removeStateAndLinkedPaths(
           terminalText`[dry-run] remove completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      runtime.log(terminalText`[dry-run] remove Windows login item ${shortenHomeInString(file)}`);
     }
     const stateRemoval = await removePathPreserving(
       preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
@@ -1107,6 +1148,10 @@ export async function removeStateAndLinkedPaths(
           terminalText`Removed completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      admission.assertCurrent();
+      await fs.unlink(file);
     }
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);

@@ -569,6 +569,7 @@ it.each([false, true])(
         sessions: [],
         attentionCountForSession: () => 0,
         hasSessionDraft: () => false,
+        retainSessions: () => undefined,
       }),
       subscribe: () => () => {},
       invalidate: () => {},

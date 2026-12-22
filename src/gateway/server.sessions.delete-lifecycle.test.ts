@@ -19,6 +19,8 @@ import { loadRequesterSessionEntry } from "../agents/subagents/announce/subagent
 import {
   captureSubagentChildCleanupSource,
   deleteSubagentSessionForCleanup,
+  type SubagentChildSessionCleanupSource,
+  subagentSessionDeleteTarget,
 } from "../agents/subagents/registry/subagent-session-cleanup.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
@@ -168,7 +170,7 @@ function lifecycleHold<T>(result: T) {
 }
 
 test.each(["native", "in-process"] as const)(
-  "%s cleanup deletes a retained mixed-case child key",
+  "%s cleanup deletes a retained mixed-case child key and limits retries to the original session",
   async (route) => {
     const session = await seedSession("agent:main:subagent:mixed-key", "mixed-key-child", {
       lifecycleRevision: "mixed-key-revision",
@@ -185,8 +187,12 @@ test.each(["native", "in-process"] as const)(
     });
     const captured = await loadRequesterSessionEntry(childSessionKey, "main");
     expect(captured.entry?.sessionId).toBe(session.id);
-    const selected = captureSubagentChildCleanupSource(new Map(), run, captured);
+    const sources = new Map<object, SubagentChildSessionCleanupSource>();
+    const select = (current: typeof captured) =>
+      captureSubagentChildCleanupSource(sources, run, current);
+    const selected = select(captured);
     assert(selected.status === "ready");
+    expect(select(captured).status).toBe("ready");
     const context = createDirectChatContext({ getRuntimeConfig });
     if (route === "in-process") {
       const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
@@ -200,25 +206,42 @@ test.each(["native", "in-process"] as const)(
       context.lifecycleRuntime = runtime.lifecycle;
       onTestFinished(() => runtime.close());
     }
-    expect(
-      await deleteSubagentSessionForCleanup({
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
         callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
         gatewayBinding: { resolveGatewayContext: () => context },
         childSessionKey,
-        childAgentId: "main",
-        expectedSessionId: session.id,
-        expectedLifecycleRevision: session.entry.lifecycleRevision,
-        expectedSessionMutationTarget: selected.expectedSessionMutationTarget,
+        ...subagentSessionDeleteTarget(selected),
         isCurrent: () => {
           selected.assertSourceCurrent();
           return true;
         },
-      }),
-    ).toBe("deleted");
+      });
+    expect(await cleanup()).toBe("deleted");
     expect(session.read()).toBeUndefined();
     await expect(
       fs.access(path.join(path.dirname(session.storePath), `${session.id}.jsonl`)),
     ).rejects.toMatchObject({ code: "ENOENT" });
+    const missing = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(select(missing).status).toBe("changed");
+    selected.recordDeleted();
+    expect(select(missing).status).toBe("deleted");
+    run.childSessionIdentity = undefined;
+    expect(select(missing).status).toBe("changed");
+    const replacements = [
+      { sessionId: session.id, lifecycleRevision: "next-revision" },
+      { sessionId: "next-child", lifecycleRevision: session.entry.lifecycleRevision! },
+    ];
+    for (const replacement of replacements) {
+      run.childSessionIdentity = replacement;
+      expect(select(missing).status).toBe("changed");
+      await session.write(replacement.sessionId, replacement);
+      expect(select(await loadRequesterSessionEntry(childSessionKey, "main")).status).toBe(
+        "changed",
+      );
+      expect(await cleanup()).toBe("changed");
+      expect(session.read()).toMatchObject(replacement);
+    }
   },
 );
 

@@ -9,20 +9,27 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { backupCreateCommand } from "./backup.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-const { createBackupArchiveMock, verifyBackupArchiveMock, recordBackupRunOutcomeMock } = vi.hoisted(
-  () => ({
-    createBackupArchiveMock: vi.fn(),
-    verifyBackupArchiveMock: vi.fn(),
-    recordBackupRunOutcomeMock: vi.fn(),
-  }),
-);
-
-vi.mock("../infra/backup-create.js", () => ({
-  createBackupArchive: createBackupArchiveMock,
+const {
+  createBackupArchiveMock,
+  createBackupArchiveWithIntegrityReceiptsMock,
+  verifyCreatedBackupArchiveMock,
+  recordBackupRunOutcomeMock,
+} = vi.hoisted(() => ({
+  createBackupArchiveMock: vi.fn(),
+  createBackupArchiveWithIntegrityReceiptsMock: vi.fn(),
+  verifyCreatedBackupArchiveMock: vi.fn(),
+  recordBackupRunOutcomeMock: vi.fn(),
 }));
 
-vi.mock("./backup-verify.js", () => ({
-  verifyBackupArchive: verifyBackupArchiveMock,
+vi.mock("../infra/backup-create.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/backup-create.js")>()),
+  createBackupArchive: createBackupArchiveMock,
+  createBackupArchiveWithIntegrityReceipts: createBackupArchiveWithIntegrityReceiptsMock,
+}));
+
+vi.mock("./backup-verify.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./backup-verify.js")>()),
+  verifyCreatedBackupArchive: verifyCreatedBackupArchiveMock,
 }));
 
 // mock-isolation: Archive settlement uses a controlled outcome; routing has real-ledger coverage.
@@ -35,7 +42,8 @@ describe("backupCreateCommand verification", () => {
   const roots = useAutoCleanupTempDirTracker(afterEach);
   beforeEach(() => {
     createBackupArchiveMock.mockReset();
-    verifyBackupArchiveMock.mockReset();
+    createBackupArchiveWithIntegrityReceiptsMock.mockReset();
+    verifyCreatedBackupArchiveMock.mockReset();
     recordBackupRunOutcomeMock.mockReset();
     vi.stubEnv("OPENCLAW_STATE_DIR", roots.make("backup-verify-"));
     const databasePath = resolveOpenClawStateSqlitePath();
@@ -85,8 +93,11 @@ describe("backupCreateCommand verification", () => {
   });
 
   it("verifies the archive and settles outcome recording before reporting completion", async () => {
-    createBackupArchiveMock.mockResolvedValue(makeBackupResult({ verified: false }));
-    verifyBackupArchiveMock.mockResolvedValue({
+    createBackupArchiveWithIntegrityReceiptsMock.mockResolvedValue({
+      result: makeBackupResult({ verified: false }),
+      receipts: new Map(),
+    });
+    verifyCreatedBackupArchiveMock.mockResolvedValue({
       ok: true,
       archivePath: "/tmp/openclaw-backup.tar.gz",
     });
@@ -108,9 +119,9 @@ describe("backupCreateCommand verification", () => {
     );
 
     expect(result.verified).toBe(true);
-    expect(verifyBackupArchiveMock).toHaveBeenCalledExactlyOnceWith(
+    expect(verifyCreatedBackupArchiveMock).toHaveBeenCalledExactlyOnceWith(
       "/tmp/openclaw-backup.tar.gz",
-      [],
+      new Map(),
       expect.any(Function),
     );
   });
