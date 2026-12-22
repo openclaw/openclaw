@@ -71,6 +71,7 @@ import { broadcastSessionActivitySummary } from "./session-activity-summary-even
 import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
+import { createSessionObserverEventSink } from "./session-observer-events.js";
 import { sessionObserverScopeKey } from "./session-observer-model.js";
 import { createSessionObserver } from "./session-observer.js";
 import {
@@ -139,11 +140,14 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     sessionEventSubscribers: params.sessionEventSubscribers,
     broadcastToConnIds: params.broadcastToConnIds,
   });
-  const unsubscribeObserverEvents = onAgentRuntimeEvent((evt) => {
-    void sessionObserver
-      .handleEventAsync(evt)
-      .catch((error: unknown) => params.log.warn("Session observer event failed", { error }));
-  });
+  const unsubscribeObserverEvents = onAgentRuntimeEvent(
+    createSessionObserverEventSink(
+      sessionObserver,
+      (error) => params.log.warn("Session observer event failed", { error }),
+      (skipped) =>
+        params.log.warn("Session observer skipped progress events while backlogged", { skipped }),
+    ),
+  );
   const sessionCompanion = createSessionCompanion({
     scheduler: params.scheduler,
     contextReader: defaultSessionCompanionContextReader,
