@@ -1,4 +1,5 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionCapability, SessionListOptions } from "./index.ts";
 import type { SessionArchivedFilter } from "./navigation.ts";
 
@@ -23,43 +24,29 @@ export async function fetchChildSessionRows(params: {
   isCurrent: () => boolean;
   initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  const { query, sessions } = params;
-  let snapshot = params.initialResult ? sessions.listSnapshot(query) : undefined;
-  if (snapshot?.error) {
-    throw new Error(snapshot.error);
+  const { query, sessions, isCurrent } = params;
+  if (!params.initialResult || sessions.listSnapshot(query).loading) {
+    await sessions.refreshList(query);
   }
-  for (let pass = 0; pass < 4; pass++) {
-    let offset = 0;
-    for (;;) {
-      if (
-        offset ||
-        !snapshot?.result ||
-        snapshot.pagination?.hasMore !== false ||
-        (snapshot.pagination.totalCount ?? 0) > snapshot.pagination.count
-      ) {
-        await sessions.refreshList(offset ? { ...query, offset, append: true } : query);
-        snapshot = sessions.listSnapshot(query);
-      }
-      if (!params.isCurrent()) {
-        return null;
-      }
-      const { result, pagination, error } = snapshot;
-      if (error || !result) {
-        throw new Error(error || "child session list returned no result");
-      }
-      if (!pagination?.hasMore) {
-        if (!pagination || pagination.count >= (pagination.totalCount ?? 0)) {
-          return result.sessions;
-        }
-        break;
-      }
-      const next = pagination.nextOffset ?? 0;
-      if (next <= offset) {
-        break;
-      }
-      offset = next;
+  const readWindow = () => {
+    const { result, pagination, error } = sessions.listSnapshot(query);
+    if (error || !result) {
+      throw new Error(error || "child session list returned no result");
     }
-    snapshot = undefined;
+    if (pagination?.hasMore) {
+      return pagination.nextOffset ?? 0;
+    }
+    return pagination && pagination.count < (pagination.totalCount ?? 0) ? 0 : result.sessions;
+  };
+  if (!isCurrent()) {
+    return null;
   }
-  throw new Error("The child session list kept changing. Try again.");
+  const first = readWindow();
+  if (typeof first !== "number") {
+    return first;
+  }
+  const { continueChildSessionRows } = await retryControlUiImport(
+    () => import("./paged-session-rows.ts"),
+  );
+  return continueChildSessionRows(sessions, query, readWindow, isCurrent);
 }

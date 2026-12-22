@@ -278,6 +278,48 @@ it("a child's report still joins its completion owner's narrowed turn", async ()
   expect(injected).toEqual(["done"]);
 });
 
+it("starts incompatible corrections in click order before ordinary sends", async () => {
+  const { input: older, operation } = startTurn();
+  const delivered: string[] = [];
+  const enqueue = (input: SessionControllerInput, prompt: string) => {
+    const source = createQueueTestRun({ prompt });
+    bindSessionControllerSource(input, source);
+    expect(
+      enqueueFollowupRun(key, source, { mode: "followup", debounceMs: 0 }, "none", async (run) => {
+        delivered.push(run.prompt);
+      }),
+    ).toBe(true);
+  };
+  const selected = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const later = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  enqueue(older, "dates");
+  enqueue(selected, "budget");
+  enqueue(later, "venue");
+  const release = createDeferredCore();
+  selected.steer = {
+    timing: "after-tool",
+    retry: async () => {
+      await release.promise;
+      return { status: "rejected", reason: "incompatible" };
+    },
+  };
+  later.steer = { ...selected.steer };
+  const first = sendSessionControllerSteer(later, () => {});
+  const second = sendSessionControllerSteer(selected, () => {});
+  expect(operation.abortSignal.aborted).toBe(false);
+  expect(delivered).toEqual([]);
+  operation.complete();
+  release.resolve();
+  await Promise.all([
+    first,
+    second,
+    later.settlement.promise,
+    selected.settlement.promise,
+    older.settlement.promise,
+  ]);
+  expect(delivered).toEqual(["venue", "budget", "dates"]);
+});
+
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();
   const { input } = startTurn({

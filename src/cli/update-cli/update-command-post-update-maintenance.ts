@@ -20,6 +20,7 @@ import {
   recordOwedUpdateStep,
   retryOwedPluginSteps,
   retryOwedUpdateSteps,
+  serviceDefinitionStillOwes,
   shellProfileStillOwes,
   warnOwedUpdateStep,
 } from "./update-command-owed.js";
@@ -246,10 +247,8 @@ export async function completePostUpdateMaintenance(
       ),
       "shell-completion": async (step) =>
         (await completion()) ?? (await shellProfileStillOwes(step.reason)),
-      "service-definition": async (step) =>
-        result.steps.some((done) => done.name === "managed-service-install" && done.exitCode === 0)
-          ? undefined
-          : step.reason,
+      "service-definition": (step) =>
+        serviceDefinitionStillOwes(context.root, run.env, step.reason, params.updateStepTimeoutMs),
     });
     for (const step of stillOwed) {
       warnOwedUpdateStep(result, step, true);

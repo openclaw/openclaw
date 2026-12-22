@@ -5,10 +5,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { noteCommittedSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
+import { detectSharedAuthStoreMigration } from "../infra/state-migrations.shared-auth-store.js";
 import {
   isAgentDatabaseCorruptionRefusal,
   listAgentDatabaseAdmissionRefusals,
@@ -22,10 +24,17 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
 } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
-import { discoverDatabases, preflightStateUpgrade } from "./state-upgrade-databases.js";
+import {
+  discoverDatabases,
+  hasLegacyStateSources,
+  preflightStateUpgrade,
+} from "./state-upgrade-databases.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it.each(["external", "logs", "tmp", "npm", "node_modules", "git-install", "deep", "symlink"])(
   "refuses an uncovered %s store only when its reader floor rises",
@@ -176,7 +185,7 @@ function seedCorruptAgentStore(prefix: string) {
 it("keeps update discovery strict for a corrupt agent store", async () => {
   const { root, env, corrupt } = seedCorruptAgentStore("state-boundary-strict-");
   await expect(discoverDatabases(root, {}, env)).rejects.toThrow(
-    `Cannot inspect database ${corrupt}. Run openclaw doctor with the current version before retrying the update.`,
+    `Cannot inspect database ${corrupt}. Stop the Gateway, back up this database and its SQLite sidecars, then run "openclaw doctor --session-sqlite recover --session-sqlite-agent beta"`,
   );
   await expect(preflightStateUpgrade(env, {})).rejects.toThrow(
     `Cannot inspect database ${corrupt}`,
@@ -248,6 +257,41 @@ it("skips a corrupt legacy main auth source at Gateway start beside a fresh agen
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
     expect.objectContaining({ agentId: "main" }),
   ]);
+});
+
+it("keeps a moved main agent available when its old default auth store is corrupt", async () => {
+  const root = dirs.make("state-boundary-legacy-main-moved-");
+  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  state.db
+    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+    .run(JSON.stringify({ location: "legacy-main" }));
+  stores.forEach((db) => db.close());
+  const movedDir = path.join(root, "moved-main");
+  seedAgentStore(path.join(movedDir, "openclaw-agent.sqlite"));
+  seedAgentStore(main.file, true);
+  const leftover = fs.readFileSync(main.file);
+  const env = { OPENCLAW_STATE_DIR: root };
+  const config = {
+    session: { store: path.join(root, "moved-sessions", "{agentId}.sqlite") },
+    agents: { entries: { main: { agentDir: movedDir }, pending: {} } },
+  };
+
+  noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, env);
+
+  const detected = await detectSharedAuthStoreMigration({
+    stateDir: root,
+    env,
+    config,
+    doctorOnlyStateMigrations: true,
+    skipCorruptAgentStores: true,
+  });
+  expect(detected).toMatchObject({ sourcePath: main.file, hasLegacy: false });
+  expect(detected.refusal).toBeUndefined();
+  const inventory = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  await expect(hasLegacyStateSources(root, config, env, inventory)).resolves.toBe(false);
+
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+  expect(fs.readFileSync(main.file)).toEqual(leftover);
 });
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
@@ -603,4 +647,96 @@ it("inventories a state database reached through a file symlink under its locato
       }),
     ]),
   );
+});
+
+function seedAgentStore(file: string, malformed = false) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`CREATE TABLE rows (v); PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION}`);
+  }
+  if (malformed) {
+    const fd = fs.openSync(file, "r+");
+    fs.writeSync(fd, Buffer.alloc(400, 0xff), 0, 400, 100);
+    fs.closeSync(fd);
+  }
+  return file;
+}
+
+it("keeps update discovery strict for a malformed agent store with its recover command", async () => {
+  const root = dirs.make("state-boundary-malformed-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const file = seedAgentStore(
+    path.join(root, "agents", "beta", "agent", "openclaw-agent.sqlite"),
+    true,
+  );
+  const config = { agents: { entries: { main: {}, beta: {} } } };
+  await expect(discoverDatabases(root, config, env)).rejects.toThrow(
+    `Cannot inspect database ${file}. Stop the Gateway, back up this database and its SQLite sidecars, then run "openclaw doctor --session-sqlite recover --session-sqlite-agent beta"`,
+  );
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+});
+
+it("never files a corrupt dot directory under a real agent", async () => {
+  const root = dirs.make("state-boundary-dot-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const healthy = seedAgentStore(
+    path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+  );
+  const dot = seedAgentStore(
+    path.join(root, "agents", ".main", "agent", "openclaw-agent.sqlite"),
+    true,
+  );
+  const config = { agents: { entries: { main: {} } } };
+  const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  expect(targets.map((target) => target.path)).toContain(healthy);
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
+  await expect(discoverDatabases(root, config, env)).rejects.toThrow(
+    `Cannot inspect database ${dot}. Run openclaw doctor with the current version before retrying the update.`,
+  );
+});
+
+it("files a corrupt store under the agent configured to use it", async () => {
+  const root = dirs.make("state-boundary-archive-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const agentDir = path.join(root, "agents", "archive", "agent");
+  seedAgentStore(path.join(agentDir, "openclaw-agent.sqlite"), true);
+  const config = { agents: { entries: { main: { agentDir } } } };
+  await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
+    expect.objectContaining({
+      agentId: "main",
+      repairHint: expect.stringContaining("--session-sqlite-agent main"),
+    }),
+  ]);
+});
+
+it("files a corrupt store reached through a symlinked agentDir under its configured agent", async () => {
+  const root = dirs.make("state-boundary-symlink-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const archive = path.join(root, "agents", "archive", "agent");
+  const file = seedAgentStore(path.join(archive, "openclaw-agent.sqlite"), true);
+  const agentDir = path.join(root, "links", "main-agent");
+  fs.mkdirSync(path.dirname(agentDir), { recursive: true });
+  fs.symlinkSync(archive, agentDir, "dir");
+  const config = { agents: { entries: { main: { agentDir } } } };
+  await expect(discoverDatabases(root, config, env)).rejects.toThrow(
+    `Cannot inspect database ${file}. Stop the Gateway, back up this database and its SQLite sidecars, then run "openclaw doctor --session-sqlite recover --session-sqlite-agent main"`,
+  );
+});
+
+it("does not let a corrupt old default store refuse an agent that moved", async () => {
+  const root = dirs.make("state-boundary-moved-");
+  const env = { OPENCLAW_STATE_DIR: root };
+  const custom = path.join(dirs.make("state-boundary-moved-custom-"), "agents");
+  const agentDir = path.join(custom, "main", "agent");
+  const current = seedAgentStore(path.join(agentDir, "openclaw-agent.sqlite"));
+  seedAgentStore(path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"), true);
+  const config = {
+    session: { store: path.join(custom, "{agentId}", "sessions", "sessions.json") },
+    agents: { entries: { main: { agentDir } } },
+  };
+  const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  expect(targets.map((target) => target.path)).toContain(current);
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
 });

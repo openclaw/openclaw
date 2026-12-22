@@ -10,7 +10,6 @@ import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import type { ChatHistoryResult } from "../pages/chat/chat-history-snapshot.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -19,11 +18,11 @@ import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test
 import { callGateway, createChatGatewayInstance } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-const variant = process.env.OPENCLAW_STEER_NOW_PROOF;
+const enabled = process.env.OPENCLAW_STEER_NOW_PROOF;
 const sessionKey = "agent:main:steer-send-now";
 const prompt = "Check the sample project, then wait for my correction.";
 const correction = "Focus on the startup error first.";
-const answer = "I interrupted the check and will focus on the startup error.";
+const answer = "The check finished. I will focus on the startup error.";
 
 async function startProvider() {
   const started = createDeferred();
@@ -55,7 +54,7 @@ async function startProvider() {
           const body = JSON.parse((await buffer(request)).toString()) as { input?: unknown };
           requests++;
           if (requests === 1) {
-            const source = `require("node:http").get("http://127.0.0.1:${reserved.claim.port}/held", r => r.resume())`;
+            const source = `require("node:http").get("http://127.0.0.1:${reserved.claim.port}/held", r => r.pipe(process.stdout))`;
             const item = {
               type: "function_call",
               id: "fc_check",
@@ -65,7 +64,7 @@ async function startProvider() {
                 command: `node -e '${source}'`,
                 host: "gateway",
                 awaitResults: true,
-                timeoutSeconds: variant === "fallback" ? 300 : 120,
+                timeoutSeconds: 120,
               }),
             };
             writeToolCallResponse(response, item, "response_check", 1, 1);
@@ -74,7 +73,7 @@ async function startProvider() {
           expect(requests).toBe(2);
           expect(processClosed, "next inference must wait for physical command cleanup").toBe(true);
           const input = JSON.stringify(body.input);
-          expect(input).toContain("Interrupted by the user");
+          expect(input).toContain("Check finished");
           expect(input.split(correction)).toHaveLength(2);
           writeOpenAiResponsesText(response, {
             text: answer,
@@ -92,6 +91,10 @@ async function startProvider() {
     requests: () => requests,
     waitStarted: (signal: AbortSignal) =>
       withinTest(Promise.race([started.promise, failure.promise]), signal),
+    finish() {
+      expect(processClosed).toBe(false);
+      held?.end("Check finished");
+    },
     waitClosed: (signal: AbortSignal) =>
       withinTest(Promise.race([closed.promise, failure.promise]), signal),
     async close() {
@@ -103,16 +106,13 @@ async function startProvider() {
   };
 }
 
-describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
+describe.skipIf(!enabled)("Task proof: Steer through a real Gateway", () => {
   let instance: OpenClawTestInstance;
   let provider: Awaited<ReturnType<typeof startProvider>>;
   const suite = createControlUiE2eSuite({
-    name: "Send now real Gateway",
+    name: "Steer real Gateway",
     startServerBeforeBrowser: true,
     async startServer() {
-      if (variant !== "baseline" && variant !== "fixed" && variant !== "fallback") {
-        throw new Error("OPENCLAW_STEER_NOW_PROOF must be baseline, fixed, or fallback");
-      }
       provider = await startProvider();
       const close = () =>
         runQaGatewayFixture(
@@ -155,7 +155,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
   });
   suite.define(() => {
     it(
-      "keeps the user bubble and interrupts its running tool for exactly one correction delivery",
+      "keeps the tool running and delivers the correction once after it finishes",
       (test) =>
         suite.runScenario(test, {
           retainedState: () => instance.stateDir,
@@ -186,9 +186,10 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const { pane, composer, send, stop } = chatControls(page);
                 await composer.fill(prompt);
                 await send.click();
+                const sent = await wire.waitFor((rpc) => rpc.request.method === "chat.send");
+                expect(sent.response.ok, sent.response.error?.code).toBe(true);
                 await provider.waitStarted(signal);
                 await composer.fill(correction);
-                const steerStartedAt = performance.now();
                 await composer.press("Control+Enter");
                 const accepted = await wire.waitFor(
                   (rpc) =>
@@ -196,64 +197,24 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                     (rpc.request.params as { message?: string }).message === correction,
                 );
                 expect(accepted.response.ok).toBe(true);
-                const steerRunId = (accepted.request.params as { idempotencyKey: string })
-                  .idempotencyKey;
                 expect(provider.requests()).toBe(1);
                 const bubble = pane.locator(".chat-group.user", { hasText: correction });
                 await bubble.waitFor();
                 const link = bubble.getByRole("button", { name: "Send now", exact: true });
-                if (variant !== "baseline") {
-                  await link.waitFor();
-                } else {
-                  expect(await link.count()).toBe(0);
-                }
+                expect(await link.count()).toBe(0);
                 const frame = await takeControlUiScreenshotFrame(
                   page,
                   bubble,
                   [bubble.getByText(correction, { exact: true })],
                   { animations: "disabled", scrollTo: bubble, elements: [bubble] },
                 );
-                await writeFile(path.join(suite.artifactDir, `${variant}-pending.png`), frame.png);
+                await writeFile(path.join(suite.artifactDir, "steer-pending.png"), frame.png);
                 await writeFile(
-                  path.join(suite.artifactDir, `${variant}-bubble.png`),
+                  path.join(suite.artifactDir, "steer-bubble.png"),
                   frame.elements[0]!.png,
                 );
-                if (variant === "baseline") {
-                  await stop.click();
-                  await provider.waitClosed(signal);
-                  return;
-                }
-                if (variant === "fallback") {
-                  await wire.waitFor((rpc) => {
-                    const history = rpc.response.payload as ChatHistoryResult | undefined;
-                    return (
-                      rpc.request.method === "chat.history" &&
-                      Boolean(
-                        history?.pendingInputs?.items.some(
-                          (input) => input.runId === steerRunId && input.queued,
-                        ),
-                      )
-                    );
-                  });
-                  expect(performance.now() - steerStartedAt).toBeGreaterThanOrEqual(120_000);
-                  await link.waitFor();
-                  expect(provider.requests()).toBe(1);
-                  const fallbackFrame = await takeControlUiScreenshotFrame(page, bubble, [link], {
-                    animations: "disabled",
-                    scrollTo: bubble,
-                  });
-                  await writeFile(
-                    path.join(suite.artifactDir, "fallback-queued.png"),
-                    fallbackFrame.png,
-                  );
-                }
-                await link.click();
-                const sentNow = await wire.waitFor((rpc) => rpc.request.method === "chat.steerNow");
-                expect(sentNow.request.params).toMatchObject({ sessionKey, runId: steerRunId });
-                expect(sentNow.response).toMatchObject({
-                  ok: true,
-                  payload: { status: "interrupted" },
-                });
+                expect(provider.requests()).toBe(1);
+                provider.finish();
                 await provider.waitClosed(signal);
                 await pane.getByRole("paragraph").filter({ hasText: answer }).waitFor();
                 await stop.waitFor({ state: "hidden" });
@@ -270,7 +231,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
               },
             ),
         }),
-      variant === "fallback" ? 240000 : 120000,
+      120000,
     );
   });
 });

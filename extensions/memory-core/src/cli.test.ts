@@ -465,7 +465,7 @@ it("rejects invalid memory numeric options before acquisition", async () => {
 
 async function createWorkspace() {
   const workspaceDir = path.join(workspaceFixtureRoot, `case-${workspaceCaseId++}`);
-  await fs.mkdir(path.join(workspaceDir, "memory", ".dreams"), { recursive: true });
+  await fs.mkdir(path.join(workspaceDir, "memory"), { recursive: true });
   return workspaceDir;
 }
 
@@ -716,6 +716,61 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
         expectLogged(log, "Memory index updated (main): 1 file indexed.");
       }
     }
+  },
+);
+
+it.each([
+  ["index", "rejected"],
+  ["index", "fulfilled"],
+  ["status --index", "rejected"],
+] as const)(
+  "stops interrupted %s after sync %s without starting the next agent or reporting success",
+  async (command, settlement) => {
+    getRuntimeConfig.mockReturnValue(configuredAgents);
+    const controller = new AbortController();
+    const close = vi.fn(async () => {});
+    const postSyncWork: string[] = [];
+    const visit = (phase: string) => {
+      if (controller.signal.aborted) {
+        postSyncWork.push(phase);
+      }
+    };
+    getMemorySearchManager.mockImplementation(async ({ signal }: { signal?: AbortSignal }) => ({
+      manager: {
+        status: () => {
+          visit("status");
+          return memoryStatus({ files: 1 });
+        },
+        probeVectorAvailability: async () => {
+          visit("vector probe");
+          return true;
+        },
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+        sync: async () => {
+          controller.abort();
+          if (settlement === "rejected") {
+            signal?.throwIfAborted();
+          }
+        },
+        close,
+      },
+    }));
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    const owner = await import("openclaw/plugin-sdk/cli-state-owner");
+    const runWithOwner = owner.runWithLocalStateOwner;
+    vi.spyOn(owner, "runWithLocalStateOwner").mockImplementationOnce((options) =>
+      runWithOwner({
+        ...options,
+        runLocal: (scope) => options.runLocal({ ...scope, signal: controller.signal }),
+      }),
+    );
+    await run(command);
+    expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
+    expect(close).toHaveBeenCalledOnce();
+    expect(postSyncWork).toEqual([]);
+    expectNotLogged(log, "Memory index updated");
+    expectNotLogged(error, "Memory index failed");
   },
 );
 

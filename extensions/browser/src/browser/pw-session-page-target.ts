@@ -94,5 +94,9 @@ export function pageTargetInfo(page: Page): Promise<PageTargetInfo | null> {
 }
 
 export async function pageTargetId(page: Page): Promise<string | null> {
-  return pageTargetIds.get(page) ?? (await pageTargetInfo(page))?.targetId ?? null;
+  return cachedPageTargetId(page) ?? (await pageTargetInfo(page))?.targetId ?? null;
+}
+
+export function cachedPageTargetId(page: Page) {
+  return pageTargetIds.get(page);
 }

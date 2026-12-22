@@ -319,14 +319,12 @@ describe("session activity semantics", () => {
           : "/control/chat/research";
         const search = stale
           ? `?${SESSION_NAVIGATION_KEY_PARAM}=${encodeURIComponent(session.key)}`
-          : key.startsWith("catalog:")
-            ? "?catalog=native&host=gateway%3Alocal&thread=Thread-1"
-            : undefined;
-        expect(link.getAttribute("href")).toBe(`${pathname}${stale ? "" : (search ?? "")}`);
+          : "?catalog=native&host=gateway%3Alocal&thread=Thread-1";
+        expect(link.getAttribute("href")).toBe(`${pathname}${stale ? "" : search}`);
         link.click();
         expect(input.context.navigate).toHaveBeenLastCalledWith(
           stale ? session.boardFace : "chat",
-          search ? { pathname, search } : { pathname },
+          { pathname, search },
         );
       }
     },

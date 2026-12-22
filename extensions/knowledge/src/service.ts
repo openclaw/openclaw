@@ -21,12 +21,14 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
   dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
-  listDailyMemoryPaths,
+  listMemoryImportPaths,
+  memoryImportWorkspaceDir,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -38,7 +40,6 @@ import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
-import { createPersonGrantOperations } from "./person-grants.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -47,7 +48,11 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { NOTHING_SAVED } from "./remember-contract.js";
+import {
+  NOTHING_SAVED,
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
+  RememberInput,
+} from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -67,8 +72,6 @@ type StoreHandlers = Omit<
   Handlers,
   | "stores_snapshot"
   | "stores_change"
-  | "person_grants"
-  | "person_grant"
   | "stores_grant"
   | "stores_change_status"
   | "agent_query"
@@ -187,7 +190,6 @@ export function createKnowledgeService(
           agent ?? stores.defaultAgent(),
           stores.grantFor,
           options?.requiredVisibility,
-          stores.personGrantFor,
         ),
         { provision: context.source === "tool" },
         stores.incarnation,
@@ -384,10 +386,12 @@ export function createKnowledgeService(
         }
         const tool = context.tool;
         const observe = tool.toolBindings?.knowledge_memory_import_progress;
-        const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-        const sourceRoot =
-          tool.sandbox?.workspaceDir ??
-          (!tool.sandboxed && workspace ? resolve(workspace) : undefined);
+        const workspace = memoryImportWorkspaceDir(tool);
+        const sourceRoot = tool.sandbox
+          ? createSandboxMemoryDiscovery(tool, tool.sandbox, context.signal, workspace).sourceRoot
+          : !tool.sandboxed && workspace
+            ? resolve(workspace)
+            : undefined;
         const selection = tool.toolBindings?.knowledge_scribe;
         let savedMemories = tool.toolBindings?.knowledge_memory_import_expects_lancedb === true;
         if (input.operation === "import_lancedb") {
@@ -413,31 +417,59 @@ export function createKnowledgeService(
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
-        let dailyInventory: Promise<string[] | undefined> | undefined;
-        const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
-        assertMemoryImportPathsSelected(
-          selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
-        );
+        let inventory: Promise<string[] | undefined> | undefined;
+        const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
         const result = await withStore(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
+            const checkedSource: unknown =
+              finishing && typeof observe === "function"
+                ? await observe({ completed: [], requireSource: finishing.file })
+                : undefined;
+            const explicitFiles = finishing ? [finishing.file] : requestedFiles;
+            const sources =
+              checkedSource === true && finishing
+                ? [finishing.file.path]
+                : !hasMemorySourceSelection(selection) && explicitFiles !== undefined
+                  ? undefined
+                  : await listSources();
+            assertMemoryImportPathsSelected(
+              selection,
+              finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+              sources,
+            );
+            if (finishing && typeof observe === "function" && checkedSource !== true) {
+              if (finishing.operation === "complete") {
+                return {
+                  completed: [],
+                  nextAction:
+                    typeof checkedSource === "string"
+                      ? checkedSource
+                      : "Check the selected memory file before completing it.",
+                };
+              }
+              throw new Error(
+                typeof checkedSource === "string"
+                  ? checkedSource
+                  : "Check the selected memory file before saving its facts.",
+              );
+            }
+            if (finishing && sources && !sources.includes(finishing.file.path)) {
+              throw new Error(
+                "The selected memory file is no longer available. Check the source files before continuing.",
+              );
+            }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
-              const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
+              const selected = await selectedMemoryFilePage(selection, check.cursor, listSources);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
             let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
+              if (!hasMemorySourceSelection(selection)) {
+                throw new Error("Use the file-only import for this source.");
               }
               source = await verifyMemoryImportSource(
                 tool,
@@ -460,12 +492,7 @@ export function createKnowledgeService(
                 if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
-                ) {
+                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -490,9 +517,7 @@ export function createKnowledgeService(
                   }
                 }
                 const pendingKey = key(path + ":pending-dates");
-                const prior = path.startsWith("memory/")
-                  ? await progress.lookup(pendingKey)
-                  : undefined;
+                const prior = await progress.lookup(pendingKey);
                 const sourceHash = source?.sha256;
                 const current =
                   typeof prior === "object" &&
@@ -506,11 +531,23 @@ export function createKnowledgeService(
                   const checked = dailyNoteClaims(path, learning);
                   let results;
                   if (checked.items.length) {
+                    const publication = {
+                      excerpt: checked.excerpt,
+                      items: checked.items.map(
+                        ({ sourceRelativeDates: _relative, ...item }) => item,
+                      ),
+                    };
                     const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, checked]),
+                      canonical(["memory-import", sourceKey, sha256, publication]),
                     );
                     const saved = await runtime.client.call("remember", access, {
-                      value: { ...checked, attribution: path, requestId },
+                      value: {
+                        ...publication,
+                        attribution: Check(RememberInput.properties.attribution, path)
+                          ? path
+                          : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
+                        requestId,
+                      },
                     });
                     if (
                       saved.items.length !== checked.items.length ||
@@ -549,10 +586,7 @@ export function createKnowledgeService(
                     );
                   }
                 }
-                if (
-                  pending.length ||
-                  (finishing.operation === "save" && path.startsWith("memory/"))
-                ) {
+                if (pending.length || finishing.operation === "save") {
                   await progress.register(pendingKey, {
                     ...(sourceHash && { sourceHash }),
                     pendingDates: pending,
@@ -566,8 +600,7 @@ export function createKnowledgeService(
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
-                    nextAction:
-                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
+                    nextAction: `Some dates in ${path} are still pending. Read the file again and resubmit each affected claim with its supporting statement as result.excerpt. For a relative date, resolve it against this note’s filename date and supply sourceRelativeDates for that date field. Its quote must be the verbatim phrase about this event, without surrounding calendar dates or other events, and contain the relative expression. Keep supported dates; omit only dates not stated or implied by the source.`,
                   };
                 }
                 if (finishing.operation === "save") {
@@ -586,9 +619,16 @@ export function createKnowledgeService(
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
+                  if (sources && !sources.includes(file.path)) {
+                    continue;
+                  }
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
                   if (resolved) {
                     files.push(resolved);
+                  } else if (sources?.includes(file.path)) {
+                    throw new Error(
+                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                    );
                   }
                 }
               }
@@ -619,7 +659,7 @@ export function createKnowledgeService(
               ? finishing?.file
               : undefined,
             requestedFiles?.map((file) => file.path),
-            listDaily,
+            async () => (await listSources())?.filter((file) => file !== "MEMORY.md"),
           );
           if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };
@@ -666,7 +706,7 @@ export function createKnowledgeService(
         await stores.ensure();
         if (
           context.tool.memoryAudience?.kind !== "owner-private" &&
-          !toolGrant(context, stores.grantFor, stores.personGrantFor)
+          !toolGrant(context, stores.grantFor)
         ) {
           throw new Error(
             "Automatic recall approval requires the owner's private memory audience or an owner grant to read and save private knowledge.",
@@ -697,8 +737,6 @@ export function createKnowledgeService(
             false,
             agent ?? stores.defaultAgent(),
             stores.grantFor,
-            undefined,
-            stores.personGrantFor,
           ),
           { provision: false },
           stores.incarnation,
@@ -720,8 +758,7 @@ export function createKnowledgeService(
         };
         const canWrite =
           policy.writesEnabled &&
-          ((context.source === "tool" &&
-            toolGrant(context, stores.grantFor, stores.personGrantFor) !== "read") ||
+          ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
             (context.source === "session-action" &&
               Boolean(
                 context.action.client?.scopes.some(
@@ -730,11 +767,9 @@ export function createKnowledgeService(
               )));
         const partition = opened.kind === "ready" ? opened.access.scope : opened.scope;
         const scope =
-          partition.visibility === "space"
-            ? scopeKey(partition)
-            : partition.visibility === "conversation"
-              ? `conversation:${partition.sessionId}`
-              : "private";
+          partition.visibility === "conversation"
+            ? `conversation:${partition.sessionId}`
+            : "private";
         const notReady = (
           agentId: string,
           store: Exclude<StoreState, "ready">,
@@ -891,7 +926,6 @@ export function createKnowledgeService(
   return {
     ...defaults,
     ...createStoreOperations(stores),
-    ...createPersonGrantOperations(stores),
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,

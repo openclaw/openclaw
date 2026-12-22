@@ -270,7 +270,6 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
       expect(reads.rowCounts.bodies).toBe(3);
 
       update({ ...prepare(second), event_zstd: corrupt, seq: 2 });
-      expect(replay).toThrow("Corrupt transcript body");
       update({
         ...prepare({ ...first, data: { ...first.data, networkContent: { key: "invalid" } } }),
         seq: 1,
@@ -280,6 +279,11 @@ it("streams consecutive Code Mode bodies and folds each before decoding the next
       expect(replay).toThrow("invalid content provenance");
       expect(reads.counts.bodies).toBe(1);
       expect(reads.rowCounts.bodies).toBe(1);
+
+      // Node 24 can replay a failed SQLite decoder's error on the next statement reset.
+      // Exercise that failure last, with the same corrupt second row and a valid first row.
+      update({ ...prepare(first), seq: 1 });
+      expect(replay).toThrow("Corrupt transcript body");
     } finally {
       reads.restore();
     }

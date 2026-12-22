@@ -124,13 +124,20 @@ export function normalizeSessionContextEntryBoundaries<T>(
   entries: readonly T[],
   navigation: readonly SessionTranscriptTreeNode<unknown>[],
 ): T[] {
+  const keptIds = new Set<string>();
+  for (const entry of entries) {
+    if (
+      isRecord(entry) &&
+      (entry.type === "compaction" || entry.type === "reset") &&
+      typeof entry.firstKeptEntryId === "string"
+    ) {
+      keptIds.add(entry.firstKeptEntryId);
+    }
+  }
+  // Only an opaque target can need a new parent. Missing targets stay unchanged.
   if (
-    !entries.some(
-      (entry) =>
-        isRecord(entry) &&
-        (entry.type === "compaction" || entry.type === "reset") &&
-        typeof entry.firstKeptEntryId === "string",
-    )
+    keptIds.size === 0 ||
+    !navigation.some((node) => keptIds.has(node.id) && !isIndexedSessionEntry(node.entry))
   ) {
     return entries.slice();
   }

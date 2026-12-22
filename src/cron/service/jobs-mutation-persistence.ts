@@ -211,7 +211,7 @@ export async function persistUpdatedJob(params: {
   >;
   agentId?: string;
   preconditionJob?: CronJob;
-  jobMutation: Exclude<CronJobMutation, { kind: "remove" }>;
+  jobMutation: Extract<CronJobMutation, { kind: "add" | "update" }>;
   jobMutationSnapshot: CronJobMutationSnapshot;
 }) {
   const { state, previousJob, nextJob, jobMutation } = params;

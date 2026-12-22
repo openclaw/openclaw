@@ -357,6 +357,58 @@ it.each(["GH_TOKEN", "GITHUB_TOKEN"])(
   },
 );
 
+it("resolves SSH through the node catalog, scopes it to the agent and asks before connecting", async () => {
+  const list = () => ({
+    nodes: ["lab", "office"].map((name) => ({
+      nodeId: "ssh:" + name,
+      displayName: name,
+      connected: false,
+      commands: ["system.run"],
+    })),
+  });
+  const host = { host: "lab.example", user: "operator", port: 22 };
+  const tool = createExecTool({
+    mode: "auto",
+    config: {
+      gateway: { nodes: { ssh: { lab: host, office: host } } },
+      agents: { entries: { research: { tools: { exec: { allowMachines: ["lab"] } } } } },
+    },
+    sessionKey: "agent:research:main",
+    agentId: "research",
+  });
+  rpc
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list())
+    .mockResolvedValueOnce(list());
+  await expect(tool.execute("stale", { node: "ssh:la", command: request.command })).rejects.toThrow(
+    "unknown node",
+  );
+  await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
+    /explicit node.*ssh:lab\.$/,
+  );
+  await expect(
+    tool.execute("excluded", { node: "office", command: request.command }),
+  ).rejects.toThrow("unknown node");
+  resolveDecision({ decision: "deny" });
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
+  expect(rpc.mock.calls.map(([method]) => method)).toEqual([
+    "node.list",
+    "node.list",
+    "node.list",
+    "node.list",
+    "exec.approval.request",
+    "exec.approval.waitDecision",
+  ]);
+  expect(rpc.mock.calls[4]?.[2]).toMatchObject({
+    nodeId: "ssh:lab",
+    systemRunPlan: { commandText: request.command },
+    unavailableDecisions: ["allow-always"],
+  });
+});
+
 it("auto-reviews an absolute direct command through real node preparation and execution", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });

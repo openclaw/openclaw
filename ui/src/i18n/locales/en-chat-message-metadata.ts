@@ -96,6 +96,7 @@ const enChatMessageMetadata = {
       modelChanged: "Model changed from {from} to {to}.",
       contextHandoff: "Context handoff {from} → {to}",
       contextHandoffDone: "Context handoff done",
+      contextHandoffSent: "Context handoff sent",
       contextHandoffSizes: "{before} → {after} tokens",
       contextHandoffRestored: "Returned to selected model",
       idleCompacted: "Idle compacted",

@@ -2181,18 +2181,16 @@ describe("ci workflow guards", () => {
     );
   });
 
-  it("starts Node fanout after preflight while repository checks remain required by the final gate", () => {
+  it("starts Node fanout after preflight while ratchets remain required by the final gate", () => {
     const workflow = readCiWorkflow();
     const nodeJob = workflow.jobs["checks-node-core-test-nondist-shard"];
     expect(nodeJob.needs).toEqual(["preflight"]);
     expect(workflow.jobs["checks-fast-core"].needs).toEqual(["preflight"]);
-    const repositoryChecks = workflow.jobs["checks-repository-checks"];
-    expect(
-      repositoryChecks.steps.some((step: WorkflowStep) => step.name === "Check startup corpus"),
-    ).toBe(false);
-    expect(repositoryChecks.env.CHECKOUT_BASE_SHA).toBe(
-      "${{ needs.preflight.outputs.diff_base_revision }}",
+    const ratchet = workflow.jobs["checks-baseline-ratchets"];
+    expect(ratchet.steps.some((step: WorkflowStep) => step.name === "Check startup corpus")).toBe(
+      false,
     );
+    expect(ratchet.env.CHECKOUT_BASE_SHA).toBe("${{ needs.preflight.outputs.diff_base_revision }}");
     for (const selected of ["true", "false"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "in_progress"]) {
         for (const nodeSelected of ["true", "false"]) {
@@ -2200,10 +2198,10 @@ describe("ci workflow guards", () => {
             const admitted = evaluateWorkflow(nodeJob.if, {
               cancelled,
               preflightOutputs: {
-                run_repository_checks: selected,
+                run_baseline_ratchets: selected,
                 run_checks_node_core_nondist: nodeSelected,
               },
-              jobResults: { "checks-repository-checks": result },
+              jobResults: { "checks-baseline-ratchets": result },
             });
             expect(admitted).toBe(!cancelled && nodeSelected === "true");
           }
@@ -2212,32 +2210,46 @@ describe("ci workflow guards", () => {
     }
     expect(
       evaluateWorkflow(nodeJob.if, {
-        preflightOutputs: { run_repository_checks: "true", run_checks_node_core_nondist: "true" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_checks_node_core_nondist: "true" },
         jobResults: { preflight: "failure" },
       }),
     ).toBe(false);
-    const repositoryContext = {
-      preflightOutputs: { run_repository_checks: "true", shared_sdk_declarations: "false" },
+    const ratchetContext = {
+      preflightOutputs: { run_baseline_ratchets: "true", shared_sdk_declarations: "false" },
       additionalNeeds: {
         "check-extension-package-boundary": { result: "success" as const, outputs: {} },
       },
     };
-    expect(runCiGateFixture(renderCiGateEnvironment(repositoryContext)).status).toBe(0);
+    expect(runCiGateFixture(renderCiGateEnvironment(ratchetContext)).status).toBe(0);
     for (const result of ["failure", "cancelled", "skipped"]) {
       expect(
         runCiGateFixture(
-          renderCiGateEnvironment(repositoryContext, { "checks-repository-checks": result }),
+          renderCiGateEnvironment(ratchetContext, { "checks-baseline-ratchets": result }),
         ).status,
       ).toBe(1);
     }
   });
 
-  it("runs all repository checks against the exact tested tree", () => {
+  it("compares release candidate docs with their checkout ancestor when planning uses a merge tree", () => {
+    const workflow = readCiWorkflow();
+    const context = {
+      ...planningContext("workflow_dispatch"),
+      preflightOutputs: {
+        diff_base_revision: "a".repeat(40),
+        checkout_base_revision: "b".repeat(40),
+      },
+    };
+    expect(
+      evaluateWorkflowExpression(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA, context),
+    ).toBe("b".repeat(40));
+  });
+
+  it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
     const checksFastJob = workflow.jobs["checks-fast-core"];
     const checksFastSteps = checksFastJob.steps;
-    const repositoryJob = workflow.jobs["checks-repository-checks"];
-    const repositoryRun = requiredWorkflowStep(repositoryJob.steps, "Run repository checks");
+    const ratchetJob = workflow.jobs["checks-baseline-ratchets"];
+    const ratchetRun = requiredWorkflowStep(ratchetJob.steps, "Run baseline ratchets");
     const checkout = requiredWorkflowStep(checksFastSteps, "Checkout");
     const checksFastRun = requiredWorkflowStep(
       checksFastSteps,
@@ -2245,7 +2257,7 @@ describe("ci workflow guards", () => {
     );
     const releaseGateMerge = requiredWorkflowStep(
       checksFastSteps,
-      "Prepare release-gate merge tree",
+      "Prepare release-gate ratchet merge tree",
     );
     expect(
       checksFastSteps.some((step: WorkflowStep) => step.name === "Resolve manual protocol base"),
@@ -2278,13 +2290,17 @@ describe("ci workflow guards", () => {
     expect(checksFastRun.run).toContain(
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
-    expect(repositoryRun.env.CHECK_PR_HEAD_SHA).toBe(
+    expect(ratchetRun.run).toContain(
+      "for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+    );
+    expect(ratchetRun.run).toContain('has_package_script "$required_script"');
+    expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
       "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}",
     );
-    expect(repositoryRun.env).not.toHaveProperty("CHECK_EVENT_BASE_SHA");
-    expect(repositoryRun.env).not.toHaveProperty("CHECK_MANUAL_TARGET_SHA");
-    expect(repositoryRun.env).not.toHaveProperty("GH_TOKEN");
-    expect(repositoryRun.env).not.toHaveProperty("PROTOCOL_MANUAL_BASE_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("RATCHET_EVENT_BASE_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("RATCHET_MANUAL_TARGET_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("GH_TOKEN");
+    expect(ratchetRun.env).not.toHaveProperty("PROTOCOL_MANUAL_BASE_SHA");
     expect(checksFastRun.env.PROTOCOL_SINCE_BASE_SHA).toBe(
       "${{ needs.preflight.outputs.diff_base_revision }}",
     );
@@ -2296,7 +2312,7 @@ describe("ci workflow guards", () => {
     );
     expect(releaseGateMerge.run).toContain("for attempt in {1..6}");
     expect(releaseGateMerge.run).toContain(
-      '"+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-check-merge"',
+      '"+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-ratchet-merge"',
     );
     expect(releaseGateMerge.run).toContain('"$merge_head" == "$TARGET_SHA"');
     expect(releaseGateMerge.run).toContain('git show -s --format=%P "$merge_sha"');
@@ -2306,36 +2322,47 @@ describe("ci workflow guards", () => {
     expect(releaseGateMerge.run).not.toContain(".base.sha");
     expect(releaseGateMerge.run).toContain('--git 0 checkout --detach "$merge_sha"');
     expect(releaseGateMerge.run).toContain(
-      'echo "CHECK_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"',
+      'echo "RATCHET_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"',
     );
     expect(checksFastRun.run).not.toContain("PROTOCOL_MANUAL_BASE_SHA");
     expect(checksFastRun.run).not.toContain("protocol-since-base");
     expect(checksFastRun.run).toContain(
-      'test "$(git rev-parse refs/remotes/origin/ci-check-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"',
+      'test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"',
     );
-    expect(repositoryRun.run).toContain(
-      'base_ref="${CHECK_BASE_REF:-refs/remotes/origin/ci-check-base}"',
+    expect(ratchetRun.run).toContain(
+      'base_ref="${RATCHET_BASE_REF:-refs/remotes/origin/ci-ratchet-base}"',
     );
-    expect(repositoryRun.run).toContain('git cat-file -e "${base_ref}^{commit}"');
-    expect(repositoryRun.run).toContain(
+    expect(ratchetRun.run).toContain('git cat-file -e "${base_ref}^{commit}"');
+    expect(ratchetRun.run).toContain(
       "mapfile -t merge_parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')",
     );
-    expect(repositoryRun.run).toContain('"${#merge_parents[@]}" != "2"');
-    expect(repositoryRun.run).toContain('"${merge_parents[1]:-}" != "$CHECK_PR_HEAD_SHA"');
-    expect(repositoryRun.run).toContain('prepared_base="$(git rev-parse "$base_ref")"');
-    expect(repositoryRun.run).toContain('"${merge_parents[0]}" != "$prepared_base"');
-    expect(repositoryRun.run).not.toContain("ci-check-target^");
-    expect(repositoryRun.run).not.toContain("resolve_manual_merge_base");
-    expect(repositoryRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-check-base");
-    expect(repositoryRun.run).toContain(
-      'pnpm check:repository-checks --base "$base_ref" --no-merge-base',
+    expect(ratchetRun.run).toContain('"${#merge_parents[@]}" != "2"');
+    expect(ratchetRun.run).toContain('"${merge_parents[1]:-}" != "$RATCHET_PR_HEAD_SHA"');
+    expect(ratchetRun.run).toContain('prepared_base="$(git rev-parse "$base_ref")"');
+    expect(ratchetRun.run).toContain('"${merge_parents[0]}" != "$prepared_base"');
+    expect(ratchetRun.run).not.toContain("ci-ratchet-target^");
+    expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
+    expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
+    expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
+    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
+    expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
+    expect(ratchetRun.run).toContain(
+      'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
     );
-    const mainPushChecks = requiredWorkflowStep(
+    expect(ratchetRun.run).toContain('pnpm check:test-mock-exports "${ratchet_base_args[@]}"');
+    const mainPushRatchets = requiredWorkflowStep(
       workflow.jobs["security-fast"].steps,
-      "Check main push repository and protocol checks",
+      "Check main push ratchets and protocol additions",
     );
-    expect(mainPushChecks.env.PROTOCOL_SINCE_BASE_SHA).toBe("${{ steps.diff_base.outputs.sha }}");
-    expect(mainPushChecks.run).toBe("source scripts/ci-main-push-checks.sh repository-checks");
+    expect(mainPushRatchets.env.BASE_SHA).toBe("${{ steps.diff_base.outputs.sha }}");
+    expect(mainPushRatchets.run).toBe("source scripts/ci-main-push-checks.sh ratchets");
+    const mainPushChecks = readFileSync("scripts/ci-main-push-checks.sh", "utf8");
+    expect(mainPushChecks).toContain('prepare_ratchet_base_args "$BASE_SHA"');
+    expect(mainPushChecks).toContain(
+      'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
+    );
+    expect(ratchetRun.run).toContain("pnpm config:docs:check");
+    expect(ratchetRun.run).toContain("pnpm plugins:inventory:check");
     expect(checksFastRun.run).toContain(
       '--only=core --split-core --core-stripe="${stripe}/5" --threads=1',
     );
@@ -2434,7 +2461,7 @@ describe("ci workflow guards", () => {
         scopeEnv: { ...scopeEnv, OPENCLAW_CI_DOCS_CHANGED: "false" },
       });
       for (const flag of [
-        "run_repository_checks",
+        "run_baseline_ratchets",
         "run_check",
         "run_check_additional",
         "run_checks_node_core_nondist",
@@ -2583,7 +2610,7 @@ describe("shared test-source check execution", () => {
       expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix").include).toEqual([]);
       expect(rows.some(({ task }: { task: string }) => task === "prod-types")).toBe(false);
     }
-    expect(manifest.outputs.run_repository_checks).toBe("true");
+    expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     expect(manifest.outputs.run_pr_madge_import_cycles).toBe("true");
     expect(manifest.outputs.run_pr_kysely_guardrails).toBe("true");
     expect(

@@ -20,6 +20,7 @@ import type { SystemAgentToolOptions } from "../../tools/system-agent-tool.js";
 import type { ResolvedRunEntryModelSelection } from "../run-entry.types.js";
 import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
+import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
 
@@ -53,6 +54,7 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
+  modelWorkState?: RunModelWorkState;
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
@@ -69,7 +71,6 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   resolvedModelSelection?: ResolvedRunEntryModelSelection;
   preparedModelProfile?: PreparedCandidateModelProfile;
   preparedTtsPreferences?: PreparedTtsPreferences;
-  assertModelInput?: (model: Pick<Model, "input">) => void;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   onAttemptStart?: () => void;
   onAttemptTerminalReplaced?: () => void;

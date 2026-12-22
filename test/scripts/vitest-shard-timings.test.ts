@@ -68,3 +68,13 @@ it("stores selected-shard durations under the shard timing key", () => {
   f.write(sample);
   expect(f.read()).toEqual(new Map([[selectedConfig, 1234]]));
 });
+
+it("keeps native listing durations out of execution history", () => {
+  const f = fixture();
+  f.write(f.sample(1000, {}));
+  const listing = createShardTimingSample({ ...f.spec, nonRunCommand: true }, 10);
+  expect(listing).toBeNull();
+  f.write(listing);
+  expect(f.read()).toEqual(new Map([[config, 1000]]));
+  expect(f.persisted()[config].sampleCount).toBe(1);
+});
