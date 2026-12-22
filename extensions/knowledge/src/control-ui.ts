@@ -6,15 +6,16 @@ import { coalesceChanges } from "./change-refresh.js";
 import type { FullOutputContract } from "./contract.js";
 import { bindLocale, t } from "./i18n/index.js";
 import { agentDisplayName } from "./knowledge-presentation.js";
+import type { ImportAgent } from "./memory-switch.js";
 import type { Page } from "./page-context.js";
 import { button, el } from "./page-dom.js";
 import { locationKey, locationParams, readLocation } from "./page-location.js";
 import { refreshScope } from "./page-refresh.js";
-import { createPageState, type RecentCursor } from "./page-state.js";
+import { createPageState, type RecentCursor, usesDefaultBrowseKind } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
-import { importAgentMemories, scheduleDefaultConsolidation } from "./scribes-actions.js";
+import { scheduleDefaultConsolidation } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -43,18 +44,98 @@ export default defineControlUiPlugin({
       page: { id: "overview" },
       icon: "knowledge",
     });
-    const removeImport = host.ui.registerAction({
-      id: "import-memory",
-      placement: "memory",
-      label: t("knowledge.scribes.catalog.memory.start"),
-      async run({ host: actionHost }) {
-        if (!actionHost.connection.canWrite) {
-          throw new Error(t("knowledge.scribes.needsWrite"));
+    function mountImport(container: HTMLElement) {
+      const card = el("section", undefined, "knowledge-memory-import");
+      const switchBackError = el("div", t("knowledge.scribes.switchBackFailed"));
+      card.setAttribute("role", "status");
+      card.hidden = true;
+      container.append(card);
+      let revision = 0;
+      let rows: { agent: ImportAgent; element: HTMLElement; name?: string }[] = [];
+      function renderNames() {
+        if (!rows.length || card.hidden) {
+          return;
         }
-        const actionBase = createFeatureClient<FullOutputContract>(browserContract, actionHost);
-        await importAgentMemories(actionHost, actionBase);
-      },
-    });
+        const roster = host.agents.rows;
+        for (const row of rows) {
+          const { id, status, refusal } = row.agent;
+          const name = agentDisplayName(id, roster) ?? id;
+          if (name !== row.name) {
+            row.name = name;
+            row.element.textContent =
+              t(`knowledge.scribes.importStatus.${status}`, { agent: name }) +
+              (refusal ? ` ${host.redact(refusal)}` : "");
+          }
+        }
+      }
+      async function refresh(action: "status" | "retry" | "switchBack" = "status") {
+        const request = ++revision;
+        if (!host.connection.canAdmin || !host.connection.connected) {
+          card.hidden = true;
+          return;
+        }
+        try {
+          const { agents = [], unavailable } = await host.request<{
+            agents?: ImportAgent[];
+            unavailable?: boolean;
+          }>(`knowledge.memoryImport.${action}`);
+          if (revision !== request) {
+            return;
+          }
+          card.hidden = !agents.length && !unavailable;
+          card.replaceChildren(el("strong", t("knowledge.scribes.importTitle")));
+          if (unavailable) {
+            card.append(el("div", t("knowledge.scribes.checkImport")));
+          }
+          rows = agents.map((agent) => {
+            const element = el("div");
+            card.append(element);
+            return { agent, element };
+          });
+          renderNames();
+          if (
+            unavailable ||
+            (agents.some((row) => row.status === "failed") &&
+              agents.every((row) => row.status === "failed" || row.status === "imported"))
+          ) {
+            const actions = el("div", undefined, "knowledge-actions");
+            actions.append(
+              button(
+                t("knowledge.scribes.retryImport"),
+                () => void refresh("retry"),
+                "knowledge-button knowledge-primary",
+              ),
+              button(t("knowledge.scribes.switchBack"), () => void refresh("switchBack")),
+            );
+            card.append(actions);
+          }
+        } catch {
+          if (request === revision && !host.signal.aborted) {
+            if (action === "switchBack") {
+              card.append(switchBackError);
+              return;
+            }
+            rows = [];
+            card.hidden = false;
+            card.replaceChildren(
+              el("span", t("knowledge.scribes.checkImport")),
+              button(t("knowledge.scribes.refreshImport"), () => void refresh()),
+            );
+          }
+        }
+      }
+      const unsubscribe = host.subscribe(renderNames);
+      const unwatch = host.onEvent("plugin.knowledge.memory_import", () => void refresh());
+      void refresh();
+      return {
+        dispose() {
+          revision++;
+          unsubscribe();
+          unwatch();
+          card.remove();
+        },
+      };
+    }
     const removePage = host.ui.registerPage({
       id: "overview",
       label: t("knowledge.common.knowledge"),
@@ -130,6 +211,7 @@ export default defineControlUiPlugin({
         loading.hidden = true;
         loading.setAttribute("role", "status");
         loading.setAttribute("aria-live", "polite");
+        const memoryImport = mountImport(body);
         body.append(banner, toolbar, loading, content);
         root.append(header, body);
         container.append(root);
@@ -186,7 +268,7 @@ export default defineControlUiPlugin({
             s.settingsSection,
             s.selectedId,
             s.scribe,
-            s.kind,
+            s.tab === "browse" ? s.kind : undefined,
             s.type,
             s.offset,
             s.includeHistory,
@@ -220,6 +302,7 @@ export default defineControlUiPlugin({
           scribe: s.scribe,
           section: s.settingsSection,
           kind: s.kind,
+          kindExplicit: s.kindExplicit,
           type: s.type,
           query: s.query,
           filter: s.browseQuery,
@@ -264,6 +347,7 @@ export default defineControlUiPlugin({
             scribe: s.scribe,
             section: s.settingsSection,
             kind: s.kind,
+            kindExplicit: s.kindExplicit,
             type: s.type,
             query: s.query,
             filter: s.browseQuery,
@@ -275,7 +359,9 @@ export default defineControlUiPlugin({
           } = next);
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           ++s.generation;
-          ++s.statusGeneration;
+          if (!sameScope) {
+            ++s.statusGeneration;
+          }
           ++s.suggestGeneration;
           s.loadingGeneration = 0;
           s.snapshot = undefined;
@@ -290,6 +376,7 @@ export default defineControlUiPlugin({
             s.scopeMismatch = false;
             s.identity = "";
             s.vocabulary = undefined;
+            s.recordCount = 0;
             s.viewReady = false;
             s.mountedScreen = "";
             s.retainedViews.clear();
@@ -311,6 +398,9 @@ export default defineControlUiPlugin({
           s.scribe = "";
           s.offset = 0;
           s.browseBack = [];
+          if (next === "browse" && usesDefaultBrowseKind(s)) {
+            s.kind = "page";
+          }
           s.recentCursor = undefined;
           recentBack.length = 0;
           renderToolbar();
@@ -409,6 +499,7 @@ export default defineControlUiPlugin({
           ++s.suggestGeneration;
           s.viewReady = false;
           s.vocabulary = undefined;
+          s.recordCount = 0;
           s.browseBack = [];
           s.retainedViews.clear();
           root.querySelector(".knowledge-chat-handoff")?.remove();
@@ -435,6 +526,10 @@ export default defineControlUiPlugin({
           void refresh(false);
         }
         function open(id: string) {
+          if (id && s.tab === "browse" && !s.selectedId && !s.kindExplicit) {
+            s.kindExplicit = true;
+            writeLocation(true);
+          }
           if (s.tab === "settings" || s.tab === "scribes") {
             s.tab = "browse";
           }
@@ -493,7 +588,7 @@ export default defineControlUiPlugin({
             prepareLoading(ui, n);
           }
           try {
-            await (async () => {
+            const outcome = await (async () => {
               if (s.scopeMismatch) {
                 target.replaceChildren(
                   empty(t("knowledge.page.otherStoreTitle"), t("knowledge.page.otherStoreBody")),
@@ -544,6 +639,9 @@ export default defineControlUiPlugin({
             })();
             if (!live(n) || n !== s.generation) {
               return false;
+            }
+            if (outcome === "reload") {
+              return await load(background);
             }
             if (background) {
               let reading = captureReadingState(content);
@@ -687,6 +785,7 @@ export default defineControlUiPlugin({
           dispose() {
             document.removeEventListener("keydown", focusSearch);
             s.disposed = true;
+            memoryImport.dispose();
             changes.dispose();
             ++s.generation;
             ++s.statusGeneration;
@@ -699,6 +798,11 @@ export default defineControlUiPlugin({
           },
         };
       },
+    });
+    const removeImport = host.ui.registerPage({
+      id: "memory-import",
+      label: t("knowledge.scribes.importTitle"),
+      mount: mountImport,
     });
     return () => {
       removeImport();

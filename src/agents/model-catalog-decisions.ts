@@ -10,11 +10,13 @@ import {
   withCurrentReadAuthority,
   type CurrentReadAuthority,
 } from "../shared/current-read-authority.js";
+import { modelKey } from "../shared/model-key.js";
 import { getActiveOpenClawStateDatabaseReadSnapshot } from "../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { PersonalCatalogSelection } from "../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../state/user-profile-events.js";
+import { resolveAgentCredentialMapFromStore } from "./agent-auth-credentials.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -32,16 +34,19 @@ import {
   type ModelAuthAvailabilityEvaluation,
 } from "./model-auth-availability.js";
 import { createAccountCatalogOutcomes } from "./model-catalog-account-outcomes.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildcard.js";
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 import { createCatalogPluginAuth } from "./model-catalog-decisions.plugin-auth.js";
 import type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 import {
   createModelCatalogSnapshotView,
+  createModelCatalogView,
   listModelCatalogObservedRoutes,
   prepareModelCatalogView,
   selectModelCatalogRuntimeEntry,
 } from "./model-catalog-view.js";
+import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
@@ -219,7 +224,44 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       ),
     };
   }
-  const accountOutcomes = createAccountCatalogOutcomes(snapshot.providerOutcomes);
+  const originalAuthStore = authStore;
+  const modelOnlyProfiles = new Map<string, typeof authStore.profiles>();
+  authStore = scopeModelCatalogAuth({
+    config: params.cfg,
+    store: authStore,
+    agentId: params.agentId,
+    modelOnlyProfiles,
+    selectedProfileIds: [
+      ...preferredProfilesByProvider.values(),
+      ...[params.preferredProfileId, params.pinnedProfileId].filter((id): id is string =>
+        Boolean(id),
+      ),
+    ],
+  });
+  const isExcludedProfile = (profileId: string | undefined) =>
+    Boolean(profileId && originalAuthStore.profiles[profileId] && !authStore.profiles[profileId]);
+  let preparedRuntimeAuthModes = params.preparedRuntimeAuthModes;
+  let preparedRuntimeAuthMaterializations = params.preparedRuntimeAuthMaterializations;
+  if (authStore !== originalAuthStore) {
+    const selectedProfileIds = new Map<string, string>();
+    resolveAgentCredentialMapFromStore(originalAuthStore, {
+      config: params.cfg,
+      selectedProfileIds,
+      readOnly: true,
+    });
+    preparedRuntimeAuthModes = Object.fromEntries(
+      Object.entries(preparedRuntimeAuthModes ?? {}).filter(
+        ([provider, mode]) =>
+          typeof mode !== "string" || !isExcludedProfile(selectedProfileIds.get(provider)),
+      ),
+    );
+    preparedRuntimeAuthMaterializations = preparedRuntimeAuthMaterializations?.filter(
+      (fact) => !isExcludedProfile(fact.authProfileId),
+    );
+  }
+  const accountOutcomes = createAccountCatalogOutcomes(
+    snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
+  );
   const providerOutcomes = accountOutcomes.outcomes;
   const statusSource = snapshot;
   snapshot = {
@@ -240,13 +282,13 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     config: params.cfg,
     env: process.env,
   });
-  const nativeEvaluator = prepareModelCatalogView({
+  const { evaluateNative: nativeEvaluator, variantsOf } = prepareModelCatalogView({
     ...params,
     snapshot,
     workspaceDir,
     profileProvider,
     resolveOpenAIProviderRoutes,
-  }).evaluateNative;
+  });
   const evaluateNative: typeof nativeEvaluator = (entry, host, runtimeId) =>
     preferredProfilesByProvider.has(normalizeProviderId(entry.provider)) ||
     configuredPinForEntry(entry)
@@ -264,7 +306,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
   const hasPluginAuth = snapshot.entries.some((entry) => isPluginAuthProvider(entry.provider));
   const agentDir = resolveAgentDir(params.cfg, params.agentId);
   let normalizedPlugins: NormalizedPluginsConfig | undefined;
-  const authResolver = createModelAuthAvailabilityResolver({
+  const authOptions = {
     ...createCatalogPluginAuth({
       cfg: params.cfg,
       workspaceDir,
@@ -283,8 +325,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     },
     env: process.env,
     metadataSnapshot,
-    preparedRuntimeAuthModes: params.preparedRuntimeAuthModes,
-    preparedRuntimeAuthMaterializations: params.preparedRuntimeAuthMaterializations,
+    preparedRuntimeAuthModes,
+    preparedRuntimeAuthMaterializations,
     preparedSyntheticAuthComplete:
       params.preparedSyntheticAuthComplete ?? isPreparedModelCatalogFull(params.snapshot),
     workspaceDir,
@@ -305,7 +347,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     routeResolverFactory: params.routeResolverFactory,
     resolveOpenAIProviderRoutes,
     accountListsModel: accountOutcomes.accountListsModel,
-  });
+  };
+  const authResolver = createModelAuthAvailabilityResolver(authOptions);
   const evaluations = new Map<string, Map<string, ModelAuthAvailabilityEvaluation>>();
   const preferredProfileIdForCatalog = params.preferredProfileId || undefined;
   const pinnedProfileIdForCatalog = params.pinnedProfileId || undefined;
@@ -313,10 +356,11 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     resolveProviderIdForAuth(provider, { config: params.cfg, metadataSnapshot });
   const isSelectedProvider = (provider: string) =>
     !profileProvider || normalizeAuthProvider(profileProvider) === normalizeAuthProvider(provider);
+  const userPinForProvider = (provider: string) =>
+    (isSelectedProvider(provider) ? pinnedProfileIdForCatalog : undefined) ??
+    preferredProfilesByProvider.get(normalizeProviderId(provider));
   const pinnedProfileForEntry = (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-    (isSelectedProvider(entry.provider) ? pinnedProfileIdForCatalog : undefined) ??
-    preferredProfilesByProvider.get(normalizeProviderId(entry.provider)) ??
-    configuredPinForEntry(entry);
+    userPinForProvider(entry.provider) ?? configuredPinForEntry(entry);
   const isUnlistedWildcardCliModel = createUnlistedClaudeCliWildcardCheck({
     cfg: params.cfg,
     agentId: params.agentId,
@@ -349,8 +393,23 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     const pinnedProfileId = pinnedProfileForEntry(entry);
     const requestedRuntimeId =
       runtimeId ?? (sameProvider && profileProvider ? params.runtimeOverride : undefined);
+    const modelProfiles = modelOnlyProfiles.size
+      ? modelOnlyProfiles.get(modelKey(provider, identity?.id ?? entry.id))
+      : undefined;
+    let resolver = authResolver;
+    if (modelProfiles) {
+      const store = {
+        ...authStore,
+        profiles: { ...authStore.profiles, ...modelProfiles },
+      };
+      resolver = createModelAuthAvailabilityResolver({
+        ...authOptions,
+        authStore: store,
+        preparedRuntimeAuthStore: store,
+      });
+    }
     const resolved = {
-      ...authResolver.evaluateRuntimeModelAuth(entry.provider, {
+      ...resolver.evaluateRuntimeModelAuth(entry.provider, {
         modelId: identity?.id ?? entry.id,
         runtimeId: requestedRuntimeId,
         ...(provider === "openai" ? {} : { api: entry.api, baseUrl: entry.baseUrl }),
@@ -533,8 +592,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
-    hasPinnedAccount: (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-      pinnedProfileForEntry(entry) !== undefined,
+    userPinForProvider,
+    pinnedProfileForEntry,
     evaluateEntry,
     evaluateNative,
     resolveOpenAIProviderRoutes,
@@ -542,6 +601,33 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     metadataSnapshot,
     authStore,
     authModes: params.preparedRuntimeAuthModes,
+    prepareRuntimeVariant(
+      entry: ModelCatalogEntry,
+      runtimeId: string,
+      variants: readonly ModelCatalogEntry[] = variantsOf(entry) ?? [entry],
+    ) {
+      const { entry: runtimeEntry, variants: runtimeVariants } = selectModelCatalogRuntimeEntry({
+        entry,
+        routeVariants: variants,
+        runtimeId,
+      });
+      const runtimeView = createModelCatalogView({
+        cfg: params.cfg,
+        catalog: [runtimeEntry],
+        routeVariants: runtimeVariants,
+      });
+      const runtimeHost = evaluateEntry(runtimeEntry, variants, runtimeId);
+      return () => {
+        const evaluation = evaluateNative(runtimeEntry, runtimeHost, runtimeId);
+        const projected = runtimeView.readProjection(
+          runtimeEntry,
+          resolveLogicalModelCatalogEntryState({
+            evaluation,
+          }).routeProjection,
+        ).runtimeEntry;
+        return { evaluation, entry: projected };
+      };
+    },
     runtimeChoices(
       entry: ModelCatalogEntry,
       variants: readonly ModelCatalogEntry[] = [entry],
@@ -649,7 +735,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }
       return choices.length === 0 && unknown ? undefined : choices;
     },
-    authMaterializations: params.preparedRuntimeAuthMaterializations,
+    authMaterializations: preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
     isAuthCurrent,

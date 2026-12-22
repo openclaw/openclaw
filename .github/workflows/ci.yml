@@ -174,7 +174,7 @@ jobs:
       run_discord_component_proof: ${{ steps.manifest.outputs.run_discord_component_proof }}
       run_gateway_watch: ${{ steps.manifest.outputs.run_gateway_watch }}
       run_tui_pty: ${{ steps.manifest.outputs.run_tui_pty }}
-      run_repository_checks: ${{ steps.manifest.outputs.run_repository_checks }}
+      run_baseline_ratchets: ${{ steps.manifest.outputs.run_baseline_ratchets }}
       run_checks_fast_core: ${{ steps.manifest.outputs.run_checks_fast_core }}
       run_checks_fast: ${{ steps.manifest.outputs.run_checks_fast }}
       historical_target: ${{ steps.manifest.outputs.historical_target }}
@@ -935,7 +935,7 @@ jobs:
               refs = [f"+{sha}:{target}"]
               base = os.environ.get("CHECKOUT_BASE_SHA") if kind == "linux-node" else None
               if base:
-                  refs.append(f"+{base}:refs/remotes/origin/ci-check-base")
+                  refs.append(f"+{base}:refs/remotes/origin/ci-ratchet-base")
               # Fetch full reader objects with the authenticated checkout, before its
               # credential scope ends and test workers create historical worktrees.
               refs.extend(prerequisites)
@@ -1811,11 +1811,12 @@ jobs:
         timeout-minutes: 10
         uses: &ci_setup_ripgrep ./.ci-harness/.github/actions/setup-ripgrep
 
-      - name: Check main push repository and protocol checks
+      - name: Check main push ratchets and protocol additions
         if: ${{ !cancelled() && steps.guard_setup.outcome == 'success' && steps.guard_ripgrep.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.OPENCLAW_CI_ON_PUSH != 'true' }}
         env:
+          BASE_SHA: *diff_base
           PROTOCOL_SINCE_BASE_SHA: *diff_base
-        run: source scripts/ci-main-push-checks.sh repository-checks
+        run: source scripts/ci-main-push-checks.sh ratchets
 
       - name: Setup pinned Bun for main push regressions
         id: push_test_bun
@@ -2026,7 +2027,7 @@ jobs:
           set -euo pipefail
           operation=pack
           # Older selected sources retain their local build and original artifact contract.
-          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -q 'native-runtime-bundled-recovery-v1' scripts/macos-native-runtime-artifact.mjs; then
+          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -Fq '"pack-recovery"' scripts/macos-native-runtime-artifact.mjs; then
             operation=pack-recovery
           fi
           node .ci-harness/scripts/macos-native-runtime-artifact.mjs "$operation" .artifacts/macos-native-runtime "$TARGET_SHA"
@@ -2493,7 +2494,7 @@ jobs:
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name !=
       github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository ==
       'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       CHECKOUT_BASE_SHA: &ci_diff_base ${{ needs.preflight.outputs.diff_base_revision }}
       COMPATIBILITY_TARGET: &historical_target ${{ needs.preflight.outputs.compatibility_target }}
@@ -2508,37 +2509,88 @@ jobs:
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
-      - name: Check Control UI performance
+      - name: Check Control UI interaction budget support
+        id: interaction_budget_support
         env:
-          OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
+          FROZEN_TARGET: *frozen_target
         shell: bash
         run: |
           set -euo pipefail
-          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
-            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
-            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
-            pnpm ui:build
-            if [[ "$COMPATIBILITY_TARGET" == "true" ]] && node -e 'process.exit(require("./package.json").scripts["ui:check-performance:base"] ? 0 : 1)'; then
-              pnpm --silent ui:check-performance --report-only --json | node --input-type=module -e '
-                import { readFileSync } from "node:fs";
-                const { metrics, report } = JSON.parse(readFileSync(0, "utf8"));
-                const optional = new Set([...metrics.mermaidRenderer, ...metrics.localeCatalogs].map(asset => asset.file));
-                for (const boot of [metrics.startup, ...Object.values(metrics.routeBoot ?? {})]) {
-                  for (const { file } of boot.assets) {
-                    if (optional.has(file)) throw new Error(`Optional asset loaded at startup: ${file}`);
-                  }
-                }
-                console.log(report);
-              '
-            else
-              pnpm ui:check-performance
-            fi
-          elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
-            pnpm ui:build
+          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-interaction-budgets"] ? 0 : 1)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$COMPATIBILITY_TARGET" == "true" || "$FROZEN_TARGET" == "true" ]]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
           else
-            echo "ui:check-performance is required for non-compatibility targets." >&2
+            echo "ui:check-interaction-budgets is required for non-compatibility targets." >&2
             exit 1
           fi
+
+      - name: Setup Playwright Chromium
+        if: steps.interaction_budget_support.outputs.run == 'true'
+        uses: ./.ci-harness/.github/actions/setup-playwright-chromium
+        with:
+          cache-mode: *cache_mode
+
+      - name: Check Control UI performance
+        env:
+          OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
+          FROZEN_TARGET: *frozen_target
+          INTERACTION_BUDGET_RUN: ${{ steps.interaction_budget_support.outputs.run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          prepare_ui_distributions() {
+            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
+            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+          }
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            prepare_ui_distributions
+            OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
+          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
+            if [[ "${INTERACTION_BUDGET_RUN:-}" == "true" ]]; then
+              rm -rf .artifacts/control-ui-base-dist
+              pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA" --export-base-dist .artifacts/control-ui-base-dist
+            else
+              pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
+            fi
+          elif [[ "$COMPATIBILITY_TARGET" == "true" || "$FROZEN_TARGET" == "true" ]]; then
+            if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
+              prepare_ui_distributions
+              pnpm ui:build
+              pnpm ui:check-performance
+            else
+              pnpm ui:build
+            fi
+          else
+            echo "ui:check-performance:base is required for non-compatibility targets." >&2
+            exit 1
+          fi
+
+      - name: Check Control UI interaction budgets
+        if: steps.interaction_budget_support.outputs.run == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f ".artifacts/control-ui-base-dist/index.html" ]]; then
+            pnpm ui:check-interaction-budgets --dist dist/control-ui --base-dist .artifacts/control-ui-base-dist
+          elif [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            pnpm ui:check-interaction-budgets --dist dist/control-ui
+          elif [[ -f ".artifacts/control-ui-base-dist/.export-status.json" ]]; then
+            base_status="$(node -e 'const s = JSON.parse(require("node:fs").readFileSync(".artifacts/control-ui-base-dist/.export-status.json", "utf8")); process.stdout.write(String(s.status || ""));')"
+            if [[ "$base_status" == "identical" ]]; then
+              pnpm ui:check-interaction-budgets --dist dist/control-ui
+            else
+              base_reason="$(node -e 'const s = JSON.parse(require("node:fs").readFileSync(".artifacts/control-ui-base-dist/.export-status.json", "utf8")); process.stdout.write(String(s.reason || "Baseline UI export unavailable"));')"
+              pnpm ui:check-interaction-budgets --dist dist/control-ui --base-unavailable "$base_reason"
+            fi
+          else
+            pnpm ui:check-interaction-budgets --dist dist/control-ui --base-unavailable "Baseline UI export status missing"
+          fi
+
+      - name: Clean Control UI comparison artifacts
+        if: always()
+        shell: bash
+        run: rm -rf .artifacts/control-ui-base-dist
 
   native-i18n:
     permissions:
@@ -2693,6 +2745,7 @@ jobs:
         ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts
         ui/src/e2e/chat-reading-position.e2e.test.ts
         ui/src/e2e/chat-loading-animation-retention.e2e.test.ts
+        ui/src/e2e/chat-open-stale-cache.e2e.test.ts
       OPENCLAW_UI_E2E_SKIP_PRODUCTION_ARTIFACT: ${{ needs.preflight.outputs.reuse_browser_extension_build == 'true' && needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' && '1' || '0' }}
     strategy:
       fail-fast: false
@@ -2921,7 +2974,7 @@ jobs:
     timeout-minutes: ${{ ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.run_attempt > 1) || github.repository != 'openclaw/openclaw') && 40 || 30 }}
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: ${{ needs.preflight.outputs.validation_tier == 'main' && 3 || 2 }}
       matrix: ${{ fromJson(needs.preflight.outputs.ui_real_gateway_matrix) }}
     steps:
       - *linux_node_checkout_step
@@ -3160,27 +3213,27 @@ jobs:
         continue-on-error: ${{ needs.preflight.outputs.strict_control_ui_i18n != 'true' }}
         run: *control_ui_i18n_parity_run
 
-  checks-repository-checks:
+  checks-baseline-ratchets:
     permissions:
       contents: read
       pull-requests: read
-    name: checks-fast-repository-checks
+    name: checks-fast-baseline-ratchets
     needs: [preflight]
-    if: needs.preflight.outputs.run_repository_checks == 'true'
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'runson' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && (github.run_attempt != 1 || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.preflight.outputs.node_runner_backend == 'runson' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_qualification != 'true') || needs.preflight.outputs.frozen_target == 'true')))) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || (((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'runson' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && (github.run_attempt != 1 || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.preflight.outputs.node_runner_backend == 'runson' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_qualification != 'true') || needs.preflight.outputs.frozen_target == 'true')))) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
+    if: needs.preflight.outputs.run_baseline_ratchets == 'true'
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON(((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'runson' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && (github.run_attempt != 1 || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.preflight.outputs.node_runner_backend == 'runson' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_qualification != 'true') || needs.preflight.outputs.frozen_target == 'true')))) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || (((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'runson' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'hybrid' && (github.run_attempt != 1 || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.preflight.outputs.node_runner_backend == 'runson' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_qualification != 'true') || needs.preflight.outputs.frozen_target == 'true')))) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
     timeout-minutes: 60
     env:
       CHECKOUT_BASE_SHA: *ci_diff_base
     steps:
       - *linux_node_checkout_step
-      - name: Prepare release-gate merge tree
+      - name: Prepare release-gate ratchet merge tree
         if: github.event_name == 'workflow_dispatch' && inputs.release_gate
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
           TARGET_SHA: *target_ref
         shell: bash
-        run: &prepare_check_merge |
+        run: &prepare_ratchet_merge |
           set -euo pipefail
           pr_head="$(
             gh api --method GET "repos/${GITHUB_REPOSITORY}/pulls/${PULL_REQUEST_NUMBER}" |
@@ -3198,8 +3251,8 @@ jobs:
           prepared=false
           for attempt in {1..6}; do
             if python3 -I -S "$RUNNER_TEMP/ci-git-owner.py" --checkout-git 120 fetch --no-tags --depth=2 origin \
-              "+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-check-merge"; then
-              merge_sha="$(git rev-parse refs/remotes/origin/ci-check-merge)"
+              "+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-ratchet-merge"; then
+              merge_sha="$(git rev-parse refs/remotes/origin/ci-ratchet-merge)"
               read -r frozen_base_sha merge_head extra_parent <<<"$(git show -s --format=%P "$merge_sha")"
               if [[ "$merge_head" == "$TARGET_SHA" && -z "$extra_parent" ]]; then
                 prepared=true
@@ -3220,30 +3273,42 @@ jobs:
             exit 1
           fi
           python3 -I -S "$RUNNER_TEMP/ci-git-owner.py" --git 0 checkout --detach "$merge_sha"
-          echo "CHECK_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"
+          echo "RATCHET_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"
 
       - *linux_node_setup_step
 
-      - name: Install ripgrep for repository checks
+      - name: Install ripgrep for baseline ratchets
         if: runner.os == 'Linux'
         timeout-minutes: 10
         uses: *ci_setup_ripgrep
 
-      - name: Run repository checks
+      - name: Run baseline ratchets
         timeout-minutes: 12
         env:
-          CHECK_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
+          RATCHET_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         shell: bash
         run: |
           set -euo pipefail
-          base_ref="${CHECK_BASE_REF:-refs/remotes/origin/ci-check-base}"
+          has_package_script() {
+            node -e '
+              const scripts = require("./package.json").scripts ?? {};
+              process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
+            ' "$1"
+          }
+          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+            if ! has_package_script "$required_script"; then
+              echo "Current CI targets must provide ${required_script}." >&2
+              exit 1
+            fi
+          done
+          base_ref="${RATCHET_BASE_REF:-refs/remotes/origin/ci-ratchet-base}"
           if ! git cat-file -e "${base_ref}^{commit}" 2>/dev/null; then
-            echo "Prepared check base ${base_ref} is unavailable." >&2
+            echo "Prepared ratchet base ${base_ref} is unavailable." >&2
             exit 1
           fi
-          if [[ -n "${CHECK_PR_HEAD_SHA:-}" ]]; then
+          if [[ -n "${RATCHET_PR_HEAD_SHA:-}" ]]; then
             mapfile -t merge_parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')
-            if [[ "${#merge_parents[@]}" != "2" || "${merge_parents[1]:-}" != "$CHECK_PR_HEAD_SHA" ]]; then
+            if [[ "${#merge_parents[@]}" != "2" || "${merge_parents[1]:-}" != "$RATCHET_PR_HEAD_SHA" ]]; then
               echo "Pull request checkout is not the expected two-parent merge tree." >&2
               exit 1
             fi
@@ -3253,7 +3318,23 @@ jobs:
               exit 1
             fi
           fi
-          pnpm check:repository-checks --base "$base_ref" --no-merge-base
+          source .ci-harness/scripts/ci-collect-checks.sh
+          prepare_ratchet_base_args "$base_ref"
+          if has_package_script check:baseline-ratchets; then
+            run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
+          else
+            # Frozen targets retain their original commands and parsers.
+            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
+            run_check lint-disables pnpm check:lint-disables
+            run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
+            run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
+            run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
+            run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"
+            run_check mock-exports pnpm check:test-mock-exports "${ratchet_base_args[@]}"
+            run_check config-docs pnpm config:docs:check
+            run_check plugin-inventory pnpm plugins:inventory:check
+          fi
+          finish_checks
 
   checks-fast-core:
     permissions:
@@ -3286,14 +3367,14 @@ jobs:
           test "$OWNER_PATH" = "$CI_GIT_OWNER"
           cmp "$OWNER_PATH" .ci-harness/.github/actions/git-owner/owner.py
           python3 -I -S "$OWNER_PATH" --git 0 --version
-      - name: Prepare release-gate merge tree
+      - name: Prepare release-gate ratchet merge tree
         if: (matrix.task == 'bundled-protocol' || matrix.task == 'startup-corpus' || startsWith(matrix.task, 'release-lint-')) && github.event_name == 'workflow_dispatch' && inputs.release_gate
         env:
           GH_TOKEN: ${{ github.token }}
           PULL_REQUEST_NUMBER: *pr_number
           TARGET_SHA: *target_ref
         shell: bash
-        run: *prepare_check_merge
+        run: *prepare_ratchet_merge
 
       - name: Setup Node environment
         uses: *ci_setup_node_env
@@ -3328,7 +3409,7 @@ jobs:
               else
                 run_check gateway-validators pnpm gateway:validators:check
               fi
-              test "$(git rev-parse refs/remotes/origin/ci-check-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
+              test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
               run_check protocol pnpm protocol:check
               ;;
             contracts-plugins-ci-routing|ci-routing)
@@ -3341,7 +3422,7 @@ jobs:
               pnpm check:coercion-helpers
               ;;
             startup-corpus)
-              # The following step owns startup coverage; policy runs in the repository checks job.
+              # The following step owns startup coverage; policy runs in the dedicated ratchet job.
               ;;
             release-lint-core-*)
               stripe="${TASK#release-lint-core-}"
@@ -3408,7 +3489,7 @@ jobs:
           # Frozen targets before the file split retain their complete legacy matrix.
           cores="$(node -p 'String(require("node:os").availableParallelism())')"
           # Worker compilation also uses CPU: reserve four cores per invocation.
-          # The 4-vCPU label can deliver only two usable CPUs.
+          # The 4-vCPU ratchets label can deliver only two usable CPUs.
           concurrency=$((cores / 4))
           if (( concurrency < 1 )); then concurrency=1; fi
           if (( concurrency > 5 )); then concurrency=5; fi
@@ -4015,6 +4096,7 @@ jobs:
             scripts/lib/managed-child-process.mts
             scripts/lib/managed-cleanup-handoff.mts
             scripts/lib/numeric-options.mjs
+            scripts/lib/vitest-cli-mode.mts
             scripts/lib/vitest-outcome.mts
             scripts/lib/vitest-plan-scheduling.mts
             scripts/lib/vitest-local-scheduling.mts
@@ -4134,7 +4216,7 @@ jobs:
           BOAT_TEST_RUNNER: ${{ github.run_attempt == 1 && startsWith(matrix.runner_label || matrix.runner, 'boat') }}
           CHECKOUT_BASE_SHA: ${{ needs.preflight.outputs.diff_base_revision }}
           NODE_OPTIONS: --max-old-space-size=8192
-          OPENCLAW_CI_TEST_OBSERVATIONS_DIR: ${{ github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) && format('{0}/ci-test-observations', runner.temp) || '' }}
+          OPENCLAW_CI_TEST_OBSERVATIONS_DIR: ${{ github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) && format('{0}/ci-test-observations', runner.temp) || '' }}
           OPENCLAW_CI_TEST_AUDIT_CLI_DIR: ${{ github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && github.event_name == 'schedule' && github.run_attempt == 1 && matrix.audit_cli_observations == true && format('{0}/ci-test-observations-audit-cli', runner.temp) || '' }}
           OPENCLAW_E2E_USE_PREBUILT_DIST: ${{ steps.node-test-runtime.outcome == 'success' && matrix.pretest_build_mode == 'private-qa' && '1' || '' }}
           OPENCLAW_CI_TEST_RUNTIME: ${{ matrix.test_runtime }}
@@ -4169,14 +4251,48 @@ jobs:
           time -p "${prefix[@]}" node --import tsx "$runner"
 
       - name: Upload adaptive CI observations
-        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
         continue-on-error: true
         uses: *upload_artifact_v7
         with:
-          name: ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          name: ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}
           path: |
             ${{ runner.temp }}/ci-test-observations/*/observations.json
             ${{ runner.temp }}/ci-test-observations/*/launch.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Evaluate adaptive CI observations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        env:
+          BOAT_TEST_RUNNER: ${{ github.run_attempt == 1 && startsWith(matrix.runner_label || matrix.runner, 'boat') }}
+          OBSERVATION_ROOT: ${{ runner.temp }}/ci-test-observations
+        shell: bash
+        run: |
+          prefix=()
+          if [[ "$BOAT_TEST_RUNNER" == "true" ]]; then
+            prefix=(setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search)
+          fi
+          shopt -s nullglob
+          evaluation_status=0
+          for capture in "$OBSERVATION_ROOT"/*/observations.json; do
+            report="${capture%/*}/evaluation.json"
+            if "${prefix[@]}" node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "$report.tmp" && mv -- "$report.tmp" "$report"; then
+              continue
+            fi
+            rm -f -- "$report.tmp" || true
+            evaluation_status=1
+          done
+          exit "$evaluation_status"
+
+      - name: Upload adaptive CI evaluations
+        if: ${{ always() && github.repository == 'openclaw/openclaw' && needs.preflight.outputs.frozen_target == 'false' && matrix.adaptive_observations == true && (github.event_name == 'schedule' || (github.event_name == 'pull_request' && endsWith(github.run_id, '0'))) }}
+        continue-on-error: true
+        uses: *upload_artifact_v7
+        with:
+          name: ci-adaptive-evaluations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/ci-test-observations/*/evaluation.json
           if-no-files-found: ignore
           retention-days: 7
 
@@ -4882,6 +4998,8 @@ jobs:
     if: needs.preflight.outputs.run_check_docs == 'true'
     runs-on: *ubuntu_linux_runner
     timeout-minutes: 20
+    env:
+      CHECKOUT_BASE_SHA: ${{ needs.preflight.outputs.checkout_base_revision }}
     steps:
       - *linux_node_checkout_step
       - *linux_node_setup_step
@@ -5585,9 +5703,13 @@ jobs:
             swift_test_args+=(--experimental-maximum-parallelization-width "$swift_test_width")
             # Isolate app activation and menu focus from parallel suites.
             if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/QuickChatCatalogPresentationTests.swift ]]; then
-              run_check "macOS default profile" run_apple_command_logged "$native_test_log_dir/default-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --skip "AppStateIsolationTests|ProfileChatPreferencesTests|QuickChatCatalogPresentationTests|DashboardExperienceTests"
+              run_check "macOS default profile" run_apple_command_logged "$native_test_log_dir/default-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --skip "AppStateIsolationTests|ProfileChatPreferencesTests|QuickChatCatalogPresentationTests|DashboardExperienceTests|DashboardOpenClawIDSignInTests"
               if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/DashboardExperienceTests.swift ]]; then
                 run_check "macOS default profile Dashboard experience" run_apple_command_logged "$native_test_log_dir/default-dashboard-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "DashboardExperienceTests"
+              fi
+              # Keep the real WebKit sign-in document load off the shared AppKit main actor.
+              if [[ "$HISTORICAL_TARGET" != "true" || -f apps/macos/Tests/OpenClawIPCTests/DashboardOpenClawIDSignInTests.swift ]]; then
+                run_check "macOS default profile Dashboard sign-in" run_apple_command_logged "$native_test_log_dir/default-signin-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "DashboardOpenClawIDSignInTests"
               fi
               run_check "macOS default profile rendered chat" run_apple_command_logged "$native_test_log_dir/default-rendered-$native_test_log_id.log" node scripts/test-macos-native.mts default "${swift_test_args[@]}" --filter "QuickChatCatalogPresentationTests"
             else
@@ -6450,7 +6572,7 @@ jobs:
     needs: [preflight]
     if: needs.preflight.outputs.run_android_job == 'true'
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-2vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
-    timeout-minutes: ${{ matrix.task == 'build-play' && ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1) || github.repository != 'openclaw/openclaw') && 35 || 20 }}
+    timeout-minutes: ${{ (matrix.task == 'test-third-party' && matrix.app_lint == 'third-party') && 35 || matrix.task == 'build-play' && ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1) || github.repository != 'openclaw/openclaw') && 35 || 20 }}
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -7098,7 +7220,7 @@ jobs:
       - checks-ui-e2e
       - checks-ui-e2e-real-gateway
       - control-ui-i18n
-      - checks-repository-checks
+      - checks-baseline-ratchets
       - checks-fast-core
       - qa-smoke-ci-profile
       - checks-fast-plugin-contracts-shard
@@ -7186,7 +7308,7 @@ jobs:
       - checks-ui-e2e
       - checks-ui-e2e-real-gateway
       - control-ui-i18n
-      - checks-repository-checks
+      - checks-baseline-ratchets
       - checks-fast-core
       - qa-smoke-ci-profile
       - checks-fast-plugin-contracts-shard
@@ -7262,7 +7384,7 @@ jobs:
             checks-ui-e2e=${{ needs.checks-ui-e2e.result }}|${{ needs.preflight.outputs.run_ui_e2e == 'true' && needs.preflight.outputs.compatibility_target != 'true' }}
             checks-ui-e2e-real-gateway=${{ needs.checks-ui-e2e-real-gateway.result }}|${{ needs.preflight.outputs.run_ui_real_gateway == 'true' && needs.preflight.outputs.compatibility_target != 'true' }}
             control-ui-i18n=${{ needs.preflight.outputs.reuse_control_ui_i18n_setup == 'true' && (needs.build-artifacts.outputs.control_ui_i18n_result || 'missing') || needs.control-ui-i18n.result }}|${{ needs.preflight.outputs.run_control_ui_i18n }}
-            checks-repository-checks=${{ needs.checks-repository-checks.result }}|${{ needs.preflight.outputs.run_repository_checks }}
+            checks-baseline-ratchets=${{ needs.checks-baseline-ratchets.result }}|${{ needs.preflight.outputs.run_baseline_ratchets }}
             checks-fast-core=${{ needs.checks-fast-core.result }}|${{ needs.preflight.outputs.run_checks_fast_core }}
             qa-smoke-ci-profile=${{ needs.qa-smoke-ci-profile.result }}|${{ needs.preflight.outputs.run_qa_smoke_ci }}
             checks-fast-plugin-contracts-shard=${{ needs.checks-fast-plugin-contracts-shard.result }}|${{ needs.preflight.outputs.run_plugin_contracts_shards }}
@@ -7349,7 +7471,7 @@ jobs:
       - checks-ui-e2e-real-gateway
       - control-ui-i18n
       - checks-fast-core
-      - checks-repository-checks
+      - checks-baseline-ratchets
       - qa-smoke-runtime
       - node-worker-seed
       - qa-smoke-ci-profile

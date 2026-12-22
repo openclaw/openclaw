@@ -217,6 +217,7 @@
   margin: 0;
   border: 0;
   border-radius: 12.5px;
+  corner-shape: superellipse(1.5);
   background: transparent;
   color: var(--sidebar-rail-control-color);
   text-decoration: none;
@@ -274,10 +275,6 @@
   &:disabled,
   &[aria-disabled="true"] {
     opacity: 0.4;
-  }
-
-  @supports (corner-shape: superellipse(1.5)) {
-    corner-shape: superellipse(1.5);
   }
 
   @media (prefers-reduced-motion: reduce) {

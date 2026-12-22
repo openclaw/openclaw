@@ -29,7 +29,7 @@ scenario:
   docsRefs:
     - docs/tools/subagents.md
     - contributing/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/execution-identity-storage-inspection.ts
     - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts

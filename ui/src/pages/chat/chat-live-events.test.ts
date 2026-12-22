@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 const pendingImport = vi.hoisted(() => {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -167,6 +168,22 @@ it("preserves live ordering across one shared import and retires superseded pane
     retiredPanes.push(pane);
   }
 
+  const opaqueRetired = await harness();
+  opaqueRetired.state.sessionKey = "agent:main:main:thread:$Ab";
+  opaqueRetired.send("chat", {
+    sessionKey: "agent:main:main:thread:$ab",
+    runId: "retired-opaque-run",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "Wrong opaque owner" }] },
+  });
+  opaqueRetired.state.sessionKey = "agent:main:main:thread:$ab";
+  retiredPanes.push(opaqueRetired);
+
+  const opaqueAlias = await harness();
+  opaqueAlias.state.sessionKey = "agent:main:main:thread:$Ab";
+  opaqueAlias.chat("opaque-alias-run", "delta", "Same opaque owner");
+  opaqueAlias.state.sessionKey = "Agent:Main:Main:Thread:$Ab";
+
   const tools = await import("./chat-live-tools.ts");
   const loadToolsNow = tools.loadChatLiveTools;
   const loadTools = vi.spyOn(tools, "loadChatLiveTools").mockImplementation(async () => {
@@ -218,6 +235,7 @@ it("preserves live ordering across one shared import and retires superseded pane
   expect(pendingImport.dispatchImports).toBe(1);
   expect(foreign.state.chatRunId).toBe("run-1");
   expect(foreign.state.chatStream).toBe("Current reply");
+  expect(opaqueAlias.state.chatStream).toBe("Same opaque owner");
   for (const pane of [...resetPanes, ...terminalPanes, ...retiredPanes]) {
     expect(pane.state).toMatchObject({ chatRunId: null, chatStream: null });
   }
@@ -231,6 +249,80 @@ it("preserves live ordering across one shared import and retires superseded pane
     expect(pane.state.chatMessages).toEqual([]);
   }
 });
+
+it.each(["selected", "replacement"] as const)(
+  "keeps a Matrix DM pending reload when a foreign terminal matches the %s pane",
+  async (paneKind) => {
+    pendingImport.release();
+    const { handleChatLiveEvent } = await import("./chat-live-events.runtime.ts");
+    const pane = await harness();
+    const selected = "agent:main:main:thread:$Ab";
+    const distinct = "agent:main:main:thread:$ab";
+    pane.state.sessionKey = paneKind === "selected" ? selected : distinct;
+    pane.state.pendingSessionMessageReloadSessionKey = selected;
+    const request = vi.spyOn(pane.state.client!, "request");
+
+    handleChatLiveEvent(pane.state, {
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: distinct, runId: "foreign-terminal", state: "aborted" },
+    });
+    await vi.dynamicImportSettled();
+    expect(pane.state.pendingSessionMessageReloadSessionKey).toBe(selected);
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(0);
+
+    pane.state.sessionKey = selected;
+    handleChatLiveEvent(pane.state, {
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: selected, runId: "own-terminal", state: "aborted" },
+    });
+    await vi.dynamicImportSettled();
+    expect(pane.state.pendingSessionMessageReloadSessionKey).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+  },
+);
+
+it.each([false, true])(
+  "fences Matrix DM queue recovery after a held history read (same thread: %s)",
+  async (sameThread) => {
+    pendingImport.release();
+    const historyOwner = await import("./chat-history.ts");
+    const sendOwner = await import("./chat-send-actions.ts");
+    const held = Promise.withResolvers<undefined>();
+    const history = vi.spyOn(historyOwner, "loadChatHistory").mockReturnValue(held.promise);
+    const flushQueue = vi.spyOn(sendOwner, "flushChatQueueForEvent").mockResolvedValue(undefined);
+    onTestFinished(async () => {
+      held.resolve(undefined);
+      await held.promise;
+      history.mockRestore();
+      flushQueue.mockRestore();
+    });
+    const pane = await harness("held-history-run");
+    const selected = "agent:main:main:thread:$Ab";
+    pane.state.sessionKey = selected;
+    pane.state.chatRunId = "held-history-run";
+    Object.assign(pane.state.sessionsResult!.sessions[0]!, {
+      key: selected,
+      lastRunId: "held-history-run",
+      hasActiveRun: false,
+      activeRunIds: [],
+      status: "done",
+    });
+    pane.send("session.message", {
+      key: selected,
+      runId: "held-history-run",
+      hasActiveRun: false,
+    });
+    expect(history).toHaveBeenCalledOnce();
+    pane.state.sessionKey = sameThread
+      ? "Agent:Main:Main:Thread:$Ab"
+      : selected.replace("$Ab", "$ab");
+    held.resolve(undefined);
+    await held.promise;
+    expect(flushQueue).toHaveBeenCalledTimes(sameThread ? 1 : 0);
+  },
+);
 
 it.each([
   { label: "visible error", dismissed: false, errorKind: undefined },
@@ -334,4 +426,289 @@ it("keeps suppressed failures out of terminal history recovery", async () => {
   expect(pane.state.chatRunError).toBeNull();
   expect(pane.state.chatRunId).toBeNull();
   expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(0);
+});
+
+describe("terminal queued-turn ownership", () => {
+  useChatSendBrowserFixture();
+
+  it("retires a terminal event into its own opaque cache while its sibling is selected", async () => {
+    pendingImport.release();
+    const [
+      { makeChatHost },
+      { admitHostQueueItems },
+      { chatOutboxOwner },
+      { queued },
+      { readChatMessagesFromCache, cacheChatSessionSnapshot },
+      { handleChatLiveEvent },
+    ] = await Promise.all([
+      import("./chat-host.test-support.ts"),
+      import("./chat-outbox-recovery.test-support.ts"),
+      import("./chat-outbox-owner.ts"),
+      import("./chat-thread-fixtures.test-support.ts"),
+      import("./session-message-cache.ts"),
+      import("./chat-live-events.runtime.ts"),
+    ]);
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: first,
+      chatQueue: [
+        queued("terminal-first", "First-thread terminal input", 1, "sending", {
+          sendRunId: "terminal-first-run",
+          sendAttempts: 1,
+        }),
+      ],
+      requestHandlers: {},
+    });
+    host.currentSessionId = "matrix-first";
+    cacheChatSessionSnapshot(
+      host.chatMessagesBySession!,
+      host,
+      { sessionKey: first },
+      {
+        messages: [],
+        sessionId: "matrix-first",
+        pagination: { hasMore: false, completeSnapshot: true },
+      },
+    );
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    host.sessionKey = second;
+    host.currentSessionId = null;
+    host.chatMessages = [{ role: "assistant", content: "Sibling transcript" }];
+    const sibling = structuredClone(host.chatMessages);
+    const state = Object.assign(host, {
+      knownAgentRunIds: new Set(),
+      waitingApprovalStatuses: new Map(),
+      waitingApprovalResolvedIds: new Set(),
+      guardianNotices: [],
+      compactionStatus: null,
+    }) as unknown as ChatPageHost;
+    handleChatLiveEvent(state, {
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey: first,
+        runId: "terminal-first-run",
+        state: "final",
+        message: { role: "assistant", content: "First-thread terminal reply" },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        JSON.stringify(
+          readChatMessagesFromCache(host.chatMessagesBySession!, host, { sessionKey: first }),
+        ),
+      ).toContain("First-thread terminal input"),
+    );
+    expect(host.chatMessages).toEqual(sibling);
+    const cached = JSON.stringify(
+      readChatMessagesFromCache(host.chatMessagesBySession!, host, { sessionKey: first }),
+    );
+    expect(cached).toContain("First-thread terminal input");
+    expect(cached).toContain("First-thread terminal reply");
+  });
+});
+
+describe("terminal retirement commit", () => {
+  useChatSendBrowserFixture();
+  it.each([true, false])(
+    "renders injected assistant messages without outgoing cleanup (visible: %s)",
+    async (visible) => {
+      pendingImport.release();
+      const [
+        { storageTargetForComposer, subscribeStoredChatOutboxChanges },
+        actions,
+        { readChatMessagesFromCache, cacheChatSessionSnapshot },
+      ] = await Promise.all([
+        import("../../lib/chat/outbox-store.ts"),
+        import("./chat-send-actions.ts"),
+        import("./session-message-cache.ts"),
+      ]);
+      const { state, send } = await harness("active-run");
+      state.chatRunId = "active-run";
+      state.chatError = "Existing warning";
+      const targetSessionKey = visible ? state.sessionKey : "agent:main:other";
+      if (!visible) {
+        cacheChatSessionSnapshot(
+          state.chatMessagesBySession!,
+          state,
+          { sessionKey: targetSessionKey },
+          {
+            messages: [],
+            sessionId: "other-session",
+            pagination: { hasMore: false, completeSnapshot: true },
+          },
+        );
+      }
+      const key = storageTargetForComposer(state).key;
+      const originalGet = sessionStorage.getItem.bind(sessionStorage);
+      const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+        if (target === key) {
+          throw new Error("Storage unavailable");
+        }
+        return originalGet(target);
+      });
+      const stop = subscribeStoredChatOutboxChanges(() => {});
+      const event = new StorageEvent("storage", { key });
+      Object.defineProperty(event, "storageArea", { value: sessionStorage });
+      window.dispatchEvent(event);
+      reader.mockClear();
+      const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
+      try {
+        send("chat", {
+          sessionKey: targetSessionKey,
+          runId: "inject-note",
+          seq: 0,
+          state: "final",
+          message: { role: "assistant", content: "Injected note" },
+        });
+        await vi.dynamicImportSettled();
+        const messages = visible
+          ? state.chatMessages
+          : readChatMessagesFromCache(state.chatMessagesBySession!, state, {
+              sessionKey: targetSessionKey,
+            });
+        expect(JSON.stringify(messages)).toContain("Injected note");
+        expect(state.chatRunId).toBe("active-run");
+        expect(state.chatError).toBe("Existing warning");
+        expect(resume).not.toHaveBeenCalled();
+        expect(reader.mock.calls.some(([target]) => target === key)).toBe(false);
+      } finally {
+        stop();
+        reader.mockRestore();
+        resume.mockRestore();
+      }
+    },
+  );
+
+  it.each(["none", "command", "read", "read-once", "write", "foreign"])(
+    "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
+    async (failure) => {
+      pendingImport.release();
+      const [
+        { makeChatHost },
+        { admitHostQueueItems },
+        { chatOutboxOwner },
+        { queued },
+        { handleChatLiveEvent },
+        actions,
+        { storageTargetForComposer },
+      ] = await Promise.all([
+        import("./chat-host.test-support.ts"),
+        import("./chat-outbox-recovery.test-support.ts"),
+        import("./chat-outbox-owner.ts"),
+        import("./chat-thread-fixtures.test-support.ts"),
+        import("./chat-live-events.runtime.ts"),
+        import("./chat-send-actions.ts"),
+        import("../../lib/chat/outbox-store.ts"),
+      ]);
+      const host = makeChatHost({
+        sessionKey: "agent:main:main",
+        currentSessionId: "selected-session",
+        chatRunId: failure === "foreign" ? "foreign-run" : "terminal-run",
+        chatQueue: [
+          queued(
+            "terminal-input",
+            failure === "write" || failure === "command" ? "/status" : "Accepted input",
+            1,
+            "sending",
+            {
+              sendRunId: "terminal-run",
+              sendAttempts: 1,
+            },
+          ),
+        ],
+        requestHandlers: {},
+      });
+      admitHostQueueItems(host);
+      const owner = chatOutboxOwner(host);
+      onTestFinished(owner.subscribe(host));
+      const state = Object.assign(host, {
+        knownAgentRunIds: new Set(),
+        waitingApprovalStatuses: new Map(),
+        waitingApprovalResolvedIds: new Set(),
+        guardianNotices: [],
+        compactionStatus: null,
+      }) as unknown as ChatPageHost;
+      const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
+      const key = storageTargetForComposer(host).key;
+      const original = sessionStorage.setItem.bind(sessionStorage);
+      const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
+      let refused = false;
+      const refuseRemoval = (target: string) => {
+        if (failure === "write" && !refused && target === key) {
+          refused = true;
+          throw new DOMException("Storage unavailable", "QuotaExceededError");
+        }
+      };
+      const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        refuseRemoval(target);
+        original(target, value);
+      });
+      const remover = vi.spyOn(sessionStorage, "removeItem").mockImplementation((target) => {
+        refuseRemoval(target);
+        originalRemove(target);
+      });
+      const originalGet = sessionStorage.getItem.bind(sessionStorage);
+      let readFailed = false;
+      let terminalStarted = false;
+      const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+        if (
+          target === key &&
+          (failure === "read" ||
+            failure === "foreign" ||
+            (failure === "read-once" && (!terminalStarted || !readFailed)))
+        ) {
+          readFailed = true;
+          throw new Error("Storage unavailable");
+        }
+        return originalGet(target);
+      });
+      if (failure === "read" || failure === "read-once" || failure === "foreign") {
+        const event = new StorageEvent("storage", { key });
+        Object.defineProperty(event, "storageArea", { value: sessionStorage });
+        window.dispatchEvent(event);
+        readFailed = false;
+      }
+      terminalStarted = true;
+      try {
+        handleChatLiveEvent(state, {
+          type: "event",
+          event: "chat",
+          payload: {
+            sessionKey: host.sessionKey,
+            runId: failure === "foreign" ? "foreign-run" : "terminal-run",
+            state: "final",
+            message: { role: "assistant", content: "Terminal reply" },
+          },
+        });
+        await vi.dynamicImportSettled();
+        expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
+        const succeeded = failure === "none" || failure === "command";
+        expect(resume).toHaveBeenCalledTimes(succeeded ? 1 : 0);
+        if (!succeeded) {
+          expect(state.chatError).toBe(
+            "Couldn’t check saved messages in this browser. Reload and review them before sending again.",
+          );
+          expect(state.chatError).not.toContain("accepted");
+        }
+        if (failure === "write") {
+          expect(refused).toBe(true);
+        }
+        if (failure === "read" || failure === "read-once" || failure === "foreign") {
+          expect(readFailed).toBe(true);
+        }
+        reader.mockRestore();
+        expect(owner.durable(host, "terminal-input")?.queue[0]?.id).toBe(
+          failure === "command" ? undefined : "terminal-input",
+        );
+      } finally {
+        resume.mockRestore();
+        writer.mockRestore();
+        remover.mockRestore();
+        reader.mockRestore();
+      }
+    },
+  );
 });

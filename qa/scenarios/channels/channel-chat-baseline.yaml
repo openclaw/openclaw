@@ -16,7 +16,7 @@ scenario:
     - Agent respects mention-driven group routing semantics.
   docsRefs:
     - docs/channels/group-messages.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-channel/src/inbound.ts
     - extensions/qa-lab/src/bus-state.ts

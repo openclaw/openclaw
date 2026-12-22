@@ -14,8 +14,7 @@ import {
   resolveToolApprovalReviewOutcome,
   withToolApprovalReviews,
 } from "../../lib/chat/tool-approval-reviews.ts";
-import { readLiveDiffStat } from "../../lib/chat/tool-call-diff.ts";
-import { readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "../../lib/chat/tool-live-output.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatUnknownText, truncateText } from "../../lib/format.ts";
 import {
@@ -87,7 +86,7 @@ function refreshSessionStatusModel(host: ToolStreamHost, data: Record<string, un
   void host.sessions.reconcileMutation(agentId);
 }
 
-function flushToolStreamSync(host: ToolStreamHost) {
+export function flushToolStreamSync(host: ToolStreamHost) {
   cancelToolStreamSync(host);
   syncToolStreamMessages(host, host.toolStreamStructureChanged !== false);
 }
@@ -254,7 +253,7 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   }
   if (
     !acceptsToolStreamSession(host, payload) ||
-    (boundedContext && ownsChatRun(host, payload.runId))
+    (boundedContext && payload.data.webchatNotice === true)
   ) {
     return true;
   }
@@ -328,9 +327,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       : payload.seq);
   const noticeKey =
     `${systemNotice ? "system" : "guardian"}:${payload.runId}:` +
-    (phase === "warning"
-      ? `warning:${payload.seq}`
-      : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
+    (boundedContext
+      ? "context_bounded"
+      : phase === "warning"
+        ? `warning:${payload.seq}`
+        : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
   const kind =
     phase === "strict_review_required"
@@ -388,6 +389,7 @@ export function handleAgentEvent(
   host: ToolStreamHost,
   payload?: AgentEventPayload,
   source: "live" | "history" = "live",
+  onAccepted?: () => void,
 ): boolean {
   if (!payload) {
     return false;
@@ -414,6 +416,7 @@ export function handleAgentEvent(
   if (!acceptActivityEvent(host, payload, toolStreamIdentity)) {
     return false;
   }
+  onAccepted?.();
   if ((payload.stream === "tool" || payload.stream === "item") && payload.data.display === false) {
     return false;
   }

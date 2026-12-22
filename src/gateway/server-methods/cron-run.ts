@@ -1,11 +1,17 @@
-import { validateCronRunParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  validateCronRunParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
+import { CronPermissionRefusal } from "../operator-refusal.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -17,7 +23,7 @@ import { cronRunsHandler } from "./cron-runs.js";
 export const cronRunHandler = scopedCronJobHandler(
   "cron.run",
   validateCronRunParams,
-  async (options, { jobId, callerScope, job }) => {
+  async (options, { human, jobId, callerScope, job }) => {
     const { params: p, respond, context, client } = options;
     if (
       p.expectedProcessInstanceId &&
@@ -29,16 +35,21 @@ export const cronRunHandler = scopedCronJobHandler(
     let result: Awaited<ReturnType<typeof context.cron.enqueueRun>>;
     const cfg = context.getRuntimeConfig();
     try {
+      assertHumanCronExecutionAccess(human, job);
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
-        { callerScope, jobId, allowPersonalRun: true },
+        { human, callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
         },
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });
     } catch (error) {
+      if (error instanceof CronPermissionRefusal) {
+        respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
+        return;
+      }
       if (error instanceof TypeError) {
         respondInvalidCronParams(respond, "cron.run", formatErrorMessage(error));
         return;

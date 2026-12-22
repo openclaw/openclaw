@@ -10,10 +10,11 @@ import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { openChatPanels } from "../test-helpers/chat-layout-menu.ts";
-import { pairControlUiPage } from "../test-helpers/control-ui-browser-pairing.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
+import { startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
+import { pairFixture } from "./chat-lifecycle.test-support.ts";
 import {
   outboxComposerFor,
   outboxPaneFor,
@@ -22,7 +23,6 @@ import {
 import {
   createChatGatewayFixture,
   createChatGatewayInstance,
-  runGatewayCli,
 } from "./chat-real-gateway.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
@@ -94,29 +94,22 @@ const suite = createControlUiE2eSuite({
   resources,
   async startServer() {
     provider = await startProvider();
-    const cleanup = () =>
-      runQaGatewayFixture(
-        () => instance?.cleanup(),
-        () => provider.close(),
-      );
-    try {
-      instance = await createChatGatewayInstance({
-        name: "session-file-names-proof",
-        provider: "file-names-fixture",
-        identity: "File names proof",
-        model: "vision",
-        apiKey: "synthetic-fixture-key",
-        baseUrl: `http://127.0.0.1:${provider.port}/v1`,
-        models: [{ id: "vision", name: "File names", input: ["text", "image"] }],
-        agents: { ownership: "explicit" },
-      });
-      await instance.startGateway();
-      return { baseUrl: `http://127.0.0.1:${instance.port}/`, close: cleanup };
-    } catch (error) {
-      return runQaGatewayFixture(async () => {
-        throw error;
-      }, cleanup);
-    }
+    const server = await startChatGatewayServer(
+      () =>
+        createChatGatewayInstance({
+          name: "session-file-names-proof",
+          provider: "file-names-fixture",
+          identity: "File names proof",
+          model: "vision",
+          apiKey: "synthetic-fixture-key",
+          baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+          models: [{ id: "vision", name: "File names", input: ["text", "image"] }],
+          agents: { ownership: "explicit" },
+        }),
+      [() => provider.close()],
+    );
+    instance = server.instance;
+    return server;
   },
 });
 
@@ -148,7 +141,7 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        await pairControlUiPage(page, (args) => runGatewayCli(instance, args));
+        await pairFixture(page, instance);
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await waitForControlUiGatewayReady(page);
         await outboxComposerFor(page).fill(prompt);

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { resolveImmutableOperatorBuildAccount } from "./update-immutable-build-account.js";
 import { runImmutableBuild } from "./update-immutable-build.js";
 import { immutableLayout } from "./update-immutable-layout.test-support.js";
@@ -29,10 +30,7 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 beforeEach(() => {
   mocks.command.mockReset();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["operator", "root", "state-owner", "provisioned"])(
   "builds in private staging as a non-root account (%s)",

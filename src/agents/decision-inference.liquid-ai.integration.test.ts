@@ -16,8 +16,10 @@ import {
   createDecisionConsumer,
   decisionEnv,
   decisionOptions,
+  warmPreparedDecisionHttp,
 } from "./decision-inference.test-support.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
+import { withPreparedModelInference } from "./prepared-model-inference.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const traceKey = Symbol.for("openclaw.test.liquid-ai-decision-path");
@@ -224,7 +226,6 @@ export default {
             if (!runtime || provider?.contractVersion !== 2) {
               throw new Error("Missing registered Liquid Decision provider");
             }
-            await import("./decision-inference.js");
             const batch = {
               state: { type: "text" as const, text: "Synthetic evidence" },
               questions: { urgent: { type: "boolean" as const, instructions: "Is it urgent?" } },
@@ -259,6 +260,19 @@ export default {
             expect(exchange).not.toHaveBeenCalled();
 
             setRuntimeConfigSnapshot(cfg);
+            // Release the setup lease before exercising changes to dispatch authority.
+            await withPreparedModelInference(
+              { cfg, agentId: "main", signal: new AbortController().signal },
+              { provider: "liquid-ai", modelId: "d1-ultra" },
+              async ({ preparedModelRuntime }) => {
+                expect(preparedModelRuntime.isCurrent()).toBe(true);
+              },
+            );
+            await warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect(received).toHaveLength(0);
+            expect(arrivals).toBe(0);
+            expect(exchange).toHaveBeenCalledTimes(authSource === "exchange" ? 1 : 0);
+            exchange.mockClear();
             const outcome = await runtime.evaluateV2(batch, options());
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",

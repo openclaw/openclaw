@@ -14,6 +14,7 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   beginReplyMessageInjectionTarget,
@@ -939,6 +940,112 @@ it.each([
   );
 });
 
+it.each([false, true].flatMap((direct) => [false, true].map((mixed) => ({ direct, mixed }))))(
+  "settles an authorized question before retrying a recording (direct: $direct, mixed: $mixed)",
+  async ({ direct, mixed }) => {
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const queueMessage = vi.fn(async () => {});
+    const backend = {
+      toolAuthorityFingerprint: "owner",
+      supportsQueueMessageImages: true,
+      supportsQueueMessageAudio: direct,
+      cancelPendingUserInput,
+    };
+    const operation = direct
+      ? runningOperation({ turnKind: "direct" }, injectableBackend(queueMessage, backend))
+      : messageOperation(queueMessage, backend);
+    const options = {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: "owner",
+      media: [
+        { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+      ],
+      ...(mixed
+        ? { images: [{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" }] }
+        : {}),
+    };
+    const target = captureInjectionTarget(operation.key)!;
+    const denied = await beginReplyMessageInjectionTarget(target, "check", {
+      ...options,
+      allowPendingUserInputAnswer: false,
+    });
+    await expect(denied.acceptance).resolves.toBe(false);
+    expect(cancelPendingUserInput).not.toHaveBeenCalled();
+    const rejected = await beginReplyMessageInjectionTarget(target, "check", options);
+    await expect(rejected.outcome).resolves.toMatchObject({
+      status: "rejected",
+      reason: "audio_input_unsupported",
+    });
+    expect(cancelPendingUserInput).toHaveBeenCalledExactlyOnceWith(
+      mixed ? "image-reply" : "audio-reply",
+    );
+    expect(queueMessage).not.toHaveBeenCalled();
+    if (direct) {
+      return;
+    }
+    attachBackend(
+      operation,
+      injectableBackend(queueMessage, {
+        toolAuthorityFingerprint: "owner",
+        supportsQueueMessageImages: true,
+        supportsQueueMessageAudio: true,
+      }),
+    );
+    const retry = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "check",
+      options,
+    );
+    await expect(retry.acceptance).resolves.toBe(true);
+    expect(queueMessage).toHaveBeenCalledExactlyOnceWith(
+      "check",
+      expect.objectContaining({ media: options.media }),
+    );
+  },
+);
+
+it.each(["saved recording", "different caller", "voice note"])(
+  "keeps direct-turn audio out of text answers: %s",
+  async (source) => {
+    const queueMessage = vi.fn(async () => {});
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const claimPendingUserInputAnswer = vi.fn(async () => true);
+    const operation = runningOperation(
+      { turnKind: "direct" },
+      injectableBackend(queueMessage, {
+        supportsQueueMessageAudio: true,
+        toolAuthorityFingerprint: "owner",
+        cancelPendingUserInput,
+        claimPendingUserInputAnswer,
+      }),
+    );
+    const media = [
+      {
+        url: "media://inbound/clip.wav",
+        contentType: "audio/wav",
+        ...(source === "voice note" ? {} : { nativeAudio: true as const }),
+      },
+    ];
+    const result = await queueTargetMessage(captureInjectionTarget(operation.key)!, "check", {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: source === "saved recording" ? "owner" : "other",
+      pendingInputAuthorityFingerprint: source === "voice note" ? "owner" : undefined,
+      ...(source === "saved recording"
+        ? {
+            userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+              input: { text: "check", media },
+              target: createTestUserTurnTranscriptTarget(),
+            }),
+          }
+        : { media }),
+    });
+    expect(result.status).toBe("rejected");
+    expect(cancelPendingUserInput).toHaveBeenCalledTimes(source === "saved recording" ? 1 : 0);
+    expect(claimPendingUserInputAnswer).not.toHaveBeenCalled();
+    expect(queueMessage).not.toHaveBeenCalled();
+  },
+);
+
 it("refuses stale injectable owners for admission and delivery until activity resumes", async () => {
   vi.useFakeTimers();
   try {
@@ -1036,6 +1143,41 @@ it.each([
     expect(claimPendingUserInputAnswer).toHaveBeenCalledTimes(mismatch ? 1 : 0);
   },
 );
+
+it("keeps saved user steering with its turn and leaves out unsaved and host input", async () => {
+  const operation = messageOperation(
+    vi.fn(async () => {}),
+    {
+      toolAuthorityFingerprint: "owner",
+    },
+  );
+  const saved = { role: "user" as const, content: "Attach the signed copy", timestamp: 1 };
+  const rows: (typeof saved)[] = [];
+  const steer = async (isInboundUserMessage: boolean, read: () => typeof saved | undefined) => {
+    const attempt = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "input",
+      {
+        isInboundUserMessage,
+        toolAuthorityFingerprint: "owner",
+        userTurnTranscriptRecorder: {
+          ...createUserTurnTranscriptRecorder({
+            input: { text: "input" },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+          getPersistedMessage: read,
+        },
+      },
+    );
+    await expect(attempt.acceptance).resolves.toBe(true);
+    await attempt.outcome;
+  };
+  await steer(true, () => rows[0]);
+  await steer(false, () => ({ ...saved, content: "Host note" }));
+  expect(readCommittedSteeredInputs(operation)).toEqual([]);
+  rows.push(saved);
+  expect(readCommittedSteeredInputs(operation)).toEqual([saved]);
+});
 
 it.each(["callback", "queue-fulfilled", "queue-rejected"] as const)(
   "reports acceptance through %s and composes the caller callback",

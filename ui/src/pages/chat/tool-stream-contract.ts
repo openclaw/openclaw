@@ -1,5 +1,6 @@
 import type { AgentEvent } from "../../../../packages/gateway-protocol/src/schema/agent.js";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import type { ContextHandoffFact } from "../../../../src/shared/context-handoff-fact.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type {
   ChatGuardianNotice,
@@ -47,6 +48,7 @@ export type ToolStreamEntry = {
   isError?: boolean;
   exitCode?: number;
   resultReceived?: boolean;
+  retainedAfterSend?: true;
   resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;
@@ -72,6 +74,13 @@ export type CompactionStatus = {
   manualOperation?: true;
   startedAt: number | null;
   completedAt: number | null;
+};
+
+/** The switch view the run's request was sent, until a saved reply records it. */
+export type ChatContextHandoff = ContextHandoffFact & {
+  runId: string;
+  sentAt: number;
+  reason?: string;
 };
 
 export type FallbackStatus = {
@@ -116,6 +125,7 @@ export type ToolStreamHost = {
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
+  chatContextHandoff?: ChatContextHandoff | null;
   toolStreamSyncTimer?: number | null;
   toolStreamPublishedAt?: number;
   toolStreamStructureChanged?: boolean;

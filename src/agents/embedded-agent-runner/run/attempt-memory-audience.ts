@@ -9,10 +9,7 @@ import {
 } from "../../../plugins/memory-audience.js";
 import type { MemoryAudience } from "../../../plugins/memory-provider-types.js";
 import { resolveLoadedMemoryProviderKind } from "../../../plugins/memory-state.js";
-import {
-  readAdmittedRunOperatorAuthority,
-  type AdmittedRunContext,
-} from "../../admitted-run-context.js";
+import type { AdmittedRunContext } from "../../admitted-run-context.js";
 import { log } from "../logger.js";
 
 const retainedAudience = () => {};
@@ -52,7 +49,6 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
       storePath: params.admission.storePath,
       resolveAgentStorePath: (hopAgentId) =>
         resolveSessionStorePathForScope({ agentId: hopAgentId }, run.config),
-      requester: readAdmittedRunOperatorAuthority(run.admittedRunContext),
       scheduledParent: readScheduledMemoryParent(run.admittedRunContext?.operationalRunInstance),
       assertCallerCurrent: params.assertCallerCurrent,
     },

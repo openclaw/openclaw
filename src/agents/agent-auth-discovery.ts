@@ -211,7 +211,11 @@ export async function prepareAmbientAgentCredentialsForDiscovery(
 export async function resolveAgentDiscoveryAuthFacts(
   agentDir: string,
   options?: DiscoverAuthStorageOptions,
-): Promise<{ store: AuthProfileStore; credentials: AgentCredentialMap }> {
+): Promise<{
+  store: AuthProfileStore;
+  credentials: AgentCredentialMap;
+  selectedProfileIds: ReadonlyMap<string, string>;
+}> {
   const storeOptions = {
     allowKeychainPrompt: false,
     ...(options?.config ? { config: options.config } : {}),
@@ -230,7 +234,9 @@ export async function resolveAgentDiscoveryAuthFacts(
           ...storeOptions,
           ...(options?.readOnly === true ? { readOnly: true } : {}),
         });
+  const selectedProfileIds = new Map<string, string>();
   const credentials = resolveAgentCredentialMapFromStore(store, {
+    selectedProfileIds,
     includeSecretRefPlaceholders: options?.readOnly === true,
     config: options?.config,
   });
@@ -248,5 +254,5 @@ export async function resolveAgentDiscoveryAuthFacts(
     }
     credentials[provider] = credential;
   }
-  return { store, credentials };
+  return { store, credentials, selectedProfileIds };
 }

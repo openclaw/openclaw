@@ -43,6 +43,7 @@ export type {
 export type ReplyBackendQueueMessageOptions = {
   currentInboundContext?: CurrentInboundPromptContext;
   steeringMode?: "all";
+  steeringTiming?: "after-tool";
   isInboundUserMessage?: boolean;
   isInboundUserReply?: boolean;
   allowPendingUserInputAnswer?: false;
@@ -76,6 +77,7 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
     prepareMessage?: () => Promise<string>;
     authorityKind?: "run" | "source-bound";
   };
+  orchestratorProfileId?: string;
   inboundAudio?: boolean;
   toolAuthorityOverlay?: ReplyToolAuthorityOverlay;
   allowCollaborativeSteering?: boolean;
@@ -267,6 +269,7 @@ export type ReplyBackendHandle = {
   readonly supportsUserReplyPromotion?: boolean;
   readonly taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   readonly supportsQueueMessageImages?: boolean;
+  readonly supportsQueueMessageAudio?: boolean;
   readonly supportsTranscriptCommitWait?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   claimPendingUserInputAnswer?: (

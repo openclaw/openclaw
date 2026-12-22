@@ -388,8 +388,8 @@ function buildSqliteTrajectoryRuntimeSink(
       backgroundFailed = false;
       await flushPending();
     },
-    write: (event: TrajectoryEvent, line: string) => {
-      const bytes = Buffer.byteLength(line, "utf8") + 1;
+    write: (event: TrajectoryEvent, line: string, lineBytes = Buffer.byteLength(line, "utf8")) => {
+      const bytes = lineBytes + 1;
       pendingEvents.set({ runId: event.runId, ts: event.ts, type: event.type, line }, bytes);
       queuedBytes += bytes;
       trimPending();

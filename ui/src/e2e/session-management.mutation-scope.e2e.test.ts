@@ -1,7 +1,9 @@
 import { it, expect } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
 import {
@@ -69,6 +71,7 @@ suite.define(() => {
             ],
           });
           const gateway = await installMockGateway(page, {
+            featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
             sessions: [...mainRows, ...researchInventory],
             sessionKey: original.key,
             sessionArchiveFiltering: true,
@@ -193,6 +196,7 @@ suite.define(() => {
           const filteredMatch = { agentId: "research", archived: "all" };
           const refreshMatch = {
             ...filteredMatch,
+            excludeSubagentKeys: true,
             includeDerivedTitles: true,
             includeLastMessage: true,
           };
@@ -230,9 +234,26 @@ suite.define(() => {
           await waitForList(researchMatch, readsBeforeEvent);
           await ui.visible(rowFor(newRow.key));
 
+          const failures = filter === "All" ? 0 : operation === "rename" ? 1 : 2;
+          let interrupted = 0;
+          if (failures) {
+            await page.route(
+              controlUiE2eBuiltModuleRequest("ui/src/components/app-sidebar-session-paging.ts"),
+              async (route) => {
+                interrupted++;
+                await route.abort("connectionrefused");
+              },
+              { times: failures },
+            );
+          }
+          if (failures === 2) {
+            await loadMore.click();
+            await ui.visible(page.locator(".app-toast--error").filter({ hasText: "Try again." }));
+          }
           await loadMore.click();
           await waitForList({ agentId: "research", offset: pageSize });
           await ui.visible(rowFor(researchRows[2]!.key));
+          expect(interrupted).toBe(failures);
 
           await ui.switchAgent(sidebar, "Main");
           if (operation === "rename") {
@@ -250,13 +271,17 @@ suite.define(() => {
             agentId: "research",
             reason: "create",
           });
-          const readsBeforeReturn = await countLists(researchMatch);
+          const returnMatch = {
+            ...researchMatch,
+            ...(filter === "Active" ? { excludeSubagentKeys: true } : {}),
+          };
+          const readsBeforeReturn = await countLists(returnMatch);
           await selectResearchAgent();
-          const returnedList = await waitForList(researchMatch, readsBeforeReturn);
+          await ui.visible(rowFor(newRow.key));
+          const returnedList = await waitForList(returnMatch, readsBeforeReturn);
           expect(returnedList.params).toMatchObject({
             limit: filter === "All" ? pageSize : retainedLimit,
           });
-          await ui.visible(rowFor(newRow.key));
           await ui.expectCount(rowFor(olderRow.key), 0);
           await loadMore.click();
           if (filter === "All" && operation === "rename") {

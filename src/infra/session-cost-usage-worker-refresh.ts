@@ -628,6 +628,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       mtimeMs: params.file.mtimeMs,
       anchorHash,
       ...(generation !== undefined ? { generation } : {}),
+      rewriteUpdatedAtMs: params.file.rewriteUpdatedAtMs,
       ...(visibleLeafId ? { visibleLeafId } : {}),
     });
   });

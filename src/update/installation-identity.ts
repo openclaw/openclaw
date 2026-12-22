@@ -92,9 +92,7 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix =
-    (await fs.realpath(resolvePrefix(env)).catch(ignoreMissingPath)) ??
-    path.resolve(resolvePrefix(env));
+  const prefix = await realpathOrResolve(resolvePrefix(env));
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -112,13 +110,14 @@ export async function updateInstallationMismatch(
   if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
-  const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
-  const command = [process.execPath, entry, "update"]
+  const command = [process.execPath, entry]
     .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
     .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${command}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
@@ -407,5 +406,5 @@ export async function resolveInstalledPackageFrontend(
   const automatic = !followSelection && !opts.tag && !opts.channel && !opts.sha;
   const newer = order === 1 || (order === 0 && !sameBuild && !action);
   const installedTarget = automatic && newer ? `file:${path.resolve(root)}` : undefined;
-  return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
+  return { root, ...target, active, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

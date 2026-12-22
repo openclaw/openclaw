@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -8,6 +8,7 @@ import type { SelectPicker } from "../../components/select-picker.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
@@ -46,11 +47,7 @@ function createProviderAddHarness() {
   return harness;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage agent scope", () => {
   it("recovers a failed preload provider usage result on the next page activation", async () => {
@@ -534,9 +531,10 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it.each([
+    ["skipped", "Not checked"],
     ["format", "Model, request, or response issue"],
     ["unknown", "Access check failed"],
-  ] as const)("shows %s as an inconclusive saved-key check", async (status, label) => {
+  ] as const)("shows the %s result after saving a key", async (status, label) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -554,15 +552,24 @@ describe("ModelProvidersPage agent scope", () => {
       return originalRequest(method);
     });
     await saveKey(page, "synthetic-replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+    const kind = status === "skipped" ? "success" : "warning";
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe(kind));
 
     const row = await expandProvider(page, "openai");
-    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
-    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    if (status === "skipped") {
+      expect(row.textContent?.match(/Not checked/g)).toHaveLength(1);
+    } else {
+      expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
+      expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    }
     expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
       label,
     );
-    expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+    expect(row.textContent).toContain(
+      status === "skipped"
+        ? "API key saved."
+        : "API key saved, but the check didn’t finish. " + label,
+    );
   });
 
   it.each([

@@ -46,8 +46,12 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, content);
   };
-  const writePackage = (path: string, name: string, dependencies: Record<string, string>) =>
-    write(path, JSON.stringify({ name, version: "2026.8.1", dependencies }) + "\n");
+  const writePackage = (
+    path: string,
+    name: string,
+    dependencies: Record<string, string>,
+    scripts?: Record<string, string>,
+  ) => write(path, JSON.stringify({ name, version: "2026.8.1", dependencies, scripts }) + "\n");
   const commit = (message: string) => {
     runGit(checkout, ["add", "."]);
     runGit(checkout, ["commit", "-m", message]);
@@ -68,6 +72,10 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
 const advanced = process.env.MOCK_ADVANCED_P_PATH && existsSync(process.env.MOCK_ADVANCED_P_PATH)
   ? readFileSync(process.env.MOCK_ADVANCED_P_PATH, "utf8").trim().split("\\n").at(-1)
   : "";
+if (advanced) {
+  const { parse } = await import("yaml");
+  if (!parse("jobs: {}").jobs) throw new Error("Verifier cannot read workflow YAML");
+}
 const verifierSha = advanced || process.env.MOCK_VERIFIER_SHA || process.env.MOCK_WORKFLOW_SHA;
 const expected = [
   "--validate-run", "123",
@@ -97,7 +105,19 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
       "<key>CFBundleVersion</key><string>2026080100</string>\n",
   );
   if (options.candidateOwned) {
-    writePackage("package.json", "openclaw", { "@openclaw/ai": "workspace:*" });
+    const { dependencies } = JSON.parse(readFileSync("package.json", "utf8")) as {
+      dependencies: { yaml: string };
+    };
+    writePackage(
+      "package.json",
+      "openclaw",
+      {
+        "@openclaw/ai": "workspace:*",
+        yaml: dependencies.yaml,
+      },
+      { "check:test-mock-exports": "node scripts/check-test-mock-exports.mts" },
+    );
+    write("config/test-mock-exports-baseline.txt", "# No grandfathered factories.\n");
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",

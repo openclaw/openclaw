@@ -1,9 +1,12 @@
 import path from "node:path";
+import { StatementSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
+import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { loadPreparedModelCatalogSnapshot } from "../agents/prepared-model-catalog.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import { assignSessionOwner, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { recordSessionParticipant } from "../config/sessions/session-accessor.sqlite-participants.native.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../config/sessions/types.js";
@@ -599,9 +602,11 @@ describe("sessionsCommand", () => {
     let active = 0;
     let peak = 0;
     const requests: Array<string | undefined> = [];
+    const configs = new Set<OpenClawConfig | undefined>();
     await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
       async (options) => {
         requests.push(options?.workspaceDir);
+        configs.add(options?.config);
         peak = Math.max(peak, ++active);
         await Promise.resolve();
         active--;
@@ -631,6 +636,53 @@ describe("sessionsCommand", () => {
     );
     expect(peak).toBe(1);
     expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+    expect(configs.size).toBe(1);
+    expect(getRuntimeConfigCapture([...configs][0])).toBeDefined();
+  });
+
+  it("lists only keys and stored statuses without reading participants or model catalogs", async () => {
+    const store = await writeStore({
+      "agent:main:old": makeSession("old", { status: "failed", updatedAt: Date.now() - 600_000 }),
+      "agent:main:done": makeSession("done", { status: "done", model: "test:opus" }),
+      "agent:main:unset": makeSession("unset", { updatedAt: Date.now(), label: "internal" }),
+      "agent:main:stopped": makeSession("stopped", {
+        status: "killed",
+        updatedAt: Date.now() - 90_000,
+      }),
+    });
+    const { runtime, logs } = makeRuntime();
+    vi.mocked(loadPreparedModelCatalogSnapshot).mockClear();
+
+    recordSessionParticipant(
+      { agentId: "main", sessionKey: "agent:main:done", storePath: store },
+      { identity: { type: "profile", id: "participant" } },
+    );
+    const reads = observeSqliteReadSql(StatementSync.prototype);
+    onTestFinished(reads.restore);
+    await sessionsCommand({ store, statusOnly: true, json: true, active: "5", limit: 2 }, runtime);
+    await sessionsCommand({ store, statusOnly: true, json: true, limit: "all" }, runtime);
+
+    expect(reads.queries).not.toContainEqual(expect.stringMatching(/\bsession_participants\b/i));
+    const newest = [
+      { agentId: "main", key: "agent:main:unset" },
+      { agentId: "main", key: "agent:main:done", status: "done" },
+    ];
+    const [page, full] = logs.map((line) => JSON.parse(line) as SessionsJsonPayload);
+    expect(page).toMatchObject({
+      count: 2,
+      totalCount: 3,
+      limitApplied: 2,
+      hasMore: true,
+      activeMinutes: 5,
+    });
+    expect(page?.sessions).toEqual(newest);
+    expect(full?.sessions).toEqual([
+      ...newest,
+      { agentId: "main", key: "agent:main:stopped", status: "killed" },
+      { agentId: "main", key: "agent:main:old", status: "failed" },
+    ]);
+    expect(loadPreparedModelCatalogSnapshot).not.toHaveBeenCalled();
+    expect(catalogState.callGateway).not.toHaveBeenCalled();
   });
 
   it("allows full JSON output with --limit all", async () => {
@@ -655,6 +707,11 @@ describe("sessionsCommand", () => {
   });
 
   it.each([
+    {
+      name: "status-only output without JSON",
+      options: { statusOnly: true },
+      message: "--status-only requires --json.",
+    },
     {
       name: "partially numeric active minutes",
       options: { active: "10m" },

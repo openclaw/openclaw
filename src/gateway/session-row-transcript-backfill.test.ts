@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
 import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { importSqliteSessionRowsBatch } from "../config/sessions/session-accessor.sqlite-import.js";
@@ -136,13 +136,9 @@ describe("session row transcript backfill", () => {
         async (params) => {
           const options = sessionDatabaseOptions(params);
           clearPreview(params);
-          const entered = createDeferred();
-          const release = createDeferred();
-          const held = runOpenClawAgentWorkerWrite(options, async () => {
-            entered.resolve();
-            await release.promise;
-          });
-          await entered.promise;
+          const gate = createEnteredGate();
+          const held = runOpenClawAgentWorkerWrite(options, gate.wait);
+          await gate.entered;
           const activity = readVisibleSessionActivityAt(params);
           const later = runOpenClawAgentWorkerWrite(options, async () =>
             withOpenClawAgentDatabaseReadOnly(
@@ -159,12 +155,12 @@ describe("session row transcript backfill", () => {
             if (drain) {
               markGatewayRestartDraining();
             }
-            release.resolve();
+            gate.release();
             await held;
             await expect(later).resolves.toEqual({ found: true, value: { saved: drain ? 0 : 1 } });
             await expect(activity).resolves.toBe(drain ? undefined : 100);
           } finally {
-            release.resolve();
+            gate.release();
             await Promise.allSettled([held, activity, later]);
             if (drain) {
               resetGatewayWorkAdmission();
