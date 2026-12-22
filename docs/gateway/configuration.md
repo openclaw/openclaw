@@ -86,7 +86,9 @@ OpenClaw blocks writes that would remove `gateway.mode` or shrink the file by mo
 
 The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. When it looks cut off, the Gateway log names the copy you can go back to.
 
-OpenClaw restores a copy by itself only when `gateway.mode` is missing, or when nothing but an unchanged `gateway` section is left. For a file it cannot read, run `openclaw doctor --fix`. The replaced file is saved as `.clobbered.*`.
+OpenClaw restores a copy by itself only when `gateway.mode` is missing, or when nothing but an unchanged `gateway` section is left. The replaced file is saved as `.clobbered.*`.
+
+OpenClaw does not replace a file with a syntax error. Save a copy of the broken file, then fix it or copy `.last-good` or `.bak` over it.
 
 ## Configuration pages
 
