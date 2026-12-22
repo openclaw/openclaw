@@ -229,6 +229,7 @@ export function findSetupCredentialChoice(
         supportsSetupTextInference(choice.onboardingScopes) &&
         (credential.type === "oauth"
           ? Boolean(choice.appGuidedAuth)
-          : choice.appGuidedSecret === true),
+          : choice.appGuidedSecret === true &&
+            (credential.type !== "api_key" || choice.methodId !== "setup-token")),
   );
 }
