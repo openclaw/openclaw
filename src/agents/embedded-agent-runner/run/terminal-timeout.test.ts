@@ -283,39 +283,27 @@ it("reports the run tool summary in timeout metadata", async () => {
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
 });
 
-it("tells a one-shot CLI run which limit fired and how to raise it", async () => {
-  const { result } = await resolveTerminal(
-    { terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true } },
-    { oneShotCliRun: true },
-  );
-  const text = result.payloads?.find((payload) => payload.isError)?.text;
-  expect(text).toContain("the run reached its 1s limit");
-  expect(text).toContain("--timeout <seconds>");
+it("names the run limit that fired and how to raise it", async () => {
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
+  });
+  const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
+  expect(text).toContain("reached its 1s limit");
+  expect(text).toContain("`--timeout <seconds>`");
+  expect(text).toContain("`agents.defaults.timeoutSeconds`");
 });
 
-it.each([
-  [
-    "idle",
-    "The AI model stopped responding, so check any completed work before asking it to continue.",
-    "timeoutSeconds",
-  ],
-  [
-    "run_budget",
-    "Request timed out before a response was generated, so check any completed work before trying again.",
-    "reached its 1s limit",
-  ],
-] as const)(
-  "keeps %s timeout settings in the log, not the reply",
-  async (source, text, operatorDetail) => {
-    const warn = vi.spyOn(log, "warn");
-    const { result } = await resolveTerminal({
-      terminal: { kind: "timeout", phase: "prompt", source, aborted: true },
-    });
-    expect(result.payloads?.find((payload) => payload.isError)?.text).toBe(text);
-    expect(result.meta.error?.message).toBe(text);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining(operatorDetail));
-  },
-);
+it("keeps idle timeout settings in the log, not the reply", async () => {
+  const text =
+    "The AI model stopped responding, so check any completed work before asking it to continue.";
+  const warn = vi.spyOn(log, "warn");
+  const { result } = await resolveTerminal({
+    terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },
+  });
+  expect(result.payloads?.find((payload) => payload.isError)?.text).toBe(text);
+  expect(result.meta.error?.message).toBe(text);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("timeoutSeconds"));
+});
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
   const text = "Completed answer must not escape an external cancellation.";

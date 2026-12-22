@@ -10,10 +10,8 @@ import {
 import type { EmbeddedAgentRunMeta } from "../agents/embedded-agent-runner/types.js";
 import { formatCliJsonFailure, recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { createCliProgress, type ProgressReporter } from "../cli/progress.js";
-import { formatDurationHuman } from "../infra/format-time/format-duration.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
-import { RUN_LIMIT_TEXT } from "../shared/run-limit-text.js";
 
 type AgentReplyPayloads = Array<{
   text?: string;
@@ -60,16 +58,6 @@ export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): obj
   return deliveryStatus === undefined ? reply : { ...reply, deliveryStatus };
 }
 
-function printRunLimitAdvice(result: GatewayAgentResponse["result"], runtime: RuntimeEnv): void {
-  const meta = result?.meta;
-  if (meta?.error?.message !== RUN_LIMIT_TEXT) {
-    return;
-  }
-  runtime.error(
-    `The run reached its time limit after ${formatDurationHuman(meta.durationMs)}. Raise it with \`--timeout <seconds>\`, or \`agents.defaults.timeoutSeconds\` in the Gateway config.`,
-  );
-}
-
 export async function printGatewayAgentReply(
   reply: GatewayAgentResponse,
   opts: { json?: boolean },
@@ -77,7 +65,6 @@ export async function printGatewayAgentReply(
 ): Promise<void> {
   if (opts.json) {
     writeRuntimeJson(runtime, formatGatewayAgentJsonEnvelope(reply));
-    printRunLimitAdvice(reply.result, runtime);
     return;
   }
   const payloads = reply.result?.payloads ?? [];
@@ -102,7 +89,6 @@ export async function printGatewayAgentReply(
     return;
   }
   await printAgentReplyPayloads(payloads, runtime);
-  printRunLimitAdvice(reply.result, runtime);
 }
 
 export async function printAgentReplyPayloads(payloads: AgentReplyPayloads, runtime: RuntimeEnv) {

@@ -6,7 +6,6 @@ import {
 } from "../../../auto-reply/reply-payload.js";
 import { formatDurationHuman } from "../../../infra/format-time/format-duration.js";
 import { ERROR_DETAILS_SEPARATOR } from "../../../shared/provider-run-failure-presentation.js";
-import { RUN_LIMIT_TEXT } from "../../../shared/run-limit-text.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import { log } from "../logger.js";
@@ -66,7 +65,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   }
   const replayInvalid =
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
-  const runLimit = formatDurationHuman(input.runParams.timeoutMs);
   const defaultTimeoutText = timedOutDuringToolExecution
     ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
     : timedOutDuringCompaction
@@ -75,21 +73,13 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         : "Context compaction timed out before a response was generated. Please try again."
       : idleTimedOut
         ? SILENT_MODEL_TEXT
-        : input.runParams.oneShotCliRun
-          ? `Request timed out before a response was generated: the run reached its ${runLimit} limit. ` +
-            "Please try again, or raise the limit with `--timeout <seconds>` for `openclaw agent`, " +
-            "or `agents.defaults.timeoutSeconds` in your config."
-          : RUN_LIMIT_TEXT;
+        : "Request timed out before a response was generated: the run reached its " +
+          `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
+          "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
-  if (
-    timeoutText === defaultTimeoutText &&
-    !timedOutDuringToolExecution &&
-    !timedOutDuringCompaction
-  ) {
+  if (timeoutText === SILENT_MODEL_TEXT) {
     log.warn(
-      idleTimedOut
-        ? `model idle timeout ended the run (run limit ${runLimit}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`
-        : `run reached its ${runLimit} limit before a response; raise --timeout <seconds> for openclaw agent, or agents.defaults.timeoutSeconds`,
+      `model idle timeout ended the run (run limit ${formatDurationHuman(input.runParams.timeoutMs)}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`,
     );
   }
   const payload = { text: timeoutText, isError: true };
