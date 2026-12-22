@@ -415,7 +415,14 @@ async function resolveSegmentAllowlistMatch(params: {
   const allowlistSegment =
     effectiveArgv === params.segment.argv
       ? params.segment
-      : { ...params.segment, argv: effectiveArgv };
+      : {
+          ...params.segment,
+          argv: effectiveArgv,
+          firstExpansion:
+            params.segment.firstExpansion === undefined
+              ? undefined
+              : params.segment.firstExpansion - (params.segment.argv.length - effectiveArgv.length),
+        };
   const executableResolution = resolvePolicyTargetResolution(resolution);
   const executionResolution = resolveExecutionTargetResolution(resolution);
   const rawExecutable = executableResolution?.rawExecutable ?? "";
@@ -1012,6 +1019,7 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
   const token = argv[index];
   if (
     !token ||
+    (segment.firstExpansion !== undefined && segment.firstExpansion <= index) ||
     (posix
       ? (token.startsWith("~") && !segment.resolution?.shellLaunch) ||
         hasPosixShellStartupBeforeInlineCommand(argv)
@@ -1194,20 +1202,14 @@ type ShellWrapperPositionalArgvCandidate = {
   durable: boolean;
 };
 
-function isDurableShellPositionalCarrierCommand(
-  command: string,
-  executable: string,
-  tailArgv: string[],
-): boolean {
+function isDurableShellPositionalCarrierCommand(command: string, tailArgv: string[]): boolean {
   const trimmed = command.trim();
   if (trimmed.length === 0) {
     return false;
   }
 
   const shellWhitespace = String.raw`[^\S\r\n]+`;
-  const positionalZero = /[\s*?[]/u.test(executable)
-    ? String.raw`"\$(?:0|\{0\})"`
-    : String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
+  const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
   if (tailArgv.length === 0) {
     return new RegExp(
       `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}$`,
@@ -1255,23 +1257,19 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
     return undefined;
   }
 
-  const carriedOffset = argv
-    .slice(inlineMatch.valueTokenIndex + 1)
-    .findIndex((token) => token.trim().length > 0);
-  if (carriedOffset === -1) {
-    return undefined;
-  }
-  const carriedIndex = inlineMatch.valueTokenIndex + 1 + carriedOffset;
-  const carriedExecutable = argv[carriedIndex]?.trim() ?? "";
-  if (!carriedExecutable) {
+  const carriedIndex = inlineMatch.valueTokenIndex + 1;
+  const carriedExecutable = argv[carriedIndex];
+  if (
+    !carriedExecutable ||
+    carriedExecutable.trim() !== carriedExecutable ||
+    (params.segment.firstExpansion !== undefined &&
+      params.segment.firstExpansion <= carriedIndex) ||
+    (/[\s*?[]/u.test(carriedExecutable) && !/"\$(?:0|\{0\})"/u.test(inlineMatch.command))
+  ) {
     return undefined;
   }
   const carriedTailArgv = argv.slice(carriedIndex + 1);
-  const durable = isDurableShellPositionalCarrierCommand(
-    inlineMatch.command,
-    carriedExecutable,
-    carriedTailArgv,
-  );
+  const durable = isDurableShellPositionalCarrierCommand(inlineMatch.command, carriedTailArgv);
 
   const carriedName = normalizeExecutableToken(carriedExecutable);
   if (isDispatchWrapperExecutable(carriedName) || isShellWrapperExecutable(carriedName)) {

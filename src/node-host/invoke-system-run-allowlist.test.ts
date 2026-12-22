@@ -249,10 +249,10 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
+  it.skipIf(process.platform === "win32").each([["-lc"], ["-lc", "--"]])(
     "inspects direct login argv without granting its payload",
-    async () => {
-      const argv = ["/bin/bash", "-lc", "python3 -c pass"];
+    async (...flags) => {
+      const argv = ["/bin/bash", ...flags, "python3 -c pass"];
       const result = await evaluateSystemRunAllowlist({
         argv,
         shellCommand: null,
@@ -261,7 +261,11 @@ describe("resolveSystemRunExecArgv", () => {
           file: {
             version: 1,
             agents: {
-              main: { allowlist: [{ pattern: "/bin/bash", argPattern: "^-lc python3 -c pass$" }] },
+              main: {
+                allowlist: [
+                  { pattern: "/bin/bash", argPattern: "^" + argv.slice(1).join(" ") + "$" },
+                ],
+              },
             },
           },
         }),

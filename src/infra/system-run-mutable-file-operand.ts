@@ -32,6 +32,10 @@ import {
   unwrapKnownPackageManagerExecInvocation,
 } from "./package-manager-exec-wrapper.js";
 import {
+  extractShellWrapperInlineCommand,
+  isShellWrapperInvocation,
+} from "./shell-wrapper-resolution.js";
+import {
   BUN_OPTIONS_WITH_VALUE,
   BUN_SUBCOMMANDS,
   DENO_RUN_OPTIONS_WITH_VALUE,
@@ -485,7 +489,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
-    if (target.blockedCommand === "unbound" || target.unboundLauncher) {
+    if (hasUnstableShellTarget(step.argv, step.firstExpansion) || target.blockedCommand === "unbound" || target.unboundLauncher) {
       return true;
     }
     if (!isPosixScriptShell(target.executable)) {
@@ -500,6 +504,14 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
     }
   }
   return false;
+}
+
+function hasUnstableShellTarget(argv: string[], firstExpansion?: number): boolean {
+  return (
+    firstExpansion !== undefined &&
+    isShellWrapperInvocation(argv) &&
+    !extractShellWrapperInlineCommand(argv.slice(0, firstExpansion))
+  );
 }
 
 async function shellPayloadNeedsStableBinding(
@@ -694,6 +706,7 @@ export const PROGRAM_SEARCH_DENIED = {
 } as const;
 
 export async function resolveSystemRunMutableFileOperandTarget(params: {
+  firstExpansion?: number;
   argv: string[];
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
@@ -781,6 +794,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
   if (argvIndex === null) {
+    if (hasUnstableShellTarget(params.argv, params.firstExpansion)) {
+      return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a stable script operand" };
+    }
     const unbound =
       params.shellCommand === null
         ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
@@ -799,6 +815,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
   if (
     !rawOperand ||
+    (params.firstExpansion !== undefined && params.firstExpansion <= argvIndex) ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
       (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
   ) {

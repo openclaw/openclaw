@@ -276,6 +276,7 @@ function argvFromCommand(
   state: WalkState,
 ): CommandArgv | null {
   let executable: string;
+  let expandingExecutable = false;
   let uncertain = false;
   if (node.type === "command") {
     if (
@@ -287,7 +288,8 @@ function argvFromCommand(
     }
     const value = shellWordValue(nameNode, state.shell);
     uncertain = value.uncertain === true;
-    if (value.kind !== "literal") {
+    expandingExecutable = value.kind === "pattern" && nameNode.text.startsWith("~/");
+    if (value.kind !== "literal" && !expandingExecutable) {
       return null;
     }
     executable = value.value;
@@ -304,6 +306,7 @@ function argvFromCommand(
     argv: [executable],
     arguments: [],
     dynamicArguments: [],
+    firstExpansion: expandingExecutable ? 0 : undefined,
     uncertain,
   };
   const children =
@@ -1218,7 +1221,7 @@ function visitNode(
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
-    if (node.type === "command" && nameNode && !parsed) {
+    if (node.type === "command" && nameNode && (!parsed || parsed.firstExpansion === 0)) {
       const handler = state.handlerOwner;
       const outer = state.outerWrapper;
       if (handler || outer) {
@@ -1239,7 +1242,8 @@ function visitNode(
         kind: "dynamic-executable",
         span: spanFromNode(nameNode, state.spanBase),
       });
-    } else if (parsed) {
+    }
+    if (parsed) {
       if (parsed.uncertain || hasIncompleteShellWords(source, node, nameNode, parsed)) {
         output.risks.push({ kind: "ambiguous-token-separator", span });
       }

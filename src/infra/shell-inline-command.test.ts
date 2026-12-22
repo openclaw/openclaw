@@ -9,6 +9,7 @@ import {
 describe("resolveInlineCommandMatch", () => {
   it.each([
     [["bash", "-lc", "echo hi"], {}, "echo hi", 2],
+    [["bash", "-lc", "--", "echo hi"], { allowCombinedC: true }, "echo hi", 3],
     [["sh", "-cecho hi"], { allowCombinedC: true }, "echo hi", 1],
     [["bash", "-cx", "echo hi"], { allowCombinedC: true }, "echo hi", 2],
     [["bash", "-cs", "echo hi"], { allowCombinedC: true }, "echo hi", 2],

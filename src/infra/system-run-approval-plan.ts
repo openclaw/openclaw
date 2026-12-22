@@ -22,7 +22,7 @@ function normalizeSystemRunApprovalFileOperand(
     candidate.argvIndex >= 0
       ? candidate.argvIndex
       : null;
-  const filePath = normalizeNonEmptyString(candidate.path);
+  const filePath = readNonBlankString(candidate.path);
   const sha256 = normalizeNonEmptyString(candidate.sha256);
   if (argvIndex === null || !filePath || !sha256) {
     return null;

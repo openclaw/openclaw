@@ -4,18 +4,27 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-function hasUnquotedExpansion(text: string, shell?: string): boolean {
-  if (
-    text.startsWith("~") ||
-    ((!shell || shell === "bash") && /^[A-Za-z_][A-Za-z0-9_]*\+?=(?:~|.*:~)/u.test(text))
-  ) {
+function hasUnquotedExpansion(node: TreeSitterNode, word: TreeSitterNode, shell?: string): boolean {
+  const text = node.text;
+  const atStart = node.startIndex === word.startIndex;
+  if (atStart && (text.startsWith("~") || (shell === "zsh" && text.startsWith("=")))) {
     return true;
   }
+  const assignment =
+    (!shell || shell === "bash") && text.includes("~")
+      ? /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.exec(word.text)?.[0]
+      : undefined;
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {
       index += 1;
     } else if (ch === "*" || ch === "?" || ch === "[" || ch === "{") {
+      return true;
+    } else if (
+      assignment &&
+      text[index + 1] === "~" &&
+      (ch === ":" || (atStart && index + 1 === assignment.length))
+    ) {
       return true;
     }
   }
@@ -157,7 +166,7 @@ function hasDynamicWordPart(root: TreeSitterNode): boolean {
   return false;
 }
 
-export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordValue {
+export function shellWordValue(node: TreeSitterNode, shell?: string, word = node): ShellWordValue {
   if (DYNAMIC_WORD_NODE_TYPES.has(node.type)) {
     return { kind: "dynamic", value: node.text };
   }
@@ -178,7 +187,7 @@ export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordV
       const parts = node.children;
       if (parts.length === 0) {
         return {
-          kind: hasUnquotedExpansion(node.text, shell) ? "pattern" : "literal",
+          kind: hasUnquotedExpansion(node, word, shell) ? "pattern" : "literal",
           value: decodeShellText(node.text),
         };
       }
@@ -186,7 +195,7 @@ export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordV
       let kind: ShellWordValue["kind"] = "literal";
       let uncertain = false;
       for (const part of parts) {
-        const partValue = shellWordValue(part, shell);
+        const partValue = shellWordValue(part, shell, word);
         uncertain ||= partValue.uncertain === true;
         value += partValue.value;
         if (kind === "literal" || partValue.kind === "pattern") {
@@ -197,7 +206,7 @@ export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordV
     }
     case "word":
       return {
-        kind: hasUnquotedExpansion(node.text, shell) ? "pattern" : "literal",
+        kind: hasUnquotedExpansion(node, word, shell) ? "pattern" : "literal",
         value: decodeShellText(node.text),
       };
     case "raw_string":

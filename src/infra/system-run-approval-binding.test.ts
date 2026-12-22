@@ -70,7 +70,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
     argv: Object.freeze(["bash", "-lc", "echo hi"]),
     commandText: 'bash -lc "echo hi"',
   };
-  it("accepts commandText and normalized mutable file operands", () => {
+  it("preserves path whitespace when normalizing mutable file operands", () => {
     expect(
       normalizeSystemRunApprovalPlan({
         ...bash,
@@ -86,7 +86,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
       cwd: " /tmp ",
       agentId: "main",
       sessionKey: "agent:main:main",
-      mutableFileOperand: { argvIndex: 2, path: "/tmp/payload.txt", sha256: "abc123" },
+      mutableFileOperand: { argvIndex: 2, path: " /tmp/payload.txt ", sha256: "abc123" },
     });
   });
   it.each([
@@ -143,7 +143,7 @@ describe("normalizeSystemRunApprovalPlan", () => {
   it.each([
     {
       ...bash,
-      mutableFileOperand: { argvIndex: -1, path: "/tmp/payload.txt", sha256: "abc123" },
+      mutableFileOperand: { argvIndex: -1, path: " /tmp/payload.txt ", sha256: "abc123" },
     },
     {
       ...echo,
@@ -1498,6 +1498,24 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "refuses expanding shell options before an apparent inline command",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (cwd) => {
+        for (const text of ["bash -o * -c true", "bash -o * ./stable"]) {
+          await expect(
+            prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd }),
+          ).resolves.toMatchObject({
+            ok: false,
+            message: expect.stringContaining("stable script operand"),
+          });
+        }
+        const binding = await bind({ kind: "shell", text: "bash -c true *.txt" }, cwd);
+        expect(scriptPaths(binding)).toEqual([]);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
     await withTempDir("openclaw-shell-operand-", async (cwd) => {
       fs.writeFileSync(path.join(cwd, "-x"), "");
@@ -1519,6 +1537,24 @@ describe("mutable file operand binding", () => {
       }
     });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "pins the actual joined filename including trailing whitespace",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (raw) => {
+        const cwd = fs.realpathSync(raw);
+        const name = path.join(cwd, "item? ");
+        fs.writeFileSync(name, "true\n");
+        fs.writeFileSync(name.trim(), "true\n");
+        const binding = await bind({ kind: "shell", text: 'sh ./"item? "' }, cwd);
+        expect(scriptPaths(binding)).toEqual([name]);
+        fs.writeFileSync(name, "false\n");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(name, "true\n");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
 
   it("binds every script in a compound command and detects drift", async () => {
     await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {

@@ -105,6 +105,45 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(allowed);
   });
 
+  it("keeps a home-relative interpreter visible only for inspection", async () => {
+    const result = await evaluate("~/bin/python3 -c pass", { allowlist: [{ pattern: "*" }] });
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(detectInlineEvalInSegments(result.segments)).toMatchObject({
+      normalizedExecutable: "python3",
+      flag: "-c",
+    });
+  });
+
+  it("requires a stable script or forwarded executable even for path-only rules", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "job[12]");
+    makeExecutable(cwd, "job1");
+    const stable = makeExecutable(cwd, "stable");
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [{ pattern }, { pattern: stable }] };
+    for (const [command, allowed] of [
+      ['sh ./"job"[12]', false],
+      ['sh ./"job[12]"', true],
+      ["bash -o * ./stable", false],
+      ["sh ./stable *.txt", true],
+      ["sh -c '$0' ./\"job[12]\"", false],
+      ['sh -c \'"$0"\' ./"job[12]"', true],
+      ["sh -c '$0 $@' ./stable '*.txt'", true],
+      ['sh ./"stable "', false],
+    ] as const) {
+      expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(allowed);
+    }
+  });
+
+  it("keeps a quoted home prefix relative to the working directory", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const result = await evaluate("sh '~/job' $", {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: cwd + "/~/job", argPattern: "^[$]$" }],
+    });
+    expect(result.allowlistSatisfied).toBe(true);
+  });
+
   it("never attaches a leading redirect or outer expansion to a payload grant", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "sh");
@@ -151,21 +190,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it("distinguishes Bash assignment-position expansion from literal tildes", async () => {
+  it("tracks shell expansion at its position in the whole word", async () => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "tool");
-    for (const [shell, word, allowed] of [
-      ["bash", "dest=~/out", false],
-      ["dash", "dest=~/out", true],
-      ["bash", "'dest=~/out'", true],
-      ["bash", "dest=\\~/out", true],
+    for (const [shell, word, literal, allowed] of [
+      ["bash", "dest=~/out", "dest=~/out", false],
+      ["dash", "dest=~/out", "dest=~/out", true],
+      ["bash", "'dest=~/out'", "dest=~/out", true],
+      ["bash", "dest=\\~/out", "dest=~/out", true],
+      ["bash", 'dest="bin":~/out', "dest=bin:~/out", false],
+      ["bash", 'dest="bin:~/out"', "dest=bin:~/out", true],
+      ["dash", 'dest="bin":~/out', "dest=bin:~/out", true],
+      ["bash", 're"port"~', "report~", true],
+      ["dash", 're"port"~', "report~", true],
+      ["zsh", "=ls", "=ls", false],
+      ["bash", "=ls", "=ls", true],
+      ["zsh", "'=ls'", "=ls", true],
+      ["zsh", "\\=ls", "=ls", true],
     ] as const) {
       const command = "tool " + word + " $";
       const result = await evaluate(command, {
         cwd,
         env: makePathEnv(cwd),
         shellArgv: [shell, "-c", command],
-        allowlist: [{ pattern, argPattern: "^dest=~/out [$]$" }],
+        allowlist: [{ pattern, argPattern: "^" + literal + " [$]$" }],
       });
       expect(result.allowlistSatisfied, command).toBe(allowed);
     }

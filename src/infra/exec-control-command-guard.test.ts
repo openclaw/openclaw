@@ -9,6 +9,12 @@ function nestedCommandSubstitution(inner: string, depth: number): string {
 }
 
 describe("exec control command guard", () => {
+  it("inspects control commands with a home-relative executable", async () => {
+    await expect(
+      detectUnsafeExecControlShellCommand("~/.local/bin/openclaw channels login"),
+    ).resolves.toBe("channel-login");
+  });
+
   it("rejects a control command below deeply nested command substitutions", async () => {
     const command = nestedCommandSubstitution("/approve abc123 allow-once", 5_000);
 

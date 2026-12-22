@@ -9,6 +9,7 @@ import {
   resolveMutableFileOperandSnapshot,
   revalidateApprovedMutableFileOperand,
 } from "../infra/system-run-approval-binding.js";
+import { normalizeSystemRunApprovalPlan } from "../infra/system-run-approval-plan.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -314,6 +315,37 @@ const unsafeRuntimeInvocationCases = [
 ];
 
 describe("hardenApprovedExecutionPaths", () => {
+  it.skipIf(process.platform === "win32")(
+    "rejects shell option expansion before preparing an inline command",
+    async () => {
+      const cwd = createFixtureDir("shell-options-");
+      expect((await shellPlan("bash -o * -c true", cwd)).ok).toBe(false);
+      expect((await shellPlan("bash -o errexit -c true", cwd)).ok).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "revalidates the literal script when two names differ only by a space",
+    async () => {
+      const cwd = createFixtureDir("literal-filename-");
+      writeFiles(cwd, [
+        ["run", "true\n"],
+        ["run ", "true\n"],
+      ]);
+      const argv = ["/bin/sh", "./run "];
+      const prepared = await buildSystemRunApprovalPlan({ command: argv, cwd });
+      requireSuccess(prepared);
+      const snapshot = normalizeSystemRunApprovalPlan(prepared.plan)?.mutableFileOperand;
+      if (!snapshot) {
+        throw new Error("missing script snapshot");
+      }
+      const check = () => revalidateApprovedMutableFileOperand({ snapshot, argv, cwd });
+      expect(await check()).toBe(true);
+      fs.writeFileSync(path.join(cwd, "run "), "false\n");
+      expect(await check()).toBe(false);
+    },
+  );
+
   it.runIf(process.platform !== "win32")("handles approval hardening cases", async () => {
     const tmp = createFixtureDir("openclaw-approval-hardening-");
     const binDir = path.join(tmp, "bin");
