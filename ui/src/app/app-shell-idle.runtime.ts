@@ -160,12 +160,9 @@ export function connectShellIdle(
         }
         seen.add(href);
         const link = document.createElement("link");
-        const entryOnly = key === "chat-session-menu" || key === "sidebar-menus";
-        link.rel = file.endsWith(".css") || entryOnly ? "preload" : "modulepreload";
+        link.rel = file.endsWith(".css") ? "preload" : "modulepreload";
         if (file.endsWith(".css")) {
           link.as = "style";
-        } else if (entryOnly) {
-          link.as = "script";
         }
         link.crossOrigin = "";
         link.fetchPriority = "low";
@@ -194,6 +191,15 @@ export function connectShellIdle(
             links.set(link, finish);
             document.head.append(link);
           }),
+        );
+      }
+      if (key === "chat-next") {
+        loads.push(
+          import("../pages/chat/chat-menu-warmup.ts")
+            .then(({ warmChatMenus }) =>
+              warmChatMenus(context.config.current.openclawIdEnabled === true),
+            )
+            .catch(() => undefined),
         );
       }
       await trackForegroundActivity(Promise.all(loads));

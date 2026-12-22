@@ -10,6 +10,9 @@ import { createShellOwner } from "./app-host-solid.test-support.ts";
 import { connectShellIdle } from "./app-shell-idle.runtime.ts";
 import { patchSettings } from "./settings.ts";
 
+const warmChatMenus = vi.hoisted(() => vi.fn(async (_openClawId: boolean) => {}));
+vi.mock("../pages/chat/chat-menu-warmup.ts", () => ({ warmChatMenus }));
+
 vi.mock("./control-ui-favicon-status.runtime.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./control-ui-favicon-status.runtime.ts")>()),
   connectControlUiFavicon: () => () => {},
@@ -294,7 +297,7 @@ it("keeps declared next interactions as the route's only automatic idle work", a
   expect(fixture.preloadRoute).not.toHaveBeenCalled();
 });
 
-it("warms Chat controls once after the composer is ready, leaving other menus for intent", async () => {
+it("warms Chat controls once after the composer is ready and prioritizes menu dependencies on intent", async () => {
   const fixture = setup("chat");
   fixture.outlet.presentationSettled = true;
   fixture.transcript.ready = true;
@@ -302,8 +305,11 @@ it("warms Chat controls once after the composer is ready, leaving other menus fo
   await idle();
   expect(fetch).not.toHaveBeenCalled();
 
+  expect(warmChatMenus).not.toHaveBeenCalled();
   fixture.paneState.composerReady = true;
   await idle();
+  await vi.dynamicImportSettled();
+  expect(warmChatMenus).toHaveBeenCalledExactlyOnceWith(false);
   const warmed = () => hints().map((link) => new URL(link.href).pathname.split("/").at(-1));
   expect(warmed()).toEqual(["chat-controls-1234abcd.js"]);
   hints()[0]!.dispatchEvent(new Event("load"));
@@ -312,12 +318,13 @@ it("warms Chat controls once after the composer is ready, leaving other menus fo
   hints().forEach((link) => link.dispatchEvent(new Event("load")));
   await idle();
   expect(warmed()).toHaveLength(3);
+  expect(warmChatMenus).toHaveBeenCalledTimes(1);
 
   const trigger = fixture.shell.appendChild(document.createElement("button"));
   trigger.className = "chat-header-session-menu__trigger";
   trigger.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
   await vi.advanceTimersByTimeAsync(0);
-  expect(hints().at(-1)).toMatchObject({ rel: "preload", as: "script" });
+  expect(hints().at(-1)?.rel).toBe("modulepreload");
   expect(warmed().at(-1)).toBe("chat-session-menu-1234abcd.js");
   hints().forEach((link) => link.dispatchEvent(new Event("load")));
   await vi.advanceTimersByTimeAsync(0);
