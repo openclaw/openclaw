@@ -318,14 +318,18 @@ describe("Gateway automation policy", () => {
           },
         );
         client.internal = { ...client.internal, operatorAccessAuthority: null };
-        const { client: admin } = await recoveryFixture(state.stateDir, adminId, {
-          config: cfg,
-          context,
-          sessionKey: "agent:main:command-controller",
-          tokenlessDevice: true,
-          trustedProxyUser: adminEmail,
-          scopes: ["operator.admin"],
-        });
+        const { client: admin, target: adminTarget } = await recoveryFixture(
+          state.stateDir,
+          adminId,
+          {
+            config: cfg,
+            context,
+            sessionKey: "agent:main:command-controller",
+            tokenlessDevice: true,
+            trustedProxyUser: adminEmail,
+            scopes: ["operator.admin"],
+          },
+        );
         admin.internal = { ...admin.internal, operatorAccessAuthority: null };
         using device = {
           ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
@@ -338,11 +342,17 @@ describe("Gateway automation policy", () => {
             {
               ...jobInput,
               enabled: false,
+              sessionKey: adminTarget.sessionKey,
               sessionTarget: `session:${target.sessionKey}`,
               owner: { agentId: "main", accountId: "default", sessionKey: target.sessionKey },
             },
             {
               createdActor: { type: "human", source: "profile", id: profileId },
+              sourceConversation: {
+                sessionKey: target.sessionKey,
+                sessionId: entry.sessionId,
+                lifecycleRevision: entry.lifecycleRevision,
+              },
               scheduledToolPolicy: createAccountCronScheduledToolPolicy({
                 ownerSessionKey: target.sessionKey,
                 ownerAccountId: "default",
@@ -390,6 +400,60 @@ describe("Gateway automation policy", () => {
           );
           rescheduledSource = (await cron.readJob(job.id))?.operatorSource;
           expect(rescheduledSource?.source).toEqual(job.operatorSource?.source);
+          expect((await cron.readJob(job.id))?.sourceConversation).toEqual(job.sourceConversation);
+          const independentSource = {
+            version: 1 as const,
+            kind: "gateway" as const,
+            agentId: "main",
+            sourceRunId: "executable-inputs",
+            snapshot,
+          };
+          const reminder = await cron.add(
+            {
+              ...jobInput,
+              sessionTarget: "main",
+              payload: { kind: "systemEvent", text: "Synthetic reminder" },
+            },
+            { createdActor: job.createdActor, operatorSource: independentSource },
+          );
+          await expect(
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: reminder.id, patch: { name: "Different instructions" } },
+              { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+            ),
+          ).rejects.toThrow("original requester");
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: reminder.id, patch: { name: "Reviewed reminder" } },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          const script = await cron.add(
+            {
+              ...jobInput,
+              payload: { kind: "script", script: "return trigger.state" },
+              state: { triggerState: { instruction: "original" } },
+            },
+            { createdActor: job.createdActor, operatorSource: independentSource },
+          );
+          await expect(
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: script.id, patch: { state: { triggerState: { instruction: "changed" } } } },
+              { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+            ),
+          ).rejects.toThrow("original requester");
+          expect((await cron.readJob(script.id))?.state.triggerState).toEqual(
+            script.state.triggerState,
+          );
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: script.id, patch: { state: { triggerState: { instruction: "reviewed" } } } },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          expect((await cron.readJob(script.id))?.state.triggerState).toEqual({
+            instruction: "reviewed",
+          });
           const eventRegistry = createEmptyPluginRegistry();
           eventRegistry.services.push({
             id: "fixture-events",

@@ -185,11 +185,15 @@ export function resolveCronScriptCopyEditRevision(
 export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronStoredJob) {
   const scriptExecutionChanged =
     resolveCronScriptCopyEditRevision(previous, next) !==
-    resolveCronOperatorExecutionRevision(previous);
+      resolveCronOperatorExecutionRevision(previous) ||
+    ((next.payload.kind === "script" || next.trigger !== undefined) &&
+      !isDeepStrictEqual(previous.state.triggerState, next.state.triggerState));
   return {
     scriptExecutionChanged,
     executionChanged:
-      (next.payload.kind === "agentTurn" && next.name !== previous.name) || scriptExecutionChanged,
+      ((next.payload.kind === "agentTurn" || next.payload.kind === "systemEvent") &&
+        next.name !== previous.name) ||
+      scriptExecutionChanged,
   };
 }
 
@@ -199,6 +203,7 @@ export function reconcileCronOperatorSource(params: {
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
   requestedExecutionRevision?: string;
+  directGatewayCapture?: boolean;
   replacingDeclaration?: boolean;
   defaultAgentId?: string;
 }): void {
@@ -212,6 +217,7 @@ export function reconcileCronOperatorSource(params: {
     params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
       ? params.captured
       : undefined;
+  let acceptedCapture = captured !== undefined;
   const previous = previousJob?.operatorSource;
   if (
     job.requiresOperatorSource &&
@@ -241,6 +247,7 @@ export function reconcileCronOperatorSource(params: {
       executionChanged: resolveCronExecutionChanges(previousJob, job).executionChanged,
       fresh: captured,
     });
+    acceptedCapture = retained.retention !== "original" && retained.operatorSource !== undefined;
     captured = retained.operatorSource;
     source = captured ?? previous.source;
   }
@@ -271,7 +278,17 @@ export function reconcileCronOperatorSource(params: {
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
     }
-    job.operatorSource = { source, executionRevision };
+    const directGatewayCapture =
+      acceptedCapture && params.directGatewayCapture !== undefined
+        ? params.directGatewayCapture
+        : previous && isDeepStrictEqual(source, previous.source)
+          ? previous.directGatewayCapture
+          : undefined;
+    job.operatorSource = {
+      source,
+      executionRevision,
+      ...(job.trigger?.once && directGatewayCapture !== undefined ? { directGatewayCapture } : {}),
+    };
     return;
   }
   if (

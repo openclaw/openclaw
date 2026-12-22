@@ -344,6 +344,13 @@ it.each([false, true])(
           kind: "send",
           profileId: "owner",
           sessionKey: "agent:ops:main",
+          source: {
+            agentId: "ops",
+            sessionId: "test",
+            lifecycleRevision: null,
+            creatorProfileId: "creator",
+            root: "/synthetic",
+          },
         }).recoverySnapshot!
       : operatorRecoverySnapshotFixture("owner", "original", {
           scopes: ["operator.read", "operator.write"],
@@ -415,7 +422,7 @@ it("requires the saved Shared owner lineage for executable redeclarations", asyn
   ).rejects.toThrow("original requester");
   expect(await storedJob(storePath, id)).toEqual(before);
   await add(cron, executable, { operatorSource: capture("original", "b") });
-  expect((await storedJob(storePath, id)).payload).toEqual(executable.payload);
+  expect((await storedJob(storePath, id)).payload).toMatchObject(executable.payload);
 });
 
 it("keeps the first creator across declaration convergence and restart", async () => {

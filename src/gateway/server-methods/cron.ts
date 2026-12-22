@@ -605,6 +605,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
         takingOwnership ||
+        (sealed && executionChanged) ||
         (currentJob.requiresOperatorSource
           ? scriptExecutionChanged
           : creatorScope ||
@@ -674,6 +675,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         if (
           !ownerDeviceAction &&
+          !operatorCapture.usesStandingAuthority &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
         ) {

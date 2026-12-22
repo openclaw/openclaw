@@ -536,6 +536,7 @@ export function planCronJobMutation(
         job: nextJob,
         previousJob,
         captured: options.operatorSource,
+        directGatewayCapture: options.directGatewayCapture,
         requestedExecutionRevision,
         replacingDeclaration: mutation.kind === "add",
         capturedExecutionRevision:
@@ -594,6 +595,7 @@ export function planCronJobMutation(
           reconcileCronOperatorSource({
             job: nextJob,
             captured: recipient,
+            directGatewayCapture: options.directGatewayCapture,
             capturedExecutionRevision: options.operatorSourceExecutionRevision,
             requestedExecutionRevision,
             defaultAgentId,
@@ -616,18 +618,6 @@ export function planCronJobMutation(
           nextJob.enabled = false;
           delete nextJob.state.nextRunAtMs;
         }
-      }
-    }
-    const sealed = nextJob.operatorSource;
-    if (nextJob.trigger?.once && sealed?.source.kind === "gateway") {
-      const prior = previousJob?.operatorSource;
-      if (sealed.source === options.operatorSource && options.directGatewayCapture !== undefined) {
-        sealed.directGatewayCapture = options.directGatewayCapture;
-      } else if (
-        prior?.directGatewayCapture !== undefined &&
-        isDeepStrictEqual(sealed.source, prior.source)
-      ) {
-        sealed.directGatewayCapture = prior.directGatewayCapture;
       }
     }
     if (
