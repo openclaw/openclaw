@@ -196,7 +196,7 @@ it.skipIf(!connection)("retires server captures through supervised migrate and f
           postgres: { ...config.database?.postgres, recoveryCaptures: "server" },
         },
       });
-      const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue();
+      const doctorRun = vi.spyOn(doctor, "runDoctorHealthFlow").mockResolvedValue(undefined);
       const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
       const capture = vi
         .spyOn(updateDatabaseBackup, "createUpdateDatabaseBackup")

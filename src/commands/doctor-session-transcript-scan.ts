@@ -35,7 +35,11 @@ function listDoctorSessionTranscriptTargets(params: DoctorSessionTranscriptScanP
 }
 
 export async function scanDoctorSessionTranscripts(
-  params: DoctorSessionTranscriptScanParams & { title: string; failureLabel: string },
+  params: DoctorSessionTranscriptScanParams & {
+    title: string;
+    failureLabel: string;
+    onWarnings?: (warnings: readonly string[]) => void;
+  },
   visit: (context: {
     reader: ReadOnlySqliteTranscriptReader;
     sessionId: string;
@@ -46,8 +50,11 @@ export async function scanDoctorSessionTranscripts(
 ): Promise<void> {
   const signal = resolveSqliteInspectionSignal();
   signal?.throwIfAborted();
-  const reportError = (message: string, error: unknown) =>
-    note(`${message}: ${formatErrorMessage(error).replace(/\s+/g, " ").trim()}`, params.title);
+  const reportError = (message: string, error: unknown) => {
+    const warning = `${message}: ${formatErrorMessage(error).replace(/\s+/g, " ").trim()}`;
+    note(warning, params.title);
+    params.onWarnings?.([warning]);
+  };
   for (const candidate of listDoctorSessionTranscriptTargets(params)) {
     const scan = params.cleanScanIdentity
       ? beginUpdateDoctorHistoricalScan(candidate.sqlitePath, params.cleanScanIdentity(candidate))

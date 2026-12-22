@@ -24,6 +24,16 @@ Doctor supports these postures:
 
 Use `openclaw doctor --json` for the advisory report as JSON; it exits successfully, so inspect `ok` and `findings`. Use `openclaw doctor --lint --json` when CI should exit nonzero for findings at the selected severity. Use `--fix` when you want Doctor to edit config or state.
 
+### Externally managed repair
+
+When a deployment controller owns `openclaw.json` and the Gateway lifecycle, stop the Gateway and run:
+
+```bash
+openclaw doctor --fix --externally-managed --non-interactive --json
+```
+
+Doctor runs the ordinary repair flow on state and sessions, backing up databases first, but never writes config or installs, stops, or starts a Gateway service. The report lists `applied`, `skipped`, `remaining`, and `advisories`; a nonempty `remaining` exits nonzero. Fix remaining config findings in the deployment source, redeploy, and rerun. This posture rejects `--force`, `--yes`, and `--generate-gateway-token`.
+
 For read-only diagnosis, use `--lint` or bare `--json`. Ordinary `doctor`, including `doctor --non-interactive`, can copy legacy config and migrate state even without `--fix`. `--non-interactive` suppresses prompts, not writes.
 
 ### Exit codes

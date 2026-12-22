@@ -4,7 +4,10 @@ import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pe
 import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import { scrubDoctorErrorMessage } from "./doctor-error-message.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
-import { recordDoctorHealthWarnings } from "./doctor-health-contribution.js";
+import {
+  recordDoctorHealthWarnings,
+  reportDoctorHealthFinding,
+} from "./doctor-health-contribution.js";
 
 async function planGatewayAuthRepair(ctx: DoctorHealthFlowContext) {
   if (!ctx.sourceConfigValid) {
@@ -22,7 +25,7 @@ async function planGatewayAuthRepair(ctx: DoctorHealthFlowContext) {
     defaults: ctx.cfg.secrets?.defaults,
   }).ref;
   let action: "regenerate-store-token" | "configure-token" | "confirm-configure-token" | undefined;
-  if (finding?.path === "gateway.auth.token") {
+  if (finding?.path === "gateway.auth.token" && ctx.options.externallyManaged !== true) {
     if (gatewayTokenRef) {
       action =
         gatewayTokenRef.source === "store" &&
@@ -75,7 +78,8 @@ export async function runGatewayAuthHealth(ctx: DoctorHealthFlowContext): Promis
   if (!plan) {
     return;
   }
-  const { finding, gatewayTokenRef, action } = plan;
+  const { gatewayTokenRef, action } = plan;
+  let { finding } = plan;
   if (!finding) {
     if (gatewayTokenRef && ctx.options.generateGatewayToken === true) {
       note(
@@ -85,7 +89,21 @@ export async function runGatewayAuthHealth(ctx: DoctorHealthFlowContext): Promis
     }
     return;
   }
+  if (ctx.options.externallyManaged === true) {
+    finding = {
+      ...finding,
+      fixHint:
+        (finding.path === "gateway.auth.password"
+          ? "Replace or remove the optional password in the deployment source or its secret owner; keep trusted-proxy authentication configured."
+          : "Restore a valid Gateway credential in the deployment source or its secret owner.") +
+        " Then redeploy/restart through its supervisor and rerun this externally managed repair.",
+    };
+  }
   note([finding.message, finding.fixHint].filter(Boolean).join("\n"), "Gateway auth");
+  if (ctx.options.externallyManaged === true) {
+    reportDoctorHealthFinding(ctx, finding);
+    return;
+  }
   if (finding.path !== "gateway.auth.token") {
     recordDoctorHealthWarnings(ctx, [finding]);
     return;
