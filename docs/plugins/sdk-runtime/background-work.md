@@ -592,6 +592,12 @@ closes. This does not sandbox trusted in-process plugin code.
     launches or worktree writes, while accepted work retains its cleanup and
     completion responsibilities.
 
+    **Reading.** With Gateway roles enabled, a local plugin's background
+    `getSessionMessages(...)` calls can read background sessions created by that same
+    plugin. This does not grant access to people's chats or other plugins'
+    sessions. Calls inside a Gateway request keep the requester's session
+    permissions. Bundled and trusted official plugins keep their existing access.
+
     `promptMode: "minimal"` selects the bounded subagent prompt instead of the full conversation prompt. The plugin runtime exposes only this mode; omission keeps the full prompt. Use `disableTools: true` as well when the run must have an exact empty tool surface.
 
     `completionDelivery: "current-requester"` is default-off and is only available while a `before_dispatch` hook is handling an authenticated inbound request. OpenClaw captures the resolved requester session and delivery route before invoking the plugin, then delivers the subagent completion through the normal announce path. Plugins cannot provide or override requester lineage or destination fields. Calls outside that requester-bound hook context are rejected.
