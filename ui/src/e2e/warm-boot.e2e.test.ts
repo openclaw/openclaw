@@ -30,6 +30,7 @@ const reloadProfiles = [
   "short-tail",
   "imported",
   "offline",
+  "offline-no-grouping",
 ];
 
 async function expectOwnMessageAlignment(page: Page): Promise<void> {
@@ -47,6 +48,7 @@ async function expectOwnMessageAlignment(page: Page): Promise<void> {
 type SidebarRecord = {
   model: {
     entries: string[];
+    grouping?: string;
     sections: {
       id: string;
       rows: { key: string; label: string }[];
@@ -58,7 +60,9 @@ type SidebarRecord = {
   };
 };
 
-async function snapshotStorage(operation: "check" | "legacy" | "coding" | SidebarRecord[]) {
+async function snapshotStorage(
+  operation: "check" | "legacy" | "coding" | "coding-no-grouping" | SidebarRecord[],
+) {
   const name = "openclaw-chat-snapshots";
   const result = <T>(request: IDBRequest<T>, blockedMessage?: string) =>
     new Promise<T>((resolve, reject) => {
@@ -90,9 +94,10 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
   }
   const database = await result(open);
   try {
+    const coding = operation === "coding" || operation === "coding-no-grouping";
     const transaction = database.transaction(
       operation === "check" ? ["sidebarSnapshots", "snapshots"] : "sidebarSnapshots",
-      restoring || operation === "coding" ? "readwrite" : "readonly",
+      restoring || coding ? "readwrite" : "readonly",
     );
     const complete = new Promise<void>((resolve, reject) => {
       transaction.addEventListener("complete", () => resolve());
@@ -101,7 +106,7 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
       );
     });
     const store = transaction.objectStore("sidebarSnapshots");
-    if (operation === "coding") {
+    if (coding) {
       const records = await result<SidebarRecord[]>(store.getAll());
       let changed = false;
       for (const { model } of records) {
@@ -127,6 +132,9 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
           visibleRowCount: 0,
           collapsedVisibleRowCount: rows.length,
         });
+        if (operation === "coding-no-grouping") {
+          delete model.grouping;
+        }
         model.collapsedSections.push("work");
         changed = true;
       }
@@ -711,7 +719,7 @@ suite.define(() => {
             }
           });
         }
-        if (profile === "offline" || profile === "matching") {
+        if (profile.startsWith("offline") || profile === "matching") {
           await page.route("**/control-ui-config.json", (route) => route.abort());
           await page.addInitScript(() => {
             const names: string[] = [];
@@ -730,12 +738,12 @@ suite.define(() => {
             }).observe(document, { subtree: true, childList: true, attributes: true });
           });
         }
-        if (profile === "offline") {
+        if (profile.startsWith("offline")) {
           await gateway.setOnline(false);
           await page.evaluate<
             Awaited<ReturnType<typeof snapshotStorage>>,
             Parameters<typeof snapshotStorage>[0]
-          >(snapshotStorage, "coding");
+          >(snapshotStorage, profile === "offline" ? "coding" : "coding-no-grouping");
           await page.evaluate(() =>
             localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
           );
@@ -765,7 +773,7 @@ suite.define(() => {
           await last.waitFor({ state: "detached" });
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          await capture("warm-offline-before-socket.png");
+          await capture(`warm-${profile}-before-socket.png`);
           return;
         }
         if (profile === "matching") {

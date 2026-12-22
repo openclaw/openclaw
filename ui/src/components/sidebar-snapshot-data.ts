@@ -285,12 +285,16 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
     (id) => id !== "work" && (renderHeader || id !== "ungrouped"),
   );
   const collapsed = collapsedSections.includes("ungrouped");
-  const { initialLimit } = sidebarSessionPagination(model.grouping ?? "category", "ungrouped");
+  const grouping = model.grouping ?? "category";
+  const { initialLimit } = sidebarSessionPagination(grouping, "ungrouped");
+  const retainedLimit = (section: StoredSidebar["sections"][number]) => {
+    const last = section.rows[section.visibleRowCount - 1];
+    return last ? Math.max(section.visibleLimit, rows.indexOf(last) + 1) : section.visibleLimit;
+  };
   const visibleLimit = Math.max(
     initialLimit,
-    other?.visibleLimit ?? 0,
-    work.visibleLimit,
-    work.visibleRowCount + (other?.visibleRowCount ?? 0),
+    other ? retainedLimit(other) : 0,
+    retainedLimit(work),
   );
   const merged: SnapshotSection = {
     id: "ungrouped",
@@ -313,7 +317,7 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
     const next = sections.findIndex(({ id }) => following.has(id));
     sections.splice(next < 0 ? sections.length : next, 0, merged);
   }
-  return { ...model, sections, collapsedSections };
+  return { ...model, grouping, sections, collapsedSections };
 }
 
 export function removeSidebarSnapshotSession(

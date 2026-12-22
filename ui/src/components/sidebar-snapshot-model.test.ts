@@ -470,19 +470,28 @@ it("drops collapse state for Other only when its last peer disappears", () => {
   ).toEqual(["ungrouped", "online"]);
 });
 
-it("retains an expanded legacy window until explicit collapse", () => {
-  const chats = Array.from({ length: 16 }, (_, i) => `agent:main:retained-${i}`);
-  const saved = parse({
-    sections: [legacySection("ungrouped", chats), legacySection("work", ["agent:main:repo"])],
-    collapsedSections: ["work"],
-  });
-  if (!saved) {
-    throw new Error("Missing mixed snapshot");
-  }
-  const nav = restoreSnapshotNavigation(saved);
-  const route = markSidebarRoute(null, null);
-  const page = (limit?: number) =>
-    pageSnapshotNavigation(nav, route, limit, false).sections[0]?.rows;
-  expect(page()?.map((row) => row.key)).toEqual(chats);
-  expect(page(15)).toHaveLength(15);
-});
+it.each([false, true])(
+  "retains visible chats until explicit collapse (newer work chat: %s)",
+  (newer) => {
+    const chats = Array.from({ length: 16 }, (_, i) => `agent:main:retained-${i}`);
+    const repo = "agent:main:repo";
+    const roster = captureRoster([
+      ...chats.map((key, i) => ({ key, kind: "direct" as const, updatedAt: 100 - i })),
+      { key: repo, kind: "direct", updatedAt: newer ? 200 : 1 },
+    ]);
+    const saved = parse({
+      roster,
+      sections: [legacySection("ungrouped", chats), legacySection("work", [repo])],
+      collapsedSections: ["work"],
+    });
+    if (!saved) {
+      throw new Error("Missing mixed snapshot");
+    }
+    const nav = restoreSnapshotNavigation(saved);
+    const route = markSidebarRoute(null, null);
+    const page = (limit?: number) =>
+      pageSnapshotNavigation(nav, route, limit, false).sections[0]?.rows;
+    expect(page()?.map((row) => row.key)).toEqual(newer ? [repo, ...chats] : chats);
+    expect(page(15)).toHaveLength(15);
+  },
+);
