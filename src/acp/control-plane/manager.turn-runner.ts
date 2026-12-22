@@ -1,18 +1,12 @@
 import type { AcpRuntime, AcpRuntimeHandle } from "@openclaw/acp-core/runtime/types";
-import { parseModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
-import {
-  assertOperatorModelAllowed,
-  bindOperatorModelExecution,
-  readAdmittedRunOperatorAuthority,
-  resolveAdmittedRunActiveAssertion,
-} from "../../agents/admitted-run-context.js";
-import { normalizeModelRef } from "../../agents/model-ref-shared.js";
+import { resolveAdmittedRunActiveAssertion } from "../../agents/admitted-run-context.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { logVerbose } from "../../globals.js";
-import { getProcessGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { SessionControllerProducer } from "../../sessions/session-controller.producer-custody.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { recordSessionHumanDirectMessage } from "../../sessions/session-state-events.js";
 import { recordSubagentTerminalState } from "../../sessions/subagent-terminal-state.js";
 import { AcpRuntimeError, formatAcpErrorChain, toAcpRuntimeError } from "../runtime/errors.js";
@@ -30,6 +24,7 @@ import { applyManagerRuntimeControls } from "./manager.runtime-controls.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
 import { prepareFreshManagerRuntimeHandleRetry } from "./manager.runtime-resume-state.js";
+import { createAcpTurnModelAuthority } from "./manager.turn-model.js";
 import { consumeAcpTurnStream, createAcpTurnProgressReporter } from "./manager.turn-stream.js";
 import {
   ACP_TURN_TIMEOUT_DETAIL_CODE,
@@ -84,19 +79,7 @@ export async function runManagerTurn(params: {
     }
     throw error;
   };
-  const operatorAuthority = readAdmittedRunOperatorAuthority(input.admittedRunContext);
-  const manifestPlugins = getProcessGatewayPluginMetadataSnapshot() ?? [];
-  const resolveModelRef = (model: string | undefined) => {
-    const ref = model ? parseModelCatalogRef(model) : undefined;
-    return ref
-      ? normalizeModelRef(ref.provider, ref.modelId, {
-          allowPluginNormalization: false,
-          manifestPlugins,
-        })
-      : undefined;
-  };
-  const assertModelAllowed = (model: string | undefined) =>
-    assertOperatorModelAllowed(operatorAuthority, resolveModelRef(model));
+  const { assertModelAllowed, bindModelExecution } = createAcpTurnModelAuthority(input);
   if (input.admittedRunContext.operationalRunInstance.runId !== input.requestId) {
     throw new Error("ACP operational run instance disagrees with the admitted request");
   }
@@ -341,9 +324,10 @@ export async function runManagerTurn(params: {
             let sawTurnOutput = false;
             let retryFreshHandle = false;
             let skipPostTurnCleanup = false;
-            let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
+            let modelExecution: ReturnType<typeof bindModelExecution>;
             const onModelRevoked = () => abortController.abort(modelExecution?.signal.reason);
             let onTurnAborted: (() => void) | undefined;
+            let watchdogAttempt: SessionControllerWatchdogAttempt | undefined;
             try {
               // Failed setup still belongs to the runtime selected before ensure yielded.
               runtimeLocator = {
@@ -409,10 +393,7 @@ export async function runManagerTurn(params: {
                 });
               }
 
-              modelExecution = bindOperatorModelExecution(
-                operatorAuthority,
-                resolveModelRef(appliedModel),
-              );
+              modelExecution = bindModelExecution(appliedModel);
               modelExecution?.signal.addEventListener("abort", onModelRevoked, { once: true });
               modelExecution?.assertCurrent();
 
@@ -457,7 +438,18 @@ export async function runManagerTurn(params: {
               };
               signal.addEventListener("abort", onTurnAborted, { once: true });
               const eventGate = { open: true };
-              const reportProgress = createAcpTurnProgressReporter(operation?.watchdog, signal);
+              watchdogAttempt =
+                operation && !signal.aborted
+                  ? operation.watchdog.attachAttempt({
+                      assertCurrent: () => {
+                        assertActorCurrent();
+                        signal.throwIfAborted();
+                        modelExecution?.assertCurrent();
+                        assertSessionControllerOperation(operation);
+                      },
+                    })
+                  : undefined;
+              const reportProgress = createAcpTurnProgressReporter(watchdogAttempt, signal);
               const turnPromise = consumeAcpTurnStream({
                 runtime,
                 source: composeSessionSourceAssertion([assertSignalAdmission], (assertSource) => {
@@ -644,6 +636,7 @@ export async function runManagerTurn(params: {
               }
               break;
             } finally {
+              watchdogAttempt?.close();
               if (onTurnAborted) {
                 signal.removeEventListener("abort", onTurnAborted);
               }
