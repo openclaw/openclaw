@@ -14,7 +14,10 @@ import { telegramSetupDmPolicy } from "./setup-surface.helpers.js";
 import { telegramSetupWizard } from "./setup-surface.js";
 import { resolveTelegramToken } from "./token.js";
 
-vi.mock("./probe.js", () => ({ probeTelegram: vi.fn() }));
+vi.mock(import("./probe.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  probeTelegram: vi.fn(),
+}));
 
 async function setupBot(...textValues: string[]) {
   const { prompter } = createQueuedWizardPrompter({ textValues });
@@ -46,7 +49,7 @@ describe("Telegram setup", () => {
     const { token, prompter } = await setupBot("bot-secret");
     expect(token).toBe("bot-secret");
     expect(prompter.note).toHaveBeenCalledWith(
-      expect.stringContaining("offline"),
+      expect.stringMatching(/offline\.\nDocs: .*docs\.openclaw\.ai\/cli\/channels/),
       "Telegram connection",
     );
   });
