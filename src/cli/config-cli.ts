@@ -31,6 +31,7 @@ import type {
   ConfigUnsetOptions,
 } from "./config-cli-input.js";
 import { getAtPath, isConfigSchemaPath, parseConfigSetPath } from "./config-cli-path.js";
+import { resolveStoredAgentsEntryKey } from "./config-cli-roster.js";
 import { isConfigMachineOutput, isConfigSetJsonParseOnly } from "./config-output-mode.js";
 import type { ConfigSetOptions } from "./config-set-input.js";
 import { formatCliJsonFailure } from "./failure-output.js";
@@ -230,7 +231,7 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
     const redacted = redactConfigObject(snapshot.config, uiHints);
-    const res = getAtPath(redacted, parsedPath);
+    const res = getAtPath(redacted, resolveStoredAgentsEntryKey(redacted, parsedPath));
     if (res.outOfRange) {
       const { offset, index, length } = res.outOfRange;
       const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
