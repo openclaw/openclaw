@@ -29,19 +29,22 @@ import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disc
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import {
   activeReplyRunId,
+  createPromptRun,
   cumulativeSentText,
-  ownedRunId,
   type AcpAgentWaitResult,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
   type AcpSessionMessageSubscription,
 } from "./translator.prompt-state.js";
-import { requestChatHistory, type GatewayChatContentBlock } from "./translator.replay.js";
+import {
+  readYieldHistory,
+  requestChatHistory,
+  type GatewayChatContentBlock,
+} from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import {
   pendingYieldDecision,
-  readYieldHistory,
   recordYieldedChildren,
   takeYieldSuccessor,
 } from "./translator.yield.js";
@@ -147,17 +150,17 @@ export class AcpTranslatorPromptStream {
       if (!pending.disconnectContext) {
         continue;
       }
-      const runId = ownedRunId(pending);
+      const owner = pending.run;
       const stillOwns = (observedRunId: string) =>
-        observedRunId === runId &&
-        ownedRunId(pending) === runId &&
+        pending.run === owner &&
+        owner.routes.get(observedRunId) === "reply" &&
         this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
       const previous = pending.textLengthBeforeTool;
       const missingTools = new Map(pending.toolCalls);
       const readSnapshot = (resume: boolean) =>
         requestChatHistory<{ inFlightRun?: InFlightRunSnapshot }>(this.gateway, {
           sessionKey: pending.sessionKey,
-          ...(resume ? { resumeToolEventsForRun: runId } : {}),
+          ...(resume ? { resumeToolEventsForRun: owner.runId } : {}),
           limit: 1,
         });
       const snapshot = Promise.resolve(this.ensureMessageSubscription(pending.messageSubscription))
@@ -242,14 +245,14 @@ export class AcpTranslatorPromptStream {
       evt.event === "session.message" ||
       (evt.event === "chat" && asRecord(evt.payload).state === "final")
     ) {
-      const { sessionKey, message, state, runId } = asRecord(evt.payload);
+      const { sessionKey, message, runId } = asRecord(evt.payload);
       for (const pending of this.pendingPrompts.values()) {
         if (!pending.yieldWait || pending.sessionKey !== sessionKey) {
           continue;
         }
         if (evt.event === "session.message") {
           await pending.yieldWait(message);
-        } else if (state === "final" && runId !== activeReplyRunId(pending)) {
+        } else if (typeof runId !== "string" || pending.run.routes.get(runId) !== "reply") {
           await pending.yieldWait();
         }
       }
@@ -303,7 +306,7 @@ export class AcpTranslatorPromptStream {
 
       const pending = this.findPendingBySessionKey(sessionKey, runId, state);
       const stoppedYield = pending?.yieldWait && (state === "aborted" || state === "error");
-      if (!pending || ((pending.replyRunId || pending.yieldWait) && !stoppedYield)) {
+      if (!pending || ((pending.reply || pending.yieldWait) && !stoppedYield)) {
         return;
       }
 
@@ -526,6 +529,7 @@ export class AcpTranslatorPromptStream {
           sessionKey: session.sessionKey,
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
+          run: createPromptRun(runId),
           confirmAcceptance: () => {
             pending.sendAccepted = true;
             pending.confirmAcceptance = undefined;
@@ -777,7 +781,7 @@ export class AcpTranslatorPromptStream {
       return;
     }
 
-    const activePrompt = pending?.idempotencyKey === scopedRunId ? pending : undefined;
+    const activePrompt = this.getPendingPrompt(session.sessionId, scopedRunId);
     this.sessionStore.cancelActiveRun(session.sessionId, scopedRunId);
     if (activePrompt && this.claimPendingPrompt(activePrompt)) {
       activePrompt.resolve({ stopReason: "cancelled" });
@@ -785,7 +789,7 @@ export class AcpTranslatorPromptStream {
 
     await this.disconnects.abortGatewayRun(
       activePrompt?.sessionKey ?? session.sessionKey,
-      activePrompt ? ownedRunId(activePrompt) : scopedRunId,
+      activePrompt?.run.runId ?? scopedRunId,
       abortTimeoutMs,
     );
     await Promise.all(closingAdmissions);
@@ -813,7 +817,7 @@ export class AcpTranslatorPromptStream {
     if (this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending) {
       return false;
     }
-    this.agentEvents.clearApprovalRelaysForPrompt(pending.sessionId, pending.idempotencyKey);
+    this.agentEvents.clearApprovalRelaysForPrompt(pending);
     this.pendingPrompts.delete(pending.sessionId);
     if (this.messageSubscriptions.get(pending.sessionId) !== pending.messageSubscription) {
       void this.unsubscribeSessionMessages(pending.messageSubscription);
@@ -948,12 +952,12 @@ export class AcpTranslatorPromptStream {
     const noReply =
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
-    const toolOwner = ownedRunId(pending);
+    const toolOwner = pending.run;
     let explicitYield: boolean | undefined;
     let sawCompletion = false;
     const reply = await recoverTerminalReply({
       runId: activeReplyRunId(pending),
-      ...(pending.replyRunId ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
+      ...(pending.reply ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
       scope: { sessionKey: pending.sessionKey },
       result: noReply && recoverTools ? { ...result, terminalReply: undefined } : result,
       request: (method, params, requestSignal) =>
@@ -1047,7 +1051,7 @@ export class AcpTranslatorPromptStream {
       for (const { data } of events.toSorted((a, b) => a.order - b.order)) {
         if (
           this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) !== pending ||
-          ownedRunId(pending) !== toolOwner
+          pending.run !== toolOwner
         ) {
           break;
         }
@@ -1060,7 +1064,7 @@ export class AcpTranslatorPromptStream {
         await this.agentEvents.handleAgentEvent(
           {
             sessionKey: pending.sessionKey,
-            runId: toolOwner,
+            runId: toolOwner.runId,
             stream: "tool",
             data,
           },
@@ -1111,11 +1115,16 @@ export class AcpTranslatorPromptStream {
     finishWithoutChildren?: () => Promise<void>,
     recoveredParent?: AcpAgentWaitResult,
   ): Promise<void> {
-    if (pending.replyRunId && !pending.yieldedChildren) {
+    if (pending.reply && !pending.yieldedChildren) {
       return finishWithoutChildren?.();
     }
     const children = pending.yieldedChildren ?? new Map<string, string>();
-    const current = activeReplyRunId(pending);
+    const current = pending.run.runId;
+    const yieldedBy = finishWithoutChildren ? current : pending.run.yieldedBy;
+    if (finishWithoutChildren && pending.run.yieldedBy) {
+      // A new explicit yield supersedes the previous parent's abort route.
+      pending.run = createPromptRun(current);
+    }
     const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
     const withReadLock = createAsyncLock();
     const active = () =>
@@ -1127,6 +1136,7 @@ export class AcpTranslatorPromptStream {
         return false;
       }
       pending.yieldWait = undefined;
+      pending.run = createPromptRun(runId, yieldedBy);
       pending.sentText = undefined;
       pending.retainedTextAfterReset = undefined;
       pending.liveTextInterval = undefined;
@@ -1162,8 +1172,7 @@ export class AcpTranslatorPromptStream {
             return;
           }
           if (finishWithoutChildren) {
-            recordYieldedChildren(children, current, messages);
-            pending.yieldOwnerRunId = current;
+            recordYieldedChildren(children, pending.run, messages);
           }
           if (!children.size) {
             pending.yieldWait = undefined;
@@ -1200,11 +1209,14 @@ export class AcpTranslatorPromptStream {
   }
 
   private async followReplyRun(pending: AcpPendingPrompt, runId: string): Promise<void> {
-    pending.replyRunId = runId;
+    // Reconnect can replace a waiter for the same run. Only the new poll
+    // may finish this prompt, including when the previous request rejects.
+    const reply = { runId };
+    pending.reply = reply;
     pending.disconnectContext = undefined;
     const signal = this.sessionStore.getSession(pending.sessionId)?.abortController?.signal;
     const active = () =>
-      activeReplyRunId(pending) === runId &&
+      pending.reply === reply &&
       !pending.disconnectContext &&
       this.getPendingPrompt(pending.sessionId, pending.idempotencyKey) === pending;
     try {
@@ -1348,21 +1360,21 @@ export class AcpTranslatorPromptStream {
       if (pending.sessionKey !== sessionKey) {
         continue;
       }
-      if (state === "aborted" && runId && pending.yieldWait && pending.yieldOwnerRunId === runId) {
-        return pending;
-      }
-      if (runId ? ownedRunId(pending) !== runId : pending.yieldedChildren || pending.yieldWait) {
+      if (!runId) {
+        if (!pending.yieldedChildren && !pending.yieldWait) {
+          return pending;
+        }
         continue;
       }
-      return pending;
+      const route = pending.run.routes.get(runId);
+      if (route === "reply" || (route === "abort" && pending.yieldWait && state === "aborted")) {
+        return pending;
+      }
     }
     if (runId) {
       for (const pending of this.pendingPrompts.values()) {
-        if (pending.yieldedChildren || pending.idempotencyKey !== runId) {
+        if (pending.yieldedChildren || !pending.run.routes.has(runId)) {
           continue;
-        }
-        if (pending.sessionKey === sessionKey) {
-          return pending;
         }
         this.log(`session key reconciled: ${pending.sessionKey} -> ${sessionKey}`);
         pending.sessionKey = sessionKey;

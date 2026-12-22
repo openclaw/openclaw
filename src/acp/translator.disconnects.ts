@@ -182,6 +182,7 @@ export class AcpTranslatorDisconnects {
         }
       }
       let result: AcpAgentWaitResult | undefined;
+      const reply = pending.reply;
       const waitRunId = activeReplyRunId(pending);
       try {
         result = await this.gateway.request(
@@ -198,8 +199,8 @@ export class AcpTranslatorDisconnects {
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
       if (
-        !currentPending ||
-        activeReplyRunId(currentPending) !== waitRunId ||
+        currentPending !== pending ||
+        currentPending.reply !== reply ||
         currentPending.disconnectContext !== disconnectContext
       ) {
         continue;
@@ -225,8 +226,8 @@ export class AcpTranslatorDisconnects {
         await currentPending.yieldWait();
         continue;
       }
-      if (result && currentPending.replyRunId && !currentPending.yieldWait) {
-        this.followReplyRun(currentPending, currentPending.replyRunId);
+      if (result && reply && !currentPending.yieldWait) {
+        this.followReplyRun(currentPending, reply.runId);
         continue;
       }
       if (subscriptionError) {

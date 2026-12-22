@@ -1,10 +1,9 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeAcceptedSessionSpawnResult } from "../agents/accepted-session-spawn.js";
-import type { GatewayClient } from "../gateway/client.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { messageSubagentCompletions } from "../shared/subagent-completion.js";
-import { requestChatHistory } from "./translator.replay.js";
+import type { AcpPendingPrompt } from "./translator.prompt-state.js";
 
 type YieldedChildren = Map<string, string>;
 
@@ -61,12 +60,15 @@ export function pendingYieldDecision(
 
 export function recordYieldedChildren(
   children: YieldedChildren,
-  runId: string,
+  run: AcpPendingPrompt["run"],
   messages: unknown[],
 ) {
   for (const entry of messages) {
     const message = asRecord(entry);
-    if (asRecord(message["__openclaw"]).runId !== runId) {
+    const parent = asRecord(message["__openclaw"]).runId;
+    // History follows the same route as live events. The previous parent's
+    // abort route cannot supply spawns for the new reply.
+    if (typeof parent !== "string" || run.routes.get(parent) !== "reply") {
       continue;
     }
     const result = toolResult(message);
@@ -99,58 +101,4 @@ export function takeYieldSuccessor(children: YieldedChildren, entry: unknown): s
     }
   }
   return matched ? metadata.runId : undefined;
-}
-
-type HistoryPage = {
-  messages?: unknown[];
-  sessionId?: string;
-  hasMore?: boolean;
-  nextOffset?: number;
-};
-
-export async function readYieldHistory(
-  gateway: GatewayClient,
-  sessionKey: string,
-  originalId: string,
-  signal?: AbortSignal,
-) {
-  const pages: unknown[][] = [];
-  let offset: number | undefined;
-  let sessionId: string | undefined;
-  for (let i = 0; i < 10; i++) {
-    const page = await requestChatHistory<HistoryPage>(
-      gateway,
-      {
-        sessionKey,
-        limit: 200,
-        ...(offset === undefined ? {} : { offset }),
-      },
-      signal,
-    );
-    if (sessionId && sessionId !== page.sessionId) {
-      throw new Error("Session changed during yield recovery");
-    }
-    sessionId = page.sessionId;
-    const messages = page.messages ?? [];
-    const start = messages.findIndex((row) => {
-      const message = asRecord(row);
-      return (
-        message.role === "user" &&
-        asRecord(message["__openclaw"]).idempotencyKey === originalId + ":user"
-      );
-    });
-    pages.unshift(messages.slice(start + 1));
-    if (start >= 0 || !page.hasMore) {
-      return pages.flat();
-    }
-    if (
-      typeof page.nextOffset !== "number" ||
-      !Number.isSafeInteger(page.nextOffset) ||
-      page.nextOffset <= (offset ?? 0)
-    ) {
-      break;
-    }
-    offset = page.nextOffset;
-  }
-  throw new Error("Incomplete history during yield recovery");
 }

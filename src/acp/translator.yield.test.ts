@@ -107,38 +107,45 @@ it("keeps the full continuation answer when it starts like the previous run's na
   expect(messageChunks(h.sessionUpdate)).toEqual(["Checking", "Checking is done."]);
 });
 
-it("follows only the yielded prompt's children across a second yield and one missed receipt", async () => {
-  const messages: unknown[] = [];
-  const waits: unknown[] = [];
-  const { active, chat, event, sessionUpdate } = createPromptScenario({
-    request: (method, params) => {
-      if (method === "chat.history") {
-        return { messages };
-      }
-      if (method === "agent.wait") {
-        waits.push(params?.runId);
-        return { status: "ok", yielded: params?.runId === "first" };
-      }
-      return {};
-    },
-  });
-  const { runId, result, settlement } = await active();
-  messages.push(spawn(runId, "a"), spawn(runId, "b"));
-  await chat(runId, { yielded: true });
-  await event("agent", { stream: "lifecycle", data: { phase: "start" }, runId: "unrelated" });
-  await event("session.message", { message: completion("other", "c") });
-  await chat("unrelated", { message: answer("unrelated", "unrelated") });
-  expect(settlement).not.toHaveBeenCalled();
-  expect(waits).toEqual([]);
-  const receipt = completion("first", "a");
-  messages.push(receipt, completion("second", "b"), answer("second", "A=20100 B=29"));
-  await event("session.message", { message: receipt });
-  await event("session.message", { message: receipt });
-  await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
-  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-  expect(waits).toEqual(["first", "second"]);
-  expect(messageChunks(sessionUpdate)).toEqual(["A=20100 B=29"]);
-});
+it.each(["session.message", "chat.final"])(
+  "follows only the yielded prompt's children across a second yield after %s",
+  async (wake) => {
+    const messages: unknown[] = [];
+    const waits: unknown[] = [];
+    const { active, chat, event, sessionUpdate } = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history") {
+          return { messages };
+        }
+        if (method === "agent.wait") {
+          waits.push(params?.runId);
+          return { status: "ok", yielded: params?.runId === "first" };
+        }
+        return {};
+      },
+    });
+    const { runId, result, settlement } = await active();
+    messages.push(spawn(runId, "a"), spawn(runId, "b"));
+    await chat(runId, { yielded: true });
+    await event("agent", { stream: "lifecycle", data: { phase: "start" }, runId: "unrelated" });
+    await event("session.message", { message: completion("other", "c") });
+    await chat("unrelated", { message: answer("unrelated", "unrelated") });
+    expect(settlement).not.toHaveBeenCalled();
+    expect(waits).toEqual([]);
+    const receipt = completion("first", "a");
+    messages.push(receipt, completion("second", "b"), answer("second", "A=20100 B=29"));
+    if (wake === "chat.final") {
+      await chat("first", { message: receipt });
+    } else {
+      await event("session.message", { message: receipt });
+      await event("session.message", { message: receipt });
+    }
+    await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(waits).toEqual(["first", "second"]);
+    expect(messageChunks(sessionUpdate)).toEqual(["A=20100 B=29"]);
+  },
+);
 
 function pendingYield(child: string, overrides: Record<string, unknown> = {}) {
   const details = {
@@ -305,22 +312,27 @@ it.each([true, false])(
   },
 );
 
-it("ignores a rejected predecessor wait after reconnect adopts a successor", async () => {
+it.each(["early", "late"])("ignores a stale wait when reconnect resumes %s", async (target) => {
   const messages: unknown[] = [];
   const predecessor = createDeferred<never>();
   const successor = createDeferred<Record<string, unknown>>();
   const following = createDeferred();
+  let polls = 0;
   const h = createPromptScenario({
     request: (method, params) => {
       if (method === "chat.history") {
         return { messages };
       }
       if (method === "agent.wait") {
-        if (params?.runId === "late") {
+        if (params?.timeoutMs === 0) {
+          return target === "early" ? { status: "pending" } : { status: "ok", yielded: true };
+        }
+        if (++polls === 2) {
+          expect(params?.runId).toBe(target);
           following.resolve();
           return successor.promise;
         }
-        return params?.timeoutMs === 0 ? { status: "ok", yielded: true } : predecessor.promise;
+        return predecessor.promise;
       }
       return {};
     },
@@ -332,13 +344,15 @@ it("ignores a rejected predecessor wait after reconnect adopts a successor", asy
   messages.push(early);
   await h.event("session.message", { message: early });
   h.agent.handleGatewayDisconnect("closed");
-  messages.push(completion("late", "b"));
+  if (target === "late") {
+    messages.push(completion("late", "b"));
+  }
   h.agent.handleGatewayReconnect();
   await following.promise;
   predecessor.reject(new Error("old wait failed"));
   await nextEventLoopTurn();
   expect(settlement).not.toHaveBeenCalled();
-  messages.push(answer("late", "done"));
+  messages.push(answer(target, "done"));
   successor.resolve({ status: "ok" });
   await expect(result).resolves.toEqual({ stopReason: "end_turn" });
   expect(messageChunks(h.sessionUpdate)).toEqual(["done"]);
@@ -488,32 +502,44 @@ it("ignores the predecessor's reconnect result after its successor starts", asyn
   await expect(result).resolves.toEqual({ stopReason: "end_turn" });
 });
 
-it("recovers a paged spawn receipt and waits through queue admission", async () => {
-  const messages: unknown[] = [];
-  let polls = 0;
-  const h = createPromptScenario({
-    request: (method, params) => {
-      if (method === "chat.history") {
-        return params?.offset === 1
-          ? { messages }
-          : { messages: [completion("resume", "a")], hasMore: true, nextOffset: 1 };
-      }
-      if (method === "agent.wait") {
-        if (++polls === 1) {
-          return { status: "pending" };
+it.each(["offset", "cursor"])(
+  "recovers a paged spawn by %s and waits through queue admission",
+  async (paging) => {
+    const messages: unknown[] = [];
+    let polls = 0;
+    const h = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history") {
+          if (params?.offset === 1 || params?.cursor === "previous") {
+            return { messages };
+          }
+          if (polls) {
+            return { messages };
+          }
+          return {
+            messages: [completion("resume", "a")],
+            ...(paging === "cursor"
+              ? { olderCursor: "previous" }
+              : { hasMore: true, nextOffset: 1 }),
+          };
         }
-        messages.push(answer("resume", "finished"));
-        return { status: "ok" };
-      }
-      return {};
-    },
-  });
-  const { runId, result } = await h.active();
-  messages.push(spawn(runId, "a"));
-  await h.chat(runId, { yielded: true });
-  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
-  expect(polls).toBe(2);
-});
+        if (method === "agent.wait") {
+          if (++polls === 1) {
+            return { status: "pending" };
+          }
+          messages.push(answer("resume", "finished"));
+          return { status: "ok" };
+        }
+        return {};
+      },
+    });
+    const { runId, result } = await h.active();
+    messages.push(spawn(runId, "a"));
+    await h.chat(runId, { yielded: true });
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(polls).toBe(2);
+  },
+);
 
 it("recovers a missed approval only after adopting its continuation", async () => {
   const history = createDeferred<{ messages: unknown[] }>();

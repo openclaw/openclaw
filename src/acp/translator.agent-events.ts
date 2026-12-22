@@ -22,7 +22,6 @@ import {
 } from "./permission-relay.js";
 import {
   cumulativeSentText,
-  ownedRunId,
   type AcpPendingApprovalRelay,
   type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
@@ -274,9 +273,9 @@ export class AcpTranslatorAgentEvents {
     this.startApprovalRelay({ sessionKey, approvalEvent });
   }
 
-  clearApprovalRelaysForPrompt(sessionId: string, runId: string): void {
+  clearApprovalRelaysForPrompt(prompt: AcpPendingPrompt): void {
     for (const [approvalId, relay] of this.approvalRelays) {
-      if (relay.sessionId !== sessionId || relay.runId !== runId) {
+      if (relay.prompt !== prompt) {
         continue;
       }
       this.approvalRelays.delete(approvalId);
@@ -312,8 +311,7 @@ export class AcpTranslatorAgentEvents {
 
     const relay: AcpPendingApprovalRelay = {
       approvalId: approvalEvent.approvalId,
-      runId: pending.idempotencyKey,
-      sessionId: pending.sessionId,
+      prompt: pending,
       state: "active",
     };
     this.approvalRelays.set(relay.approvalId, relay);
@@ -337,7 +335,7 @@ export class AcpTranslatorAgentEvents {
         pending.yieldWait ||
         (pending.yieldedChildren && !runId && !toolCallId) ||
         (runId
-          ? ownedRunId(pending) !== runId
+          ? pending.run.routes.get(runId) !== "reply"
           : toolCallId && pending.toolCalls?.get(toolCallId)?.kind !== "execute")
       ) {
         continue;
@@ -375,7 +373,7 @@ export class AcpTranslatorAgentEvents {
       }
 
       const request = buildAcpPermissionRequest({
-        sessionId: relay.sessionId,
+        sessionId: relay.prompt.sessionId,
         event: approvalEvent,
         details,
       });
@@ -426,14 +424,14 @@ export class AcpTranslatorAgentEvents {
     if (!this.pendingPrompts.size) {
       return;
     }
-    const runId = successor && ownedRunId(successor);
+    const run = successor?.run;
     try {
       const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
       if (
         successor &&
         (this.pendingPrompts.get(successor.sessionId) !== successor ||
           successor.disconnectContext ||
-          ownedRunId(successor) !== runId)
+          successor.run !== run)
       ) {
         return;
       }
@@ -442,7 +440,7 @@ export class AcpTranslatorAgentEvents {
         if (
           requestRunId &&
           (!successor ||
-            (requestRunId === runId &&
+            (run?.routes.get(requestRunId) === "reply" &&
               normalizeOptionalString(approval.request.sessionKey) === successor.sessionKey)) &&
           !this.approvalRelays.has(approval.id)
         ) {
@@ -474,7 +472,7 @@ export class AcpTranslatorAgentEvents {
     return (
       this.approvalRelays.get(relay.approvalId) === relay &&
       relay.state === "active" &&
-      this.pendingPrompts.get(relay.sessionId)?.idempotencyKey === relay.runId
+      this.pendingPrompts.get(relay.prompt.sessionId) === relay.prompt
     );
   }
 }
