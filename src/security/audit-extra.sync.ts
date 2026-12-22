@@ -16,10 +16,7 @@ import {
 } from "../agents/sandbox/config.js";
 import { isDangerousNetworkMode, normalizeNetworkMode } from "../agents/sandbox/network-mode.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
-import {
-  getBlockedBindReason,
-  iterateSandboxBindRefusals,
-} from "../agents/sandbox/validate-sandbox-security.js";
+import { iterateSandboxBindRefusals } from "../agents/sandbox/validate-sandbox-security.js";
 import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { describeBinding } from "../commands/agents.binding-format.js";
@@ -641,39 +638,6 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
   }
 
   for (const { source, docker, backend, network: configuredNetwork, networkSource } of configs) {
-    const binds = Array.isArray(docker.binds) ? docker.binds : [];
-    for (const bind of binds) {
-      if (typeof bind !== "string") {
-        continue;
-      }
-      const blocked = getBlockedBindReason(bind);
-      if (!blocked) {
-        continue;
-      }
-      if (blocked.kind === "non_absolute") {
-        findings.push({
-          checkId: "sandbox.bind_mount_non_absolute",
-          severity: "warn",
-          title: "Sandbox bind mount uses a non-absolute source path",
-          detail:
-            `${source}.binds contains "${bind}" which uses source path "${blocked.sourcePath}". ` +
-            "Non-absolute bind sources are hard to validate safely and may resolve unexpectedly.",
-          remediation: `Rewrite "${bind}" to use an absolute host path (for example: /home/user/project:/project:ro).`,
-        });
-        continue;
-      }
-      const verb = blocked.kind === "covers" ? "covers" : "targets";
-      findings.push({
-        checkId: "sandbox.dangerous_bind_mount",
-        severity: "critical",
-        title: "Dangerous bind mount in sandbox config",
-        detail:
-          `${source}.binds contains "${bind}" which ${verb} blocked path "${blocked.blockedPath}". ` +
-          "This can expose host system directories or the Docker socket to sandbox containers.",
-        remediation: `Remove "${bind}" from ${source}.binds. Use project-specific paths instead.`,
-      });
-    }
-
     const network = typeof configuredNetwork === "string" ? configuredNetwork : undefined;
     const normalizedNetwork = normalizeNetworkMode(network);
     if (isDangerousNetworkMode(network, backend)) {
@@ -722,45 +686,82 @@ export function collectSandboxDangerousConfigFindings(cfg: OpenClawConfig): Secu
     }
   }
 
-  const bindAgents = agents.length > 0 ? agents : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }];
-  for (const agent of bindAgents) {
-    if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {
-      continue;
-    }
-    const sandbox = resolveSandboxConfigForAgent(cfg, agent.id);
-    if (
-      sandbox.mode === "off" ||
-      !isLocalSandboxWorkspaceBackend(sandbox.backend) ||
-      !sandbox.docker.binds?.length
-    ) {
-      continue;
-    }
-    const layout = resolveSandboxWorkspaceLayoutPaths({
-      cfg: sandbox,
-      agentId: agent.id,
-      rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
-      workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
-    });
-    for (const refusal of iterateSandboxBindRefusals(
-      {
-        ...sandbox.docker,
-        allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
-      },
-      sandbox.backend,
-    )) {
+  function* collectBindRefusals() {
+    const coveredSources = new Set<string>();
+    for (const agent of agents.length > 0
+      ? agents
+      : [{ id: DEFAULT_AGENT_ID, sandbox: undefined }]) {
+      if (!defaultDocker?.binds?.length && !agent.sandbox?.docker?.binds?.length) {
+        continue;
+      }
+      const sandbox = resolveSandboxConfigForAgent(cfg, agent.id);
       if (
-        refusal.kind !== "outside_allowed_roots" &&
-        refusal.kind !== "reserved_target" &&
-        refusal.kind !== "podman_init_target"
+        sandbox.mode === "off" ||
+        !isLocalSandboxWorkspaceBackend(sandbox.backend) ||
+        !sandbox.docker.binds?.length
       ) {
         continue;
       }
+      if (defaultDocker?.binds?.length) {
+        coveredSources.add("agents.defaults.sandbox.docker");
+      }
+      if (sandbox.docker.agentBindSource?.startIndex !== undefined) {
+        coveredSources.add(`agents.entries.${agent.id}.sandbox.docker`);
+      }
+      const layout = resolveSandboxWorkspaceLayoutPaths({
+        cfg: sandbox,
+        agentId: agent.id,
+        rawSessionKey: resolveAgentMainSessionKey({ cfg, agentId: agent.id }),
+        workspaceDir: resolveAgentWorkspaceDir(cfg, agent.id),
+      });
+      for (const refusal of iterateSandboxBindRefusals(
+        {
+          ...sandbox.docker,
+          allowedSourceRoots: [layout.workspaceDir, layout.agentWorkspaceDir],
+        },
+        sandbox.backend,
+      )) {
+        yield { ...refusal, agentId: agent.id };
+      }
+    }
+    for (const { source, docker } of configs) {
+      if (coveredSources.has(source) || !Array.isArray(docker.binds)) {
+        continue;
+      }
+      const binds = docker.binds.filter((bind): bind is string => typeof bind === "string");
+      for (const refusal of iterateSandboxBindRefusals({ binds })) {
+        yield { ...refusal, dockerConfigPath: source, agentId: undefined };
+      }
+    }
+  }
+
+  const reportedSources = new Set<string>();
+  for (const { bind, kind, message, dockerConfigPath, agentId } of collectBindRefusals()) {
+    if (kind === "targets" || kind === "covers" || kind === "non_absolute") {
+      const key = JSON.stringify([dockerConfigPath, bind, kind === "non_absolute"]);
+      if (reportedSources.has(key)) {
+        continue;
+      }
+      reportedSources.add(key);
+      const relative = kind === "non_absolute";
+      findings.push({
+        checkId: relative ? "sandbox.bind_mount_non_absolute" : "sandbox.dangerous_bind_mount",
+        severity: relative ? "warn" : "critical",
+        title: relative
+          ? "Sandbox bind mount uses a non-absolute source path"
+          : "Dangerous bind mount in sandbox config",
+        detail: `${dockerConfigPath}.binds${agentId ? ` (agent "${agentId}")` : ""}: ${message}`,
+        remediation: relative
+          ? `Rewrite "${bind}" to use an absolute host path.`
+          : `Remove "${bind}" from ${dockerConfigPath}.binds.`,
+      });
+    } else if (agentId) {
       findings.push({
         checkId: "sandbox.refused_bind_mount",
         severity: "warn",
         title: "Configured sandbox bind mount is refused",
-        detail: `Agent "${agent.id}" (configured main-session layout, no session overrides): ${refusal.message}`,
-        remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agent.id} --session <key> to check a specific sandboxed session.`,
+        detail: `Agent "${agentId}" (configured main-session layout, no session overrides): ${message}`,
+        remediation: `Remove the bind or adjust its source or target. Run openclaw sandbox explain --agent ${agentId} --session <key> to check a specific sandboxed session.`,
       });
     }
   }
