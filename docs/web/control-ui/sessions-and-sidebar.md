@@ -85,6 +85,7 @@ session**; a missing one shows **Session not found**.
 
 **Pin session** keeps a row in the **Pinned** section at the top of Sessions. Drag
 rows to change pin order. Sidebar pins and rail shortcuts are independent.
+Deleting a session removes its pins and shortcuts for everyone.
 Archived pins leave Pinned until restored. Select the **Pinned** heading on the
 **Sessions** page to collapse it.
 
