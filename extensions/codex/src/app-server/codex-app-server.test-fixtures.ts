@@ -31,12 +31,27 @@ export function getMockRuntimeIdentity() {
 export function createCodexRequestRecorder() {
   const requests: Array<{ method: string; params: unknown }> = [];
   const waiters = new Map<string, ReturnType<typeof createDeferred<void>>>();
+  function record(this: void, method: string, params: unknown) {
+    requests.push({ method, params });
+    waiters.get(method)?.resolve();
+    waiters.delete(method);
+  }
   return {
     requests,
-    record(this: void, method: string, params: unknown) {
-      requests.push({ method, params });
-      waiters.get(method)?.resolve();
-      waiters.delete(method);
+    record,
+    recordAttempt(this: void, method: string, params: unknown, options: unknown) {
+      if (method !== "turn/steer") {
+        return record(method, params);
+      }
+      // Match request-admission.ts: bind the input only inside the authorized write.
+      const guard = options as
+        | { assertCurrent?: () => void; withCurrent?: (write: () => void) => Promise<void> }
+        | undefined;
+      const write = () => {
+        guard?.assertCurrent?.();
+        record(method, params);
+      };
+      return guard?.withCurrent ? guard.withCurrent(write) : write();
     },
     waitForMethod(this: void, method: string): Promise<void> {
       if (requests.some((entry) => entry.method === method)) {

@@ -484,9 +484,9 @@ export function createAppServerHarness(
     );
     return harness;
   }
-  const { requests, record, waitForMethod } = createCodexRequestRecorder();
+  const { requests, recordAttempt, waitForMethod } = createCodexRequestRecorder();
   const fixture = createFakeCodexAppServerClient(async (method, params, requestOptions) => {
-    record(method, params);
+    await recordAttempt(method, params, requestOptions);
     const result = await requestImpl(
       method,
       params,

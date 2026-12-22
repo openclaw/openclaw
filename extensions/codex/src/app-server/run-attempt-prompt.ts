@@ -39,6 +39,7 @@ import {
 } from "./run-attempt-prompt-ranges.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import { rotateOversizedCodexAppServerStartupBinding } from "./startup-binding.js";
+import { initialAttachmentBudget } from "./steering-attachments.js";
 import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 import { hasAuthoredCodexBaseInstructions } from "./thread-prompt.js";
 import { resolveCodexProjectionStartupBinding } from "./thread-restricted-resume.js";
@@ -134,17 +135,13 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     connection.assertCurrent();
     connection.runAbortController.signal.throwIfAborted();
   };
-  const inputAttachmentNote = await connection.prepareInputAttachments({
-    maxChars: Math.max(
-      0,
-      CODEX_TURN_START_TEXT_INPUT_MAX_CHARS -
-        (nativeHistoryProvenancePrefix?.length ?? 0) -
-        params.prompt.length -
-        2,
-    ),
-    assertCurrent: assertProjectionCurrent,
-    signal: connection.runAbortController.signal,
-  });
+  const inputAttachmentNote = (
+    await connection.prepareInputAttachments({
+      maxChars: initialAttachmentBudget(params.prompt, nativeHistoryProvenancePrefix),
+      assertCurrent: assertProjectionCurrent,
+      signal: connection.runAbortController.signal,
+    })
+  )?.text;
   assertProjectionCurrent();
   const admittedMessage =
     params.userTurnTranscriptRecorder?.message ??
