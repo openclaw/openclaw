@@ -593,7 +593,10 @@ export function createPluginRegistrars(state: PluginRegistryState) {
       ...(eligibleDispatchKinds ? { eligibleDispatchKinds } : {}),
       ...(hookName === "before_prompt_build" &&
       (opts?.requiresToolAuthority === true || opts?.requiresToolAuthority === "after-prefilter")
-        ? { requiresToolAuthority: opts.requiresToolAuthority }
+        ? {
+            requiresToolAuthority: opts.requiresToolAuthority,
+            ...(opts.managesMemoryRecall ? { managesMemoryRecall: opts.managesMemoryRecall } : {}),
+          }
         : {}),
       ...(hookName === "session_end" && conversationAccessAllowed
         ? { conversationAccessAllowed: true }

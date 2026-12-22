@@ -44,6 +44,7 @@ import { createActiveMemoryHookDeadline } from "./transcript.js";
 import {
   forgetTriggerRecallRun,
   resolveTriggerRecall,
+  selectMessageRecall,
   type TriggerRecallSource,
 } from "./trigger-recall.js";
 import {
@@ -421,6 +422,28 @@ export default definePluginEntry({
                 ? { kind: "legacy" }
                 : undefined;
             if (
+              memoryCapability?.providerRuntime?.supportsMessageRecall &&
+              invocationConfig.mode !== "off"
+            ) {
+              if (
+                !ctx.managedMemoryRecall ||
+                !effectiveAgentId ||
+                laneOneSource?.kind !== "native"
+              ) {
+                return undefined;
+              }
+              armHookDeadline(Math.min(invocationConfig.timeoutMs, 6_000), "recall");
+              const result = await selectMessageRecall({
+                api,
+                cfg: liveConfig,
+                agentId: effectiveAgentId,
+                context: laneOneSource.context,
+                message: currentUserMessage,
+                maxChars: invocationConfig.maxSummaryChars,
+              });
+              return publishPrependContext([result]);
+            }
+            if (
               activeMemoryConfigured &&
               effectiveAgentId &&
               laneOneSource &&
@@ -614,7 +637,34 @@ export default definePluginEntry({
           hookDeadline.stop();
         }
       },
-      { timeoutMs: beforePromptBuildTimeoutMs, requiresToolAuthority: true },
+      {
+        timeoutMs: beforePromptBuildTimeoutMs,
+        requiresToolAuthority: true,
+        managesMemoryRecall(ctx) {
+          refreshLiveConfigFromRuntime();
+          if (
+            !ctx.sessionKey ||
+            !isEligibleInteractiveSession(ctx) ||
+            !isEnabledForAgent(config, ctx.agentId) ||
+            config.mode === "off"
+          ) {
+            return false;
+          }
+          const live = readCurrentConfig();
+          const chatType = resolveChatType({ ...ctx, mainKey: live.session?.mainKey });
+          const provider = getMemoryCapabilityRegistration();
+          const names = provider?.capability.recallToolNames;
+          return Boolean(
+            provider?.pluginId === normalizePluginsConfig(live.plugins).slots.memory &&
+            provider?.capability.providerRuntime?.supportsMessageRecall &&
+            names?.length &&
+            (chatType === "direct" || chatType === "explicit") &&
+            config.allowedChatTypes.includes(chatType) &&
+            isAllowedChatId(config, ctx) &&
+            names.every((name) => config.toolsAllow.includes(name)),
+          );
+        },
+      },
     );
     api.on("agent_end", (event, ctx) => {
       const runId = event.runId ?? ctx.runId;

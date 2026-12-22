@@ -37,6 +37,9 @@ export function registerRecallGateHook(
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
+      if (ctx.managedMemoryRecall) {
+        return undefined;
+      }
       const agentId = ctx.agentId;
       if (ctx.trigger !== "user" || !agentId) {
         return undefined;

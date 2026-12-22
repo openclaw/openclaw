@@ -739,12 +739,27 @@ export function createHookRunner(
   const isInitialPromptBuildHook = (registration: PluginHookRegistration<"before_prompt_build">) =>
     !registration.requiresToolAuthority;
 
+  function promptContext(ctx: PluginHookAgentContext) {
+    if (ctx.trigger === "user" && ctx.memoryAudience?.kind === "owner-private" && !ctx.sandboxed) {
+      for (const hook of getHooksForName(registry, "before_prompt_build", ctx)) {
+        try {
+          if (hook.managesMemoryRecall?.(projectHookRequesterDevice(ctx)) === true) {
+            return { ...ctx, managedMemoryRecall: true };
+          }
+        } catch {
+          logger?.warn?.("Memory recall unavailable during prompt preparation");
+        }
+      }
+    }
+    return ctx;
+  }
+
   async function runBeforePromptBuild(
     event: PluginHookBeforePromptBuildEvent,
     ctx: PluginHookAgentContext,
     projectMemoryBudget = new ProjectMemoryBudget(),
   ): Promise<PluginHookBeforePromptBuildResult | undefined> {
-    return runModifyingHook("before_prompt_build", event, ctx, {
+    return runModifyingHook("before_prompt_build", event, promptContext(ctx), {
       mergeResults: (acc, next, hook) => mergeBeforePromptBuild(acc, next, hook.pluginId, ctx),
       includeRegistration: isInitialPromptBuildHook,
       projectMemoryBudget,
@@ -815,7 +830,7 @@ export function createHookRunner(
       const result = await runModifyingHook(
         "before_prompt_build",
         event,
-        { ...ctx, toolAuthority: authority },
+        { ...promptContext(ctx), toolAuthority: authority },
         {
           mergeResults: mergeAgentTurnPrepare,
           includeRegistration: (registration) => Boolean(registration.requiresToolAuthority),

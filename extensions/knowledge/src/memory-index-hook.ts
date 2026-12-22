@@ -133,6 +133,9 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
+      if (ctx.managedMemoryRecall) {
+        return undefined;
+      }
       const authority = ctx.toolAuthority;
       const query = (event.currentUserMessage ?? event.prompt).trim();
       if (
@@ -231,6 +234,9 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
   api.on(
     "before_prompt_build",
     async (event, ctx) => {
+      if (ctx.managedMemoryRecall) {
+        return undefined;
+      }
       try {
         const text = await readMemoryIndex(
           stores,

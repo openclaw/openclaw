@@ -68,7 +68,7 @@ const hoisted = vi.hoisted(() => {
   return {
     closeActiveMemorySearchManager: vi.fn(async () => {}),
     getActiveMemorySearchManager: vi.fn(async () => ({ manager: null })),
-    getActiveMemoryProvider: vi.fn(async () => ({ provider: null })),
+    getActiveMemoryProvider: vi.fn().mockResolvedValue({ provider: null }),
     cleanupSessionLifecycleArtifacts: vi.fn(),
     prepareSessionEntryPatch: vi.fn(),
     rawDeltaReads: [] as Array<{ maxBytes?: number; maxEvents?: number; sessionId: string }>,
@@ -77,7 +77,9 @@ const hoisted = vi.hoisted(() => {
     memoryCapability: {
       deterministicRecallToolName: "memory_search" as string | undefined,
       recallToolNames: undefined as readonly string[] | undefined,
-      providerRuntime: undefined as { open: () => unknown } | undefined,
+      providerRuntime: undefined as
+        | { open: () => unknown; supportsMessageRecall?: true }
+        | undefined,
       supportsPrivateTranscriptRecall: true,
     },
     updateSessionStore: vi.fn(
@@ -341,6 +343,7 @@ describe("active-memory plugin", () => {
     name: "Active Memory",
     logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
     runtime: {
+      llm: { complete: vi.fn() },
       agent: {
         runEmbeddedAgent: runtimeRunEmbeddedAgent,
         resolveCliBackendDispatchEligibilityAsync: resolveCliBackendDispatchEligibility,
@@ -717,6 +720,50 @@ describe("active-memory plugin", () => {
     fixtureRoot = "";
     pluginStateDir = "";
     stateDir = "";
+  });
+
+  it("uses only selected evidence and reports utility failure without a main-model retry", async () => {
+    hoisted.memoryCapability.providerRuntime = { open: vi.fn(), supportsMessageRecall: true };
+    hoisted.memoryCapability.recallToolNames = ["memory_search"];
+    registerPluginConfig({ mode: "escalate" });
+    const candidates = async () => ({
+      hits: ["Bluebells", "Marigolds"].map((excerpt) => ({
+        excerpt,
+        reference: { providerId: "memory-core", id: `record-${excerpt.toLowerCase()}` },
+        automaticRecall: { eligible: true },
+      })),
+    });
+    const lookup = {
+      provider: {
+        candidates,
+        close: vi.fn(),
+      },
+    };
+    hoisted.getActiveMemoryProvider.mockResolvedValueOnce(lookup).mockResolvedValueOnce(lookup);
+    const ctx = {
+      managedMemoryRecall: true,
+      memoryAudience: { kind: "owner-private", agentId: "main" },
+    };
+    api.runtime.llm.complete
+      .mockResolvedValueOnce({ text: "2", stopReason: "stop" })
+      .mockRejectedValueOnce(new Error("unavailable"));
+    const result = await runPromptBuild("What flower is in my yard?", ctx);
+    expectRecallContains(result, "Marigolds");
+    expect(JSON.stringify(result)).not.toContain("Bluebells");
+    expect(api.runtime.llm.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ useUtilityModel: "required" }),
+    );
+    const unavailable = await runPromptBuild("What did we decide about flowers?", ctx);
+    expect(unavailable).toBeUndefined();
+    for (const selection of [
+      { text: "NONE", stopReason: "stop" },
+      { text: "1", stopReason: "error" },
+    ]) {
+      hoisted.getActiveMemoryProvider.mockResolvedValueOnce(lookup);
+      api.runtime.llm.complete.mockResolvedValueOnce(selection);
+      expect(await runPromptBuild("Who is my dentist?", ctx)).toBeUndefined();
+    }
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
   });
 
   it("does not read or inject memory when the turn authority denies recall tools", async () => {

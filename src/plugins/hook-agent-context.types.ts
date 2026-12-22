@@ -58,6 +58,8 @@ export type PluginHookAgentContext = PluginHookContextWindow & {
   channelContext?: PluginHookChannelContext;
   requesterDeviceId?: string;
   execRequestOwners?: readonly PluginHookExecRequestOwner[];
+  /** An eligible recall hook supplies optional evidence for this turn. */
+  managedMemoryRecall?: boolean;
   toolAuthority?: PluginHookToolAuthority;
   readonly hookInvocation?: Readonly<{
     assertActive(): void;

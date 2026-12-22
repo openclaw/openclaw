@@ -215,6 +215,7 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
   (K extends "before_prompt_build"
     ? {
         requiresToolAuthority?: PromptHookToolAuthority;
+        managesMemoryRecall?: (ctx: PluginHookAgentContext) => boolean;
       }
     : { requiresToolAuthority?: never });
 
@@ -797,6 +798,7 @@ export type PluginHookRegistration<K extends PluginHookName = PluginHookName> = 
   eligibleTriggers?: readonly PluginHookAgentTrigger[];
   eligibleDispatchKinds?: readonly PluginHookReplyDispatchKind[];
   requiresToolAuthority?: PromptHookToolAuthority;
+  managesMemoryRecall?: (ctx: PluginHookAgentContext) => boolean;
   conversationAccessAllowed?: true;
   source: string;
 };

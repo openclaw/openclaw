@@ -28,7 +28,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     );
     if (lookup || grep) {
       lines.push(
-        `Recall: before planning a task that names an entity or refers to earlier work, ${searchStep}${readStep}. Also check memory before asking the user to repeat information. For deeper questions follow the knowledge-recall skill.`,
+        `Recall: when you need more context about a named entity or earlier work, ${searchStep}${readStep}. Also check memory before asking the user to repeat information. For deeper questions follow the knowledge-recall skill.`,
       );
     } else {
       lines.push(
