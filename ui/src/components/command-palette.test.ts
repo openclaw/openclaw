@@ -545,21 +545,43 @@ describe("CommandPalette search", () => {
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
 
-  it("keeps an archived title when the extra word search fails", async () => {
-    const { palette, context } = await mountSearch();
-    const archived = createSessionResult("agent:main:trip", "Lisbon");
-    context.sessions.list = async (options) => {
-      if (options?.archivedFilter === "archived") {
-        return archived;
+  it.each(["titles", "messages"])(
+    "keeps the other matches when the extra search for %s fails",
+    async (failure) => {
+      const archived = createSessionResult("agent:main:archive", "Lisbon");
+      const trip = createSessionResult("agent:main:trip", "Trip to Lisboa");
+      const titles = createDeferred<typeof trip>();
+      const messages = vi.fn().mockResolvedValueOnce({ results: [], sessions: [] });
+      if (failure === "messages") {
+        messages.mockRejectedValue(new Error("Message lookup unavailable"));
+      } else {
+        messages.mockResolvedValue(transcriptResult(trip, "Arrived in Lisboa"));
       }
-      if (options?.searchTitlesOnly) {
-        throw new Error("Title lookup unavailable");
+      const { palette, context } = await mountSearch({
+        request: (method) => (method === "sessions.search" ? messages() : { models: [] }),
+      });
+      context.sessions.list = async (options) => {
+        if (options?.archivedFilter === "archived") {
+          return archived;
+        }
+        return options?.searchTitlesOnly ? titles.promise : { ...trip, count: 0, sessions: [] };
+      };
+      await searchPalette(palette, "Lisbon");
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      if (failure === "titles") {
+        titles.reject(new Error("Title lookup unavailable"));
+      } else {
+        titles.resolve(trip);
       }
-      return { ...archived, count: 0, sessions: [] };
-    };
-    await searchPalette(palette, "Lisbon");
-    expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
-  });
+      await settlePalette(palette, 0);
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      const result = findPaletteOption(palette, "Trip to Lisboa");
+      expect(result).toBeDefined();
+      if (failure === "titles") {
+        expect(result?.getAttribute("href")).toContain("?message=message&transcript=trip");
+      }
+    },
+  );
 
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",

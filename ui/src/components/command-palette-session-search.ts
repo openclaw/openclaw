@@ -74,7 +74,7 @@ function matchesWord(word: string, term: string) {
 export async function searchPaletteWords(
   search: string,
   titles: ReturnType<typeof listCommandPaletteSessions>["titles"],
-  messages: (query: string) => Promise<TranscriptPage>,
+  messages: (query: string) => Promise<TranscriptPage | null>,
 ) {
   const terms = [...new Set(normalizeSessionSearchText(search).split(" "))];
   if (
@@ -82,14 +82,18 @@ export async function searchPaletteWords(
     terms.some((term) => !/^\p{L}{3,}$/u.test(term)) ||
     (terms.length === 1 && terms[0]!.length < 5)
   ) {
-    return;
+    return null;
   }
   const prefixes = [
     ...new Set(
       terms.map((term) => (term.length < 5 ? term : term.slice(0, Math.ceil(term.length / 2)))),
     ),
   ];
-  const [listed, ...pages] = await Promise.all([titles(prefixes[0]!), ...prefixes.map(messages)]);
+  const [listed, ...responses] = await Promise.all([
+    titles(prefixes[0]!).catch(() => null),
+    ...prefixes.map(messages),
+  ]);
+  const pages = responses.filter((page) => page !== null);
   const matches = (text: string, term: string) =>
     normalizeSessionSearchText(text)
       .split(" ")
