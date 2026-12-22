@@ -131,9 +131,17 @@ it("limits restart discovery to the default store being admitted", ({ signal }) 
     expect(inventory.mock.calls.map(([request]) => request.agentIds)).toEqual([["main"]]);
   }));
 
-it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
-  "retains restart work across readable but write-pending preparation (%s)",
-  (mode, test) =>
+it.for([
+  { mode: "prepared", nativePending: undefined },
+  { mode: "managed", nativePending: undefined },
+  { mode: "crash", nativePending: undefined },
+  { mode: "slow-crash", nativePending: undefined },
+  { mode: "failed", nativePending: undefined },
+  { mode: "prepared", nativePending: false },
+  { mode: "prepared", nativePending: true },
+] as const)(
+  "retains restart work across readable but write-pending preparation ($mode, native pending: $nativePending)",
+  ({ mode, nativePending }, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = { agents: { entries: { main: {} } } };
       setRuntimeConfigSnapshot(cfg);
@@ -176,6 +184,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
       const database = openOpenClawAgentDatabase({ agentId: "main" });
       const open = createDeferredCore();
       const opened = createDeferredCore();
+      const nativeClosing = createDeferredCore();
       const waiting = createDeferredCore();
       const accepted = createDeferredCore<{ ok: true }>();
       const enqueued = createDeferredCore();
@@ -196,6 +205,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
         });
       const discover = vi.spyOn(pendingInputWithdrawal, "listOrphanedSessionPendingInputTargets");
       let startup: Promise<void> | undefined;
+      let preparedSnapshot: Awaited<ReturnType<typeof prepareAgentRestartRecovery>> | undefined;
       try {
         await withAgentDatabaseStartupAdmission(async (admission) => {
           const context = createContext([], () => cfg);
@@ -237,33 +247,55 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             publishAgent: async () => {},
             openAgent: async () => {
               opened.resolve();
+              if (nativePending === true) {
+                return {
+                  async [Symbol.asyncDispose]() {
+                    nativeClosing.resolve();
+                    await open.promise;
+                  },
+                };
+              }
               await open.promise;
               if (mode === "failed") {
                 throw new Error("Controlled preparation failure");
               }
+              return undefined;
             },
-            migrateAgent: async ({ assertCurrent }) => ({
-              recoverInputs: await prepareAgentRestartRecovery({
+            migrateAgent: async ({ assertCurrent }) => {
+              const recoverInputs = await prepareAgentRestartRecovery({
                 ...params,
                 agentId: "main",
                 env: process.env,
                 assertCurrent,
-              }),
-            }),
+              });
+              preparedSnapshot = recoverInputs;
+              return { recoverInputs };
+            },
           });
           try {
             await withinTest(opened.promise, test.signal);
+            if (nativePending === true) {
+              await withinTest(nativeClosing.promise, test.signal);
+            }
             expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject(
               crash ? { lifecycleRunId: "predecessor" } : { resumeAfterRestart: {} },
             );
-            expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(false);
-            if (mode === "prepared") {
+            expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(
+              nativePending === true,
+            );
+            if (mode === "prepared" && nativePending !== true) {
               open.resolve();
               await withinTest(
                 Promise.resolve(admission.waitForAgentPreparation("main")),
                 test.signal,
               );
               expect(admission.observation.isAgentInputRecoveryPending("main")).toBe(true);
+            }
+            if (nativePending !== undefined) {
+              expect(params.log.warn.mock.calls).toEqual([]);
+              assert(preparedSnapshot, "Expected the persisted marker to prepare a continuation");
+              expect(preparedSnapshot.sessions.has(target.sessionKey)).toBe(true);
+              expect(resume).not.toHaveBeenCalled();
             }
             if (mode === "slow-crash") {
               vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -278,7 +310,25 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               await vi.advanceTimersByTimeAsync(GATEWAY_STARTUP_ADMISSION_WAIT_MS + 60_001);
               vi.useRealTimers();
             }
+            if (nativePending === true) {
+              expect(
+                (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
+              ).toBeDefined();
+            }
             const recovering = admission.pendingPreparation!;
+            const inputAdmission = Promise.resolve(
+              admission.observation.waitForAgentPreparation("main", {
+                forInput: true,
+                sessionKey: target.sessionKey,
+              }),
+            );
+            let inputAdmitted = false;
+            void inputAdmission.then(
+              () => {
+                inputAdmitted = true;
+              },
+              () => {},
+            );
             let recovered = false;
             void recovering.then(() => {
               recovered = true;
@@ -297,9 +347,14 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
                 mode === "prepared" ? "retained-run" : undefined,
               );
               expect(recovered).toBe(false);
-              if (mode === "prepared") {
+              expect(inputAdmitted).toBe(false);
+              if (nativePending !== undefined) {
+                expect(discover).toHaveBeenCalledOnce();
+              }
+              if (mode === "prepared" && nativePending !== true) {
                 expect(startupFinished).toBe(false);
-              } else {
+              }
+              if (mode !== "prepared") {
                 expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
                   kind: "memory",
                   sources: ["memory-md"],
@@ -307,7 +362,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               }
               accepted.resolve({ ok: true });
             }
-            await withinTest(Promise.all([startup, recovering]), test.signal);
+            await withinTest(Promise.all([startup, recovering, inputAdmission]), test.signal);
             if (mode === "managed") {
               await expect
                 .poll(() => loadExactSessionEntry(target)?.entry.resumeAfterRestart)
@@ -323,7 +378,7 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
             } else {
               const warnings = params.log.warn.mock.calls.flat();
               expect(warnings.filter((line) => !line.includes("Skipped restart resume"))).toEqual(
-                mode === "prepared"
+                mode === "prepared" && nativePending !== true
                   ? []
                   : [
                       "Agent main resume deferred: agent database unavailable (agent-database-inspection-pending)",

@@ -178,3 +178,35 @@ it("accepts terminal evidence only on the result that presents it", () => {
     expect(parseRuntimeResult(result)).toBeNull();
   }
 });
+
+it("preserves a bounded incarnation only on requester process operations", () => {
+  const base = {
+    type: "process",
+    requestId: "request-1",
+    environmentId: "environment-1",
+    sessionId: "session-1",
+    ownerEpoch: 1,
+  };
+  for (const action of ["list-requesters", "stop-requester"]) {
+    const operation = {
+      action,
+      requester: { profileId: "person" },
+      expectedLifecycleRevision: "revision-1",
+    };
+    expect(parseWorkerProcessRequest({ ...base, operation })).toEqual({ ...base, operation });
+    for (const invalid of ["", " revision-1 ", "x".repeat(257)]) {
+      expect(() =>
+        parseWorkerProcessRequest({
+          ...base,
+          operation: { ...operation, expectedLifecycleRevision: invalid },
+        }),
+      ).toThrow();
+    }
+  }
+  expect(() =>
+    parseWorkerProcessRequest({
+      ...base,
+      operation: { action: "list", expectedLifecycleRevision: "revision-1" },
+    }),
+  ).toThrow();
+});

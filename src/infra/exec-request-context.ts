@@ -22,6 +22,8 @@ export type SessionWriteStartFacts = Readonly<{
 export type StartedWorkRequester = Readonly<{
   profileId: string;
   gatewayAccessGrant?: GatewayAccessGrantRef | null;
+  /** Session incarnation captured at this request's admission, not the worker's latest turn. */
+  sessionLifecycleRevision?: string;
   sessionWrite?: SessionWriteStartFacts;
 }>;
 export type OperatorStartedWorkSelector =

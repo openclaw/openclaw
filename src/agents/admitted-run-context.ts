@@ -29,6 +29,7 @@ import {
   validateAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { bindAgentRunTerminalWriteSettlement } from "../infra/agent-run-terminal-writes.js";
 import { scopeOperatorAccessDecisions } from "../infra/operator-access-decision.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { prepareGatewayContextBindingOwner } from "../plugins/runtime/gateway-context-binding-owner.js";
@@ -369,6 +370,8 @@ function bindAdmittedRunDelegatedAuthority(
     context.operationalRunInstance,
     assertSourceCurrent,
   );
+  // Retain source authority before execution cleanup can clear the run registry.
+  bindAgentRunTerminalWriteSettlement(context.operationalRunInstance, assertSourceCurrent);
   const previousRecovery = activeNativeHookRecoveryLeases.get(context.operationalRunInstance.runId);
   activeNativeHookRecoveryLeases.delete(context.operationalRunInstance.runId);
   previousRecovery?.releaseOperatorAuthority?.();

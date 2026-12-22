@@ -34,6 +34,7 @@ import { createSessionRowProjectionCatalog } from "./session-row-projection-cata
 import { createSessionRowProjectionContext } from "./session-row-projection-context.js";
 import { createSessionRowGenerationMutations } from "./session-row-projection-generation.js";
 import * as rowIdentities from "./session-row-projection-identities.js";
+import * as projectionLifetime from "./session-row-projection-lifetime.js";
 import * as rowReads from "./session-row-projection-materialize.js";
 import {
   createSessionRowPublication,
@@ -975,7 +976,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     sample.subscribe(report);
     stop.push(() => sample.unsubscribe(report));
   }
-  return projection;
+  return projectionLifetime.activateSessionRowProjection(projection);
 }
 
 export type SessionRowProjection = Awaited<ReturnType<typeof createSessionRowProjection>>;

@@ -15,6 +15,8 @@ import { prepareChatHistoryResponsePage } from "../chat-history-response-page.js
 import { hasOperatorBoundary } from "../operator-role-policy.js";
 import { SerializedJsonArray } from "../serialized-json.js";
 import { registerDeflatedSegment } from "../server/ws-compression.js";
+import { resolveTelegramSessionGroup } from "../session-channel-group.js";
+import { prepareTelegramSessionReads } from "../session-channel-read.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
@@ -201,7 +203,7 @@ export async function prepareChatHistorySessionRead({
     sessionMutationAuthorization?.assertCurrent();
     if (
       current.entry
-        ? !sharing.canReadTarget({
+        ? !(method === "chat.history" ? sharing.canReadDirectTarget : sharing.canReadTarget)({
             ...current,
             entry: current.entry,
             storeKey: current.canonicalKey,
@@ -244,6 +246,22 @@ export async function prepareChatHistorySessionRead({
   };
   let selectedSession: NonNullable<ReturnType<typeof selectSession>> | undefined;
   try {
+    if (client?.authenticatedUserProfile) {
+      const candidateGroup = await withReadySessionRows(rowProjection, queries, (read) => {
+        const selected = selectSession(read);
+        return (
+          selected?.entry && resolveTelegramSessionGroup(selected.canonicalKey, selected.entry)
+        );
+      });
+      await prepareTelegramSessionReads({
+        client,
+        cfg: rowProjection.getPolicyConfig(),
+        runtimeConfig: context.getRuntimeConfig(),
+        getConfig: () => rowProjection.getPolicyConfig(),
+        groups: candidateGroup ? [candidateGroup] : [],
+      });
+      signal?.throwIfAborted();
+    }
     access =
       requestedAgent.ok && hasOperatorBoundary(client ?? null, accessCfg)
         ? await prepareSessionMutationFacts({

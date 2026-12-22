@@ -967,6 +967,107 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
       expect(workerSessions()).toHaveLength(0);
     },
   );
+  it("fences retained requester Stop by the original session incarnation", async ({ signal }) => {
+    const { gateway, launch, workspaceDir } = await setup({
+      inferencePlans: [
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+        "background-tool",
+        "text",
+      ],
+      backgroundCommand: `${JSON.stringify(process.execPath)} incarnation-effect.cjs`,
+    });
+    await writeFile(
+      path.join(workspaceDir, "incarnation-effect.cjs"),
+      `const fs=require('node:fs');const label=fs.readFileSync('current-requester','utf8');fs.writeFileSync(label+'.started','1');const timer=setInterval(()=>{if(fs.existsSync('release-incarnations')){clearInterval(timer);fs.writeFileSync(label+'.effect','1')}},10);`,
+    );
+    const managed = managedCommand();
+    const labels = ["old", "new", "other", "unknown", "anonymous"] as const;
+    const runs = new Map<string, string>();
+    const sendTurn = async (index: number) => {
+      const label = labels[index]!;
+      await writeFile(path.join(workspaceDir, "current-requester"), label);
+      const turn = index === 0 ? structuredClone(launch) : nextTurn(launch, gateway, index + 1);
+      turn.assignment.requester =
+        label === "anonymous"
+          ? undefined
+          : {
+              profileId: label === "other" ? "other" : "person",
+              ...(label === "unknown"
+                ? {}
+                : { sessionLifecycleRevision: label === "new" ? "next" : "old" }),
+              sessionWrite: { scopes: ["operator.write"], admittedSend: true },
+            };
+      runs.set(label, turn.assignment.runId);
+      managed.send(turn);
+      await managed.waitResults(index + 1);
+      await waitForFast(async () =>
+        expect(await readFile(path.join(workspaceDir, label + ".started"), "utf8")).toBe("1"),
+      );
+    };
+    try {
+      await sendTurn(0);
+      await sendTurn(1);
+      await sendTurn(2);
+      const requester = { profileId: "person" };
+      const old = await managed.observe(launch, {
+        action: "list-requesters",
+        requester,
+        expectedLifecycleRevision: "old",
+      });
+      expect(old).toMatchObject({
+        result: {
+          requesters: [{ runId: runs.get("old"), requester: { sessionLifecycleRevision: "old" } }],
+        },
+      });
+      expect(
+        await withinTest(
+          managed.observe(launch, {
+            action: "stop-requester",
+            requester,
+            expectedLifecycleRevision: "old",
+          }),
+          signal,
+        ),
+      ).toMatchObject({ result: { requested: true } });
+      await sendTurn(3);
+      // An old, unmarked owner cannot be silently treated as a confirmed Stop.
+      expect(
+        await managed.observe(launch, {
+          action: "stop-requester",
+          requester,
+          expectedLifecycleRevision: "next",
+        }),
+      ).toMatchObject({ error: expect.stringContaining("incarnation is unavailable") });
+      await sendTurn(4);
+      expect(
+        await managed.observe(launch, {
+          action: "list-requesters",
+          requester,
+          expectedLifecycleRevision: "next",
+        }),
+      ).toMatchObject({ error: expect.stringContaining("identity is unavailable") });
+      await writeFile(path.join(workspaceDir, "release-incarnations"), "1");
+      for (const label of ["new", "other", "unknown", "anonymous"]) {
+        await waitForFast(async () =>
+          expect(await readFile(path.join(workspaceDir, label + ".effect"), "utf8")).toBe("1"),
+        );
+      }
+      await expect(stat(path.join(workspaceDir, "old.effect"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+    } finally {
+      await writeFile(path.join(workspaceDir, "release-incarnations"), "1");
+      await managed.close();
+    }
+  });
+
   it("stops only a completed turn's retained requester processes in one worker", async ({
     signal,
   }) => {

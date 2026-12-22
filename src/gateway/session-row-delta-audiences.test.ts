@@ -437,9 +437,9 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
         }
         if (
           Array.isArray(value) &&
-          value.length === 11 &&
           isRecord(value[0]) &&
-          value[0].kind === "operator"
+          value[0].kind === "operator" &&
+          typeof value.at(-1) === "boolean"
         ) {
           sharingKeyEncodings++;
         }
@@ -541,6 +541,7 @@ it.each(["direct", "lifecycle", "agent", "summary"])("shares %s envelopes", asyn
       expect(filteredEnvelopes).toBe(2);
       expect(fieldNameInsertions).toBe(0);
       expect(stagedFieldIndexTuples).toBe(0);
+      // Authority keys end in ownerEquivalent; only four unprimed legacy sockets encode them.
       expect(sharingKeyEncodings).toBe(4);
       expect(rowEncodings).toBeLessThanOrEqual(16);
       expect(envelopeEncodings).toBe(0);

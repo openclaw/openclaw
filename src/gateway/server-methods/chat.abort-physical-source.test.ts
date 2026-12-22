@@ -415,3 +415,76 @@ it("reports truthful grant and ordinary access-loss Stop outcomes", async () => 
   });
   expect(observeProcesses).toHaveBeenCalledTimes(3);
 });
+
+it("does not cancel a captured local source when the audience incarnation fence changes", async () => {
+  const { id: profileId } = ensureProfileForEmail("audience-fence@example.test");
+  const key = "agent:main:audience-fence";
+  const storePath = await preparePhysicalSessionStorePath({
+    agentId: "main",
+    sessionKey: key,
+    storePath: await writeSession(key, "same-session", "main"),
+  });
+  const active = createActiveRun(key, { agentId: "main", sessionId: "same-session", storePath });
+  active.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
+    profileId,
+    scopes: [],
+  });
+  const context = createChatAbortContext({ sources: [["audience-fence-run", active]] });
+  let checks = 0;
+  await invokeChatAbortHandler({
+    context,
+    request: { sessionKey: key },
+    handler: async ({ context: owner }) => {
+      await expect(
+        stopWorkStartedBy(owner, {
+          profileId,
+          session: {
+            ...chatRef({ agentId: "main", storePath, sessionKey: key }),
+            sessionId: "same-session",
+          },
+          stopReason: "access-removed",
+          sessionLifecycleFence: {
+            lifecycleRevision: "old-revision",
+            assertCurrent: () => {
+              if (++checks === 2) {
+                throw new Error("same session id, new lifecycle");
+              }
+            },
+          },
+        }),
+      ).rejects.toThrow("new lifecycle");
+      expect(active.input.abortSignal.aborted).toBe(false);
+    },
+  });
+});
+
+it("does not dispatch an unfenced delayed worker Stop for audience loss", async () => {
+  const listAsync = vi.fn(async () => []);
+  const observeProcesses = vi.fn();
+  const context = createChatAbortContext({
+    workerSessionPlacementService: { listAsync },
+    workerEnvironmentService: { observeProcesses },
+  });
+  await invokeChatAbortHandler({
+    context,
+    request: { sessionKey: "agent:main:audience-fence" },
+    handler: async ({ context: owner }) => {
+      const result = await stopWorkStartedBy(owner, {
+        profileId: "person",
+        session: {
+          ...chatRef({
+            agentId: "main",
+            storePath: "/isolated/store",
+            sessionKey: "agent:main:audience-fence",
+          }),
+          sessionId: "same-session",
+        },
+        stopReason: "access-removed",
+        sessionLifecycleFence: { lifecycleRevision: "old-revision", assertCurrent: () => {} },
+      });
+      expect(result).toMatchObject({ status: "unconfirmed" });
+      expect(listAsync).not.toHaveBeenCalled();
+      expect(observeProcesses).not.toHaveBeenCalled();
+    },
+  });
+});

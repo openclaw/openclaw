@@ -96,6 +96,11 @@ import type {
   GatewaySessionCommitResult,
   PreparedGatewaySessionLifecycle,
 } from "./session-create-service.types.js";
+import { prepareSessionCreationSharing } from "./session-create-sharing.js";
+import {
+  authorizeSessionSourceCreation,
+  guardSessionSourceCreation,
+} from "./session-create-source-access.js";
 import {
   readRequestedSessionCreateTarget,
   readSessionCreateTarget,
@@ -103,6 +108,7 @@ import {
   validateSessionCreateIncognitoTarget,
 } from "./session-create-target.js";
 import { resolveSessionCreateVisibility } from "./session-create-visibility.js";
+import { resolveSessionForkParentError } from "./session-fork-access.js";
 import {
   prepareGatewaySessionLifecycleTargets,
   projectPreparedSessionWorkspace,
@@ -113,7 +119,6 @@ import {
 } from "./session-lifecycle-preparation.js";
 import { loadSessionLifecycleRuntime } from "./session-lifecycle-runtime-loader.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
-import { resolvePluginSessionOwnershipError } from "./session-plugin-ownership.js";
 import { prepareSessionPublicShareGrant } from "./session-publication-grant.js";
 import * as sessionAgent from "./session-request-agent.js";
 import {
@@ -163,7 +168,6 @@ export async function createGatewaySession(
     throw error;
   }
 }
-
 async function createGatewaySessionInScope(
   params: CreateGatewaySessionParams,
   agentId: string,
@@ -183,6 +187,7 @@ async function createGatewaySessionInScope(
   }
   let validateRuntimeSelection: (() => ErrorShape | undefined) | undefined;
   let validateVisibility: (() => ErrorShape | undefined) | undefined;
+  let validateCreationSharing: (() => ErrorShape | undefined) | undefined;
   let releaseRuntimeSelection: (() => void) | undefined;
   const commitGuard = resolveSessionCreationCommitGuard(params, {
     readOperatorAuthority: () => operatorAuthority,
@@ -190,7 +195,7 @@ async function createGatewaySessionInScope(
     validateSelection: () => validateRuntimeSelection?.(),
     isCreationCommitted: () => createdTargetCommitted,
     assertPermissionDefaultCurrent: () => assertPermissionDefaultCurrent?.(),
-    validateVisibility: () => validateVisibility?.(),
+    validateVisibility: () => validateVisibility?.() ?? validateCreationSharing?.(),
   });
   commitGuard?.();
   const displayName = truncateUtf16Safe(params.displayName?.trim() ?? "", 500).trimEnd();
@@ -454,14 +459,13 @@ async function createGatewaySessionInScope(
         );
       }
       currentParentSessionEntry = currentParentEntry;
-      const parentOwnershipError = resolvePluginSessionOwnershipError({
-        action: params.fork === true ? "fork" : "link",
-        entry: currentParentEntry,
-        key: canonicalParentSessionKey,
-        pluginOwnerId: params.authorizedPluginId,
-      });
-      if (parentOwnershipError) {
-        return { ok: false, error: parentOwnershipError };
+      const parentError = resolveSessionForkParentError(
+        params,
+        canonicalParentSessionKey,
+        currentParentEntry,
+      );
+      if (parentError) {
+        return { ok: false, error: parentError };
       }
       if (
         (params.emitCommandHooks === true || params.fork === true) &&
@@ -648,15 +652,17 @@ async function createGatewaySessionInScope(
       },
       async ({ existingEntry, targetEntry, labelInUse }) => {
         if (!existingEntry) {
-          const creationError = authorizeGatewaySessionCreation({
-            cfg: params.cfg,
-            agentId: target.agentId,
-            ...(operatorAuthority
-              ? { authority: operatorAuthority }
-              : params.operatorRoleActor
-                ? { actor: params.operatorRoleActor }
-                : { profileId: params.requestingOperatorProfileId }),
-          });
+          const creationError =
+            authorizeSessionSourceCreation(params, target.canonicalKey) ??
+            authorizeGatewaySessionCreation({
+              cfg: params.cfg,
+              agentId: target.agentId,
+              ...(operatorAuthority
+                ? { authority: operatorAuthority }
+                : params.operatorRoleActor
+                  ? { actor: params.operatorRoleActor }
+                  : { profileId: params.requestingOperatorProfileId }),
+            });
           if (creationError) {
             return { ok: false, error: creationError };
           }
@@ -679,24 +685,29 @@ async function createGatewaySessionInScope(
         if (freshSessionError) {
           return freshSessionError;
         }
-        const visibility = resolveSessionCreateVisibility(
+        const sharing = prepareSessionCreationSharing({
           params,
+          sessionKey: target.canonicalKey,
           existingEntry,
-          currentParentSessionEntry,
-        );
-        if (!visibility.ok) {
-          return visibility;
+          parentEntry: currentParentSessionEntry,
+        });
+        if (!sharing.ok) {
+          return sharing;
         }
+        const { visibility, creationAccess } = sharing;
         if (!existingEntry && visibility.value) {
           validateVisibility = () => {
             const current = resolveSessionCreateVisibility(
-              params,
+              { ...params, sessionKey: target.canonicalKey },
               undefined,
               currentParentSessionEntry,
             );
             return current.ok ? undefined : current.error;
           };
         }
+        validateCreationSharing = sharing.validate;
+        // Adoption of an existing key must not stamp provenance or emit a
+        // `created` event; only a genuinely new row is a node creation.
         createdNewEntry = existingEntry === undefined;
         const requestedModel = normalizeOptionalString(params.model);
         const requestedContextWindow = normalizeOptionalString(params.contextWindow);
@@ -814,6 +825,7 @@ async function createGatewaySessionInScope(
             ? buildSessionCreationStamp({ ...creation, sandbox: creationSandbox, incognito })
             : {}),
           ...(createdNewEntry && inheritedSpawnOwner ? { owner: inheritedSpawnOwner } : {}),
+          ...(createdNewEntry && creationAccess ? { access: creationAccess } : {}),
           ...(visibility.value && createdNewEntry ? { visibility: visibility.value } : {}),
           ...(pendingForkSetup ? {} : projectWorkspace(patched.entry)),
           ...(catalogResolvedModel && catalogAgentRuntime
@@ -999,7 +1011,12 @@ async function createGatewaySessionInScope(
               requireWriteSuccess: true,
             }
           : {}),
-        commitGuard,
+        commitGuard: guardSessionSourceCreation(
+          params,
+          target.canonicalKey,
+          () => createdNewEntry,
+          commitGuard,
+        ),
         followRegistration,
         ...(bindPreparedCreation || params.bindSharingCreation
           ? {

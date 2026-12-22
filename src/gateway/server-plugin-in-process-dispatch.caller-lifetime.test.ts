@@ -6,11 +6,17 @@ import {
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { composePreparedOnlySessionSource } from "../config/sessions/session-source-authority.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { dispatchGatewayMethodInProcess } from "./server-plugin-in-process-dispatch.js";
-import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "./server-plugin-in-process-dispatch.test-support.js";
 
 const startTurn = vi.hoisted(() => vi.fn());
 
@@ -22,6 +28,52 @@ vi.mock("./agent-turn/agent-turn-service.js", () => ({
 describe("in-process agent caller lifetime", () => {
   beforeEach(() => {
     startTurn.mockReset();
+  });
+
+  it("accepts the draft owner and rejects a nonparticipant before agent preflight", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const sessionKey = "agent:main:private-draft";
+      const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+      const context = createContext();
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        {
+          sessionId: "private-draft-session",
+          updatedAt: 1,
+          visibility: "draft",
+          createdVia: "operator",
+          createdActor: {
+            type: "human",
+            source: "profile",
+            id: owner.authenticatedUserProfile!.profileId,
+          },
+        },
+      );
+      const accepted = { runId: "draft-owner-run", status: "accepted" };
+      startTurn.mockImplementation(async ({ io }) => {
+        io.emitAcceptance([true, accepted, undefined]);
+      });
+      const dispatch = (client: typeof owner) =>
+        withPluginRuntimeGatewayRequestScope(
+          { client, context, isWebchatConnect: () => false },
+          () =>
+            dispatchGatewayMethodInProcess(
+              "agent",
+              { message: "authorization probe", idempotencyKey: "authorization-probe", sessionKey },
+              { disableSyntheticClient: true, requireScopedClient: true },
+            ),
+        );
+      await expect(dispatch(owner)).resolves.toEqual(accepted);
+      expect(startTurn).toHaveBeenCalledOnce();
+      startTurn.mockClear();
+      const published = loadSessionEntry({ agentId: "main", sessionKey });
+      await expect(
+        dispatch(createOperatorClient({ profileName: "outsider", scopes: ["operator.write"] })),
+      ).rejects.toThrow(`Session "${sessionKey}" was not found.`);
+      expect(startTurn).not.toHaveBeenCalled();
+      expect(loadSessionEntry({ agentId: "main", sessionKey })).toEqual(published);
+    });
   });
 
   it("keeps configured MCP calls of an accepted agent turn independent of the launching tool call", async () => {

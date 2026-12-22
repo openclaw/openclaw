@@ -4,6 +4,7 @@ import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionMembersInWorker } from "../config/sessions/session-sharing-store.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerRpcSource } from "../sessions/session-controller.rpc-sources.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
@@ -25,6 +26,8 @@ import {
   authorizeIncognitoSessionTarget,
   authorizeResolvedSessionMutationAsync,
   createSessionListEntryFilter,
+  createProfileSessionEntryFilter,
+  createSessionDirectEntryFilter,
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
   resolveSessionVisibility,
@@ -69,49 +72,73 @@ function isListed(
 }
 
 describe("session sharing policy", () => {
-  it("reserves communication changes for the direct human creator or administrator", async () => {
-    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
-      const cfg = rolePolicyConfig();
-      setRuntimeConfigSnapshot(cfg);
-      const creator = roleClient("write", "communication-creator");
-      const peer = roleClient("write", "communication-peer");
-      using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      const creatorId = creator.authenticatedUserProfile?.profileId;
-      if (!creatorId) {
-        throw new Error("expected verified creator");
-      }
-      const scope = { agentId: "main", sessionKey: "agent:main:communication" };
-      await seedSharedProfileSession(scope.sessionKey, "communication-session", creatorId);
-      const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
-      const authorize = (requestClient: GatewayClient, many = false) =>
-        captureMutationAuthorization({
-          client: requestClient,
-          method: many ? "sessions.patchMany" : "sessions.patch",
-          requestParams: many
-            ? { targets: [{ key: scope.sessionKey }], patch: { communication: null } }
-            : { key: scope.sessionKey, communication: { receive: "never" } },
-          context,
-        });
-      for (const many of [false, true]) {
-        expect((await authorize(peer, many)).error).toMatchObject({ code: "FORBIDDEN" });
-        expect((await authorize(creator, many)).error).toBeNull();
-      }
-      const admin = roleClient("write", "communication-admin");
-      admin.connect.scopes = ["operator.admin"];
-      expect((await authorize(admin)).error).toBeNull();
-      expect(
-        (await authorize({ ...admin, internal: { syntheticClient: true } })).error,
-      ).toMatchObject({
-        code: "FORBIDDEN",
-        message: "Session communication settings require a direct human request.",
-      });
-      const admitted = await authorize(creator);
-      creator.authenticatedUserProfile = peer.authenticatedUserProfile;
-      expect(() => admitted.authorization?.assertCurrent()).toThrow(
-        SessionMutationAuthorizationChangedError,
+  it.each(["communication", "access"] as const)(
+    "reserves %s changes for the direct human creator or administrator",
+    async (field) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const cfg = rolePolicyConfig();
+          setRuntimeConfigSnapshot(cfg);
+          const creator = roleClient("write", "communication-creator");
+          const peer = roleClient("write", "communication-peer");
+          using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+          const creatorId = creator.authenticatedUserProfile?.profileId;
+          if (!creatorId) {
+            throw new Error("expected verified creator");
+          }
+          const scope = { agentId: "main", sessionKey: "agent:main:communication" };
+          await upsertSessionEntryCore(scope, {
+            sessionId: "communication-session",
+            updatedAt: 1,
+            visibility: "shared",
+            createdActor: { type: "human", source: "profile", id: creatorId },
+          });
+          const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+          const updates =
+            field === "access"
+              ? [{ access: { mode: "creator" } }, { access: null }]
+              : [{ communication: null }];
+          const authorize = (requestClient: GatewayClient, many = false, update = updates[0]) =>
+            captureMutationAuthorization({
+              client: requestClient,
+              method: many ? "sessions.patchMany" : "sessions.patch",
+              requestParams: many
+                ? { targets: [{ key: scope.sessionKey }], patch: update }
+                : {
+                    key: scope.sessionKey,
+                    ...(field === "communication"
+                      ? { communication: { receive: "never" } }
+                      : update),
+                  },
+              context,
+            });
+          const admin = roleClient("write", "communication-admin");
+          admin.connect.scopes = ["operator.admin"];
+          for (const many of [false, true]) {
+            for (const update of updates) {
+              expect((await authorize(peer, many, update)).error).toMatchObject({
+                code: "FORBIDDEN",
+              });
+              expect((await authorize(creator, many, update)).error).toBeNull();
+              expect((await authorize(admin, many, update)).error).toBeNull();
+            }
+          }
+          expect(
+            (await authorize({ ...admin, internal: { syntheticClient: true } })).error,
+          ).toMatchObject({
+            code: "FORBIDDEN",
+            message: "Session communication and access settings require a direct human request.",
+          });
+          const admitted = await authorize(creator);
+          creator.authenticatedUserProfile = peer.authenticatedUserProfile;
+          expect(() => admitted.authorization?.assertCurrent()).toThrow(
+            SessionMutationAuthorizationChangedError,
+          );
+        },
       );
-    });
-  });
+    },
+  );
 
   it.each(["view", "invited"] as const)(
     "keeps %s membership reads while limiting narrow writes to the caller's own rows",
@@ -599,6 +626,12 @@ describe("session sharing policy", () => {
 
   it("returns retryable unavailability from direct session guards while profile sync is pending", async () => {
     const pending = client({ githubSyncPending: true });
+    expect(
+      createSessionDirectEntryFilter({ client: pending })?.("agent:main:foreign-draft", {
+        visibility: "draft",
+        createdActor: { type: "human", source: "profile", id: "foreign" },
+      }),
+    ).toBe(false);
     const ownedTarget = target({ type: "human", id: "profile-owner" });
     const incognitoTarget = {
       ...ownedTarget,
@@ -934,4 +967,97 @@ describe("session sharing policy", () => {
     });
     expect(error).toBeNull();
   });
+});
+
+it("separates confidential audience admission from roleless participation and explicit ceilings", async () => {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const owner = ensureProfileForEmail("ceiling-creator@example.test");
+    const selected = ensureProfileForEmail("ceiling-selected@example.test");
+    const outsider = ensureProfileForEmail("ceiling-outsider@example.test");
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    const confidential = target({ type: "human", id: owner.id });
+    confidential.entry = {
+      ...confidential.entry,
+      visibility: "shared",
+      access: { mode: "audience", profileIds: [selected.id] },
+    };
+    for (const cap of [undefined, "write", "view", "invited", "none"] as const) {
+      const cfg: OpenClawConfig = cap
+        ? {
+            gateway: {
+              roles: {
+                default: "scoped",
+                definitions: {
+                  scoped: {
+                    agents: "*" as const,
+                    scopes: ["operator.read", "operator.write"],
+                    sessions: { others: cap },
+                  },
+                },
+              },
+            },
+          }
+        : {};
+      setRuntimeConfigSnapshot(cfg);
+      const admitted = authorizeSessionSharingTarget({
+        cfg,
+        target: confidential,
+        client: client({ user: selected.id }),
+        isMember: false,
+      });
+      if (cap === undefined || cap === "write") {
+        expect(admitted).toBeNull();
+      } else {
+        expect(admitted).not.toBeNull();
+      }
+      expect(
+        authorizeSessionSharingTarget({
+          cfg,
+          target: confidential,
+          client: client({ user: outsider.id }),
+          isMember: false,
+        }),
+      ).toMatchObject({ code: "INVALID_REQUEST" });
+      if (cap === "invited") {
+        expect(
+          authorizeSessionSharingTarget({
+            cfg,
+            target: confidential,
+            client: client({ user: selected.id }),
+            isMember: true,
+          }),
+        ).toBeNull();
+      }
+    }
+  });
+});
+
+it("does not let invited membership override or revive a source ACL", () => {
+  const key = "agent:main:telegram:group:-100123";
+  const entry = {
+    createdActor: { type: "human" as const, source: "profile" as const, id: "creator" },
+    access: { mode: "source" as const },
+    visibility: "shared" as const,
+  };
+  const cfg: OpenClawConfig = {
+    session: {
+      sharing: {
+        accessPolicy: {
+          default: "creator",
+          groups: [
+            { agentId: "main", channel: "telegram", peerId: "-100123", profileIds: ["selected"] },
+          ],
+        },
+      },
+    },
+  };
+  const filter = (profileId: string, current: OpenClawConfig) =>
+    createProfileSessionEntryFilter(
+      { profileId, sessionCap: "invited", cfg: current },
+      (actor) => actor?.type === "human" && actor.source === "profile" && actor.id === profileId,
+    );
+  expect(filter("selected", cfg)(key, entry, true)).toBe(true);
+  expect(filter("outsider", cfg)(key, entry, true)).toBe(false);
+  expect(filter("selected", {})(key, entry, true)).toBe(false);
+  expect(filter("creator", {})(key, entry, true)).toBe(true);
 });

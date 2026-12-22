@@ -27,6 +27,9 @@ import { createVisibleActiveSessionRunProjector } from "./server-methods/session
 import { resolveGatewayModelSelectionPolicy } from "./server-methods/session-model-selection-policy.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { readPreparedGatewayModelMetadata } from "./server-model-catalog-view.js";
+import { resolveTelegramSessionDirect } from "./session-channel-direct-read.js";
+import { resolveTelegramSessionGroup } from "./session-channel-group.js";
+import { prepareTelegramSessionListMembership } from "./session-channel-read.js";
 import {
   addSessionOwnerFacetIdentity,
   projectSessionPeopleFacet,
@@ -146,7 +149,8 @@ export function selectSessionEntries(
     params.partitions &&
     params.retained &&
     !params.opts.activityPulseBoundaries &&
-    (profile || !params.opts.involvingProfileId);
+    (profile || !params.opts.involvingProfileId) &&
+    !params.involvingChannelMember;
   const people =
     params.opts.includePeople && (profile || incremental)
       ? new Map<string, NonNullable<SessionsListResult["people"]>[number]>()
@@ -691,6 +695,8 @@ export function prepareProjectedSessionList(params: {
   personalPins?: ReadonlyMap<string, number> | null;
   visibility?: WeakMap<object, boolean>;
   pageOnly?: boolean;
+  /** Connection-owned, already prepared group membership. */
+  involvingChannelMember?: SessionListFilterParams["involvingChannelMember"];
   modelSearchMayMatch?: (search: string) => boolean;
 }) {
   const { projection, opts, key: exactKey, context, client, now } = params;
@@ -807,6 +813,7 @@ export function prepareProjectedSessionList(params: {
     personalPins: params.personalPins ?? undefined,
     personalPinRank,
     involvingActorId: opts.involvingMe ? identity : undefined,
+    involvingChannelMember: params.involvingChannelMember,
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
@@ -828,9 +835,14 @@ export function prepareProjectedSessionList(params: {
       !disclose && opts.hasBoard === undefined && !opts.activeOnly
         ? undefined
         : (key, entry, row) => {
-            let visible = visibility?.get(entry);
+            const storeKey = row.storeKey ?? key;
+            const entryVisibility =
+              resolveTelegramSessionGroup(storeKey, entry) ||
+              resolveTelegramSessionDirect(storeKey, entry)
+                ? undefined
+                : visibility;
+            let visible = entryVisibility?.get(entry);
             if (visible === undefined && disclose) {
-              const storeKey = row.storeKey ?? key;
               visible = disclose(
                 storeKey,
                 entry,
@@ -841,7 +853,7 @@ export function prepareProjectedSessionList(params: {
                     invitee,
                   ),
               );
-              visibility?.set(entry, visible);
+              entryVisibility?.set(entry, visible);
             }
             return (
               visible !== false &&
@@ -916,6 +928,10 @@ export async function listProjectedSessions(params: {
       (projection.needsSelectionPreparation(selectionPreparation) ||
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg))
     );
+    const involvingChannelMember = await prepareTelegramSessionListMembership(
+      projection,
+      client ?? null,
+    );
     let prepareSyncMs = 0;
     let facetYields = 0;
     const selectPage = () => {
@@ -946,6 +962,7 @@ export async function listProjectedSessions(params: {
           personalPins: params.personalPins,
           metadataPrepared: true,
           pageOnly,
+          involvingChannelMember,
           modelSearchMayMatch,
         });
         const { presentation, prepared, filters, ownerRunningCounts } = list;

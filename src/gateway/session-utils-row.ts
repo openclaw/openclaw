@@ -351,6 +351,7 @@ export function materializeSessionRow(
     sessionModelRevision: sessionModelRevision(entry, undefined, input.preparedRuntimeOwnership),
     ...definedSessionRowField("swarm", input.includeSwarmSummary ? input.swarm : undefined),
     ...definedSessionRowField("visibility", entry ? (entry.visibility ?? "shared") : undefined),
+    ...definedSessionRowField("accessMode", entry?.access?.mode),
     ...definedSessionRowField("incognito", entry?.incognito),
     ...definedSessionRowField("swarmGroupId", entry?.swarmGroupId),
     ...definedSessionRowField("spawnedWorkspaceDir", entry?.spawnedWorkspaceDir),

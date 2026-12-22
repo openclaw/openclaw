@@ -18,6 +18,7 @@ export async function stopWorkerProcessesStartedBy(
   context: GatewayRequestContext,
   selected: AccessLossSelector & {
     session?: ChatRef & { sessionId: string };
+    sessionLifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void };
     lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
   },
 ): Promise<{
@@ -27,6 +28,12 @@ export async function stopWorkerProcessesStartedBy(
 }> {
   const placements = context.workerSessionPlacementService;
   const environments = context.workerEnvironmentService;
+  const fence = selected.sessionLifecycleFence;
+  if (fence && (!selected.session || !fence.lifecycleRevision?.trim())) {
+    return { unconfirmed: true, workerIds: [] };
+  }
+  fence?.assertCurrent();
+  const incarnation = fence ? { expectedLifecycleRevision: fence.lifecycleRevision! } : {};
   if (
     !placements?.listAsync ||
     !placements.prepareRuntimeRefresh ||
@@ -62,12 +69,19 @@ export async function stopWorkerProcessesStartedBy(
           !captureSessionEntryView(target, ["sessionId"]).matches(snapshot.value.entry) ||
           !sameSessionTranscriptStorePath(snapshot.value.readSource?.path, target.storePath)
         ) {
+          if (fence) {
+            throw new Error("Worker conversation identity could not be confirmed for Stop.");
+          }
           continue;
         }
       }
       const refresh = await placements.prepareRuntimeRefresh(candidate.sessionId);
       try {
-        refresh.assertCurrent();
+        const assertCurrent = () => {
+          refresh.assertCurrent();
+          fence?.assertCurrent();
+        };
+        assertCurrent();
         const owner = refresh.placement;
         if (
           !owner ||
@@ -107,13 +121,16 @@ export async function stopWorkerProcessesStartedBy(
           : { profileId: selected.profileId };
         if (selected.lostWorkerWriteAccess) {
           const retained = await environments.observeProcesses(
-            { ...binding, operation: { action: "list-requesters", requester } },
-            refresh.assertCurrent,
+            { ...binding, operation: { action: "list-requesters", requester, ...incarnation } },
+            assertCurrent,
           );
           if (!("requesters" in retained)) {
             throw new Error("Worker did not return retained requesters");
           }
           for (const source of retained.requesters) {
+            if (fence && source.requester.sessionLifecycleRevision !== fence.lifecycleRevision) {
+              throw new Error("Worker returned an unfenced requester; Stop is unconfirmed.");
+            }
             if (!source.requester.sessionWrite) {
               throw new Error("Worker requester lacks its original admission facts");
             }
@@ -121,16 +138,21 @@ export async function stopWorkerProcessesStartedBy(
               await environments.observeProcesses(
                 {
                   ...binding,
-                  operation: { action: "stop-requester", requester, runId: source.runId },
+                  operation: {
+                    action: "stop-requester",
+                    requester,
+                    runId: source.runId,
+                    ...incarnation,
+                  },
                 },
-                refresh.assertCurrent,
+                assertCurrent,
               );
             }
           }
         } else {
           await environments.observeProcesses(
-            { ...binding, operation: { action: "stop-requester", requester } },
-            refresh.assertCurrent,
+            { ...binding, operation: { action: "stop-requester", requester, ...incarnation } },
+            assertCurrent,
           );
         }
       } finally {
@@ -152,6 +174,12 @@ export async function stopWorkerProcessesStartedBy(
         `Background-command termination${workerId ? ` on worker ${workerId}` : ""} is unconfirmed: ${String(error)}`,
       );
     }
+  }
+  try {
+    fence?.assertCurrent();
+  } catch (error) {
+    unconfirmed = true;
+    context.logGateway.warn(`Background-command termination is unconfirmed: ${String(error)}`);
   }
   return {
     unconfirmed,

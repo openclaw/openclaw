@@ -18,6 +18,7 @@ import { readSessionPendingInputReceiptsInWorker } from "../../config/sessions/s
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { hasOperatorBoundary } from "../operator-role-policy.js";
+import { prepareTelegramSessionEntryRead } from "../session-channel-read.js";
 import { resolveSessionProfileId } from "../session-identity-projection.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { withReadySessionRows } from "../session-row-prepared-read.js";
@@ -25,7 +26,8 @@ import { prepareSessionRowPublication } from "../session-row-presentation.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import {
   authorizeIncognitoSessionTarget,
-  createSessionListEntryFilter,
+  createSessionDirectEntryFilter,
+  prepareSessionSharing,
 } from "../session-sharing.js";
 import { readRecentSessionMessagesWithStatsAsync } from "../session-transcript-readers.js";
 import { createVisibleActiveSessionRunProjector } from "./session-active-runs.js";
@@ -98,7 +100,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       if (
         !record ||
         (hasOperatorBoundary(client, read.state.policyConfig) &&
-          !presentation.sharing.canReadTarget(presentation.target(query)!))
+          !presentation.sharing.canReadDirectTarget(presentation.target(query)!))
       ) {
         respond(true, { session: null });
         return undefined;
@@ -227,7 +229,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
             current.entry.sessionId !== entry.sessionId ||
             current.entry.lifecycleRevision !== entry.lifecycleRevision ||
             (hasOperatorBoundary(client, read.state.policyConfig) &&
-              !presentation.sharing.canReadTarget(presentation.target(query)!))
+              !presentation.sharing.canReadDirectTarget(presentation.target(query)!))
           ) {
             respond(true, { session: null });
             return;
@@ -322,6 +324,13 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       const requested = requestedAgent();
       return requested.ok ? [{ key, agentId: requested.agentId }] : [];
     };
+    let channelRequest:
+      | {
+          cfg: ReturnType<typeof context.getRuntimeConfig>;
+          policyConfig: ReturnType<typeof context.getRuntimeConfig>;
+          profileId: string;
+        }
+      | undefined;
     const selected = await withReadySessionRows(projection, queries, (read) => {
       sessionMutationAuthorization?.assertCurrent();
       const requested = requestedAgent();
@@ -332,20 +341,57 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
       const record = read.describe({ key, agentId: requested.agentId });
       const policyConfig = read.state.policyConfig;
       const boundaryFilter = hasOperatorBoundary(client, policyConfig)
-        ? createSessionListEntryFilter({
+        ? createSessionDirectEntryFilter({
             client,
             cfg: policyConfig,
             membership: record?.membership,
           })
         : undefined;
-      if (!record?.entry.sessionId || boundaryFilter?.(record.key, record.entry) === false) {
+      if (!record?.entry.sessionId) {
         respond(true, empty, undefined);
         return undefined;
+      }
+      if (boundaryFilter?.(record.key, record.entry) === false) {
+        const profileId = client?.authenticatedUserProfile?.profileId;
+        // Eligibility only: no transcript is read or returned before the fresh adapter check.
+        const sharing = prepareSessionSharing({ client, cfg: policyConfig }, undefined, () => true);
+        if (!profileId || sharing.directEntryFilter?.(record.key, record.entry) !== true) {
+          respond(true, { messages: [] }, undefined);
+          return undefined;
+        }
+        channelRequest = { cfg: read.state.cfg, policyConfig, profileId };
       }
       return record;
     });
     if (!selected) {
       return;
+    }
+    let channelRead: Awaited<ReturnType<typeof prepareTelegramSessionEntryRead>> | undefined;
+    if (channelRequest) {
+      const request = channelRequest;
+      const channelSignals = [signal, client?.connectionSignal].filter(
+        (item): item is AbortSignal => Boolean(item),
+      );
+      channelRead = await prepareTelegramSessionEntryRead({
+        cfg: request.cfg,
+        getConfig: context.getRuntimeConfig,
+        profileId: request.profileId,
+        key: selected.key,
+        entry: selected.entry,
+        signal: channelSignals.length ? AbortSignal.any(channelSignals) : undefined,
+      });
+      sessionMutationAuthorization?.assertCurrent();
+      if (
+        signal?.aborted ||
+        client?.invalidated ||
+        client?.connectionSignal?.aborted ||
+        client?.authenticatedUserProfile?.profileId !== request.profileId ||
+        context.getRuntimeConfig() !== request.cfg ||
+        !channelRead(selected.key, selected.entry)
+      ) {
+        respond(true, { messages: [] }, undefined);
+        return;
+      }
     }
     const target = {
       agentId: selected.agentId,
@@ -379,7 +425,7 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         : undefined;
       const policyConfig = read.state.policyConfig;
       const boundaryFilter = hasOperatorBoundary(client, policyConfig)
-        ? createSessionListEntryFilter({
+        ? createSessionDirectEntryFilter({
             client,
             cfg: policyConfig,
             membership: current?.membership,
@@ -391,7 +437,19 @@ export const sessionByKeyReadHandlers: GatewayRequestHandlers = {
         current.key !== selected.key ||
         current.storeTarget.storePath !== selected.storeTarget.storePath ||
         current.entry.sessionId !== target.sessionId ||
-        boundaryFilter?.(current.key, current.entry) === false
+        (boundaryFilter?.(current.key, current.entry) === false &&
+          (!channelRequest ||
+            !channelRead ||
+            signal?.aborted ||
+            client?.invalidated ||
+            client?.connectionSignal?.aborted ||
+            client?.authenticatedUserProfile?.profileId !== channelRequest.profileId ||
+            policyConfig !== channelRequest.policyConfig ||
+            prepareSessionSharing(
+              { client, cfg: policyConfig },
+              undefined,
+              channelRead,
+            ).directEntryFilter?.(current.key, current.entry) !== true))
       ) {
         respond(true, empty, undefined);
         return;
