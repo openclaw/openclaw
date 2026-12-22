@@ -13,6 +13,8 @@ export type AdmittedRunOperatorAuthority = Readonly<{
   channelRecoverySource?: Readonly<{
     reference: import("../state/user-profiles.types.js").UserChannelAuthorizationReference;
     modelPolicy?: PreparedOperatorModelPolicy;
+    /** The linked channel sender, resolved when a saved source is restored. */
+    sender?: Readonly<import("../state/user-profiles.types.js").UserChannelIdentity>;
   }>;
   scopes: readonly string[];
   /** Original access dependency; null is proven independent, undefined is unclassified. */

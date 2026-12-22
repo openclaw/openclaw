@@ -97,6 +97,9 @@ export function createAdmittedRunOperatorAuthority(
       ? Object.freeze({
           reference: Object.freeze({ ...source.channelRecoverySource.reference }),
           modelPolicy: source.channelRecoverySource.modelPolicy,
+          ...(source.channelRecoverySource.sender && {
+            sender: Object.freeze({ ...source.channelRecoverySource.sender }),
+          }),
         })
       : undefined,
     scopes: Object.freeze([...source.scopes]),

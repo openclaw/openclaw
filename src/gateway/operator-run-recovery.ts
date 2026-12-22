@@ -584,7 +584,11 @@ export async function restoreGatewayQueuedOperatorRecovery(params: {
   try {
     const authority = createAdmittedRunOperatorAuthority({
       ...live,
-      channelRecoverySource: { reference: snapshot.reference, modelPolicy: originalModels },
+      channelRecoverySource: {
+        reference: snapshot.reference,
+        modelPolicy: originalModels,
+        sender: prepared.recoveredSender,
+      },
       retain: () => {
         if (references === 0) {
           throw new Error("Queued channel operator authority is no longer active.");

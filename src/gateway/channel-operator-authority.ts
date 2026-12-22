@@ -4,6 +4,7 @@ import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-co
 import { parseUserChannelAuthorizationReference } from "../state/user-channel-authorization-reference.js";
 import {
   resolveUserChannelAuthorizationPolicy,
+  readIdentity,
   resolveUserChannelIdentity,
 } from "../state/user-channel-identities.js";
 import {
@@ -271,6 +272,7 @@ async function prepareChannelOperatorIdentity(
   return {
     ...captured.authority,
     recoveryReference,
+    recoveredSender: original ? readIdentity(original.subject) : undefined,
     operatorProfile: {
       profileId: prepared.linked.profileId,
       assignedRole: prepared.linked.role,

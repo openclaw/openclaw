@@ -2,8 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
+import {
+  buildSessionEventContext,
+  prepareSessionEventInput,
+} from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
@@ -404,13 +408,30 @@ it.each([
       if (mode === "revoked") {
         setUserProfileRole(person.profile.id, "reader");
       }
-      const resumed: Array<{ profileId?: string; scopes?: readonly string[] }> = [];
+      const resumed: Array<{ profileId?: string; scopes?: readonly string[]; sender?: string }> =
+        [];
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
           const input = prepareSessionEventInput(text, options);
           input.operatorAuthority?.assertCurrent();
+          const ctx = buildSessionEventContext({
+            cfg,
+            agentId: target.agentId,
+            sessionKey: target.sessionKey,
+            text,
+            options,
+            occurrenceId: "restored-occurrence",
+            deliveryContext: {
+              channel: person.identity.channelId,
+              to: "channel:maintainers",
+              accountId: person.identity.accountId,
+            },
+            target: expectDefined(options.expectedTarget, "captured restart target"),
+            assertCurrent() {},
+          });
           resumed.push({
+            sender: ctx.SenderId,
             profileId: input.operatorAuthority?.profileId,
             scopes: input.operatorAuthority?.scopes,
           });
@@ -439,6 +460,7 @@ it.each([
         } else {
           expect(resumed, JSON.stringify(warn.mock.calls)).toEqual([
             {
+              sender: person.identity.senderId,
               profileId: person.profile.id,
               scopes:
                 mode === "own-session"
@@ -446,6 +468,15 @@ it.each([
                   : ["operator.read", "operator.write"],
             },
           ]);
+          const senderDeny = resolveSenderToolPolicy({
+            config: {
+              tools: {
+                toolsBySender: { [`id:${person.identity.senderId}`]: { deny: ["exec"] } },
+              },
+            },
+            senderId: resumed[0]?.sender,
+          });
+          expect(senderDeny?.deny).toContain("exec");
         }
       } finally {
         enqueue.mockRestore();

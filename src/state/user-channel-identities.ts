@@ -218,7 +218,7 @@ export function userChannelIdentitySubject(identity: UserChannelIdentity): strin
   return JSON.stringify([identity.channelId, identity.accountId, identity.senderId]);
 }
 
-function readIdentity(subject: string): UserChannelIdentity | undefined {
+export function readIdentity(subject: string): UserChannelIdentity | undefined {
   const tuple = safeParseJson(subject);
   if (!Array.isArray(tuple) || tuple.length !== 3) {
     return undefined;
