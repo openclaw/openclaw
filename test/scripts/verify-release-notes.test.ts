@@ -2471,7 +2471,16 @@ console.log(JSON.stringify({ data }));
     },
   );
 
+  const fork = "example-user/openclaw";
+  const forkRun = `[public validation run #49924267879](https://github.com/${fork}/actions/runs/49924267879)`;
   it.each([
+    { message: forkRun, fork, accepted: true },
+    { message: forkRun, fork, identity: "wrong-repo", accepted: false },
+    { message: forkRun, fork, identity: "wrong-url", accepted: false },
+    { message: forkRun, fork, identity: "wrong-id", accepted: false },
+    { message: forkRun.replace("67879)", "67878)"), fork, accepted: false },
+    { message: forkRun, fork, other: "Fixes #49924267879.", accepted: false },
+    { message: forkRun, fork, other: "CI #49924267879.", accepted: false },
     { message: "Exact-head CI #41 passed.", accepted: true },
     { message: "CI run #41 passed.", accepted: true },
     { message: "Actions run #41 passed.", accepted: true },
@@ -2516,11 +2525,14 @@ console.log(JSON.stringify({ data }));
       `#!${process.execPath}\n
 const scenario = ${JSON.stringify(scenario)};
 const referenceNumber = ${referenceNumber};
-if (process.argv[3] === "repos/openclaw/openclaw/actions/runs/" + referenceNumber) {
+const repository = scenario.fork ?? "openclaw/openclaw";
+const runPath = repository + "/actions/runs/" + referenceNumber;
+if (process.argv[3] === "repos/" + runPath) {
   require("node:fs").appendFileSync("run-requests", referenceNumber + "\\n");
   console.log(JSON.stringify(scenario.identity === "missing" ? { message: "Not Found" } : {
     id: scenario.identity === "wrong-id" ? referenceNumber + 1 : referenceNumber,
-    repository: { full_name: scenario.identity === "wrong-repo" ? "other/repository" : "openclaw/openclaw" },
+    repository: { full_name: scenario.identity === "wrong-repo" ? "other/repository" : repository },
+    html_url: scenario.identity === "wrong-url" ? "https://github.com/other/run" : "https://github.com/" + runPath,
     pull_requests: [],
   }));
   process.exit(0);
@@ -2560,7 +2572,7 @@ console.log(JSON.stringify({ data }));
     if (!scenario.node) {
       expect(manifest.directCommits[0].references).toEqual([]);
       expect(manifest.workflowRuns).toEqual([
-        { id: referenceNumber, repository: "openclaw/openclaw" },
+        { id: referenceNumber, repository: scenario.fork ?? "openclaw/openclaw" },
       ]);
     } else {
       expect(() => readFileSync(join(cwd, "run-requests"))).toThrow();
