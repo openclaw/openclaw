@@ -103,7 +103,8 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- Sandboxed, steered, and relayed requests create a child instead. Pass `asUser: true` to require a top-level chat, or `asUser: false` for a child.
+- For the named agent, `sessions_create` starts a top-level worker as you or refuses the request. The agent cannot choose a child session instead.
+- `sessions_send` from that agent must also be authorized as you and target an eligible worker. If it cannot, OpenClaw refuses the send instead of passing it along as an agent message. This includes `notify` and `resume`, which cannot send as you.
 
 To turn this off, restart without the option.
 

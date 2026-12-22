@@ -536,6 +536,10 @@ suite.define(() => {
         .waitFor({ state: "visible" });
       await page.keyboard.press("Escape");
       await pane.evaluate((element: ChatPaneElement) => element.updateComplete);
+      // Chat-next finishes menu warmup before the idle owner preloads the new-session route.
+      await page
+        .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
+        .waitFor({ state: "attached" });
       await waitForChatScrollIdle(page);
       await installRenderProbe(page);
       await resetRenderProbe(page);
