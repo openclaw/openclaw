@@ -15,6 +15,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { normalizeWindowsPathForComparison } from "../infra/path-guards.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { TemplateInstallOutcome } from "../shared/template-install-notice.js";
+import { runWithAgentCreationClaim } from "../state/agent-creation-claim.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { resolveUserPath } from "../utils.js";
 import { addTemplateAgentToConfig } from "./add-agent-config.js";
@@ -447,24 +448,23 @@ export async function applyTemplateAddPlanStateless(
           `Agent ${JSON.stringify(plan.agent.finalId)} deletion cleanup is still pending.`,
         );
       }
-      if (deletion?.cleanupCompleted && !options.admittedAgent) {
-        await options.prepareEffect?.();
-        assertForwardCurrent();
-        if (!(await claimCompletedAgentDeletion(plan.agent.finalId, deletion.operationId))) {
-          throw new TemplateAddMutationError(
-            "agent_deletion_changed",
-            `Agent ${JSON.stringify(plan.agent.finalId)} deletion changed during Add.`,
-          );
+      const prepareAgentSession = options.prepareAgentSession;
+      if (prepareAgentSession && !options.admittedAgent) {
+        if (deletion) {
+          await options.prepareEffect?.();
+          assertForwardCurrent();
         }
-      }
-      if (options.prepareAgentSession && !options.admittedAgent) {
         const config = options.getCurrentConfig?.() ?? options.config;
         if (!config) {
           throw new Error("Current config is unavailable for ordinary session preparation");
         }
-        rollbackAgentSession = await options.prepareAgentSession(
-          addTemplateAgentToConfig(config, plan, workspace),
-        );
+        const nextConfig = addTemplateAgentToConfig(config, plan, workspace);
+        const withCreationClaim = (run: () => Promise<void>) =>
+          deletion ? runWithAgentCreationClaim({ agentId: plan.agent.finalId }, run) : run();
+        await withCreationClaim(async () => {
+          const rollbackSession = await prepareAgentSession(nextConfig);
+          rollbackAgentSession = () => withCreationClaim(rollbackSession);
+        });
         assertForwardCurrent();
       }
       configCommitAttempted = true;
@@ -496,6 +496,16 @@ export async function applyTemplateAddPlanStateless(
       }, options);
       configCommitted = true;
       workspaceExposed = true;
+      if (
+        deletion?.cleanupCompleted &&
+        !options.admittedAgent &&
+        !(await claimCompletedAgentDeletion(plan.agent.finalId, deletion.operationId))
+      ) {
+        throw new TemplateAddMutationError(
+          "agent_deletion_changed",
+          `Agent ${JSON.stringify(plan.agent.finalId)} deletion changed during Add.`,
+        );
+      }
     }
   } catch (error) {
     if (
