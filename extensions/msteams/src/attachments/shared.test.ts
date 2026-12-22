@@ -159,7 +159,9 @@ it.each([
   ["http://onedrive.com/x", false],
   ["not-a-url", false],
 ])("isGraphSharedLinkUrl(%s) === %s", (url, expected) => {
-  expect(tryBuildGraphSharesUrlForSharedLink(url) !== undefined).toBe(expected);
+  expect(
+    tryBuildGraphSharesUrlForSharedLink(url, "https://graph.microsoft.com") !== undefined,
+  ).toBe(expected);
 });
 
 it("tryBuildGraphSharesUrlForSharedLink rewrites SharePoint URLs", () => {
@@ -167,7 +169,7 @@ it("tryBuildGraphSharesUrlForSharedLink rewrites SharePoint URLs", () => {
   const shareId = encodeGraphShareId(url);
   expect(shareId).toMatch(/^u![A-Za-z0-9_-]+$/);
   expect(Buffer.from(shareId.slice(2), "base64url").toString("utf8")).toBe(url);
-  expect(tryBuildGraphSharesUrlForSharedLink(url)).toBe(
+  expect(tryBuildGraphSharesUrlForSharedLink(url, "https://graph.microsoft.com")).toBe(
     `https://graph.microsoft.com/v1.0/shares/${encodeGraphShareId(url)}/driveItem/content`,
   );
 });

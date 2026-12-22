@@ -323,7 +323,7 @@ describe("msteams message authorization and supplemental context", () => {
       const support = botHandler("support");
       const sales = botHandler("sales");
       graph.fetchChannelMessage.mockImplementation(async (token) => {
-        if (token === "fixture-support-token") {
+        if (token.accessToken === "fixture-support-token") {
           return firstCanRead ? threadMessage(parentId, "Support-only parent") : undefined;
         }
         return firstCanRead ? undefined : threadMessage(parentId, "Sales-only parent");
@@ -345,7 +345,7 @@ describe("msteams message authorization and supplemental context", () => {
           ]);
         }
       }
-      expect(graph.fetchChannelMessage.mock.calls.map(([token]) => token)).toEqual([
+      expect(graph.fetchChannelMessage.mock.calls.map(([token]) => token.accessToken)).toEqual([
         "fixture-support-token",
         "fixture-sales-token",
       ]);
@@ -660,7 +660,7 @@ describe("msteams message authorization and supplemental context", () => {
     });
     expect(deps.tokenProvider.getAccessToken).toHaveBeenCalledWith("https://graph.microsoft.com");
     expect(graph.fetchChatMessageText).toHaveBeenCalledWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "19:dm@thread.v2",
       "message-1",
       expect.objectContaining({ label: "MS Teams inbound preprocessing", timeoutMs: 10_000 }),
@@ -736,14 +736,14 @@ describe("msteams message authorization and supplemental context", () => {
       ],
     ]);
     expect(graph.fetchChannelMessage).toHaveBeenCalledExactlyOnceWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "group-1",
       channelConversationId,
       parentId,
       expect.objectContaining({ label: "MS Teams inbound preprocessing" }),
     );
     expect(graph.fetchThreadReplies).toHaveBeenCalledWith(
-      "token",
+      { accessToken: "token", origin: "https://graph.microsoft.com" },
       "group-1",
       channelConversationId,
       parentId,

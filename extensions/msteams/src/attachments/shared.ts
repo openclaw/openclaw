@@ -11,10 +11,19 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { GRAPH_HOSTS, SHAREPOINT_HOSTS } from "../microsoft-hosts.js";
+import {
+  GRAPH_HOSTS,
+  isGraphHost,
+  resolveMSTeamsMediaAuthHosts,
+  SHAREPOINT_HOSTS,
+} from "../microsoft-hosts.js";
 import type { MSTeamsMonitorLogger } from "../monitor-types.js";
 import { MSTEAMS_REQUEST_TIMEOUT_MS } from "../request-timeout.js";
-import type { MSTeamsAttachmentLike, MSTeamsInboundMedia } from "./types.js";
+import type {
+  MSTeamsAccessTokenProvider,
+  MSTeamsAttachmentLike,
+  MSTeamsInboundMedia,
+} from "./types.js";
 
 type InlineImageReference =
   | {
@@ -162,17 +171,16 @@ const DEFAULT_MEDIA_HOST_ALLOWLIST = [
   "microsoft.com",
 ] as const;
 
-const DEFAULT_MEDIA_AUTH_HOST_ALLOWLIST = [
-  "api.botframework.com",
-  "botframework.com",
-  // Bot Framework Service URL (smba.trafficmanager.net) used for outbound
-  // replies and inbound attachment downloads (clipboard-pasted images).
-  "smba.trafficmanager.net",
-  "botframework.azure.cn",
-  ...GRAPH_HOSTS,
-] as const;
+const PUBLIC_MEDIA_AUTH_HOSTS = resolveMSTeamsMediaAuthHosts({
+  botScope: "https://api.botframework.com/.default",
+  graphScope: "https://graph.microsoft.com/.default",
+});
 
-export const GRAPH_ROOT = "https://graph.microsoft.com/v1.0";
+export const PUBLIC_GRAPH_ORIGIN = "https://graph.microsoft.com";
+
+export function resolveGraphOrigin(tokenProvider?: MSTeamsAccessTokenProvider): string {
+  return tokenProvider?.graphOrigin ?? PUBLIC_GRAPH_ORIGIN;
+}
 
 /**
  * Host suffixes for SharePoint/OneDrive shared links that must be fetched via
@@ -213,11 +221,14 @@ export function encodeGraphShareId(url: string): string {
   return `u!${Buffer.from(url, "utf8").toString("base64url")}`;
 }
 
-export function tryBuildGraphSharesUrlForSharedLink(url: string): string | undefined {
+export function tryBuildGraphSharesUrlForSharedLink(
+  url: string,
+  graphOrigin: string,
+): string | undefined {
   if (!isGraphSharedLinkUrl(url)) {
     return undefined;
   }
-  return `${GRAPH_ROOT}/shares/${encodeGraphShareId(url)}/driveItem/content`;
+  return `${graphOrigin}/v1.0/shares/${encodeGraphShareId(url)}/driveItem/content`;
 }
 
 export function normalizeContentType(value: unknown): string | undefined {
@@ -395,7 +406,7 @@ export function isGraphTokenAllowedForAttachmentUrl(url: string): boolean {
     return false;
   }
   const host = normalizeLowercaseStringOrEmpty(parsed.hostname);
-  if (!GRAPH_HOSTS.some((graphHost) => host === graphHost || host.endsWith(`.${graphHost}`))) {
+  if (!isGraphHost(host)) {
     return true;
   }
   return GRAPH_ATTACHMENT_PATH_PATTERNS.some((pattern) => pattern.test(parsed.pathname));
@@ -425,12 +436,13 @@ function resolveRetainedAuthorizationRedirectHostnameAllowlist(
 export function resolveAttachmentFetchPolicy(params?: {
   allowHosts?: string[];
   authAllowHosts?: string[];
+  tokenProvider?: MSTeamsAccessTokenProvider;
 }): MSTeamsAttachmentFetchPolicy {
   return {
     allowHosts: normalizeHostnameSuffixAllowlist(params?.allowHosts, DEFAULT_MEDIA_HOST_ALLOWLIST),
     authAllowHosts: normalizeHostnameSuffixAllowlist(
       params?.authAllowHosts,
-      DEFAULT_MEDIA_AUTH_HOST_ALLOWLIST,
+      params?.tokenProvider?.mediaAuthHosts ?? PUBLIC_MEDIA_AUTH_HOSTS,
     ),
   };
 }
@@ -449,9 +461,6 @@ export function applyAuthorizationHeaderForUrl(params: {
 }
 
 const MAX_SAFE_REDIRECTS = 5;
-export function isRedirectStatus(status: number): boolean {
-  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
-}
 
 /**
  * Fetch a URL with redirect: "manual", validating each redirect target
