@@ -1,12 +1,15 @@
 import { asNullableRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
+import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { TabPanel, Tabs } from "../../../components/solid/tabs.tsx";
-import "../../../components/tooltip.ts";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
+import "../../../components/tooltip.ts";
+import { vibeSearchPreview } from "../../../lib/chat/source-previews.ts";
 import type { DiffFilePaths } from "../../../lib/chat/tool-call-diff.ts";
 import { resolveToolCallView, type ToolCallView } from "../../../lib/chat/tool-call-view.ts";
 import {
@@ -23,6 +26,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { HighlightedCommand } from "./chat-command-highlight.solid.tsx";
 import { DiffBlock } from "./chat-diff-render.solid.tsx";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
+import { ChatSourcePreviews } from "./chat-source-previews.tsx";
 import type { ToolCardContentProps } from "./chat-tool-card-types.ts";
 import { RawOutputToggle, ToolDataBlock } from "./chat-tool-content.solid.tsx";
 import { toolWorkspacePath, type ToolRenderOptions } from "./chat-tool-render-model.ts";
@@ -261,8 +265,14 @@ function prepareOutput(
           ...(text ? { rawText: text } : {}),
         }
       : outputDetails;
+  const outcome = resolveToolCardOutcome(displayed, options.runActive);
+  const search =
+    current.name === "vibe.web_search" && outcome === "succeeded" && !unavailable
+      ? vibeSearchPreview(current.outputText)
+      : undefined;
   return {
     text,
+    search,
     rawText: current.outputText,
     outputText,
     outputIsLong,
@@ -270,7 +280,7 @@ function prepareOutput(
     sidebarActionContent,
     outputDetails,
     isError: isToolCardError(displayed),
-    outcome: resolveToolCardOutcome(displayed, options.runActive),
+    outcome,
   };
 }
 type ContentState = ReturnType<typeof prepareContent>;
@@ -317,6 +327,13 @@ function CommandBody(props: { state: ContentState; output?: string; commandInRow
       </Show>
     </>
   );
+}
+
+function SearchAnswer(props: { text: string }) {
+  const markdown = createMarkdownRef(() => ({
+    content: toSanitizedMarkdownHtml(props.text, { relativeLinks: false }),
+  }));
+  return <div class="chat-text" ref={markdown} />;
 }
 
 function GenericBody(props: { state: ContentState; output?: string; isError: boolean }) {
@@ -371,6 +388,7 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
   );
   const isError = () => output().isError;
   const outcome = () => output().outcome;
+  const detail = () => (output().search ? "Mistral Vibe" : state().detail);
   const sidebarAction = () => (
     <Show when={props.options.onOpenSidebar}>
       <openclaw-tooltip prop:content={t("chat.toolCards.openDetailsTooltip")}>
@@ -402,13 +420,13 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
           <Show
             when={variant === "command"}
             fallback={
-              <Show when={variant === "diff" || state().detail || props.options.onOpenSidebar}>
+              <Show when={variant === "diff" || detail() || props.options.onOpenSidebar}>
                 <div class="chat-tool-card__header">
                   <Show
                     when={variant === "diff" || (state().detail && state().view.kind === "read")}
                     fallback={
-                      <Show when={state().detail}>
-                        <div class="chat-tool-card__detail">{state().detail}</div>
+                      <Show when={detail()}>
+                        <div class="chat-tool-card__detail">{detail()}</div>
                       </Show>
                     }
                   >
@@ -461,11 +479,21 @@ export function ExpandedToolCardContent(props: ToolCardContentProps) {
               />
             </Show>
           ) : (
-            <GenericBody state={state()} output={output().text} isError={isError()} />
+            <Show
+              when={output().search}
+              fallback={<GenericBody state={state()} output={output().text} isError={isError()} />}
+            >
+              {(search) => (
+                <div class="chat-tool-card__search">
+                  <SearchAnswer text={search().answer} />
+                  <ChatSourcePreviews sources={search().sources} />
+                </div>
+              )}
+            </Show>
           )}
           <Show
             when={
-              output().outputText !== output().rawText &&
+              (output().search || output().outputText !== output().rawText) &&
               output().rawText !== undefined &&
               !(output().outputIsLong && props.options.onOpenSidebar)
             }

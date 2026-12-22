@@ -222,7 +222,7 @@ export function resolveModelRoutes(
         baseUrl,
         authRequirement: "api-key",
         requestTransportOverrides: "none",
-        runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe"] },
+        runtimePolicy: { compatibleIds: ["openclaw", "acp-vibe", "vibe"] },
       },
     ],
   };

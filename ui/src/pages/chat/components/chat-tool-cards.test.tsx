@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { projectAgentActivityItem } from "../../../../../src/agents/agent-activity-presentation.js";
 import { projectAgentToolActivity } from "../../../../../src/infra/agent-activity-events.js";
+import { wrapWebContent } from "../../../../../src/security/external-content.js";
 import {
   WIDGET_PROMPT_EVENT,
   type WidgetPromptEventDetail,
@@ -869,4 +870,53 @@ it("opens the original execution receipt without repeating it in the expanded ch
   expect(onOpenSidebar).toHaveBeenCalledWith(
     expect.objectContaining({ kind: "tool-output", card: execution }),
   );
+});
+
+it("labels Vibe web search and shows its answer and sources without changing the raw result", async () => {
+  const args = { query: "penguin adaptations" };
+  const result = {
+    ...args,
+    answer: "**Insulation**\n\n- Dense feathers",
+    sources: [
+      { title: "Polar guide", url: "https://example.org/guide" },
+      { title: "Unsafe", url: "javascript:alert(1)" },
+    ],
+  };
+  const outputText =
+    '<untrusted_web_content source="web_search">\n' +
+    JSON.stringify(result) +
+    "\n</untrusted_web_content>";
+  const card = await mountTool("vibe.web_search", { args, outputText, completed: true });
+  expect(textOf(card, ".chat-tool-row__title")).toBe("Searched the web for “penguin adaptations”");
+  expect(card.textContent).toContain("Mistral Vibe");
+  expect(card.textContent?.split(args.query)).toHaveLength(2);
+  expect(card.querySelector("strong")?.textContent).toBe("Insulation");
+  expect(card.querySelector("li")?.textContent).toBe("Dense feathers");
+  expect(card.textContent).not.toContain("Unsafe");
+  expect(card.textContent).not.toContain("untrusted_web_content");
+  getByRole(card, "button", { name: /Polar guide/ }).click();
+  await waitForSolid(() =>
+    expect(getByRole(document.body, "link", { name: "Open source" }).getAttribute("href")).toBe(
+      "https://example.org/guide",
+    ),
+  );
+  getByRole(document.body, "button", { name: "Close" }).click();
+  getByRole(card, "button", { name: "Raw details" }).click();
+  await waitForSolid(() => expect(card.textContent).toContain(outputText));
+});
+
+it("limits the Vibe preview to complete native search results", async () => {
+  const managed = JSON.stringify({
+    kind: "answer",
+    content: wrapWebContent("Managed answer", "web_search"),
+    externalContent: { source: "web_search", untrusted: true, wrapped: true },
+  });
+  const incomplete = '<untrusted_web_content source="web_search">\n{"answer":"Partial"}';
+  for (const [name, outputText] of [
+    ["web_search", managed],
+    ["vibe.web_search", incomplete],
+  ] as const) {
+    const card = await mountTool(name, { outputText, completed: true });
+    expect(card.textContent).toContain(outputText);
+  }
 });

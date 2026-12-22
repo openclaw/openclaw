@@ -296,6 +296,9 @@ function serializeToolInput(args: unknown): string | undefined {
 
 export function resolveToolCardDisplay(card: ToolCard): ToolCard {
   const call = unwrapToolCallForDisplay(card);
+  if (call.name === "vibe.web_search") {
+    return { ...card, ...call, name: "web_search" };
+  }
   return call === card ? card : { ...card, ...call, inputText: serializeToolInput(call.args) };
 }
 

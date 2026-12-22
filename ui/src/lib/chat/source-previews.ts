@@ -148,6 +148,34 @@ function sourceExcerpt(value: unknown, name: WebToolName): string | undefined {
   return undefined;
 }
 
+export function vibeSearchPreview(text: string | undefined) {
+  if (!text || text.length > MAX_SOURCE_FIELD_CHARS) {
+    return;
+  }
+  const frame =
+    /^<untrusted_web_content source="web_search">([\s\S]+)<\/untrusted_web_content>$/u.exec(
+      text.trim(),
+    );
+  const result = frame?.[1] ? safeParseJsonRecord(frame[1]) : undefined;
+  const answer = sourceProse(result?.answer, "web_search");
+  if (!answer || !Array.isArray(result?.sources)) {
+    return;
+  }
+  const sources = new Map<string, ChatSourcePreview>();
+  for (const value of result.sources.slice(0, 20)) {
+    const row = asNullableRecord(value);
+    const url = sourceUrl(row?.url);
+    if (url && !sources.has(url.href)) {
+      sources.set(url.href, {
+        url: url.href,
+        domain: url.hostname,
+        title: sourceTitle(row?.title, "web_search") ?? url.hostname,
+      });
+    }
+  }
+  return { answer, sources: [...sources.values()] };
+}
+
 function readSourceCandidates(
   card: ToolCard,
   name: WebToolName,

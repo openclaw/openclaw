@@ -164,7 +164,7 @@ describe("tokenjuice plugin", () => {
       register: plugin.register,
     });
     const registration = captured.agentToolResultMiddlewares[0];
-    expect(registration?.runtimes).toEqual(["openclaw", "codex", "agentsapi"]);
+    expect(registration?.runtimes).toEqual(["openclaw", "codex", "agentsapi", "vibe"]);
     toolResultHandler.mockImplementationOnce(async (event) => ({
       content: compacted,
       details: { ...event.details, tokenjuice: { compacted: true } },

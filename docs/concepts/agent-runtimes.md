@@ -321,6 +321,7 @@ reject the turn. The completed result records the runtime that actually ran.
 - [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - [GitHub Copilot agent runtime](/plugins/copilot)
 - [Muse Code agent runtime](/plugins/muse)
+- [Mistral Vibe agent runtime](/plugins/vibe)
 - [OpenAI](/providers/openai)
 - [Agent harness plugins](/plugins/sdk-agent-harness)
 - [Agent loop](/concepts/agent-loop)

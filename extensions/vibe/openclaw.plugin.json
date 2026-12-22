@@ -1,0 +1,23 @@
+{
+  "id": "vibe",
+  "name": "Mistral Vibe agent runtime",
+  "description": "Runs Mistral models through Vibe with a separate session for each chat.",
+  "version": "2026.12.14",
+  "categories": ["agent-runtimes"],
+  "activation": { "onStartup": false, "onAgentHarnesses": ["vibe"] },
+  "sessionRouteStateOwners": [
+    { "id": "vibe", "label": "Mistral Vibe", "providerIds": ["mistral"], "runtimeIds": ["vibe"], "cliSessionKeys": ["vibe"], "authProfilePrefixes": ["mistral:"] }
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "binaryPath": { "type": "string", "minLength": 1, "default": "vibe-app-server" },
+      "nativeTools": { "type": "boolean", "default": false }
+    }
+  },
+  "uiHints": {
+    "binaryPath": { "label": "Vibe app server", "help": "vibe-app-server executable path, or command resolved on PATH. Install Mistral Vibe separately.", "advanced": true },
+    "nativeTools": { "label": "Use Vibe's native tools", "help": "Run Vibe's file and shell tools on the Gateway host instead of using OpenClaw's tools. Native permission checks still apply.", "advanced": true }
+  }
+}

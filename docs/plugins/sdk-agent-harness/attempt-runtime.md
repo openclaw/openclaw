@@ -119,7 +119,7 @@ manifest contracts can attach runtime-neutral tool-result middleware through
 targeted runtime ids in `contracts.agentToolResultMiddleware`. This trusted
 interface is for async tool-result transforms that must run before the selected
 harness feeds tool output back into the model. Supported runtime ids are
-`agentsapi`, `codex`, and `openclaw`.
+`agentsapi`, `codex`, `openclaw`, and `vibe`.
 
 The Gateway and standalone agent runtimes register enabled middleware when
 they prepare a plugin generation. Tool results use the registrations from

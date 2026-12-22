@@ -1,0 +1,36 @@
+{
+  "name": "@openclaw/vibe",
+  "version": "2026.12.14",
+  "description": "Runs Mistral models through Vibe with a separate session for each chat.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openclaw/openclaw"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "install": {
+      "clawhubSpec": "clawhub:@openclaw/vibe",
+      "npmSpec": "@openclaw/vibe",
+      "defaultChoice": "npm",
+      "minHostVersion": ">=2026.12.14"
+    },
+    "compat": {
+      "pluginApi": ">=2026.12.14"
+    },
+    "build": {
+      "openclawVersion": "2026.12.14",
+      "bundledDist": false
+    },
+    "release": {
+      "bundleRuntimeDependencies": false,
+      "publishToClawHub": true,
+      "publishToNpm": true
+    }
+  }
+}

@@ -279,6 +279,10 @@
       "destination": "/plugins/vault"
     },
     {
+      "source": "/plugins/reference/vibe",
+      "destination": "/plugins/vibe"
+    },
+    {
       "source": "/plugins/reference/voice-call",
       "destination": "/plugins/voice-call"
     },
@@ -2547,6 +2551,7 @@
                   },
                   "plugins/copilot",
                   "plugins/muse",
+                  "plugins/vibe",
                   {
                     "group": "Meetings and calls",
                     "pages": [

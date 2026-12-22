@@ -603,6 +603,11 @@
   max-width: 100%;
 }
 
+.chat-tool-card__search {
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+}
+
 .chat-tool-card__header {
   --chat-tool-action-size: 28px;
 

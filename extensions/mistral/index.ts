@@ -18,6 +18,15 @@ export default defineSingleProviderPluginEntry({
     label: "Mistral",
     docsPath: "/providers/models",
     manifestAuth: { applyConfig: applyMistralConnectionConfig },
+    extraAuth: [
+      {
+        id: "vibe",
+        label: "Mistral Vibe",
+        kind: "device_code",
+        starterModel: "mistral/mistral-5-0-nano",
+        run: async (ctx) => (await import("./vibe-login.js")).runVibeLogin(ctx),
+      },
+    ],
     catalog: {
       discoveryMode: "strict",
       allowExplicitBaseUrl: true,
