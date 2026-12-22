@@ -176,7 +176,7 @@ async function fixture({
       update(reportingRow);
       return reportingRow;
     },
-    recordUpdateRunPhase: (_id, phase) => phases.push(phase),
+    recordUpdateRunPhaseAsync: async (_id, phase) => phases.push(phase),
     recordUpdateRunVerification: (_id, record) => records.push(record),
     recordUpdateRunDiagnostics: (_id, readResult) => {
       const observed = readResult();

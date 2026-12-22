@@ -43,9 +43,12 @@ vi.mock("./update-command-service-command.js", async (importOriginal) => ({
 }));
 vi.mock("../../infra/update-run-ledger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/update-run-ledger.js")>()),
-  recordUpdateRunPhase: vi.fn(),
   recordUpdateRunStep: vi.fn(),
   recordUpdateRunVerification: vi.fn(),
+}));
+vi.mock("../../infra/update-run-write.async.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-run-write.async.js")>()),
+  recordUpdateRunPhaseAsync: vi.fn(),
 }));
 vi.mock("../daemon-cli/restart-health-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon-cli/restart-health-probe.js")>()),

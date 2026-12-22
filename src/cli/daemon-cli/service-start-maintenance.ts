@@ -16,6 +16,7 @@ import { createGatewayRestartDeadline } from "./restart-health-deadline.js";
 
 type StartupReadOptions = {
   json?: boolean;
+  serviceEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   remainingMs?: () => number | undefined;
 };
@@ -103,7 +104,7 @@ async function waitForServiceStartupMaintenance<T extends object>(
   try {
     const { resolveGatewayService } = await import("../../daemon/service.js");
     const runtime = await deadline.run(() =>
-      resolveGatewayService().readRuntime(process.env, {
+      resolveGatewayService().readRuntime(options?.serviceEnv ?? process.env, {
         timeoutMs: Math.min(ordinaryStart.deadlineMs, deadline.remainingMs()),
       }),
     );
