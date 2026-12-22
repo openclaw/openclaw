@@ -20,6 +20,7 @@ import {
 } from "./notification-authority.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import {
+  admitRecordedOpenClawIdGrantPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
@@ -57,34 +58,48 @@ export function currentPushDevice(
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
   },
-  binding: { deviceId: string; userProfileId?: string | null },
+  binding: {
+    deviceId: string;
+    userProfileId?: string | null;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+  },
   device: PairedDevice | undefined,
 ) {
   const { cfg, requiredScopes, visibilityScopes: requestedVisibilityScopes } = params;
   const profile = binding.userProfileId
     ? params.profile?.readCurrentIdentity(binding.userProfileId)
     : undefined;
-  if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
-    return undefined;
-  }
-  const peerKey = params.devicePeer(binding.deviceId, OPERATOR_ROLE);
-  const principal = peerKey ? params.principal(peerKey) : undefined;
-  if (peerKey && !principal) {
-    return undefined;
-  }
-  const operatorToken = device.tokens?.[OPERATOR_ROLE];
-  const approvedScopes = device.approvedScopes ?? device.scopes;
-  if (
-    !operatorToken ||
-    operatorToken.revokedAtMs ||
-    !approvedScopes ||
-    !roleScopesAllow({
-      role: OPERATOR_ROLE,
-      requestedScopes: operatorToken.scopes,
-      allowedScopes: approvedScopes,
-    })
-  ) {
-    return undefined;
+  let principal: OpenClawIdTunnelPrincipal | undefined;
+  let tokenScopes: readonly string[] | undefined;
+  if (binding.openclawIdPrincipal) {
+    principal = admitRecordedOpenClawIdGrantPrincipal(binding.openclawIdPrincipal);
+    if (!principal) {
+      return undefined;
+    }
+  } else {
+    if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
+      return undefined;
+    }
+    const peerKey = params.devicePeer(binding.deviceId, OPERATOR_ROLE);
+    principal = peerKey ? params.principal(peerKey) : undefined;
+    if (peerKey && !principal) {
+      return undefined;
+    }
+    const operatorToken = device.tokens?.[OPERATOR_ROLE];
+    const approvedScopes = device.approvedScopes ?? device.scopes;
+    if (
+      !operatorToken ||
+      operatorToken.revokedAtMs ||
+      !approvedScopes ||
+      !roleScopesAllow({
+        role: OPERATOR_ROLE,
+        requestedScopes: operatorToken.scopes,
+        allowedScopes: approvedScopes,
+      })
+    ) {
+      return undefined;
+    }
+    tokenScopes = operatorToken.scopes;
   }
 
   const storedProfileId = binding.userProfileId;
@@ -106,11 +121,12 @@ export function currentPushDevice(
     return undefined;
   }
   const scopesAllowed = (requestedScopes: readonly string[]) =>
-    roleScopesAllow({
-      role: OPERATOR_ROLE,
-      requestedScopes,
-      allowedScopes: operatorToken.scopes,
-    }) &&
+    (!tokenScopes ||
+      roleScopesAllow({
+        role: OPERATOR_ROLE,
+        requestedScopes,
+        allowedScopes: tokenScopes,
+      })) &&
     (!rolePolicy ||
       roleScopesAllow({
         role: OPERATOR_ROLE,

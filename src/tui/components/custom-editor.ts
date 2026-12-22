@@ -2,6 +2,7 @@ import { Editor, getKeybindings, isKeyRelease, Key, matchesKey } from "@earendil
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
 
 const BRACKETED_PASTE_START = "\u001b[200~";
+const BRACKETED_PASTE_END = "\u001b[201~";
 const KITTY_CSI_U_SUFFIX_REGEX = /^(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/u;
 const MODIFY_OTHER_KEYS_COLON_SUFFIX_REGEX = /^27;(\d+);58~$/u;
 const KITTY_MODIFIERS = {
@@ -125,6 +126,9 @@ export class CustomEditor extends Editor {
   onCtrlO?: () => void;
   onCtrlP?: () => void;
   onCtrlT?: () => void;
+  onPasteImage?: () => void;
+  onBracketedPaste?: (content: string) => boolean;
+  onBackspaceEmpty?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
@@ -202,6 +206,40 @@ export class CustomEditor extends Editor {
     }
 
     const internals = this.editorInternals();
+    if (
+      this.onBracketedPaste &&
+      data.startsWith(BRACKETED_PASTE_START) &&
+      data.endsWith(BRACKETED_PASTE_END)
+    ) {
+      const content = data.slice(BRACKETED_PASTE_START.length, -BRACKETED_PASTE_END.length);
+      if (this.onBracketedPaste(content)) {
+        if (internals && internals.jumpMode != null) {
+          internals.jumpMode = null;
+        }
+        return;
+      }
+    }
+
+    if (this.onPasteImage && (matchesKey(data, Key.ctrl("v")) || matchesKey(data, Key.alt("v")))) {
+      if (internals && internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
+      this.onPasteImage();
+      return;
+    }
+
+    if (
+      this.onBackspaceEmpty &&
+      this.getText().length === 0 &&
+      !this.isShowingAutocomplete() &&
+      matchesKey(data, Key.backspace) &&
+      this.onBackspaceEmpty()
+    ) {
+      if (internals && internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
+      return;
+    }
     for (const [key, property] of SHORTCUT_HANDLERS) {
       const handler = this[property];
       if (matchesKey(data, key) && handler) {

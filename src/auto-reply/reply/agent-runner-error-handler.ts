@@ -215,7 +215,9 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: suppressErrorNotice ? {} : markAgentRunFailureReplyPayload(payload),
+      payload: suppressErrorNotice
+        ? {}
+        : markAgentRunFailureReplyPayload(payload, isGenericRunnerFailure),
       postCompactionModelFailure,
     };
   };
