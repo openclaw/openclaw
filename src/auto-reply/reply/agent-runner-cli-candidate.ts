@@ -17,6 +17,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -69,6 +70,7 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
+  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
   if (
     promptInputMedia({
       media: turn.followupRun.media,
@@ -411,6 +413,7 @@ export async function runCliFallbackCandidate(
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
+            ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,

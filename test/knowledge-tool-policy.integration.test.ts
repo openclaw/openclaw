@@ -27,6 +27,11 @@ import {
   captureCliMcpStartup,
   readCliMcpReplay,
 } from "../src/agents/cli-runner/completion-mcp-startup.js";
+import {
+  closePluginTestAdmissions,
+  createExecution,
+} from "../src/agents/cli-runner/execute-plugin.test-support.js";
+import { executePreparedCliRun } from "../src/agents/cli-runner/execute.js";
 import { mintCliMcpClientGrant } from "../src/agents/cli-runner/mcp-client-grant.js";
 import { prepareCliRunContext } from "../src/agents/cli-runner/prepare.js";
 import { applyEmbeddedAttemptToolsAllow } from "../src/agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
@@ -74,6 +79,11 @@ import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../src/gateway/mcp-http.js";
 import { readMcpPayload } from "../src/gateway/mcp-http.test-support.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../src/plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../src/plugins/hooks.test-fixtures.js";
 import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
@@ -182,6 +192,36 @@ it.each(["check", "import_lancedb"])("keeps the hook refusal for %s", async (ope
     timeoutMs: 10000,
   });
   expect(result.text).toBe(`Scribe status: failed — ${reason}`);
+});
+
+it("applies CLI import policy before reading a note or requesting extraction", async () => {
+  const { f, workspace, work, checkpoints, key } = await openImport("Pending note.");
+  const { context } = await createExecution();
+  onTestFinished(closePluginTestAdmissions);
+  context.workspaceDir = workspace;
+  context.memoryScribe = work;
+  const read = createReadTool(workspace);
+  const readFile = vi.spyOn(read, "execute");
+  context.memoryImportTools = [read, ...f.registeredTools()];
+  const complete = vi
+    .spyOn(await import("../src/agents/isolated-completion.js"), "runIsolatedCompletion")
+    .mockRejectedValue(new Error("Unexpected model call"));
+  onTestFinished(() => complete.mockRestore());
+  const reason = "Choose a private workspace.";
+  const hook = vi.fn(() => ({ block: true, blockReason: reason }));
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_tool_call", matcher: ["read"], handler: hook }]),
+  );
+  onTestFinished(resetGlobalHookRunner);
+  const result = await executePreparedCliRun(context);
+  expect(result.text).toContain(reason);
+  expect(hook).toHaveBeenCalledWith(
+    expect.objectContaining({ toolName: "read" }),
+    expect.objectContaining({ runId: context.params.runId, sessionKey: context.params.sessionKey }),
+  );
+  expect(readFile).not.toHaveBeenCalled();
+  expect(complete).not.toHaveBeenCalled();
+  expect(await checkpoints.lookup(key)).toBeUndefined();
 });
 
 it.each(["", "  \n"])("checks off a blank note without asking the model (%j)", async (text) => {

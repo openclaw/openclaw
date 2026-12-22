@@ -470,6 +470,21 @@ it.each(["ordinary", "rejected-clear", "room-event"] as const)(
   },
 );
 
+it("keeps the selected memory sources when handing a turn to the CLI", async () => {
+  const { turn, followupRun } = await sessionFixture("agent:main:memory-import", {});
+  const selection = { kind: "memory", sources: ["memory-md"] };
+  followupRun.run.toolBindings = { knowledge_scribe: selection };
+  useCliFallback();
+  state.runCliAgentMock.mockResolvedValueOnce({
+    payloads: [{ text: "Scribe status: done" }],
+    meta: {},
+  });
+  await executeAgentTurn(turn);
+  expectMockCallArgFields(state.runCliAgentMock, 0, "CLI run params", {
+    toolBindings: { knowledge_scribe: selection },
+  });
+});
+
 it("carries the admitted session permission and placement into the CLI grant", async () => {
   useCliFallback();
   let sessionEntry: SessionEntry = {

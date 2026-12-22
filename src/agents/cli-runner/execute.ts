@@ -17,6 +17,7 @@ import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { rewrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import {
   fingerprintCliRuntimeArtifact,
   resolveCliRuntimeOwnerFingerprint,
@@ -51,6 +52,7 @@ import {
 import { createCliEventHandlers } from "./execute-events.js";
 import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execute-logging.js";
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
+import { buildCliToolHookContext } from "./execute-plugin.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import {
@@ -113,8 +115,11 @@ export async function executePreparedCliRun(
 ): Promise<CliOutput> {
   const { params, executionTarget, backendResolved } = context;
   if (context.memoryScribe?.sources) {
+    const hookContext = buildCliToolHookContext(context);
     const { text, usage } = await context.memoryScribe.runSelected({
-      tools: context.memoryImportTools ?? [],
+      tools: (context.memoryImportTools ?? []).map((tool) =>
+        rewrapToolWithBeforeToolCallHook(tool, hookContext),
+      ),
       instructions: params.userTurnTranscriptRecorder?.message?.content,
       provider: params.provider,
       model: context.modelId,
