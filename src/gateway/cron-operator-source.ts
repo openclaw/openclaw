@@ -6,7 +6,7 @@ import { isCronScriptClonerSource } from "../cron/human-owner.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import { isCronOperatorSourceParent } from "../cron/session-target.js";
-import type { CronJobPatch, CronStoredJob } from "../cron/types.js";
+import type { CronStoredJob } from "../cron/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
@@ -207,7 +207,7 @@ type CronSourceCapture = {
 
 export function retainCronControlSource<T extends CronSourceCapture>(params: {
   job: CronStoredJob;
-  patch: CronJobPatch;
+  executionChanged: boolean;
   ownerDeviceAction?: "control" | "replace";
   capture: T;
   context: GatewayRequestContext;
@@ -237,26 +237,16 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       throw new AutomationEditError("device");
     }
   }
-  const processDefinition =
-    params.patch.schedule !== undefined &&
-    (params.job.schedule.kind === "stream" ||
-      params.patch.schedule.kind === "stream" ||
-      ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
-        !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
+  const currentRevision = resolveCronOperatorExecutionRevision(params.job);
   const controlOnly =
     !params.job.openClawIdSuspension &&
     !params.job.requiresOperatorSource &&
-    !processDefinition &&
-    (params.ownerDeviceAction === "control" ||
-      Object.keys(params.patch).every((key) =>
-        ["schedule", "enabled", "description", "displayName"].includes(key),
-      ));
+    !params.executionChanged;
+  if (controlOnly && previous.executionRevision !== currentRevision) {
+    throw new AutomationEditError("changed");
+  }
   const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
-  if (
-    !participantControl &&
-    (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
-  ) {
+  if (!controlOnly && !fresh) {
     return params.capture;
   }
   const sameRequester =
@@ -268,7 +258,12 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   if (sameRequester && !controlOnly && !replaceRemovedDevice) {
     return params.capture;
   }
-  if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
+  if (
+    fresh &&
+    sameRequester &&
+    (sameDevice || replaceRemovedDevice) &&
+    (previous.source.kind === "gateway" || replaceRemovedDevice)
+  ) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     return {
       ...params.capture,
@@ -305,7 +300,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   }
   if (!controlOnly) {
     throw new TypeError(
-      "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
+      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
     );
   }
   return {

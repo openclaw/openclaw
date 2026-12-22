@@ -210,6 +210,17 @@ export function reconcileCronOperatorSource(params: {
     );
   }
   const source = captured ?? previous?.source;
+  if (
+    previousJob &&
+    previous &&
+    !job.enabled &&
+    previous.executionRevision !== executionRevision &&
+    isDeepStrictEqual(source, previous.source) &&
+    executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+  ) {
+    job.operatorSource = previous;
+    return;
+  }
   if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
     if (
       previousJob &&
@@ -231,23 +242,11 @@ export function reconcileCronOperatorSource(params: {
         previous?.executionRevision !== resolveCronScriptCopyEditRevision(previousJob, job))
     ) {
       throw new TypeError(
-        "This automation needs current authenticated source authority for an executable edit.",
+        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
       );
     }
     if (tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== source.agentId) {
       throw new TypeError("The automation's authenticated source belongs to another agent.");
-    }
-    if (
-      !job.enabled &&
-      previousJob &&
-      previous &&
-      previous.executionRevision !== executionRevision &&
-      cronOwnerDeviceSource(previousJob) &&
-      isDeepStrictEqual(source, previous.source) &&
-      executionRevision === resolveCronOperatorExecutionRevision(previousJob)
-    ) {
-      job.operatorSource = previous;
-      return;
     }
     job.operatorSource = { source, executionRevision };
     return;
@@ -271,6 +270,10 @@ export function reconcileCronOperatorSource(params: {
   } else if (source?.snapshot.participationCeiling) {
     throw new TypeError(
       "Participant automation edits must retain authenticated execution authority.",
+    );
+  } else if (previous) {
+    throw new TypeError(
+      operatorRefusalText("automation-execution-source-required", "save this automation edit"),
     );
   } else {
     delete job.operatorSource;

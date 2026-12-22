@@ -10,6 +10,7 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   reconcileToolsAllowAuthority,
+  resolveCronOperatorExecutionRevision,
 } from "./jobs-tool-policy.js";
 
 function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
@@ -151,11 +152,27 @@ it.each([false, true])(
     };
     const reconcile = () =>
       reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" });
-    if (participant) {
-      expect(reconcile).toThrow(/participant/i);
-    } else {
-      reconcile();
-      expect(job.operatorSource).toBeUndefined();
-    }
+    expect(reconcile).toThrow(participant ? /participant/i : /original requester/i);
+    expect(job.operatorSource).toEqual(source);
   },
 );
+
+it("pauses a stale ordinary source without renewing its execution seal", () => {
+  const source = createTestCronOperatorSource("agent:main:stale");
+  source.executionRevision = "stale";
+  const previousJob: CronStoredJob = {
+    ...toolJob(["read"]),
+    enabled: true,
+    payload: { kind: "agentTurn", message: "changed outside its saved authority" },
+    operatorSource: source,
+  };
+  const job = { ...previousJob, enabled: false };
+  reconcileCronOperatorSource({
+    job,
+    previousJob,
+    captured: source.source,
+    capturedExecutionRevision: resolveCronOperatorExecutionRevision(job),
+    defaultAgentId: "main",
+  });
+  expect(job.operatorSource).toEqual(source);
+});

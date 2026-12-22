@@ -81,6 +81,8 @@ const SENTENCES = {
     "OpenClaw did not start this request. This automation isn’t linked to a chat for editing. To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   "automation-owner-catalog-unavailable":
     "OpenClaw did not start this request. The automation's human owner could not be checked because the profile catalog is not ready. Retry when the Gateway is ready.",
+  "automation-execution-source-required":
+    "OpenClaw did not start this request. Changing this automation's execution requires authenticated authority from its original requester. Retry from the original signed-in account.",
   "automation-owner-removed":
     "OpenClaw did not start this request. The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "workspace-not-owned":

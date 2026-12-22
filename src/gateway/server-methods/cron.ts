@@ -497,15 +497,15 @@ export const cronHandlers: GatewayRequestHandlers = {
       const nextJob = await validateUpdate(currentJob);
       const agentTurnRenamed =
         nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
-      const scriptExecutionChanged = () =>
+      const scriptExecutionChanged =
         resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
         resolveCronOperatorExecutionRevision(currentJob);
+      const executionChanged = agentTurnRenamed || scriptExecutionChanged;
       if (transferredCreator || callerScope?.personalEditsOnly) {
         const changesExecution =
           accountOnly ||
           (currentJob.ownerTransferPending === true && patch.enabled === true) ||
-          agentTurnRenamed ||
-          scriptExecutionChanged();
+          executionChanged;
         const savesPendingTransfer =
           !transferredCreator &&
           currentJob.ownerTransferPending === true &&
@@ -531,6 +531,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
       }
       const sealed = currentJob.operatorSource;
+      if (
+        sealed &&
+        !changingOwner &&
+        !executionChanged &&
+        sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)
+      ) {
+        if (!singleField || patch.enabled !== false) {
+          throw new AutomationEditError("changed");
+        }
+        keepExecutionSource = true;
+      }
       if (passiveHost && sealed) {
         if (sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
           throw new AutomationEditError("changed");
@@ -542,14 +553,8 @@ export const cronHandlers: GatewayRequestHandlers = {
         expectedRevision = revision;
       }
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
-      if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
+      if (ownerDevice && !executionChanged) {
         ownerDeviceAction = "control";
-        if (ownerDevice.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)) {
-          if (!singleField || patch.enabled !== false) {
-            throw new AutomationEditError("changed");
-          }
-          keepExecutionSource = true;
-        }
         expectedRevision ??= resolveCronJobConfigRevision(currentJob);
         const canReviewHere =
           isDirectGatewayUserClient(client) &&
@@ -603,14 +608,15 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
-          ? scriptExecutionChanged()
+          ? scriptExecutionChanged
           : creatorScope ||
             (!sealed &&
               (patch.enabled === true ||
                 (nextJob.payload.kind === "script" || nextJob.trigger !== undefined
-                  ? scriptExecutionChanged()
+                  ? scriptExecutionChanged
                   : operatorSourceExecutionRevision !==
                     resolveCronOperatorExecutionRevision(currentJob)))) ||
+            (sealed && sealed.executionRevision !== operatorSourceExecutionRevision) ||
             (sourceBound &&
               (patch.enabled === true ||
                 sealed?.executionRevision !== operatorSourceExecutionRevision ||
@@ -634,7 +640,7 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
+              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged
                 ? true
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
@@ -662,7 +668,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         } else {
           operatorCapture = retainCronControlSource({
             job: currentJob,
-            patch,
+            executionChanged,
             ownerDeviceAction,
             capture: operatorCapture,
             context,

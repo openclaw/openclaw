@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createParticipationTestAuthority } from "../agents/participation-ceiling.test-support.js";
 import { createTestCronOperatorSource } from "../cron/execution-context.test-support.js";
 import { CronOperatorSourceError } from "../cron/operator-source-error.js";
+import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "./cron-operator-source.js";
 import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
@@ -32,6 +33,62 @@ describe("restoreCronOperatorSource", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(CronOperatorSourceError);
   });
+});
+
+it("retains an ordinary requester for timing edits without a fresh source", () => {
+  const key = "agent:main:rescheduled";
+  const job: CronStoredJob = {
+    ...createHistoryJob("main", key),
+    id: "rescheduled",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    state: {},
+    operatorSource: createTestCronOperatorSource(key),
+  };
+  job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
+  const context = createDirectChatContext();
+  const control = retainCronControlSource({
+    job,
+    executionChanged: false,
+    context,
+    capture: { operatorSource: undefined },
+  });
+  expect(control.operatorSource).toEqual(job.operatorSource!.source);
+  expect(control.usesStandingAuthority).toBe(true);
+});
+
+it("does not renew stale standing authority or retain changed execution for another requester", () => {
+  const key = "agent:main:source-integrity";
+  const source = createTestCronOperatorSource(key);
+  const job: CronStoredJob = {
+    ...createHistoryJob("main", key),
+    id: "source-integrity",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    state: {},
+    schedule: { kind: "event", source: "mcp-events", options: { document: "original" } },
+    operatorSource: source,
+  };
+  source.executionRevision = resolveCronOperatorExecutionRevision(job);
+  const capture = {
+    operatorSource: {
+      ...source.source,
+      snapshot: { ...source.source.snapshot, profileId: "different-requester" },
+    },
+  };
+  const context = createDirectChatContext();
+  expect(() =>
+    retainCronControlSource({
+      job,
+      executionChanged: true,
+      context,
+      capture,
+    }),
+  ).toThrow("original requester");
+  source.executionRevision = "stale";
+  expect(() => retainCronControlSource({ job, executionChanged: false, context, capture })).toThrow(
+    "changed",
+  );
 });
 
 it.each([false, true])(
@@ -68,6 +125,7 @@ it.each([false, true])(
       state: {},
       operatorSource: { source, executionRevision: "original" },
     };
+    job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
     const context = createDirectChatContext({
       cron: createReadService({
         storePath: "/synthetic/participant-control",
@@ -88,7 +146,7 @@ it.each([false, true])(
       ]) {
         const control = retainCronControlSource({
           job,
-          patch: { enabled: true },
+          executionChanged: false,
           context,
           capture: { operatorSource: fresh ? { ...source, snapshot: fresh } : undefined },
         });

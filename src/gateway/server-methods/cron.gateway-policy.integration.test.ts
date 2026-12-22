@@ -38,6 +38,8 @@ import {
   releaseAgentRunDelegatedAuthority,
 } from "../../infra/agent-run-registry.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
@@ -264,6 +266,220 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
 }
 
 describe("Gateway automation policy", () => {
+  it("retains the requester when an administrator resumes and an owner converts a session-backed job", async () => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async (state) => {
+        const cfg = rolePolicyConfig();
+        const commandScopes: GatewayOperatorRoleDefinition["scopes"] = [
+          "operator.read",
+          "operator.write",
+          "operator.admin",
+        ];
+        expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").scopes = commandScopes;
+        expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+        expectDefined(cfg.gateway?.roles?.definitions, "roles").admin = {
+          scopes: ["operator.admin"],
+          agents: "*",
+          sessions: { others: "write" },
+        };
+        const email = "command-conversion@example.test";
+        const adminEmail = "command-controller@example.test";
+        expectDefined(cfg.gateway, "Gateway config").auth = {
+          mode: "trusted-proxy",
+          identityScopes: {
+            [email]: commandScopes,
+            [adminEmail]: ["operator.admin"],
+          },
+          trustedProxy: { userHeader: "x-fixture-user", allowUsers: [email, adminEmail] },
+        };
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        const profileId = expectDefined(
+          roleClient("write", "command-conversion").authenticatedUserProfile,
+          "command owner",
+        ).profileId;
+        const adminId = expectDefined(
+          roleClient("write", "command-controller").authenticatedUserProfile,
+          "administrator",
+        ).profileId;
+        await setCanonicalUserProfileRole(adminId, "admin");
+        const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+        const { cron, context } = fixture;
+        const { client, snapshot, target, entry } = await recoveryFixture(
+          state.stateDir,
+          profileId,
+          {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            trustedProxyUser: email,
+            scopes: commandScopes,
+          },
+        );
+        client.internal = { ...client.internal, operatorAccessAuthority: null };
+        const { client: admin } = await recoveryFixture(state.stateDir, adminId, {
+          config: cfg,
+          context,
+          sessionKey: "agent:main:command-controller",
+          tokenlessDevice: true,
+          trustedProxyUser: adminEmail,
+          scopes: ["operator.admin"],
+        });
+        admin.internal = { ...admin.internal, operatorAccessAuthority: null };
+        using device = {
+          ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+          [Symbol.dispose]() {
+            this.release();
+          },
+        };
+        try {
+          const job = await cron.add(
+            {
+              ...jobInput,
+              enabled: false,
+              sessionTarget: `session:${target.sessionKey}`,
+              owner: { agentId: "main", accountId: "default", sessionKey: target.sessionKey },
+            },
+            {
+              createdActor: { type: "human", source: "profile", id: profileId },
+              scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+                ownerSessionKey: target.sessionKey,
+                ownerAccountId: "default",
+              }),
+              operatorSource: {
+                version: 1,
+                agentId: "main",
+                sessionKey: target.sessionKey,
+                sessionId: entry.sessionId,
+                lifecycleRevision: entry.lifecycleRevision,
+                sourceRunId: "command-conversion",
+                snapshot,
+              },
+            },
+          );
+          expect(job.operatorSource?.source.snapshot.profileId).toBe(profileId);
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: { enabled: true } },
+            { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          expect((await cron.readJob(job.id))?.operatorSource).toEqual(job.operatorSource);
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            {
+              id: job.id,
+              patch: {
+                name: job.name,
+                description: job.description ?? "",
+                enabled: true,
+                sessionTarget: job.sessionTarget,
+                wakeMode: job.wakeMode,
+                schedule: { kind: "every", everyMs: 7_200_000 },
+                payload: job.payload,
+              },
+            },
+            { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          let rescheduledSource = (await cron.readJob(job.id))?.operatorSource;
+          expect(rescheduledSource?.source).toEqual(job.operatorSource?.source);
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: { schedule: { kind: "every", everyMs: 8_100_000 } } },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          rescheduledSource = (await cron.readJob(job.id))?.operatorSource;
+          expect(rescheduledSource?.source).toEqual(job.operatorSource?.source);
+          const eventRegistry = createEmptyPluginRegistry();
+          eventRegistry.services.push({
+            id: "fixture-events",
+            pluginId: "fixture-events",
+            source: "test",
+            origin: "workspace",
+            service: { id: "fixture-events", start() {} },
+          });
+          const eventJob = await withPluginRuntimeRegistryScope(eventRegistry, () =>
+            cron.add(
+              {
+                ...jobInput,
+                enabled: false,
+                schedule: {
+                  kind: "event",
+                  source: "fixture-events",
+                  options: { document: "one" },
+                },
+                sessionTarget: job.sessionTarget,
+                owner: job.owner,
+              },
+              {
+                createdActor: job.createdActor,
+                scheduledToolPolicy: job.scheduledToolPolicy,
+                operatorSource: expectDefined(job.operatorSource, "original source").source,
+              },
+            ),
+          );
+          await expect(
+            withPluginRuntimeRegistryScope(eventRegistry, () =>
+              dispatchGatewayRequestInProcess(
+                "cron.update",
+                {
+                  id: eventJob.id,
+                  patch: {
+                    schedule: {
+                      kind: "event",
+                      source: "fixture-events",
+                      options: { document: "two" },
+                    },
+                  },
+                },
+                { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+              ),
+            ),
+          ).rejects.toThrow("original requester");
+          expect((await cron.readJob(eventJob.id))?.operatorSource).toEqual(
+            eventJob.operatorSource,
+          );
+          expect((await cron.readJob(eventJob.id))?.schedule).toEqual(eventJob.schedule);
+          const commandPatch: CronJobPatch = {
+            enabled: false,
+            sessionTarget: "isolated",
+            payload: { kind: "command", argv: [process.execPath, "--version"] },
+          };
+          await expect(
+            dispatchGatewayRequestInProcess(
+              "cron.update",
+              { id: job.id, patch: commandPatch },
+              { client: admin, context, hasCurrentClientAuthority: device.isCurrent },
+            ),
+          ).rejects.toThrow("original requester");
+          expect((await cron.readJob(job.id))?.operatorSource).toEqual(rescheduledSource);
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            { id: job.id, patch: commandPatch },
+            { client, context, hasCurrentClientAuthority: device.isCurrent },
+          );
+          const saved = expectDefined(await cron.readJob(job.id), "converted job");
+          expect(saved.operatorSource?.source).toMatchObject({
+            kind: "gateway",
+            snapshot: { profileId },
+          });
+          await expect(
+            restoreCronOperatorSource({
+              job: saved,
+              context,
+              executionHost: "gateway",
+              deliveryAttemptFence: null,
+            }),
+          ).rejects.toThrow("your role requires a sandbox");
+          expect(fixture.commandRunner).not.toHaveBeenCalled();
+        } finally {
+          cron.stop();
+          await fixture.scheduler.stop();
+        }
+      },
+    );
+  });
+
   it("separates personal management, shared attribution, and host execution", async () => {
     await withOpenClawTestState(
       { scenario: "minimal", prepareProfileCatalog: true },

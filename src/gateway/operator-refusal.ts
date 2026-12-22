@@ -164,6 +164,10 @@ const refusalCauses = {
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",
     nextStep: "Retry when the Gateway is ready.",
   },
+  "automation-execution-source-required": {
+    why: "Changing this automation's execution requires authenticated authority from its original requester.",
+    nextStep: "Retry from the original signed-in account.",
+  },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",
     nextStep:
