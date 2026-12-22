@@ -154,4 +154,26 @@ describe("bindConfigOwner", () => {
       `${prefix}.items.0.rules`,
     ]);
   });
+
+  it("confirms array-to-object changes only under the explicitly replaced object", async () => {
+    const cfg = (rules: unknown): OpenClawConfig => ({
+      agents: {
+        entries: {
+          main: {
+            params: {
+              group: { filters: { rules }, keep: ["x"] },
+              sibling: { rules },
+            },
+          },
+        },
+      },
+    });
+    const request = await commitThroughOwner(
+      { previous: cfg(["x"]), next: cfg({ mode: "all" }) },
+      {},
+      {},
+      [["agents", "entries", "main", "params", "group"]],
+    );
+    expect(request.replacePaths).toEqual(["agents.entries.main.params.group.filters.rules"]);
+  });
 });

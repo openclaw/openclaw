@@ -129,6 +129,16 @@ export async function prepareConfigOwnerChange(
   };
 }
 
+function* replacedObjectPaths(value: unknown, path: string[]): Generator<string[]> {
+  if (!isPlainObject(value)) {
+    return;
+  }
+  yield path;
+  for (const [key, child] of Object.entries(value)) {
+    yield* replacedObjectPaths(child, [...path, key]);
+  }
+}
+
 function formatArrayReplacePath(base: unknown, path: readonly string[]): string | undefined {
   let current: unknown = base;
   let formatted: string | undefined;
@@ -167,15 +177,14 @@ function buildConfigOwnerPatch(
     owner.config,
   );
   const seenReplacePaths = new Set(replacePaths);
-  for (const path of replaceObjectPaths) {
-    if (!isPlainObject(getAtPath(change.next, path).value)) {
-      continue;
-    }
-    for (const base of [change.previous, owner.config]) {
-      const replacePath = formatArrayReplacePath(base, path);
-      if (replacePath && !seenReplacePaths.has(replacePath)) {
-        seenReplacePaths.add(replacePath);
-        replacePaths.push(replacePath);
+  for (const root of replaceObjectPaths) {
+    for (const path of replacedObjectPaths(getAtPath(patch, root).value, root)) {
+      for (const base of [change.previous, owner.config]) {
+        const replacePath = formatArrayReplacePath(base, path);
+        if (replacePath && !seenReplacePaths.has(replacePath)) {
+          seenReplacePaths.add(replacePath);
+          replacePaths.push(replacePath);
+        }
       }
     }
   }
