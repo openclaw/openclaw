@@ -26,8 +26,6 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import {
-  rowDemandsVisibility,
-  RowVisibilityReason,
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
@@ -104,8 +102,7 @@ export type SidebarVisibleSections = {
     renderHeader: boolean;
     continuesOnScroll?: boolean;
     hiddenIncognitoCount?: number;
-    hiddenRunning?: boolean;
-    hiddenAttention?: boolean;
+    collapsedRunning?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
@@ -687,9 +684,6 @@ export class SidebarSessionProjection {
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
-      let hiddenRunning =
-        collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity);
-      let hiddenAttention = false;
       let hiddenIncognitoCount = 0;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
@@ -707,10 +701,6 @@ export class SidebarSessionProjection {
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
           if (!shown && row.incognito) {
             hiddenIncognitoCount++;
-          }
-          if (!shown && section.id === "ungrouped") {
-            hiddenRunning ||= showsSessionActivity(row);
-            hiddenAttention ||= rowDemandsVisibility(row, RowVisibilityReason.Attention);
           }
           routeShapedWindow ||= shown !== ordinary;
           return shown;
@@ -741,8 +731,8 @@ export class SidebarSessionProjection {
         renderHeader,
         continuesOnScroll: flatOther,
         hiddenIncognitoCount,
-        hiddenRunning,
-        hiddenAttention,
+        collapsedRunning:
+          collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity),
       });
     });
     return {
