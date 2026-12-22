@@ -6,6 +6,7 @@ import {
 import { normalizeCsvOrLooseStringList } from "@openclaw/normalization-core/string-normalization";
 import { parseFrontmatterBlockResult } from "../../../packages/markdown-core/src/frontmatter.js";
 import { validateRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
+import { parsePluginDependencyReferences } from "../../plugins/plugin-dependencies-contract.js";
 import {
   applyOpenClawManifestInstallCommonFields,
   getFrontmatterString,
@@ -145,6 +146,9 @@ export function resolveSkillManifestMetadata(
     os: osRaw.length > 0 ? osRaw : undefined,
     requires,
     install: install.length > 0 ? install : undefined,
+    ...(metadataObj.pluginDependencies !== undefined
+      ? { pluginDependencies: parsePluginDependencyReferences(metadataObj.pluginDependencies) }
+      : {}),
   };
 }
 

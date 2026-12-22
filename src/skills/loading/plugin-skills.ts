@@ -276,7 +276,7 @@ export function resolvePluginSkillDetails(
 export async function readPluginSkill(
   record: PluginSkillManifest & Pick<PluginManifestRecord, "version">,
   name: string,
-  selection?: { path?: string; version?: string; config?: OpenClawConfig },
+  selection?: { path?: string; version?: string; config?: OpenClawConfig; includeBinary?: boolean },
 ) {
   if (selection?.version !== undefined && selection.version !== record.version) {
     throw new Error("Installed plugin version changed. Reopen the skill preview.");
@@ -298,6 +298,7 @@ export async function readPluginSkill(
     name,
     rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
     path: selection?.path,
+    includeBinary: selection?.includeBinary,
   });
   return { ...result, ...(record.version ? { version: record.version } : {}) };
 }

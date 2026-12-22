@@ -21,7 +21,6 @@ import {
   type ClawHubPluginCatalogEntry,
   type ClawHubPluginCategory,
 } from "../../infra/clawhub-plugin-catalog.js";
-import { fetchClawHubPluginSkill } from "../../infra/clawhub-plugin-skills.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   findLocalPluginByIdentity,
@@ -33,9 +32,13 @@ import {
 } from "../../plugins/catalog-discovery.js";
 import { registerClawHubCatalogIconUrls } from "../../plugins/catalog-icon-registry.js";
 import { searchInstallablePluginPackages } from "../../plugins/catalog-search.js";
+import { buildPluginDependencyPlan } from "../../plugins/dependency-plan.js";
+import {
+  describePluginSkillDependencies,
+  readDependencySkill,
+} from "../../plugins/dependency-skills.js";
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
 import { inspectManagedPlugin, listManagedPlugins } from "../../plugins/management-service.js";
-import { readManagedPluginSkill } from "../../plugins/management-skill-read.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { listPluginRecipes } from "../../plugins/plugin-recipes.js";
 import { getPluginRegistryGatewayOwner } from "../../plugins/registry-lifecycle.js";
@@ -46,7 +49,6 @@ import {
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { buildPluginSdkDeprecationNotices } from "../../plugins/sdk-deprecation-notices.js";
 import { listPluginServiceHealthFailures } from "../../plugins/service-health.js";
-import { validatePluginSkillPath } from "../../skills/loading/plugin-skill-bundle.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { catalogHandlers } from "./catalog.js";
 import { readArchivedApp } from "./plugins-archived-app.js";
@@ -79,41 +81,12 @@ export const pluginsHandlers: GatewayRequestHandlers = {
     "plugins.skills.read",
     validatePluginsSkillsReadParams,
     async ({ params, respond, context }) => {
-      if (params.path !== undefined) {
-        try {
-          validatePluginSkillPath(params.path);
-        } catch {
-          throw new ManagedPluginLifecycleError("Invalid plugin skill bundle path.");
-        }
+      const config = context.getRuntimeConfig();
+      const result = await readDependencySkill(params, config);
+      if (params.dependencies) {
+        result.dependencies = await describePluginSkillDependencies(result, config);
       }
-      if (params.source === "installed") {
-        respond(
-          true,
-          await readManagedPluginSkill({
-            config: context.getRuntimeConfig(),
-            pluginId: params.pluginId,
-            skillName: params.skillName,
-            path: params.path,
-            version: params.version,
-          }),
-          undefined,
-        );
-        return;
-      }
-      const identity = resolvePluginDiscoveryIdentity(params.catalogId);
-      if (!identity || identity.origin !== "clawhub") {
-        throw new ManagedPluginLifecycleError("Unknown ClawHub plugin identity.");
-      }
-      respond(
-        true,
-        await fetchClawHubPluginSkill({
-          packageName: identity.identity,
-          version: params.version,
-          skillName: params.skillName,
-          path: params.path,
-        }),
-        undefined,
-      );
+      respond(true, result, undefined);
     },
     pluginReadError,
   ),
@@ -461,7 +434,11 @@ export const pluginsHandlers: GatewayRequestHandlers = {
           }
           const remote = remoteResult.value;
           registerClawHubCatalogIconUrls([remote.iconUrl, remote.owner?.imageUrl]);
-          respond(true, joinClawHubPluginDetail({ remote, local }), undefined);
+          const result = joinClawHubPluginDetail({ remote, local });
+          if (params.dependencies) {
+            result.detail.dependencyPlan = await buildPluginDependencyPlan(remote, local);
+          }
+          respond(true, result, undefined);
           return;
         } catch (error) {
           if (!localPlugin) {

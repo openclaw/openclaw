@@ -91,6 +91,17 @@ function pluginStep(
   if (declared?.plugins.length === 0) {
     return undefined;
   }
+  if (declared?.pluginRefs?.length) {
+    return [
+      "Plugins. Present one review card for all the Template’s exact plugin references using this message call, with no channel or target:",
+      JSON.stringify({
+        action: "send",
+        final: false,
+        clawhub: { name: "Required plugins", plugins: declared.pluginRefs },
+      }),
+      "The card compares exact versions, reuses matching installed plugins, and shows disabled plugins, dependency conflicts, and CLI requirements. Do not claim a plugin is ready based on its package name alone. Do not install or enable plugins yourself. The user consents through the card. Do not repeat the card’s rows in prose.",
+    ].join("\n");
+  }
   if (declared && pluginStates) {
     return [
       `Plugins. The Template references these ClawHub plugins, with their current state on this Gateway: ${JSON.stringify(pluginStates.map((plugin) => ({ packageName: truncateUtf16Safe(plugin.packageName, MAX_PACKAGE_NAME_LENGTH), state: plugin.state })))}. Do not look them up again. Show every card in the same tool step as the automations, or in one step if there are none. By \`state\`:`,

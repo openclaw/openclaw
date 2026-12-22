@@ -17,9 +17,16 @@ export type ChatClawHubCardProps = {
 const CardBody = lazy(() => import("./chat-clawhub-card-body.tsx"), {
   export: "ChatClawHubCardBody",
 });
+const InstallationGroup = lazy(() => import("../../../components/plugin-dependency-group.tsx"), {
+  export: "PluginDependencyGroup",
+});
 
 export function ChatClawHubCard(props: ChatClawHubCardProps) {
   const context = useApplication();
+  const installations = () => {
+    const card = props.recommendation;
+    return card?.kind === "plugin" ? card.installations : undefined;
+  };
   function openListing(install = false) {
     const card = props.recommendation;
     if (!card) {
@@ -80,7 +87,17 @@ export function ChatClawHubCard(props: ChatClawHubCardProps) {
           </Show>
         }
       >
-        <CardBody {...props} onOpenListing={openListing} />
+        <Show when={installations()} fallback={<CardBody {...props} onOpenListing={openListing} />}>
+          {(references) => (
+            <InstallationGroup
+              group
+              references={references()}
+              name={props.recommendation?.name ?? ""}
+              agentId={props.agentId}
+              sessionKey={props.sessionKey}
+            />
+          )}
+        </Show>
       </ChatLazyBoundary>
     </openclaw-chat-clawhub-card>
   );

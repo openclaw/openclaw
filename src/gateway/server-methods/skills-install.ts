@@ -11,6 +11,7 @@ import { installSkill } from "../../skills/lifecycle/install.js";
 import { installUploadedSkillArchive } from "../../skills/lifecycle/upload-install.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { captureGatewayClientUploadCommitGuard } from "../upload-policy.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import { resolveSkillsAgentWorkspace } from "./skills-workspace-handler.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
@@ -21,7 +22,47 @@ const clawHubInstallsInFlight = new Map<string, Promise<ClawHubInstallResult>>()
 export const handleSkillsInstall = defineValidatedGatewayHandler(
   "skills.install",
   validateSkillsInstallParams,
-  async ({ params: p, respond, context, client }) => {
+  async (request) => {
+    const { params: p, respond, context, client } = request;
+    if ("source" in p && p.source === "plugin") {
+      const origin = p.agentId ? resolveSkillsAgentWorkspace(p, context) : undefined;
+      if (origin && !origin.ok) {
+        respond(false, undefined, origin.error);
+        return;
+      }
+      const cfg = origin?.cfg ?? context.getRuntimeConfig();
+      const authority = readGatewayRequestMutationAuthority(request);
+      try {
+        const { installPluginSkillDependency } = await import("../../plugins/dependency-skills.js");
+        const result = await installPluginSkillDependency({
+          source: p.plugin,
+          digest: p.digest,
+          installId: p.installId,
+          config: cfg,
+          timeoutMs: p.timeoutMs,
+          beforePersistentApply: () => authority.assertCurrent(),
+        });
+        respond(
+          result.ok,
+          result,
+          result.ok ? undefined : errorShape(ErrorCodes.UNAVAILABLE, result.message),
+        );
+      } catch (error) {
+        if (error instanceof SessionMutationAuthorizationChangedError) {
+          respond(false, undefined, error.error);
+          return;
+        }
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            error instanceof Error ? error.message : "Plugin dependency installation failed.",
+          ),
+        );
+      }
+      return;
+    }
     const resolved = resolveSkillsAgentWorkspace(p, context);
     if (!resolved.ok) {
       respond(false, undefined, resolved.error);

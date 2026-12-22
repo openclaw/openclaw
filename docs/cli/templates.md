@@ -506,17 +506,17 @@ agent's pending chat immediately, and the Gateway creates the agent:
 8. It grants `read`, `automations`, `plugins`, and `message` additively for setup.
    Explicit Template denies and operator policy ceilings still apply.
 
-After creation, the Gateway starts one hidden setup turn in that chat, with the
-agent's ordinary tools. The agent reads declarations from the persisted `CLAW.md`
-and responds in this order:
+The Gateway then starts a hidden setup turn using the agent's ordinary tools.
+It reads the persisted `CLAW.md` and responds in this order:
 
 1. A brief greeting in its own voice.
 2. Declared automations, created **paused**, bound to this conversation. Existing
    matching automations are left unchanged, including ones you already enabled.
 3. Added MCP servers and any sign-in needed in **Settings → MCP**.
-4. Plugin state and exact-package ClawHub cards for missing plugins. Official
-   cards offer **Install**; community cards offer **View details** for normal
-   plugin review. Unknown packages produce a not-found result, not a card.
+4. One **Required plugins** review card for exact-version ClawHub references,
+   including transitive plugin and CLI requirements. Matching installed plugins
+   are reused; conflicts and trust warnings need individual review. Nothing
+   installs until you choose **Install**.
 5. Creation failures, by name and reason. Successful skills are not listed.
 6. The author's opening from `BOOTSTRAP.md`, last in the same turn.
 

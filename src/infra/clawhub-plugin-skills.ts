@@ -26,6 +26,7 @@ export async function fetchClawHubPluginSkill(
     packageName: string;
     version: string;
     skillName: string;
+    includeBinary?: boolean;
     path?: string;
   },
 ): Promise<PluginsSkillsReadResult> {
@@ -170,7 +171,7 @@ export async function fetchClawHubPluginSkill(
           ) {
             return { path: file.path, sizeBytes: file.size, status: "unavailable" as const };
           }
-          return pluginSkillFileFromBytes(file.path, buffer);
+          return pluginSkillFileFromBytes(file.path, buffer, params.includeBinary);
         },
       );
       result.files.push(read);

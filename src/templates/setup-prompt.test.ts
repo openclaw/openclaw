@@ -141,8 +141,12 @@ it("still works from a setup receipt saved before declarations were recorded", (
   expect(lines(device, '{"action":"add"')[0].job.schedule.tz).toBe("Asia/Tokyo");
 });
 
-it("gives plugin states instead of asking for a lookup per plugin", () => {
-  const prompt = buildTemplateOpeningMessage(pending, agent, [
+it("gives plugin states without per-plugin lookups for legacy setup receipts", () => {
+  const legacy = {
+    ...pending,
+    declared: { plugins: declared.plugins, automations: declared.automations },
+  };
+  const prompt = buildTemplateOpeningMessage(legacy, agent, [
     { packageName: "@openclaw/linear", state: "not-installed" },
   ]);
   expect(prompt).toContain('[{"packageName":"@openclaw/linear","state":"not-installed"}]');
@@ -150,7 +154,7 @@ it("gives plugin states instead of asking for a lookup per plugin", () => {
   expect(prompt).not.toContain('{"action":"list"');
   expect(prompt).not.toContain("plugins/local");
 
-  const unknown = buildTemplateOpeningMessage(pending, agent);
+  const unknown = buildTemplateOpeningMessage(legacy, agent);
   expect(unknown).toContain('["@openclaw/linear"]');
   expect(unknown).toContain('{"action":"list","query":"<ref package name>"}');
   const twenty = Array.from({ length: 20 }, (_, index) => ({ ref: `@scope/plugin-${index}` }));
@@ -168,6 +172,41 @@ it("gives plugin states instead of asking for a lookup per plugin", () => {
   expect(
     readTemplateSetupDeclarations({ plugins: [...twenty, { ref: "@scope/plugin-20" }] }),
   ).toBeUndefined();
+});
+
+it("groups exact plugin releases in one consent card instead of trusting package-name state", () => {
+  const prompt = buildTemplateOpeningMessage(
+    {
+      ...pending,
+      declared: readTemplateSetupDeclarations({
+        plugins: [
+          { ref: "@example/reporting", version: "1.2.3" },
+          { ref: "@example/storage", version: "2.0.0" },
+          { path: "plugins/local" },
+        ],
+      })!,
+    },
+    agent,
+    [{ packageName: "@example/reporting", state: "enabled" }],
+  );
+  expect(lines(prompt, '{"action":"send"')).toEqual([
+    {
+      action: "send",
+      final: false,
+      clawhub: {
+        name: "Required plugins",
+        plugins: [
+          { ref: "@example/reporting", version: "1.2.3" },
+          { ref: "@example/storage", version: "2.0.0" },
+        ],
+      },
+    },
+  ]);
+  expect(prompt).not.toContain('{"action":"list"');
+  expect(prompt).not.toContain("plugins/local");
+  expect(prompt).toContain("Do not claim a plugin is ready based on its package name alone.");
+  expect(prompt).toContain("Do not install or enable plugins yourself.");
+  expect(prompt).toContain("The user consents through the card.");
 });
 
 it("leaves installing and enabling plugins to the user, whatever workspace files say", () => {

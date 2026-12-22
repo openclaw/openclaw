@@ -6,7 +6,7 @@ read_when:
 title: "Plugin manifest"
 ---
 
-Every native OpenClaw plugin **must** ship `openclaw.plugin.json` in the **plugin root**. OpenClaw reads it to discover the plugin and validate its configuration **without executing plugin code**. A missing or invalid manifest is a plugin error and blocks config validation.
+Native OpenClaw plugins **must** ship `openclaw.plugin.json` in the **plugin root** for discovery and config validation **without executing plugin code**. Missing or invalid manifests block config validation.
 
 Compatible bundles use their own manifest files, which OpenClaw detects but does not validate against this schema. See [Plugin bundles](/plugins/bundles):
 
@@ -21,7 +21,7 @@ Compatible bundles use their own manifest files, which OpenClaw detects but does
 
 Use the manifest for metadata that must be readable before your code loads: identity, config schema and UI hints, auth and setup choices, activation hints, capability ownership, model metadata, and static host surfaces.
 
-**Do not use it for** registering runtime hooks, declaring the full runtime entrypoint, or npm install metadata. Those belong in your plugin code and `package.json`.
+Runtime hooks, entrypoints, and npm install metadata belong in plugin code and `package.json`, **not this manifest**.
 
 Native manifests are parsed as JSON5, so comments, trailing commas, and unquoted keys are accepted. Only documented fields are read; avoid custom top-level keys.
 
@@ -195,6 +195,7 @@ Only `id` and `configSchema` are required.
 | `description`                        | `string`                     | Short summary shown in plugin surfaces.                                                                                                                                                                             |
 | `version`                            | `string`                     | Informational plugin version.                                                                                                                                                                                       |
 | `requiresPlugins`                    | `string[]`                   | Plugin ids this plugin needs. A missing one causes a warning; the plugin still loads.                                                                                                                               |
+| `pluginDependencies`                 | `object`                     | Required plugin ids mapped to exact ClawHub releases. Also contributes to missing-plugin warnings. See [Plugin requirements](/plugins/manifest/package-json#plugin-requirements).                                   |
 | `generationOverlap`                  | `boolean`                    | Opts in to [generation overlap](#generation-overlap) during replacement.                                                                                                                                            |
 | `reload`                             | `object`                     | `{ "turnHandover": true }` hands running turns to the new version at their next model step. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).                                                    |
 | `memoryBackends`                     | `boolean`                    | While this plugin owns `plugins.slots.memory`, other enabled memory plugins load as passive backends. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).                              |

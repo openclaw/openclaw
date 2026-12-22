@@ -32,10 +32,15 @@ export function loadPluginDiscoveryDetail(
   id: string,
   signal?: AbortSignal,
   version?: string,
+  dependencies = false,
 ): Promise<PluginsCatalogGetResult> {
   return client.request<PluginsCatalogGetResult>(
     "plugins.catalog.get",
-    { id, ...(version && !id.startsWith("local_") ? { version } : {}) },
+    {
+      id,
+      ...(version && !id.startsWith("local_") ? { version } : {}),
+      ...(dependencies ? { dependencies: true } : {}),
+    },
     signal ? { signal } : undefined,
   );
 }

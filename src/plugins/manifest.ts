@@ -32,6 +32,7 @@ import type {
 } from "./manifest-types.js";
 import { parsePluginCacheJson, readPluginCacheFile } from "./plugin-cache-files.js";
 import type { CachedPluginManifestResult as PluginManifestLoadResult } from "./plugin-cache-files.types.js";
+import { parsePluginDependencyReferences } from "./plugin-dependencies-contract.js";
 import type { PluginKind } from "./plugin-kind.types.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 
@@ -281,7 +282,22 @@ export function loadPluginManifest(
     }
     contextEngineIds = [...new Set(normalizeTrimmedStringList(raw.contextEngineIds))];
   }
-  const requiresPlugins = normalizeTrimmedStringList(raw.requiresPlugins);
+  let pluginDependencies;
+  try {
+    pluginDependencies = parsePluginDependencyReferences(raw.pluginDependencies);
+  } catch (error) {
+    return cacheResult({
+      ok: false,
+      error: error instanceof Error ? error.message : "Invalid pluginDependencies declaration.",
+      manifestPath,
+    });
+  }
+  const requiresPlugins = [
+    ...new Set([
+      ...normalizeTrimmedStringList(raw.requiresPlugins),
+      ...Object.keys(pluginDependencies ?? {}),
+    ]),
+  ];
   const enabledByDefaultOnPlatforms = normalizeManifestPlatforms(raw.enabledByDefaultOnPlatforms);
   const legacyPluginIds = normalizeTrimmedStringList(raw.legacyPluginIds);
   const autoEnableWhenConfiguredProviders = normalizeTrimmedStringList(
@@ -442,6 +458,7 @@ export function loadPluginManifest(
       ? { backupResources: backupResources.resources }
       : {}),
     ...(requiresPlugins.length > 0 ? { requiresPlugins } : {}),
+    ...(pluginDependencies ? { pluginDependencies } : {}),
     ...(raw.enabledByDefault === true ? { enabledByDefault: true } : {}),
     ...(raw.generationOverlap !== undefined ? { generationOverlap: raw.generationOverlap } : {}),
     ...(enabledByDefaultOnPlatforms.length > 0 ? { enabledByDefaultOnPlatforms } : {}),

@@ -1,4 +1,5 @@
 import type { SkillLibraryFile } from "../../packages/gateway-protocol/src/schema/skill-library.js";
+import type { PluginDependencyReferences } from "../plugins/plugin-dependencies-contract.js";
 import type { Skill } from "./loading/skill-contract.js";
 
 export const SKILLS_DISCOVERY_KEY = Symbol.for("openclaw.skillsDiscovery");
@@ -34,6 +35,7 @@ export type OpenClawSkillMetadata = {
     config?: string[];
   };
   install?: SkillInstallSpec[];
+  pluginDependencies?: PluginDependencyReferences;
 };
 
 export type SkillInvocationPolicy = {

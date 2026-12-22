@@ -318,3 +318,140 @@ it("rejects an exact plugin name combined with search fields", async () => {
   expect(registry.detail).not.toHaveBeenCalled();
   expect(registry.plugins).not.toHaveBeenCalled();
 });
+
+const requiredPlugins = [
+  { ref: "@example/calendar", version: "1.2.3" },
+  { ref: "@another/tasks", version: "2.0.0-beta.1+build" },
+];
+
+it("fetches exact releases once per ref and returns one persisted batch card with one local inventory", async () => {
+  const real = await vi.importActual<typeof import("../../infra/clawhub-plugin-catalog.js")>(
+    "../../infra/clawhub-plugin-catalog.js",
+  );
+  registry.detail.mockImplementation(real.fetchClawHubPluginDetail);
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const url = new URL(requestUrl(input));
+    const packageName = decodeURIComponent(url.pathname.split("/").at(-2)!);
+    const requested = requiredPlugins.find((plugin) => plugin.ref === packageName);
+    expect(url.pathname).toBe(`/api/v1/packages/${encodeURIComponent(packageName)}/detail`);
+    expect(url.searchParams.get("version")).toBe(requested?.version);
+    return Response.json({
+      package: {
+        ...remotePlugin,
+        name: packageName,
+        displayName: "Dependency",
+        isOfficial: packageName === requiredPlugins[0].ref,
+      },
+      version: { version: requested?.version },
+      versions: { items: [] },
+    });
+  });
+  const { recommendations, reply, result } = await search({
+    plugins: [...requiredPlugins, requiredPlugins[0]],
+    name: "Workflow plugins",
+  });
+  await Promise.all(registry.detail.mock.results.map((call) => call.value));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(registry.detail.mock.calls).toEqual(
+    requiredPlugins.map(({ ref, version }) => [{ packageName: ref, version }]),
+  );
+  expect(registry.local).toHaveBeenCalledTimes(1);
+  expect(registry.plugins).not.toHaveBeenCalled();
+  expect(registry.skills).not.toHaveBeenCalled();
+  expect(recommendations).toEqual([
+    {
+      type: "clawhub",
+      kind: "plugin",
+      id: expect.any(String),
+      name: "Workflow plugins",
+      installed: false,
+      official: false,
+      installations: requiredPlugins.map(({ ref, version }) => ({ packageName: ref, version })),
+    },
+  ]);
+  expect(resolvePluginDiscoveryIdentity(recommendations[0]!.id)?.identity).toBe(
+    requiredPlugins[0].ref,
+  );
+  expect(reply?.text).toBeUndefined();
+  const serialized = JSON.stringify(reply?.channelData);
+  expect(readClawHubRecommendations(JSON.parse(serialized))).toEqual(recommendations);
+  expectNotice(result, "Workflow plugins: Available to install.");
+});
+
+it.each([
+  { version: "1.2.3", installed: true, expected: true },
+  { version: "1.2.2", installed: true, expected: false },
+  { version: undefined, installed: true, expected: false },
+  { version: "1.2.3", installed: false, expected: false },
+])("requires every actual local version to match: %j", async ({ version, installed, expected }) => {
+  registry.detail.mockImplementation(async ({ packageName }: { packageName: string }) => ({
+    ...remotePlugin,
+    packageName,
+  }));
+  registry.local.mockResolvedValue({
+    plugins: requiredPlugins.map(({ ref, version: requestedVersion }, index) => ({
+      id: `dependency-${index}`,
+      clawhubPackage: ref,
+      installed: index === 0 ? installed : true,
+      version: index === 0 ? version : requestedVersion,
+    })),
+    diagnostics: [],
+    mutationAllowed: true,
+  });
+  const { recommendations } = await search({ plugins: requiredPlugins });
+  expect(recommendations).toMatchObject([
+    { name: "Required plugins", installed: expected, official: true },
+  ]);
+  expect(registry.local).toHaveBeenCalledTimes(1);
+});
+
+it("accepts the full 32-ref bound without splitting the batch into cards", async () => {
+  registry.detail.mockImplementation(async ({ packageName }: { packageName: string }) => ({
+    ...remotePlugin,
+    packageName,
+  }));
+  const plugins = Array.from({ length: 32 }, (_, index) => ({
+    ref: `@example/plugin-${index}`,
+    version: "1.0.0",
+  }));
+  const { recommendations } = await search({ plugins });
+  expect(recommendations).toHaveLength(1);
+  expect(recommendations[0]).toHaveProperty(
+    "installations",
+    plugins.map(({ ref, version }) => ({ packageName: ref, version })),
+  );
+  expect(registry.detail).toHaveBeenCalledTimes(32);
+  expect(registry.local).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { plugins: [] },
+  { plugins: null },
+  { plugins: Array.from({ length: 33 }, () => requiredPlugins[0]) },
+  { plugins: [{ ref: "calendar", version: "1.2.3" }] },
+  { plugins: [{ ref: "@example/calendar/extra", version: "1.2.3" }] },
+  ...["latest", "^1.2.3", "~1.2.3", "1.2", "1.2.3 || 2.0.0", "v1.2.3", "01.2.3", "1.2.3 "].map(
+    (version) => ({ plugins: [{ ref: "@example/calendar", version }] }),
+  ),
+  { plugins: [requiredPlugins[0], { ...requiredPlugins[0], version: "2.0.0" }] },
+  { plugins: [requiredPlugins[0]], query: "calendar" },
+  { plugins: [requiredPlugins[0]], plugin: "@example/calendar" },
+  { plugins: [requiredPlugins[0]], kind: "plugin" },
+  { plugins: [{ ...requiredPlugins[0], install: true }] },
+  { plugins: [requiredPlugins[0]], name: " " },
+  { plugins: [requiredPlugins[0]], name: "x".repeat(121) },
+])("rejects malformed or conflicting batches before discovery: %j", async (request) => {
+  await expect(search(request)).rejects.toThrow();
+  expect(registry.detail).not.toHaveBeenCalled();
+  expect(registry.local).not.toHaveBeenCalled();
+});
+
+it("shows no partial card if any exact release cannot be verified", async () => {
+  registry.detail
+    .mockResolvedValueOnce(remotePlugin)
+    .mockRejectedValueOnce(new Error("Release missing"));
+  const { recommendations, reply } = await search({ plugins: requiredPlugins });
+  expect(recommendations).toEqual([]);
+  expect(reply?.text).toContain("ClawHub recommendations are unavailable");
+  expect(registry.skills).not.toHaveBeenCalled();
+});

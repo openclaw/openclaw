@@ -17,6 +17,7 @@ import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
 import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
+import { PluginDependencyPlanSchema } from "./plugin-dependency-plan.js";
 import {
   PluginDiscoveryCategorySchema,
   PluginDiscoveryIconKeySchema,
@@ -456,6 +457,7 @@ export const PluginsCatalogCategoriesResultSchema = closedObject({
 export const PluginsCatalogGetParamsSchema = closedObject({
   id: Type.String({ minLength: 1, maxLength: 512, pattern: "^[A-Za-z0-9_-]+$" }),
   version: Type.Optional(NonEmptyString),
+  dependencies: Type.Optional(Type.Boolean()),
 });
 
 const PluginDiscoveryCompatibilitySchema = closedObject({
@@ -474,6 +476,7 @@ const PluginDiscoveryVersionSchema = closedObject({
 
 export const PluginDiscoveryDetailSchema = closedObject({
   origin: stringLiteralUnion(["clawhub", "local"]),
+  dependencyPlan: Type.Optional(PluginDependencyPlanSchema),
   packageName: Type.Optional(NonEmptyString),
   registry: Type.Optional(NonEmptyString),
   requestedVersion: Type.Optional(NonEmptyString),
