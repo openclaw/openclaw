@@ -5,7 +5,9 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.ts";
 import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import { resolveCronJobConfigRevision } from "../../../src/cron/config-revision.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
@@ -15,7 +17,10 @@ import {
   setDisplayName,
   setUserProfileRole,
 } from "../../../src/state/user-profile-writes.worker.ts";
-import { ensureProfileForEmail } from "../../../src/state/user-profiles.ts";
+import {
+  ensureGatewayOwnerProfile,
+  ensureProfileForEmail,
+} from "../../../src/state/user-profiles.ts";
 import { withEnvAsync } from "../../../src/test-utils/env.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
@@ -64,6 +69,7 @@ const chatEditRequest = "Change the morning garden reminder to check the soil fi
 const chatEditPrompt = "Check the soil before watering.";
 const chatEditOriginalPrompt = "Check the water level in the garden.";
 const chatEditFinished = "Finished checking the garden reminder.";
+const suggestedPrompt = "Check each bed once and report only moisture levels below 25%.";
 let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
@@ -284,6 +290,7 @@ const suite = createControlUiE2eSuite({
           },
         },
       });
+      ensureGatewayOwnerProfile("Shared owner", { env: instance.env });
       for (const [index, person] of people.entries()) {
         const profile = ensureProfileForEmail(person.email, { env: instance.env });
         setDisplayName(profile.id, person.name, { env: instance.env });
@@ -354,6 +361,30 @@ const suite = createControlUiE2eSuite({
             delivery: { mode: "none" },
             state: {},
           });
+          const now = Date.now();
+          const reviewed: CronStoredJob = {
+            id: "garden-review",
+            name: "Garden check",
+            agentId: "main",
+            ownerProfileId: GATEWAY_OWNER_PROFILE_ID,
+            createdActor: { type: "human", source: "profile", id: GATEWAY_OWNER_PROFILE_ID },
+            enabled: true,
+            createdAtMs: now,
+            updatedAtMs: now,
+            schedule: { kind: "every", everyMs: 86_400_000, anchorMs: now },
+            sessionTarget: "isolated",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: chatEditOriginalPrompt },
+            scheduledToolPolicy: { version: 1, mode: "trusted" },
+            delivery: { mode: "none" },
+            state: {},
+          };
+          reviewed.state.review = {
+            reviewedAtMs: now,
+            configRevision: resolveCronJobConfigRevision(reviewed),
+            offer: { kind: "prompt", message: suggestedPrompt, reason: "Avoid repeat alerts." },
+          };
+          jobs.push(reviewed);
           await saveCronStore(instance.state.statePath("cron", "jobs.json"), { version: 1, jobs });
         } finally {
           closeOpenClawStateDatabaseForTest();
@@ -388,6 +419,35 @@ async function rpc<T>(page: Page, method: string, params: unknown): Promise<T> {
 }
 
 suite.define(() => {
+  it("requires confirmation before applying a Shared owner suggestion with an admin's account", async () => {
+    const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
+    const page = await context.newPage();
+    const id = "garden-review";
+    await page.goto(new URL("automations?job=" + id, urls[0]).toString());
+    await waitForControlUiGatewayReady(page);
+    const read = () => rpc<CronJob>(page, "cron.get", { id });
+    const original = await read();
+    const card = page.locator('[data-test-id="cron-review-offer"]');
+    await card.waitFor();
+    const review = card.getByRole("button", { name: "Take ownership…" });
+    await review.click();
+    const dialog = page.getByRole("dialog");
+    await expect.poll(() => dialog.textContent()).toContain(suggestedPrompt);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect((await read()).configRevision).toBe(original.configRevision);
+    await review.click();
+    await dialog.getByRole("button", { name: "Take ownership and apply" }).click();
+    await card.waitFor({ state: "detached" });
+    expect(await read()).toMatchObject({
+      id,
+      enabled: true,
+      ownerProfileId: profiles[0],
+      payload: { kind: "agentTurn", message: suggestedPrompt },
+      schedule: original.schedule,
+      delivery: original.delivery,
+    });
+  });
+
   it("edits an assigned automation from another person’s chat with a normal send invitation", async () => {
     const context = await suite.newBrowserContext(createControlUiE2eContextOptions());
     const admin = await context.newPage();

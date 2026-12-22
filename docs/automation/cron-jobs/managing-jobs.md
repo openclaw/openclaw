@@ -211,6 +211,8 @@ It can make one of two offers:
 
 An offer appears on the automation's page and once in the Control UI Inbox under System. **Switch to script** replaces the payload; schedule and delivery stay as they were. **Use new instructions** replaces only the message. Any change to the automation, including pausing it, drops a pending offer.
 
+For an active **Shared owner** automation, sign in as Shared owner to keep ownership unchanged. A personal administrator can instead select **Take ownership…** and review the instructions. Confirming applies them and moves future runs to the administrator's account, clearing saved model account choices. Canceling leaves the offer and automation unchanged.
+
 Gateway clients read the result in the job's `state.review`: `reviewedAtMs`, `configRevision`, and an optional `offer` (`{ kind: "script", script, reason, tokensPerRun? }` or `{ kind: "prompt", message, reason }`).
 
 ## Configuration

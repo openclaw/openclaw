@@ -1,12 +1,12 @@
 import { createSignal, onSettled } from "solid-js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
 import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
@@ -50,7 +50,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { rememberSectionLocation } from "../../lib/section-navigation.ts";
@@ -835,8 +835,59 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
-    onApplyReviewOffer: (job: CronJob, offer: CronReviewOffer) =>
-      runCronAdminTask(job, (cronState) => applyCronReviewOffer(cronState, job, offer)),
+    get reviewOffer() {
+      const job = cron.cronEditingJob;
+      const review = job?.state.review;
+      if (
+        !job ||
+        !review?.offer ||
+        review.configRevision !== job.configRevision ||
+        cron.cronTransferConflict ||
+        !canManageJob(job)
+      ) {
+        return undefined;
+      }
+      const offer = review.offer;
+      const apply = (ownerProfileId?: string) =>
+        runCronAdminTask(job, (state) => applyCronReviewOffer(state, job, offer, ownerProfileId));
+      const viewer = context().gateway.snapshot.selfUser?.identity;
+      if (
+        offer.kind === "script" ||
+        !job.ownerProfileId ||
+        viewer?.type !== "profile" ||
+        viewer.id === job.ownerProfileId
+      ) {
+        return { offer, onApply: () => apply() };
+      }
+      if (
+        job.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+        !job.enabled ||
+        job.pendingOwnerProfileId ||
+        !canCreateCron()
+      ) {
+        return { offer };
+      }
+      const scope = gateway.capture();
+      return {
+        offer,
+        takeOwnership: true,
+        onApply: () => {
+          const view = presentation.capture();
+          void showConfirmDialog({
+            title: t("cron.review.takeOwnershipTitle", { name: job.displayName ?? job.name }),
+            message: t("cron.review.takeOwnershipMessage"),
+            details: offer.message,
+            confirmLabel: t("cron.review.takeOwnershipConfirm"),
+          })
+            .then((confirmed) => {
+              if (confirmed && scope && gateway.isCurrent(scope) && cron.cronEditingJob === job) {
+                apply(viewer.id);
+              }
+            })
+            .catch((error: unknown) => presentation.reportError(view, error));
+        },
+      };
+    },
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));

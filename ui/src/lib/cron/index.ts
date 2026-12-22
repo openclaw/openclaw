@@ -636,9 +636,15 @@ export async function toggleCronJob(
   return updated;
 }
 
-export async function applyCronReviewOffer(state: CronState, job: CronJob, offer: CronReviewOffer) {
+export async function applyCronReviewOffer(
+  state: CronState,
+  job: CronJob,
+  offer: CronReviewOffer,
+  ownerProfileId?: string,
+) {
   await withCronBusy(state, job, async (client, reportFeedback, isCurrent) => {
     const patch = {
+      ...(offer.kind === "prompt" && ownerProfileId ? { ownerProfileId } : {}),
       payload:
         offer.kind === "script"
           ? buildCronScriptSwitchPayload(job.payload, offer.script)
