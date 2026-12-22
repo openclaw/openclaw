@@ -44,13 +44,16 @@ import {
   getSlackWriteClient,
 } from "./client.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
-import { enrichSlackWebApiError } from "./errors.js";
+import { enrichSlackWebApiError, getSlackWebApiErrorData } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
 import { hasSlackNativeDataBlock, isSlackInvalidBlocksError } from "./native-data-blocks.js";
 import { buildSlackNativeDataDeliveryPlan } from "./native-data-fallback.js";
-import { hasSlackMessageIdentity, type SlackPostMessageIdentity } from "./post-message-identity.js";
+import {
+  normalizeSlackSendIdentity,
+  type SlackPostMessageIdentity,
+} from "./post-message-identity.js";
 import type { SlackUnfurlOptions } from "./post-message-payload.js";
 import {
   annotateSlackPostResult,
@@ -140,18 +143,6 @@ type SlackSendOpts = {
   /** Persist each concrete platform send before any later chunk can fail. */
   onDeliveryResult?: (result: SlackSendResult) => Promise<void> | void;
 };
-
-function normalizeSlackSendIdentity(identity?: SlackSendIdentity): SlackSendIdentity | undefined {
-  const username = normalizeOptionalString(identity?.username);
-  const iconUrl = normalizeOptionalString(identity?.iconUrl);
-  const iconEmoji = normalizeOptionalString(identity?.iconEmoji);
-  const normalized = {
-    ...(username ? { username } : {}),
-    ...(iconUrl ? { iconUrl } : {}),
-    ...(iconEmoji ? { iconEmoji } : {}),
-  };
-  return hasSlackMessageIdentity(normalized) ? normalized : undefined;
-}
 
 export function setSlackDefaultSendIdentity(accountId: string, identity?: SlackSendIdentity): void {
   const normalizedAccountId = normalizeOptionalString(accountId);
@@ -811,17 +802,23 @@ export async function sendMessageSlack(
       }
       // Durable signatures bind the concrete provider channel, so user-targeted
       // sends must resolve U... to the resulting D... conversation first.
-      const directUserPostChannelId =
-        !opts.deliveryQueueId && recipient.kind === "user" && !opts.mediaUrl && !opts.threadTs
+      const canPostDirectly =
+        recipient.kind === "user" && !opts.deliveryQueueId && !opts.mediaUrl && !opts.threadTs;
+      let sendIdentity = identity;
+      const channelId =
+        canPostDirectly && !identity
           ? recipient.id
-          : undefined;
-      const channelId = directUserPostChannelId
-        ? directUserPostChannelId
-        : await resolveChannelId(client, recipient, {
-            accountId: account.accountId,
-            token: delivery.credential,
-            ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
-          });
+          : await resolveChannelId(client, recipient, {
+              accountId: account.accountId,
+              token: delivery.credential,
+              ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
+            }).catch((error: unknown) => {
+              if (!canPostDirectly || getSlackWebApiErrorData(error)?.error !== "missing_scope") {
+                throw error;
+              }
+              sendIdentity = undefined;
+              return recipient.id;
+            });
       const deliveredResults: SlackSendResult[] = [];
       const reportDelivery = async (
         result: SlackSendResult,
@@ -881,7 +878,6 @@ export async function sendMessageSlack(
       let lastMessageId = "";
       let deliveredChannelId = channelId;
       let canonicalDeliveredThreadTs: string | undefined;
-      let sendIdentity = identity;
       const postPart = async (
         part: Pick<
           Parameters<typeof postSlackMessageBestEffort>[0],

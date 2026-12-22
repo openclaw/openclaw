@@ -198,6 +198,14 @@ Notes:
 
 When an `ask_user` question is answered, canceled, or expires, OpenClaw updates the delivered question card with its outcome. Only that question's answer buttons are removed; other buttons and links on the card remain available.
 
+## Delivery targets
+
+Use `user:<id>` for DMs and `channel:<id>` for channels. Text and block sends without a custom name or icon can post directly to a user ID.
+
+With a custom name or icon, OpenClaw opens the DM conversation first. For bot accounts, this keeps replies in the app DM. If Slack reports a missing scope when opening the DM, an unqueued, unthreaded text or block send can still post to the user ID without the custom name or icon. The configured sender stays the same.
+
+File uploads, queued sends, and threaded sends to a user ID require the DM conversation.
+
 ## Commands and slash behavior
 
 Slash commands appear in Slack as either a single configured command or multiple native commands. Configure `channels.slack.slashCommand` to change command defaults:
