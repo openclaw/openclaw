@@ -471,7 +471,7 @@ async function createBackupArchiveAttempt(
   }
   const tempArchivePath = publication.tempArchivePath;
   let snapshotFacts: readonly BackupSqliteSnapshotFact[] = [];
-  let verifiedSqliteReceipts = new Map<string, BackupCreatedSqliteIntegrityReceipt>();
+  const verifiedSqliteReceipts = new Map<string, BackupCreatedSqliteIntegrityReceipt>();
   try {
     const configRemaps = await stageBackupConfigCapture(plan.configCapture, tempDir);
     const { legacyAuditSnapshots, stateSqliteBackup } = await createConsistentStateSnapshotPlan({
