@@ -15,6 +15,7 @@ export type SidebarSessionSection<Row> = {
     | "pinned"
     | "ungrouped"
     | "groups"
+    | "work"
     | `category:${string}`
     | `person:${string}`
     | `project:${string}`
@@ -25,6 +26,7 @@ export type SidebarSessionSection<Row> = {
   personOwner?: NonNullable<GatewaySessionRow["owner"]>["actor"] & { id: string };
   project?: { name: string; path: string };
   groups?: boolean;
+  work?: boolean;
   rows: Row[];
 };
 

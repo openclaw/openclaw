@@ -30,7 +30,6 @@ const reloadProfiles = [
   "short-tail",
   "imported",
   "offline",
-  "offline-no-grouping",
 ];
 
 async function expectOwnMessageAlignment(page: Page): Promise<void> {
@@ -45,24 +44,9 @@ async function expectOwnMessageAlignment(page: Page): Promise<void> {
     .toEqual({ peer: false, alignment: "end" });
 }
 
-type SidebarRecord = {
-  model: {
-    entries: string[];
-    grouping?: string;
-    sections: {
-      id: string;
-      rows: { key: string; label: string }[];
-      totalRowCount: number;
-      visibleRowCount: number;
-      collapsedVisibleRowCount: number;
-    }[];
-    collapsedSections: string[];
-  };
-};
+type SidebarRecord = { model: { entries: string[] } };
 
-async function snapshotStorage(
-  operation: "check" | "legacy" | "coding" | "coding-no-grouping" | SidebarRecord[],
-) {
+async function snapshotStorage(operation: "check" | "legacy" | SidebarRecord[]) {
   const name = "openclaw-chat-snapshots";
   const result = <T>(request: IDBRequest<T>, blockedMessage?: string) =>
     new Promise<T>((resolve, reject) => {
@@ -94,10 +78,9 @@ async function snapshotStorage(
   }
   const database = await result(open);
   try {
-    const coding = operation === "coding" || operation === "coding-no-grouping";
     const transaction = database.transaction(
       operation === "check" ? ["sidebarSnapshots", "snapshots"] : "sidebarSnapshots",
-      restoring || coding ? "readwrite" : "readonly",
+      restoring ? "readwrite" : "readonly",
     );
     const complete = new Promise<void>((resolve, reject) => {
       transaction.addEventListener("complete", () => resolve());
@@ -106,47 +89,6 @@ async function snapshotStorage(
       );
     });
     const store = transaction.objectStore("sidebarSnapshots");
-    if (coding) {
-      const records = await result<SidebarRecord[]>(store.getAll());
-      let changed = false;
-      for (const { model } of records) {
-        const other = model.sections.find((section) => section.id === "ungrouped");
-        const index = other?.rows.findIndex((row) => row.key === "agent:main:cached-only") ?? -1;
-        if (!other || index < 0) {
-          continue;
-        }
-        const template = other.rows[index]!;
-        const rows: typeof other.rows = [];
-        for (let n = other.rows.length + 1; n <= 20; n++) {
-          const target = n <= 15 ? other.rows : rows;
-          target.push({ ...template, key: `agent:main:cached-${n}`, label: `Cached chat ${n}` });
-        }
-        other.totalRowCount = 20;
-        other.visibleRowCount = other.rows.length;
-        other.collapsedVisibleRowCount = other.rows.length;
-        model.sections.push({
-          ...other,
-          id: "work",
-          rows,
-          totalRowCount: rows.length,
-          visibleRowCount: 0,
-          collapsedVisibleRowCount: rows.length,
-        });
-        if (operation === "coding-no-grouping") {
-          delete model.grouping;
-        }
-        model.collapsedSections.push("work");
-        changed = true;
-      }
-      if (!changed) {
-        throw new Error("Cached chat missing from the saved sidebar");
-      }
-      for (const record of records) {
-        store.put(record);
-      }
-      await complete;
-      return { records };
-    }
     if (restoring) {
       for (const record of operation) {
         store.put(record);
@@ -719,7 +661,7 @@ suite.define(() => {
             }
           });
         }
-        if (profile.startsWith("offline") || profile === "matching") {
+        if (profile === "offline" || profile === "matching") {
           await page.route("**/control-ui-config.json", (route) => route.abort());
           await page.addInitScript(() => {
             const names: string[] = [];
@@ -738,22 +680,11 @@ suite.define(() => {
             }).observe(document, { subtree: true, childList: true, attributes: true });
           });
         }
-        if (profile.startsWith("offline")) {
+        if (profile === "offline") {
           await gateway.setOnline(false);
-          await page.evaluate<
-            Awaited<ReturnType<typeof snapshotStorage>>,
-            Parameters<typeof snapshotStorage>[0]
-          >(snapshotStorage, profile === "offline" ? "coding" : "coding-no-grouping");
-          await page.evaluate(() =>
-            localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
-          );
           await page.reload();
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
-          await sidebar
-            .locator('[data-session-section="ungrouped"]')
-            .getByText("Cached only session", { exact: true })
-            .waitFor();
-          expect(await sidebar.locator('[data-session-section="work"]').count()).toBe(0);
+          await sidebar.getByText("Cached only session", { exact: true }).waitFor();
           await page.locator(".chat-pane__connection-state").waitFor({ state: "visible" });
           expect(
             await page.evaluate(() =>
@@ -761,19 +692,9 @@ suite.define(() => {
             ),
           ).toEqual(["Message Observatory"]);
           expect(await page.locator(".chat-pane-cache__pane--active .skeleton").count()).toBe(0);
-          const other = sidebar.locator('[data-session-section="ungrouped"]');
-          const last = other.getByText("Cached chat 20", { exact: true });
-          expect(await last.count()).toBe(0);
-          await other.getByRole("button", { name: "Show more", exact: true }).click();
-          await last.waitFor();
-          expect(await other.getByRole("button", { name: "Show more", exact: true }).count()).toBe(
-            0,
-          );
-          await other.getByRole("button", { name: "Collapse", exact: true }).click();
-          await last.waitFor({ state: "detached" });
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
-          await capture(`warm-${profile}-before-socket.png`);
+          await capture("warm-offline-before-socket.png");
           return;
         }
         if (profile === "matching") {

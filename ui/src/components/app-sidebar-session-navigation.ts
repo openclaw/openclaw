@@ -62,6 +62,7 @@ import {
 } from "./app-sidebar-session-catalogs.ts";
 import { findSidebarHovercardRow } from "./app-sidebar-session-lookup.ts";
 import {
+  createSidebarSessionRowsComparator,
   createSidebarSessionSelection,
   handleSidebarSessionRowClick,
   distinctSidebarSessionRows,
@@ -71,7 +72,6 @@ import {
   projectSidebarVisibleMainSession,
   resolveSidebarMainSessionKey,
   restoreSnapshotNavigation,
-  pageSnapshotNavigation,
   type SidebarSessionNavigationState,
 } from "./app-sidebar-session-navigation-logic.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
@@ -123,10 +123,6 @@ import {
   type SidebarNavigationRoute,
   type SidebarProjectionHost,
 } from "./sidebar-projection-memo.ts";
-import {
-  createSidebarSessionRowsComparator,
-  sidebarSessionPagination,
-} from "./sidebar-session-sort.ts";
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { mountedViewerSessionKeys } from "./solid/viewer-facepile.tsx";
 
@@ -271,13 +267,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   effectiveSessionsGrouping(): SidebarSessionsGrouping {
     return this.sidebarAgentsMode === "roster" ? "none" : this.sessionsGrouping;
-  }
-
-  protected sessionPage(sectionId: string) {
-    return sidebarSessionPagination(
-      this.sidebarSnapshot?.grouping ?? this.effectiveSessionsGrouping(),
-      sectionId,
-    );
   }
 
   setSessionSortMode(mode: SidebarSessionSortMode) {
@@ -574,24 +563,10 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     ReturnType<typeof restoreSnapshotNavigation>
   >();
 
-  private readonly snapshotPage = new SidebarProjectionMemo<
-    ReturnType<typeof restoreSnapshotNavigation>
-  >();
-  protected legacyOtherLimit?: number;
-  protected readSnapshotNavigation(model: SidebarSnapshotModel) {
-    const canLoadMore = this.sessionData.sessionsResult?.hasMore === true;
-    const navigation = this.snapshotNavigation.read(
-      () => [model, canLoadMore],
-      () => restoreSnapshotNavigation(model, canLoadMore),
-    );
-    const route = this.sidebarRouteSelection();
-    const limit = model.grouping
-      ? this.sessionData.visibleSessionLimits.get(this.sessionPage("ungrouped").key)
-      : this.legacyOtherLimit;
-    const collapsed = this.collapsedSessionSections.has("ungrouped");
-    return this.snapshotPage.read(
-      () => [navigation, route, limit, collapsed],
-      () => pageSnapshotNavigation(navigation, route, limit, collapsed),
+  private readSnapshotNavigation(model: SidebarSnapshotModel) {
+    return this.snapshotNavigation.read(
+      () => [model],
+      () => restoreSnapshotNavigation(model),
     );
   }
 

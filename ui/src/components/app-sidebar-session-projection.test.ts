@@ -256,14 +256,6 @@ it("continues native Other on scroll only with grouping set to none", () => {
   ]);
 });
 
-it("carries restored keys across the first connection, not subsequent scope changes", () => {
-  const rows = Array.from({ length: 16 }, (_, i) => sessionRow(`saved-${i}`));
-  project([]);
-  projection.retainCachedChats(rows.slice(1));
-  expect(project(rows, { connectionIdentity: {} }).visibleRows).toHaveLength(16);
-  expect(project(rows, { connectionIdentity: {} }).visibleRows).toHaveLength(15);
-});
-
 it("retains unloaded group destinations until the session list establishes their contents", () => {
   const input = { knownGroups: ["Awaiting sessions"], statusFilter: "active" as const };
   expect(sectionIds([], { ...input, listLoaded: false })).toContain("category:Awaiting sessions");

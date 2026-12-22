@@ -1,18 +1,10 @@
 import { SESSION_AGENT_ATTENTION_ICON_IDS } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
-import {
-  normalizeSessionSectionOrder,
-  type SidebarSessionSection,
-} from "../lib/sessions/grouping.ts";
+import type { SidebarSessionSection } from "../lib/sessions/grouping.ts";
 import { bootRosterSchema } from "../lib/sessions/session-boot-roster-schema.ts";
 import * as json from "../lib/snapshot-json.ts";
 import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-key.ts";
-import {
-  loadStoredSidebarSessionSortMode,
-  sidebarSessionPagination,
-  createSidebarSessionRowsComparator,
-} from "./sidebar-session-sort.ts";
 
 const text = json.text;
 const optionalText = json.optional(text);
@@ -55,6 +47,7 @@ const state = json.object({
   ownAttention: json.optional(attention),
   subagentSummary: json.optional(json.object(childrenState)),
   workSession: optionalBoolean,
+  acpSession: optionalBoolean,
   workspaceKind: json.optional(json.enumeration(["worktree", "checkout"])),
   pullRequest: json.optional(
     json.object({
@@ -99,7 +92,7 @@ const session: json.SnapshotReader<SidebarSnapshotSession> = json.refine(
   (row) => row.children.length === 0 || row.childLoadParentKeys !== undefined,
 );
 const sectionId = json.checked(
-  (value): value is SidebarSessionSection<unknown>["id"] | "work" =>
+  (value): value is SidebarSessionSection<unknown>["id"] =>
     typeof value === "string" &&
     /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$|work$)/.test(value),
 );
@@ -136,6 +129,7 @@ const sidebarSnapshotSchema = json.object({
       ),
       project: json.optional(json.object({ name: text, path: text })),
       groups: optionalBoolean,
+      work: optionalBoolean,
       rows: json.array(session),
       totalRowCount: json.number,
       visibleRowCount: json.number,
@@ -219,13 +213,7 @@ const sidebarSnapshotSchema = json.object({
     environment: json.nullable(text),
   }),
 });
-type StoredSidebar = json.SnapshotValue<typeof sidebarSnapshotSchema>;
-type SnapshotSection = StoredSidebar["sections"][number] & {
-  id: SidebarSessionSection<unknown>["id"];
-};
-export type SidebarSnapshotModel = Omit<StoredSidebar, "sections"> & {
-  sections: SnapshotSection[];
-};
+export type SidebarSnapshotModel = json.SnapshotValue<typeof sidebarSnapshotSchema>;
 
 export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | null {
   const model = json.parseSnapshot(sidebarSnapshotSchema, value);
@@ -239,85 +227,7 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
   if (model?.plugins.some((tab) => !tab.href && tab.key !== `${tab.pluginId}/${tab.id}`)) {
     return null;
   }
-  if (!model) {
-    return null;
-  }
-  const sections = model.sections.filter(
-    (section): section is SnapshotSection => section.id !== "work",
-  );
-  const work = model.sections.find(({ id }) => id === "work");
-  if (!work) {
-    return { ...model, sections };
-  }
-  const other = sections.find(({ id }) => id === "ungrouped");
-  const rows: SidebarSnapshotSession[] = [];
-  const chats = other?.rows ?? [];
-  const roster = model.roster;
-  let index = 0;
-  if (roster && chats.length) {
-    const sessions = new Map(roster.result.sessions.map((row) => [row.key, row]));
-    const compare = createSidebarSessionRowsComparator(() => ({
-      sortMode: loadStoredSidebarSessionSortMode(),
-      owners: [],
-      createdOrder: new Map(roster.result.sessions.map((row, i) => [row.key, i])),
-    }));
-    for (const row of work.rows) {
-      const right = sessions.get(row.key);
-      while (index < chats.length) {
-        const chat = chats[index]!;
-        const left = sessions.get(chat.key);
-        if (right && left && compare(right, left) < 0) {
-          break;
-        }
-        rows.push(chat);
-        index++;
-      }
-      rows.push(row);
-    }
-    rows.push(...chats.slice(index));
-  } else {
-    rows.push(...chats, ...work.rows);
-  }
-  const renderHeader =
-    model.entries.some((entry) => entry.startsWith("session:")) ||
-    sections.some((section) => section !== other && section.renderHeader);
-  const collapsedSections = model.collapsedSections.filter(
-    (id) => id !== "work" && (renderHeader || id !== "ungrouped"),
-  );
-  const collapsed = collapsedSections.includes("ungrouped");
-  const grouping = model.grouping ?? "category";
-  const { initialLimit } = sidebarSessionPagination(grouping, "ungrouped");
-  const retainedLimit = (section: StoredSidebar["sections"][number]) => {
-    const last = section.rows[section.visibleRowCount - 1];
-    return last ? Math.max(section.visibleLimit, rows.indexOf(last) + 1) : section.visibleLimit;
-  };
-  const visibleLimit = Math.max(
-    initialLimit,
-    other ? retainedLimit(other) : 0,
-    retainedLimit(work),
-  );
-  const merged: SnapshotSection = {
-    id: "ungrouped",
-    rows,
-    renderHeader,
-    totalRowCount: work.totalRowCount + (other?.totalRowCount ?? 0),
-    visibleLimit,
-    visibleRowCount: collapsed ? 0 : Math.min(rows.length, visibleLimit),
-    collapsedVisibleRowCount: Math.min(rows.length, initialLimit),
-  };
-  if (other) {
-    sections[sections.indexOf(other)] = merged;
-  } else {
-    const order = normalizeSessionSectionOrder(
-      roster?.sectionOrder ?? [],
-      roster?.groups ?? [],
-      sections.flatMap(({ id }) => (id.startsWith("catalog:") ? [id.slice(8)] : [])),
-    );
-    const following = new Set(order.slice(order.indexOf("ungrouped") + 1));
-    const next = sections.findIndex(({ id }) => following.has(id));
-    sections.splice(next < 0 ? sections.length : next, 0, merged);
-  }
-  return { ...model, grouping, sections, collapsedSections };
+  return model;
 }
 
 export function removeSidebarSnapshotSession(

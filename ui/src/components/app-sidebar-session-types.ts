@@ -42,18 +42,6 @@ import {
   type SidebarRouteSelection,
 } from "./app-sidebar-route-selection.ts";
 import type { CloudWorkerStopAction } from "./cloud-worker-stop.ts";
-import {
-  SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY,
-  type SidebarSessionSortMode,
-} from "./sidebar-session-sort.ts";
-export {
-  DEFAULT_SIDEBAR_SESSION_SORT_MODE,
-  SIDEBAR_SESSION_PAGE_SIZE,
-  SIDEBAR_SESSION_SORT_OPTIONS,
-  loadStoredSidebarSessionSortMode,
-  sidebarSessionPagination,
-  type SidebarSessionSortMode,
-} from "./sidebar-session-sort.ts";
 
 type SidebarAttentionRequest = {
   kind: "question" | "approval";
@@ -339,6 +327,8 @@ export type SidebarSessionGroupMenuState = {
   y: number;
 };
 
+export type SidebarSessionSortMode = (typeof SIDEBAR_SESSION_SORT_OPTIONS)[number]["mode"];
+export const DEFAULT_SIDEBAR_SESSION_SORT_MODE: SidebarSessionSortMode = "updated";
 export type SidebarSessionStatusFilter = (typeof SIDEBAR_SESSION_STATUS_OPTIONS)[number];
 export type SidebarEmptyGroupsMode = "filtering" | "always" | "never";
 export type SidebarSessionOwnerFilter = {
@@ -388,6 +378,18 @@ export type SidebarSessionPatch = Pick<
   | "communication"
 >;
 
+export const SIDEBAR_SESSION_PAGE_SIZE = 15;
+
+export function sidebarSessionPagination(grouping: SidebarSessionsGrouping, sectionId: string) {
+  return {
+    initialLimit: grouping === "none" && sectionId === "ungrouped" ? 30 : SIDEBAR_SESSION_PAGE_SIZE,
+    key:
+      sectionId.startsWith("agent:") || sectionId.startsWith("catalog")
+        ? sectionId
+        : `${grouping}:${sectionId}`,
+  };
+}
+
 export function sidebarSessionMetaId(key: string): string {
   return `sidebar-session-meta-${encodeURIComponent(key)}`;
 }
@@ -403,7 +405,7 @@ const SIDEBAR_SESSION_SHOW_PREVIEW_STORAGE_KEY = "openclaw:sidebar:sessions:show
 const SIDEBAR_SESSION_SHOW_CRON_STORAGE_KEY = "openclaw:sidebar:sessions:show-cron";
 const SIDEBAR_SESSION_SHOW_SYSTEM_STORAGE_KEY = "openclaw:sidebar:sessions:show-system";
 const SIDEBAR_SESSION_STATUS_FILTER_STORAGE_KEY = "openclaw:sidebar:sessions:status-filter";
-
+const SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY = "openclaw:sidebar:sessions:sort-mode";
 const SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY =
   "openclaw:sidebar:sessions:collapsed-sections";
 const SIDEBAR_HIDDEN_SESSION_CATALOGS_STORAGE_KEY = "openclaw:sidebar:sessions:hidden-catalogs";
@@ -474,11 +476,21 @@ export function loadStoredSidebarSessionOwnerFilter(
   }
 }
 
-function loadStoredSidebarStringSet(key: string): ReadonlySet<string> {
+export function loadStoredSidebarSessionSortMode(): SidebarSessionSortMode {
+  const stored = getSafeLocalStorage()?.getItem(SIDEBAR_SESSION_SORT_MODE_STORAGE_KEY);
+  return stored === "created" || stored === "updated" || stored === "people"
+    ? stored
+    : DEFAULT_SIDEBAR_SESSION_SORT_MODE;
+}
+
+function loadStoredSidebarStringSet(
+  key: string,
+  fallback: readonly string[] = [],
+): ReadonlySet<string> {
   try {
     const raw = getSafeLocalStorage()?.getItem(key);
     if (raw == null) {
-      return new Set();
+      return new Set(fallback);
     }
     const parsed: unknown = JSON.parse(raw);
     return new Set(
@@ -487,12 +499,12 @@ function loadStoredSidebarStringSet(key: string): ReadonlySet<string> {
         : [],
     );
   } catch {
-    return new Set();
+    return new Set(fallback);
   }
 }
 
 export function loadStoredCollapsedSessionSections(): ReadonlySet<string> {
-  return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY);
+  return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY, ["work"]);
 }
 
 export function loadStoredHiddenSessionCatalogIds(): ReadonlySet<string> {
@@ -592,6 +604,12 @@ export function setStoredSessionCatalogHidden(catalogId: string, hidden: boolean
   }
   storeHiddenSessionCatalogIds(next);
 }
+
+export const SIDEBAR_SESSION_SORT_OPTIONS = [
+  { mode: "created", labelKey: "chat.sidebar.sortCreated" },
+  { mode: "updated", labelKey: "chat.sidebar.sortUpdated" },
+  { mode: "people", labelKey: "sessionsView.owners" },
+] as const;
 
 export const SIDEBAR_SESSION_STATUS_OPTIONS = ["active", "snoozed", "archived", "all"] as const;
 

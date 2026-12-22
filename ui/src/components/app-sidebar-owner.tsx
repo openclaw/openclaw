@@ -135,7 +135,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
-    this.legacyOtherLimit = undefined;
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
     this.sessionOrganizer.collapsedSessionSections = new Set([
@@ -158,32 +157,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     if (!snapshot) {
       return;
     }
-    const cached = this.readSnapshotNavigation(snapshot);
-    const other = cached.sections.find((section) => section.id === "ungrouped");
-    const savedGrouping = snapshot.grouping ?? this.effectiveSessionsGrouping();
-    if (other && snapshot.mode === "chip" && savedGrouping === this.effectiveSessionsGrouping()) {
-      if (
-        other.visibleRowCount &&
-        savedGrouping !== "none" &&
-        (!this.sessionData.visibleSessionLimits.has(this.sessionPage(other.id).key) ||
-          other.visibleRowCount >
-            (snapshot.sections.find((section) => section.id === other.id)?.visibleRowCount ?? 0))
-      ) {
-        this.sessionProjection.retainCachedChats(other.rows);
-      }
-      if (
-        !snapshot.grouping &&
-        this.legacyOtherLimit &&
-        this.legacyOtherLimit > other.collapsedVisibleRowCount
-      ) {
-        this.sessionData.setVisibleSessionLimit(
-          this.sessionPage(other.id).key,
-          this.legacyOtherLimit,
-        );
-      }
-    }
+    const savedGrouping = snapshot.grouping;
     const requestedSections = new Set(
-      snapshot.mode === "chip"
+      snapshot.mode === "chip" && savedGrouping
         ? snapshot.sections
             .filter(({ id, visibleRowCount }) => {
               const key = sidebarSessionPagination(savedGrouping, id).key;
@@ -210,12 +186,9 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.rosterVisibleSessionLimits = new Map([...limits, ...this.rosterVisibleSessionLimits]);
     } else if (snapshot.grouping) {
       const grouping = snapshot.grouping;
-      const limits = cached.sections.map(
-        ({ id, visibleLimit, visibleRowCount }) =>
-          [
-            sidebarSessionPagination(grouping, id).key,
-            Math.max(visibleLimit, visibleRowCount),
-          ] as const,
+      const limits = snapshot.sections.map(
+        ({ id, visibleLimit }) =>
+          [sidebarSessionPagination(grouping, id).key, visibleLimit] as const,
       );
       this.sessionData.visibleSessionLimits = new Map([
         ...limits,
@@ -428,18 +401,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   setVisibleSessionLimit(sectionId: string, limit: number): void {
-    if (this.sidebarSnapshot && !this.sidebarSnapshot.grouping && sectionId === "ungrouped") {
-      this.legacyOtherLimit = limit;
-      this.invalidate();
-      return;
-    }
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
-    const { key, initialLimit } = this.sessionPage(sectionId);
+    const grouping = this.effectiveSessionsGrouping();
+    const { key, initialLimit } = sidebarSessionPagination(grouping, sectionId);
     const previousLimit =
       (grouped ? this.rosterVisibleSessionLimits : this.sessionData.visibleSessionLimits).get(
         key,
       ) ?? initialLimit;
-    if (limit <= previousLimit) {
+    if (limit < previousLimit) {
       this.sessionProjection.resetMembership(sectionId);
     } else if (
       !grouped &&
@@ -453,21 +422,13 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.invalidate();
     } else {
       this.sessionData.setVisibleSessionLimit(key, limit);
-      if (this.sidebarSnapshot) {
-        this.invalidate();
-      }
     }
   }
 
   resetVisibleSessionLimit(sectionId: string): void {
-    const snapshot = this.sidebarSnapshot;
-    const saved =
-      snapshot && !snapshot.grouping && sectionId === "ungrouped"
-        ? snapshot.sections.find((section) => section.id === sectionId)
-        : undefined;
     this.setVisibleSessionLimit(
       sectionId,
-      saved?.collapsedVisibleRowCount || this.sessionPage(sectionId).initialLimit,
+      sidebarSessionPagination(this.effectiveSessionsGrouping(), sectionId).initialLimit,
     );
   }
 

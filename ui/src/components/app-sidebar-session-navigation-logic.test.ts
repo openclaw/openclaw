@@ -17,6 +17,7 @@ import {
 import {
   buildReconciledSidebarZone,
   collectSidebarSessionRowsByKey,
+  createSidebarSessionRowsComparator,
   createSidebarSessionSelection,
   findSidebarSessionRow,
   resolveSidebarMainSessionKey,
@@ -28,7 +29,6 @@ import {
   type SidebarRecentSession,
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
-import { createSidebarSessionRowsComparator } from "./sidebar-session-sort.ts";
 import { TeamSessionSlots } from "./solid/session-presentation.tsx";
 
 type TreeInputs = Parameters<typeof projectSessionTree>[0];
