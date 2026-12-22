@@ -47,6 +47,13 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
   "publishes cloned prompt files before index finalization (%s)",
   async (outcome) => {
     await service.create({ repoRoot: repo, name: "prompt-template", baseRef: "HEAD" });
+    const backend = createCopyWorktreeBackend();
+    const clone = backend.cloneTemplate;
+    backend.cloneTemplate = async (...args) => {
+      await git(repo, "worktree", "prune", "--expire", "now");
+      await clone(...args);
+    };
+    vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
     let promptPath: string | undefined;
     let refreshedAfterPrompt = false;
     const run = commandRunner.runCommandWithTimeout;
@@ -87,6 +94,25 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       expect(refreshedAfterPrompt).toBe(true);
       expect(await git(created.path, "status", "--porcelain")).toBe("");
     }
+    expect(clone).toHaveBeenCalled();
+    expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("\nlocked");
     expect(onPromptReady).toHaveBeenCalledOnce();
   },
 );
+
+it("preserves a replaced marker when an interrupted clone loses ownership", async () => {
+  await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+  const backend = createCopyWorktreeBackend();
+  let target = "";
+  backend.cloneTemplate = async (_source, destination) => {
+    target = destination;
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, ".git"), "gitdir: unrelated\n");
+    throw new Error("interrupted");
+  };
+  vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
+  await expect(service.create({ repoRoot: repo, name: "race", baseRef: "HEAD" })).rejects.toThrow(
+    /changed|preserve/i,
+  );
+  expect(await fs.readFile(path.join(target, ".git"), "utf8")).toBe("gitdir: unrelated\n");
+});

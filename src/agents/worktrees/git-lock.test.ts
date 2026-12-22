@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { lockState, lockWorktreeForProcess } from "./git-lock.js";
+import { lockState, lockWorktreeForClone, lockWorktreeForProcess } from "./git-lock.js";
 import { listGitWorktrees } from "./git.js";
 import {
   git,
@@ -34,7 +34,7 @@ function setLock(record: ManagedWorktreeRecord, reason: string) {
   return git(record.repoRoot, "worktree", "lock", "--reason", reason, record.path);
 }
 
-describe("lockWorktreeForProcess", () => {
+describe("Git worktree locks", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
   const initialize = useManagedWorktreeTestRepository();
 
@@ -50,6 +50,16 @@ describe("lockWorktreeForProcess", () => {
       lastActiveAt: 0,
     });
   }
+
+  it("leaves a replaced clone lock in place", async () => {
+    const record = await setupWorktree();
+    const gitDir = await git(record.path, "rev-parse", "--absolute-git-dir");
+    const unlock = await lockWorktreeForClone(record, gitDir, {}, () => {});
+    await git(record.repoRoot, "worktree", "unlock", record.path);
+    await setLock(record, "held by hand");
+    await expect(unlock()).rejects.toThrow("Worktree clone lock changed");
+    expect(await lockedReason(record.repoRoot, record.path)).toBe("held by hand");
+  });
 
   it("reclaims a lock left behind by a dead OpenClaw process", async () => {
     const record = await setupWorktree();

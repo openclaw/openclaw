@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import { requireGitCommandOutput } from "../../infra/git-exec.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -13,9 +12,15 @@ import {
   materializeManagedWorktree,
   prepareClonedWorktreeIndex,
 } from "./checkout-materialize.js";
+import {
+  assertOwned,
+  gitOptions,
+  checkoutGitOptions,
+  type CheckoutOptions,
+} from "./checkout-options.js";
 import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
 import { takeWarmWorktree } from "./checkout-pool.js";
-import type { WorktreeSourceProfile } from "./checkout-profiles.js";
+import { protectCloneRegistration } from "./clone-registration.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
@@ -26,7 +31,6 @@ import {
   requireGitPath,
   resolveGitMetadataPath,
   runGit,
-  WORKTREE_CHECKOUT_TIMEOUT_MS,
   type GitResult,
 } from "./git.js";
 import {
@@ -36,70 +40,10 @@ import {
 import { prepareWorktreeTemplate } from "./template-cache.js";
 import { readTemplateAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
-import type { WorktreeWaitBudget } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
-type CheckoutOptions = WorktreeFilesystemOptions & {
-  waitBudget?: WorktreeWaitBudget;
-  env: NodeJS.ProcessEnv;
-  now: () => number;
-  enabled: boolean;
-  /** Pool builders must not consume another ready slot or schedule themselves. */
-  useWarmPool?: boolean;
-  repoRoot: string;
-  commonDir: string;
-  worktreeRoot: string;
-  destination: string;
-  base: string;
-  branch?: string | { mode: "existing"; name: string };
-  sourceProfile?: WorktreeSourceProfile;
-  /** Hydrate the registered commit and return its estimated checkout bytes. */
-  prepareCommit?: (commit: string) => Promise<number>;
-  onPromptReady?: (commit: string) => Promise<void>;
-  rollbackGuard?: () => void;
-  /** Restore reuses a warm template, or materializes its snapshot after registration. */
-  deferGitCheckout?: boolean;
-  /** This source is consumed by a sandboxed session, never host filter programs. */
-  sourceOnly?: boolean;
-  checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
-  requireSpace: (cloneBytes?: number) => Promise<void>;
-};
-
 type CheckoutResult = GitResult & { templateCloned?: true; warmPool?: WorktreeWarmPoolRequest };
-
-function assertOwned(options: WorktreeFilesystemOptions) {
-  options.signal?.throwIfAborted();
-  options.commitGuard();
-}
-
-function gitOptions(options: WorktreeFilesystemOptions) {
-  return {
-    signal: options.signal,
-    beforeRun: composeSessionSourceAssertion([options.commitGuard], (assertSource) => {
-      options.signal?.throwIfAborted();
-      assertSource();
-    }),
-    stateOwnerPath: options.workerAuthority?.stateOwnerPath,
-    killProcessTree: true,
-  };
-}
-
-function checkoutGitOptions(options: CheckoutOptions, cloneBytes?: number): GitCommandOptions {
-  return {
-    ...gitOptions(options),
-    env: { GIT_NO_LAZY_FETCH: "1" },
-    refMutationDirectory: options.commonDir,
-    startRun: async <T>(run: () => T): Promise<Awaited<T>> => {
-      assertOwned(options);
-      await options.requireSpace(cloneBytes);
-      assertOwned(options);
-      return await run();
-    },
-    timeoutMs: WORKTREE_CHECKOUT_TIMEOUT_MS,
-    ...options.checkoutBudget,
-  };
-}
 
 async function prepareTemplate(options: CheckoutOptions) {
   const backend = await detectWorktreeFilesystemBackend(path.dirname(options.destination), options);
@@ -397,7 +341,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   }
   const options = { ...input, base: commit };
   // Native PR owns its seed and partial checkout, including cancellation failures.
-  let preserve = Boolean(existingBranch);
+  let preserve = false;
   let materializationStarted = false;
   const assertRegistration = async (
     commandOptions: Parameters<typeof requireGit>[2] = gitOptions(options),
@@ -561,6 +505,18 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     const marker = await timeWorktreePreparationPhase("checkoutMarker", () =>
       fs.readFile(markerPath),
     );
+    await using registrationLock = await protectCloneRegistration({
+      repoRoot: options.repoRoot,
+      destination: options.destination,
+      gitDir: absolute,
+      source: template.record.path,
+      marker,
+      options: gitOptions(options),
+      rollbackGuard,
+      preserve: () => {
+        preserve = true;
+      },
+    });
     let destinationRemoved = false;
     let promptPublished = false;
     try {
@@ -574,25 +530,34 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       materializationStarted = true;
       await options.requireSpace(cloneBytes);
       const { backend, record, warm } = template;
-      await timeWorktreePreparationPhase(warm ? "warmPoolApply" : "templateApply", () => {
-        assertOwned(options);
-        return warm
-          ? fs.rename(record.path, options.destination)
-          : backend.cloneTemplate(record.path, options.destination, options);
-      });
-      const cloneCompletedAtMs = Date.now();
-      await assertRegistration();
-      assertOwned(options);
-      // Windows marks Git's link hidden; replace the cloned link before writing ours.
-      await timeWorktreePreparationPhase("checkoutMarker", async () => {
-        await fs.unlink(markerPath);
-        assertOwned(options);
-        await fs.writeFile(markerPath, marker);
-      });
+      let cloneCompletedAtMs: number;
+      try {
+        await timeWorktreePreparationPhase(warm ? "warmPoolApply" : "templateApply", () => {
+          assertOwned(options);
+          return warm
+            ? fs.rename(record.path, options.destination)
+            : backend.cloneTemplate(record.path, options.destination, options);
+        });
+        cloneCompletedAtMs = Date.now();
+        await assertRegistration();
+      } catch (error) {
+        if (!hasWorktreeUnknownOutcome(error)) {
+          await registrationLock.restore(rollbackGuard);
+        }
+        throw error;
+      }
+      if (
+        !(await timeWorktreePreparationPhase("checkoutMarker", () =>
+          registrationLock.restore(() => assertOwned(options)),
+        ))
+      ) {
+        throw new Error("Worktree clone did not produce a Git marker.");
+      }
       if (!options.deferGitCheckout && options.onPromptReady) {
         // Cloning completed every prompt file; index preparation can overlap inference.
         // Once published, failures must cancel preparation rather than replace its files.
         promptPublished = true;
+        await registrationLock.release();
         assertOwned(options);
         await timeWorktreePreparationPhase("promptReady", () => options.onPromptReady!(commit));
         assertOwned(options);
@@ -611,7 +576,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         options,
       );
     } catch (error) {
-      if (promptPublished || hasWorktreeUnknownOutcome(error)) {
+      if (promptPublished || preserve || hasWorktreeUnknownOutcome(error)) {
         throw error;
       }
       rollbackGuard();
@@ -644,6 +609,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       await fs.mkdir(options.destination);
       rollbackGuard();
       await fs.writeFile(markerPath, marker);
+      await registrationLock.release();
       assertOwned(options);
       setWorktreePreparationTemplate("unavailable", {
         reason: "clone-failed",
@@ -672,6 +638,7 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
   const failures = "error" in outcome ? [outcome.error] : [];
   if (
     ("error" in outcome || outcome.result.code !== 0) &&
+    !existingBranch &&
     !preserve &&
     !("error" in outcome && hasWorktreeUnknownOutcome(outcome.error))
   ) {
