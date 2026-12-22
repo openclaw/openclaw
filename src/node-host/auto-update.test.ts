@@ -355,6 +355,38 @@ describe("requested node update", () => {
     );
   });
 
+  it.each(["discovery", "download"] as const)(
+    "runs its own target selection when requested during an automatic %s",
+    async (stage) => {
+      const manual = { ...candidate, version: "2026.9.19" };
+      const pending = hold<void>(undefined);
+      if (stage === "discovery") {
+        mocks.discover.mockImplementationOnce(() =>
+          pending.promise.then(() => ({ tag: "latest", version: "2026.9.17" })),
+        );
+      } else {
+        mocks.prepare.mockImplementationOnce(() => pending.promise.then(() => candidate));
+      }
+      mocks.published.mockResolvedValue({ tag: manual.version, version: manual.version });
+      const host = start();
+      await host.advance(0, { discover: 1, prepare: stage === "download" ? 1 : 0 });
+      mocks.prepare.mockResolvedValue(manual);
+      host.controller.request({ requestId: "manual", targetVersion: manual.version });
+      pending.resolve();
+      await host.advance(0, { restart: 1, accepted: 1 });
+      expect(mocks.restart).toHaveBeenCalledWith({
+        runtimeRoot: manual.runtimeRoot,
+        version: manual.version,
+        requestId: "manual",
+      });
+      expect(host.statuses().map(({ phase, targetVersion }) => [phase, targetVersion])).toEqual([
+        ["preparing", manual.version],
+        ["preparing", manual.version],
+        ["restarting", manual.version],
+      ]);
+    },
+  );
+
   it("reports a refused state schema and local policy as failures", async () => {
     recentActivation();
     const host = start();

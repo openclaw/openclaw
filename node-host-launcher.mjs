@@ -680,6 +680,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 process.stderr.write(
                   `openclaw: could not record the updated node runtime: ${error.message}. The connected candidate will keep running, but its selection was not persisted; the next launch may use the previous runtime.\n`,
                 );
+                if (requestedUpdate) {
+                  requestedUpdate.error = `OpenClaw ${candidate.manifest.version} is running now, but it could not be saved for the next start, which may use the previous version: ${error.message}`;
+                }
               }
               // Authenticated readiness already admits work; persistence failure cannot revoke it.
               active = candidate;

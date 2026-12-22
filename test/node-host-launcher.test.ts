@@ -104,7 +104,7 @@ import {
 const version = ${JSON.stringify(version)};
 const report = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const ready = () => notifyNodeHostLauncherReady(version);
-const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION });
+const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION, requestId: process.env.TEST_REQUEST_ID });
 async function restartAndExit(failureLabel, successCode = 0, failureCode = 2) {
   try {
     await restart();
@@ -479,16 +479,25 @@ setTimeout(async () => {
     const candidate = await f.release(`
 fs.mkdirSync(process.env.TEST_CURRENT + '.' + process.ppid + '.next');
 report('candidate-work-started');
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
 await ready();
-setTimeout(() => {
+setTimeout(async () => {
+  report({ outcome: await outcome });
   report('candidate-work-complete');
   process.exit(0);
 }, 100);
 `);
     await f.select(previous.prefix, { stale: true });
     const before = await fs.lstat(f.current);
-    const result = await completed(f.update(candidate));
+    const result = await completed(f.update(candidate, { TEST_REQUEST_ID: "request-1" }));
     expect(result.stdout).toContain('"candidate-work-started"');
+    expect(jsonLines(result.stdout)).toContainEqual({
+      outcome: {
+        requestId: "request-1",
+        version: "2026.9.2",
+        error: expect.stringContaining("is running now, but it could not be saved"),
+      },
+    });
     expect(result.stdout).toContain('"candidate-work-complete"');
     expect(result.stdout).not.toContain("fallback-started");
     expect(result.stderr).toContain("could not remove the staged node selector");

@@ -45,7 +45,7 @@ type NativeSessionMenuItem = {
   hideDetails?: boolean;
   remediation?: "enable-session-hosting" | "update-device";
   updateStatus?: NodeUpdateStatus;
-  /** Absent when the device cannot update itself; its commands are shown instead. */
+  /** Absent when the Gateway does not offer an update for this device. */
   onUpdate?: () => Promise<void>;
   provider?: string;
   trust?: DraftCloudProfile["trust"];
@@ -66,42 +66,54 @@ type CloudProfileMenuItemsOptions = {
   onSelect: (profileId: string, useDefaults?: boolean) => void;
 };
 
-function DeviceUpdateAction(props: { status?: NodeUpdateStatus; onUpdate: () => Promise<void> }) {
+function DeviceUpdateAction(props: {
+  item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
+}) {
+  const status = () => props.item.updateStatus;
   const [sending, setSending] = createSignal(false);
   const [requestError, setRequestError] = createSignal("");
   const progress = () => {
-    switch (props.status?.phase) {
+    switch (status()?.phase) {
       case "preparing":
         return t("newSession.updatePreparing");
       case "waiting":
-        return props.status.reason ?? t("newSession.updateWaiting");
+        return status()?.reason ?? t("newSession.updateWaiting");
       case "restarting":
-        return t("newSession.updateRestarting", { version: props.status.targetVersion ?? "" });
+        return t("newSession.updateRestarting", { version: status()?.targetVersion ?? "" });
       default:
         return sending() ? t("newSession.updatePreparing") : undefined;
     }
   };
   const result = () => {
-    const reason = requestError() || (props.status?.phase === "failed" && props.status.reason);
+    const reason = requestError() || (status()?.phase === "failed" && status()?.reason);
     if (reason) {
       return t("newSession.updateFailed", { reason });
     }
-    return props.status?.phase === "done" && props.status.reason
-      ? props.status.reason
-      : t("newSession.updateNeeded");
+    if (status()?.phase === "done") {
+      return (
+        status()?.reason ?? t("newSession.updateDone", { version: status()?.targetVersion ?? "" })
+      );
+    }
+    return props.item.onUpdate
+      ? t(
+          props.item.remediation === "update-device"
+            ? "newSession.updateNeeded"
+            : "newSession.updateOlder",
+        )
+      : undefined;
   };
   const update = nativeListener("click", () => {
     setSending(true);
     setRequestError("");
-    void props
-      .onUpdate()
+    void props.item
+      .onUpdate?.()
       .catch((error: unknown) => setRequestError(formatUiError(error)))
       .finally(() => setSending(false));
   });
   return (
     <>
       <div role="status">{progress() ?? result()}</div>
-      <Show when={!progress()}>
+      <Show when={props.item.onUpdate && !progress()}>
         <button type="button" class="btn btn--sm" ref={update}>
           {t("newSession.updateDevice")}
         </button>
@@ -114,6 +126,10 @@ function UnavailableReason(props: {
   reason: string;
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
+  // An update that is offered, running, or finished replaces the commands.
+  const needsCommands = () =>
+    !props.item.onUpdate &&
+    (!props.item.updateStatus || props.item.updateStatus.phase === "failed");
   return (
     <>
       {props.item.remediation === "enable-session-hosting" ? (
@@ -125,20 +141,11 @@ function UnavailableReason(props: {
           <code class="new-session-page__command">openclaw node install --force</code>
         </>
       ) : props.item.remediation === "update-device" ? (
-        <Show
-          when={props.item.onUpdate}
-          fallback={
-            <>
-              <div>{t("newSession.updateAction")}</div>
-              <code class="new-session-page__command">openclaw update</code>
-              <div>{t("newSession.reconnectAction")}</div>
-              <code class="new-session-page__command">openclaw node restart</code>
-            </>
-          }
-        >
-          {(onUpdate) => (
-            <DeviceUpdateAction status={props.item.updateStatus} onUpdate={() => onUpdate()()} />
-          )}
+        <Show when={needsCommands()}>
+          <div>{t("newSession.updateAction")}</div>
+          <code class="new-session-page__command">openclaw update</code>
+          <div>{t("newSession.reconnectAction")}</div>
+          <code class="new-session-page__command">openclaw node restart</code>
         </Show>
       ) : (
         props.reason
@@ -306,19 +313,12 @@ export function SessionMenuItem(props: {
                 >
                   {(detail) => <DetailRow icon="info" text={detail} />}
                 </For>
-                <DetailRow
-                  icon="check"
-                  text={
-                    props.item.updateStatus?.phase === "done"
-                      ? t("newSession.updateDone", {
-                          version: props.item.updateStatus.targetVersion ?? "",
-                        })
-                      : undefined
-                  }
-                />
                 <DetailRow icon="activity" text={props.item.capacityLabel} capacity />
               </>
             )}
+            <Show when={props.item.onUpdate || props.item.updateStatus}>
+              <DeviceUpdateAction item={props.item} />
+            </Show>
           </div>
         </openclaw-tooltip>
       ) : (

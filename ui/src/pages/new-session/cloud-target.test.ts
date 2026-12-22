@@ -87,7 +87,7 @@ describe("cloud target menu", () => {
     ]);
   });
 
-  function updateCard(options: Pick<SessionItem, "updateStatus" | "onUpdate">) {
+  function updateCard(options: Partial<SessionItem>) {
     const { container } = mountSolid(() =>
       createComponent(SessionMenuItem, {
         item: {
@@ -135,6 +135,32 @@ describe("cloud target menu", () => {
     });
     expect(card.textContent).toContain(text);
     expect(button() !== null).toBe(retry);
+  });
+
+  it("offers an update on an older device that stays selectable", () => {
+    const { card, button } = updateCard({
+      disabled: false,
+      title: undefined,
+      remediation: undefined,
+      onUpdate: vi.fn(),
+    });
+    expect(card.textContent).toContain("older OpenClaw version than the Gateway");
+    expect(button()?.textContent).toBe("Update");
+  });
+
+  it.each([
+    ["no free slots", undefined, "No session slots are available."],
+    ["hosting off", "enable-session-hosting", "Session hosting is disabled."],
+    ["update still required", "update-device", ""],
+  ] as const)("shows a finished update beside another blocker (%s)", (_, remediation, blocker) => {
+    const { card } = updateCard({
+      title: blocker || "Update required",
+      remediation,
+      updateStatus: { requestId: "request-1", phase: "done", targetVersion: "2026.12.17" },
+    });
+    expect(card.textContent).toContain("Updated to 2026.12.17");
+    expect(card.textContent).toContain(blocker);
+    expect(card.textContent).not.toContain("needs an update");
   });
 
   it("keeps the update commands for a device that cannot update itself", () => {

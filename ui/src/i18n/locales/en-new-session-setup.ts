@@ -221,6 +221,7 @@ const enNewSessionSetup = {
     sessionHostingAction: "Session hosting is disabled. Run these commands on the paired device:",
     updateAction: "This device needs an update. Run the following command:",
     updateNeeded: "This device needs an update.",
+    updateOlder: "This device runs an older OpenClaw version than the Gateway.",
     updateDevice: "Update",
     updatePreparing: "Preparing the update…",
     updateWaiting: "Waiting for active work on this device to finish…",

@@ -39,6 +39,7 @@ export type NodeListNode = NodeIdentityMetadata & {
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;
   issues?: readonly RuntimeTargetIssue[];
+  /** `node.update` works here and the node is older than the Gateway or must update. */
   updateSupported?: true;
   updateStatus?: NodeUpdateStatus;
   nodePluginTools?: NodePluginToolDescriptor[];

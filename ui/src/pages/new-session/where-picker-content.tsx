@@ -317,10 +317,9 @@ export function WherePickerContent(props: Omit<WhereChipProps, "ref">) {
                   hideDetails: current.hideDetails,
                   remediation: current.remediation,
                   updateStatus: current.updateStatus,
-                  onUpdate:
-                    current.updateSupported || current.updateStatus?.phase === "restarting"
-                      ? () => requestDeviceUpdate(device().deviceId)
-                      : undefined,
+                  onUpdate: current.updateSupported
+                    ? () => requestDeviceUpdate(device().deviceId)
+                    : undefined,
                   capacityLabel:
                     current.selectable && current.workerSlots
                       ? t("newSession.concurrentSessionsValue", {

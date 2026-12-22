@@ -140,7 +140,7 @@ export function startNodeHostAutoUpdate(params: {
   const stateDir = resolveStateDir(env);
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
   let pending:
-    | (PreparedNodeRuntimeUpdate & { channel: UpdateChannel; requestId?: string })
+    | (PreparedNodeRuntimeUpdate & { channel: UpdateChannel; request?: NodeUpdateRequest })
     | undefined;
   let requested: NodeUpdateRequest | undefined;
   let recheck = false;
@@ -171,22 +171,23 @@ export function startNodeHostAutoUpdate(params: {
       : status;
     sendUnconfirmed();
   };
+  /** Reports nothing for an automatic check or a request that a newer one replaced. */
   const reportRequest = (
+    request: NodeUpdateRequest | undefined,
     phase: NodeUpdateStatus["phase"],
     details: Pick<NodeUpdateStatus, "targetVersion" | "reason"> = {},
   ) => {
-    if (!requested) {
+    if (!request || request !== requested) {
       return;
     }
-    const { requestId } = requested;
     if (phase === "done" || phase === "failed") {
       requested = undefined;
     }
-    report({ requestId, phase, ...details });
+    report({ requestId: request.requestId, phase, ...details });
   };
   const disable = (reason: string) => {
     unavailable = reason;
-    reportRequest("failed", { reason });
+    reportRequest(requested, "failed", { reason });
   };
 
   const readPolicy = async () => {
@@ -255,6 +256,7 @@ export function startNodeHostAutoUpdate(params: {
     if (!candidate) {
       return CHECK_INTERVAL_MS;
     }
+    const { request } = candidate;
     signal.throwIfAborted();
     if (!(await params.runtime.tryPauseForUpdate())) {
       if (!waitingLogged) {
@@ -262,7 +264,7 @@ export function startNodeHostAutoUpdate(params: {
           `node auto-update ${candidate.version} is ready; waiting for active work to finish`,
         );
         waitingLogged = true;
-        reportRequest("waiting", {
+        reportRequest(request, "waiting", {
           targetVersion: candidate.version,
           reason: "Waiting for active work on this device to finish.",
         });
@@ -278,18 +280,25 @@ export function startNodeHostAutoUpdate(params: {
         signal,
         agentSessionConfig: params.runtime.localAgentSessionConfig(),
       });
-      const intervalAllowed = requested !== undefined || (await activationAllowed());
+      const intervalAllowed = request !== undefined || (await activationAllowed());
       const policy = await readPolicy();
       signal.throwIfAborted();
-      if (policy.disabledBy || policy.channel !== candidate.channel || !intervalAllowed) {
+      // A newer request selects its own target in the next check.
+      const superseded = request !== requested;
+      if (
+        superseded ||
+        policy.disabledBy ||
+        policy.channel !== candidate.channel ||
+        !intervalAllowed
+      ) {
         pending = undefined;
-        return requested ? 0 : CHECK_INTERVAL_MS;
+        return request ? 0 : CHECK_INTERVAL_MS;
       }
-      reportRequest("restarting", { targetVersion: candidate.version });
+      reportRequest(request, "restarting", { targetVersion: candidate.version });
       await requestNodeHostLauncherRestart({
         runtimeRoot: candidate.runtimeRoot,
         version: candidate.version,
-        ...(requested ? { requestId: requested.requestId } : {}),
+        ...(request ? { requestId: request.requestId } : {}),
       });
       handedOff = true;
       params.log(`node auto-update restarting into ${candidate.version}`);
@@ -302,30 +311,29 @@ export function startNodeHostAutoUpdate(params: {
     }
   };
 
-  const check = async () => {
+  const check = async (request: NodeUpdateRequest | undefined) => {
     const policy = await readPolicy();
     if (policy.disabledBy) {
       pending = undefined;
-      reportRequest("failed", {
+      reportRequest(request, "failed", {
         reason: `Updates are turned off on this device: ${policy.disabledBy}.`,
       });
       return CHECK_INTERVAL_MS;
     }
-    const request = requested;
     if (pending && pending.channel !== policy.channel) {
       pending = undefined;
       if (!request) {
         return CHECK_INTERVAL_MS;
       }
     }
-    if (pending && (!request || pending.requestId === request.requestId)) {
+    if (pending && pending.request === request) {
       return await tryActivate();
     }
-    reportRequest("preparing", { targetVersion: request?.targetVersion });
+    reportRequest(request, "preparing", { targetVersion: request?.targetVersion });
     const targetVersion = await resolveTargetVersion(policy.channel, request?.targetVersion);
     signal.throwIfAborted();
     if (!targetVersion) {
-      reportRequest("done", {
+      reportRequest(request, "done", {
         targetVersion: VERSION,
         reason: `Already on the newest usable version (${VERSION}).`,
       });
@@ -335,7 +343,7 @@ export function startNodeHostAutoUpdate(params: {
       return CHECK_INTERVAL_MS;
     }
     params.log(`node auto-update preparing ${targetVersion}`);
-    reportRequest("preparing", { targetVersion });
+    reportRequest(request, "preparing", { targetVersion });
     const { prepareNodeRuntimeUpdate } = await import("./auto-update-install.js");
     signal.throwIfAborted();
     const candidate = await prepareNodeRuntimeUpdate({
@@ -347,7 +355,7 @@ export function startNodeHostAutoUpdate(params: {
     for (const warning of candidate.warnings ?? []) {
       params.log(redactSensitiveText(warning));
     }
-    pending = { ...candidate, channel: policy.channel, requestId: request?.requestId };
+    pending = { ...candidate, channel: policy.channel, request };
     waitingLogged = false;
     return await tryActivate();
   };
@@ -379,15 +387,16 @@ export function startNodeHostAutoUpdate(params: {
     while (!signal.aborted) {
       let delay = CHECK_INTERVAL_MS;
       recheck = false;
+      const request = requested;
       try {
-        delay = await check();
+        delay = await check(request);
       } catch (error) {
         if (signal.aborted) {
           break;
         }
         pending = undefined;
         params.log(redactSensitiveText(String(error)));
-        reportRequest("failed", { reason: formatErrorMessage(error) });
+        reportRequest(request, "failed", { reason: formatErrorMessage(error) });
       }
       if (handedOff) {
         break;
