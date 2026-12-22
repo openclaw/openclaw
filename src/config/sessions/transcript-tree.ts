@@ -416,10 +416,14 @@ export function selectSessionTranscriptTreePathNodes<T>(
   leafId: string | null,
 ): SessionTranscriptTreeNode<T>[] {
   const path: SessionTranscriptTreeNode<T>[] = [];
-  const valid = visitSessionTranscriptTreePathNodes(tree.byId, leafId, new Set(), (node) => {
+  const valid = walkSessionTranscriptTreePath(tree.byId, leafId, (node) => {
     path.push(node);
   });
-  return valid ? path.toReversed() : [];
+  if (!valid) {
+    return [];
+  }
+  path.reverse();
+  return path;
 }
 
 export function visitSessionTranscriptTreePathNodes<T>(
@@ -428,16 +432,33 @@ export function visitSessionTranscriptTreePathNodes<T>(
   seen: Pick<TranscriptNavigationSet, "has" | "add">,
   visit: (node: SessionTranscriptTreeNode<T>) => void,
 ): boolean {
+  return walkSessionTranscriptTreePath(byId, leafId, visit, seen);
+}
+
+function walkSessionTranscriptTreePath<T>(
+  byId: Pick<ReadonlyMap<string, SessionTranscriptTreeNode<T>>, "get">,
+  leafId: string | null,
+  visit: (node: SessionTranscriptTreeNode<T>) => void,
+  sharedSeen?: Pick<TranscriptNavigationSet, "has" | "add">,
+): boolean {
   let currentId = leafId;
+  let seen = sharedSeen;
+  let childIndex = Number.POSITIVE_INFINITY;
   while (currentId) {
-    if (seen.has(currentId)) {
+    if (seen?.has(currentId)) {
       return false;
     }
-    seen.add(currentId);
+    seen?.add(currentId);
     const current = byId.get(currentId);
     if (!current) {
       break;
     }
+    // Strictly decreasing indexes cannot cycle. A forward link can be valid, so
+    // track IDs from that point on. External visitors always supply their own set.
+    if (!seen && !(current.index < childIndex)) {
+      seen = new Set([currentId]);
+    }
+    childIndex = current.index;
     if (!isSessionTranscriptLeafControl(current.entry)) {
       visit(current);
     }

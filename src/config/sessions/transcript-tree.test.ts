@@ -5,6 +5,7 @@ import {
   scanSessionTranscriptTree,
   selectSessionTranscriptLeafControlledPath,
   selectSessionTranscriptTreePathNodes,
+  visitSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
 function leaf(
@@ -109,6 +110,36 @@ describe("session transcript tree helpers", () => {
     expect(selectSessionTranscriptLeafControlledPath([activeTail, leafControl])).toEqual([
       activeTail,
     ]);
+  });
+
+  it("keeps forward parent links but rejects a cycle reached from a later tail", () => {
+    const child = { type: "custom", id: "child", parentId: "parent" };
+    const tail = { type: "custom", id: "tail", parentId: "child" };
+    const path = (parentId: string | null) =>
+      selectSessionTranscriptTreePathNodes(
+        scanSessionTranscriptTree([child, { type: "custom", id: "parent", parentId }, tail]),
+        tail.id,
+      ).map((node) => node.id);
+
+    expect(path(null)).toEqual(["parent", "child", "tail"]);
+    expect(path("child")).toEqual([]);
+    expect(path("parent")).toEqual([]);
+  });
+
+  it("stops a shared visitor before revisiting an already seen parent", () => {
+    const tree = scanSessionTranscriptTree([
+      { type: "custom", id: "parent", parentId: null },
+      { type: "custom", id: "child", parentId: "parent" },
+    ]);
+    const seen = new Set(["parent"]);
+    const visited: string[] = [];
+    const valid = visitSessionTranscriptTreePathNodes(tree.byId, "child", seen, (node) => {
+      visited.push(node.id);
+    });
+
+    expect(valid).toBe(false);
+    expect(visited).toEqual(["child"]);
+    expect(seen.has("child")).toBe(true);
   });
 
   it("keeps the selected history when a canonical row uses a disjoint raw cursor", () => {

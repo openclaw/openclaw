@@ -27,6 +27,7 @@ const { values } = parseArgs({
     output: { type: "string" },
     "owner-file": { type: "string" },
     "navigation-file": { type: "string" },
+    "tree-file": { type: "string" },
     reader: { type: "string", default: "model" },
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "2000" },
@@ -89,6 +90,9 @@ const wasOwnerReplaced = registerPerfOwnerReplacement(ownerUrl.href, values["own
 const navigationUrl = new URL("./session-accessor.sqlite-model-context-navigation.ts", ownerUrl);
 const navigationFile = values["navigation-file"];
 const wasNavigationReplaced = registerPerfOwnerReplacement(navigationUrl.href, navigationFile);
+const treeUrl = new URL("./transcript-tree.ts", ownerUrl);
+const treeFile = values["tree-file"];
+const wasTreeReplaced = registerPerfOwnerReplacement(treeUrl.href, treeFile);
 const {
   readSessionTranscriptModelContext,
   readSessionTranscriptContextMessages,
@@ -99,6 +103,7 @@ assert(
   !navigationFile || wasNavigationReplaced(),
   "Baseline navigation substitution was not loaded",
 );
+assert(!treeFile || wasTreeReplaced(), "Baseline transcript tree substitution was not loaded");
 const { importSqliteSessionRowsBatch } =
   await import("../../src/config/sessions/session-accessor.sqlite-import.js");
 const {
@@ -370,6 +375,7 @@ try {
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,
         ownerSha256: hash("sha256", readFileSync(sourceUrl)),
         navigationSha256: hash("sha256", readFileSync(navigationFile ?? navigationUrl)),
+        treeSha256: hash("sha256", readFileSync(treeFile ?? treeUrl)),
         eventCount,
         statementCount,
         outboxWrites: outbox ? { turns: iterations, navigationQueries } : undefined,
