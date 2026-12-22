@@ -23,11 +23,11 @@ import {
 import { extractShellCommandFromArgv } from "./system-run-command.js";
 import { snapshotFileOperandAtPath } from "./system-run-file-snapshot.js";
 import {
+  APPROVAL_UNBOUND_LAUNCHER_MESSAGE,
   isSystemRunCommandTextBoundInterpreterInvocation,
   resolveMutableShellStep,
   resolveSystemRunMutableFileOperandTarget,
   unwrapArgvForMutableOperand,
-  unwrapSystemRunMutableFileOperandArgv,
   type SystemRunBindingFailure,
 } from "./system-run-mutable-file-operand.js";
 import {
@@ -355,7 +355,10 @@ async function prepareMutableFileBindingsForSegments(params: {
   for (const [index, segment] of params.segments.entries()) {
     const step = params.shellCommand === false ? undefined : resolveMutableShellStep(segment.argv);
     const shell = step && isPosixScriptShell(step.executable) ? step : undefined;
-    const effectiveArgv = shell?.argv ?? unwrapSystemRunMutableFileOperandArgv(segment.argv);
+    const effectiveArgv =
+      step && (shell || step.policyArgv === segment.argv)
+        ? step.argv
+        : unwrapArgvForMutableOperand(segment.argv).argv;
     if (step?.blockedCommand === "unbound") {
       return {
         ok: false,
@@ -452,10 +455,12 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     if (invocation?.uncertainCwd) {
       return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
     }
+    if (invocation?.unboundLauncher) {
+      return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+    }
     if (invocation && isPosixScriptShell(invocation.argv[0] ?? "")) {
       if (
         segment.resolution?.blockedWrapper !== "env" ||
-        invocation.unboundLauncher ||
         (params.shellCommand && invocation.innerLaunchers.length > 0)
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };

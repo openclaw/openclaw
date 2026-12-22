@@ -643,7 +643,12 @@ describe("hardenApprovedExecutionPaths", () => {
       for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
         fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
       }
+      fs.symlinkSync("/bin/sh", path.join(cwd, "sh "));
       for (const command of [
+        ["/usr/bin/nice", "./sh ", "./job.sh"],
+        ["/usr/bin/nice", "-n", "1", "./sh ", "./job.sh"],
+        ["/usr/bin/nice", "--", "./sh ", "./job.sh"],
+        ["/bin/sh", "-c", "/usr/bin/nice './sh ' ./job.sh"],
         ["env", "-v", "-C", "sub", "/bin/sh", "./job.sh"],
         ["env", "--ignore-signal", "-C", "sub", "/bin/sh", "./job.sh"],
         ["env", "--block-signal=INT", "-C", "sub", "/bin/sh", "./job.sh"],

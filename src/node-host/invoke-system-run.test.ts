@@ -1242,12 +1242,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["/bin/bash", "-c", "exec -a -sh /bin/sh - -x report"],
         ["/bin/sh", "-c", "sh - -x[1] report"],
         ["/bin/sh", "-c", "sh - -x -x[1]"],
-        ["/bin/sh", "-c", "/usr/bin/nice ' -n/tool' /bin/sh - -x report"],
-        ["/bin/sh", "-c", "/usr/bin/nice ' --' /bin/sh - -x report"],
       ]) {
         const result = await invoke(command);
         expect(result.runCommand).not.toHaveBeenCalled();
         expectApprovalRequired(result.sendNodeEvent, result.sendInvokeResult);
+      }
+      for (const utility of [" -n/tool", " --", "./sh "]) {
+        const result = await invoke([
+          "/bin/sh",
+          "-c",
+          `/usr/bin/nice '${utility}' /bin/sh - -x report`,
+        ]);
+        expect(result.runCommand).not.toHaveBeenCalled();
+        expectExecDeniedEvent(result.sendNodeEvent);
+        expectError(result.sendInvokeResult, "No approval request was created");
       }
       for (const command of [
         ["/usr/bin/env", "/bin/sh", "-c", "/bin/bash - -x report"],
@@ -1310,6 +1318,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       );
       fs.writeFileSync(launcher, "");
       expectOk((await runLocal(wrapped)).sendInvokeResult);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "withholds relative script grants after option termination in a login transport",
+    async () => {
+      const cwd = fixtureDir("login-script-");
+      const pattern = executable(cwd, "-x");
+      const argPattern = commandResolution.buildCwdBoundHashedArgPattern([pattern, "report"], cwd);
+      const allowlist = [{ pattern, argPattern, source: "allow-always" as const }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const invoke = (rawCommand: string, platform = "linux") =>
+        runLocal({
+          security: "allowlist",
+          ask: "off",
+          cwd,
+          command: buildNodeShellCommand(rawCommand, platform),
+          rawCommand,
+        });
+      for (const end of ["-", "--"]) {
+        const relative = `/bin/sh ${end} -x report`;
+        const denied = await invoke(relative);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss");
+        expectOk((await invoke(relative, "darwin")).sendInvokeResult);
+        expectOk((await invoke(`/bin/sh ${end} '${pattern}' report`)).sendInvokeResult);
+      }
     },
   );
 

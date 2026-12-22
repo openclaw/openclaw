@@ -540,7 +540,9 @@ describe("mutable file operand binding", () => {
         for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
           fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
         }
+        fs.symlinkSync("/bin/sh", path.join(cwd, "sh "));
         for (const text of [
+          "/usr/bin/nice './sh ' ./job.sh",
           "command env LANG=C ./nice /bin/sh ./job.sh",
           "command env -Csub /bin/sh ./job.sh",
           "command env -C sub -v /bin/sh ./job.sh",

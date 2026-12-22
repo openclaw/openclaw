@@ -996,6 +996,13 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const { token, index, posix } = operand;
+  if (
+    operand.terminator &&
+    source.resolution?.shellLaunch?.loginTransport &&
+    !path.isAbsolute(token)
+  ) {
+    return undefined;
+  }
   if (posix && (await isAmbiguousShellScriptPath(token, cwd))) {
     return undefined;
   }

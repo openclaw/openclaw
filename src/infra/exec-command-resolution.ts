@@ -34,7 +34,7 @@ export type CommandResolution = {
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
-  shellLaunch?: { launchers: ShellLauncher[]; blocksScript: boolean };
+  shellLaunch?: Awaited<ReturnType<typeof resolveExternalLaunchers>>;
   policyBlocked?: boolean;
   blockedWrapper?: string;
 };
@@ -188,10 +188,12 @@ export async function resolveExternalLaunchers(params: {
 }) {
   const launchers: ShellLauncher[] = [];
   let blocksScript = params.wrapperArgv !== undefined;
+  let loginTransport = false;
   const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
     const plan = resolveExecWrapperTrustPlan(argv);
     blocksScript ||= plan.policyBlocked;
     if (position === "outer" && plan.shellInlineCommand === null) {
+      loginTransport = true;
       blocksScript ||=
         argv.length !== 3 ||
         argv[0] !== "/bin/sh" ||
@@ -224,7 +226,7 @@ export async function resolveExternalLaunchers(params: {
     await collect(params.wrapperArgv, "wrapper");
   }
   await collect(params.argv, "command");
-  return { launchers, blocksScript };
+  return { launchers, blocksScript, loginTransport };
 }
 
 function resolveExecutableCandidatePathFromResolution(

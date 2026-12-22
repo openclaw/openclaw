@@ -76,6 +76,8 @@ const GENERIC_MUTABLE_SCRIPT_RUNNERS = new Set([
 ]);
 
 const OPAQUE_MUTABLE_SCRIPT_RUNNERS = new Set(["busybox", "toybox"]);
+export const APPROVAL_UNBOUND_LAUNCHER_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.";
 
 function readTrimmedArgToken(argv: readonly string[], index: number): string {
   return normalizeNullableString(argv[index]) ?? "";
@@ -94,6 +96,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
   let opaqueMultiplexerSeen = false;
   let uncertainCwd = false;
   let unboundLauncher = false;
+  let ambiguousUtility = false;
   const innerLaunchers: string[] = [];
   for (let depth = 0; ; depth++) {
     let next: string[] | null;
@@ -124,6 +127,10 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       }
     } else {
       const dispatch = unwrapKnownDispatchWrapperInvocation(current);
+      if (dispatch.kind === "blocked" && dispatch.ambiguousUtility) {
+        ambiguousUtility = true;
+        break;
+      }
       const wrapper =
         dispatch.kind === "unwrapped" ? dispatch : unwrapKnownShellMultiplexerInvocation(current);
       if (wrapper.kind === "unwrapped") {
@@ -145,13 +152,9 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     baseIndex,
     opaqueMultiplexerSeen,
     uncertainCwd,
-    unboundLauncher,
+    unboundLauncher: ambiguousUtility || (unboundLauncher && isPosixScriptShell(current[0] ?? "")),
     innerLaunchers,
   };
-}
-
-export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] {
-  return unwrapArgvForMutableOperand(argv).argv;
 }
 
 function isCommandLookup(argv: string[]): boolean {
@@ -483,7 +486,7 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   const blocked = hasBlockingRisk(parsed);
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
-    if (target.blockedCommand === "unbound") {
+    if (target.blockedCommand === "unbound" || target.unboundLauncher) {
       return true;
     }
     if (!isPosixScriptShell(target.executable)) {
@@ -722,12 +725,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
     };
   }
-  if (unwrapped.unboundLauncher && isPosixScriptShell(executable)) {
-    return {
-      ok: false,
-      message:
-        "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.",
-    };
+  if (unwrapped.unboundLauncher) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
   if (argvIndex === null) {
