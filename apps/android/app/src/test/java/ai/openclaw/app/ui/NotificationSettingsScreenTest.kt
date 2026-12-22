@@ -5,6 +5,8 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
+import ai.openclaw.app.chat.ChatController
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewayRegistryEntry
@@ -31,6 +33,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -206,6 +209,36 @@ class NotificationSettingsScreenTest {
 
     composeRule.onNodeWithText("Use Main Thread").performScrollTo().performClick()
     composeRule.runOnIdle { assertNull(prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+  }
+
+  @Test
+  fun unnamedAlertDestinationsAreToldApartByKey() {
+    val gateway = GatewayEndpoint.manual("alerts.example", 18789)
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = gateway.stableId, kind = GatewayRegistryEntryKind.MANUAL, name = gateway.name, host = gateway.host, port = gateway.port),
+    )
+    prefs.gatewayRegistry.setActive(gateway.stableId)
+    showNotificationSettings()
+    composeRule.waitForIdle()
+    val first = "agent:main:subagent:first"
+    val second = "agent:main:subagent:second"
+    composeRule.runOnIdle {
+      publishSessions(listOf("agent:main:main", first, second).map { ChatSessionEntry(key = it, updatedAtMs = null) })
+    }
+
+    composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
+    composeRule.onAllNodesWithText("Main thread").assertCountEquals(2)
+    composeRule.onNodeWithText(first).assertExists()
+    composeRule.onNodeWithText(second).performClick()
+    composeRule.runOnIdle { assertEquals(second, prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
+    composeRule.onNodeWithText(second).assertExists()
+  }
+
+  private fun publishSessions(sessions: List<ChatSessionEntry>) {
+    ChatController::class.java
+      .getDeclaredMethod("publishSessions", List::class.java, Boolean::class.javaPrimitiveType)
+      .apply { isAccessible = true }
+      .invoke(runtime.chat, sessions, true)
   }
 
   private fun showNotificationSettings() {
