@@ -240,7 +240,7 @@ it.each(["silent", "none"] as const)(
     expect(outcome.models).toEqual(
       backup === "none"
         ? [PRIMARY, PRIMARY, PRIMARY, PRIMARY]
-        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP],
+        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP, BACKUP],
     );
     expect(outcome.shown).toContain("The AI model stopped responding");
     expect(outcome.shown).not.toMatch(

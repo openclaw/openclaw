@@ -894,7 +894,7 @@ describe("recoverEmbeddedRunAttempt", () => {
 
     it.each<[string, Partial<TransportDropScenario>, number]>([
       ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
-      ["the last fallback", { isFinalFallbackAttempt: true }, 2],
+      ["the last fallback", { isFinalFallbackAttempt: true }, 3],
       ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
     ])("bounds requests with %s", async (_name, scenario, requests) => {
       expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);

@@ -581,7 +581,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       defaultMaxRetries: !idleTimedOut
         ? undefined
-        : runInput.fallbackConfigured
+        : runInput.fallbackConfigured && params.isFinalFallbackAttempt !== true
           ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
           : MAX_SILENT_MODEL_RETRIES,
       failoverEligible: currentAttemptReplaySafe,
