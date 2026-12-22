@@ -356,8 +356,21 @@ export async function stageSavedAuthCandidate(
           "The saved connection settings are no longer valid. Choose the provider settings again.",
       };
     }
+    const pluginId = choice?.pluginId;
+    const entries = storedConfig?.config.plugins?.entries;
+    if (
+      pluginId &&
+      loaded &&
+      entries?.[pluginId]?.enabled === true &&
+      loaded.config.plugins?.entries?.[pluginId]?.enabled === undefined
+    ) {
+      delete entries[pluginId].enabled;
+      if (Object.keys(entries[pluginId]).length === 0) {
+        delete entries[pluginId];
+      }
+    }
     const config = applyProviderPluginAuthMethodResultConfig({
-      config: storedConfig?.ok ? storedConfig.config : (loaded?.config ?? ctx.cfg),
+      config: storedConfig?.config ?? loaded?.config ?? ctx.cfg,
       result: { profiles: [{ profileId, credential }] },
     });
     if (saved?.apiKeyHeader && credential.type === "api_key") {
