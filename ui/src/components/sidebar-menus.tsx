@@ -61,15 +61,11 @@ export type SidebarFilterMenu = "peopleFilter" | "sessionSort" | "automationsFil
 
 export const SidebarMenuRenderer = lazy(
   async () => {
-    const [
-      { CatalogSessionMenu, OpenClawIdIdentityMenu, createSessionMenuWork, SidebarMenusRenderer },
-    ] = await Promise.all([import("./sidebar-menus-render.tsx"), PendingSessionCreate.preload()]);
-    return {
-      CatalogSessionMenu,
-      OpenClawIdIdentityMenu,
-      createSessionMenuWork,
-      SidebarMenusRenderer,
-    };
+    const [renderer] = await Promise.all([
+      import("./sidebar-menus-render.tsx"),
+      PendingSessionCreate.preload(),
+    ]);
+    return renderer;
   },
   { export: "SidebarMenusRenderer" },
 );
