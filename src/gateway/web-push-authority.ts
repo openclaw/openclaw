@@ -195,14 +195,18 @@ export function listCurrentWebPushTargets(
 export async function sendWebPushTest(
   getRuntimeConfig: () => OpenClawConfig,
   payload: { title: string; body: string },
+  readSharedGatewaySessionGeneration?: () => string | undefined,
 ) {
   const send = await prepareWebPushNotificationSender();
-  const results = await withCurrentWebPushAuthority({ getRuntimeConfig }, (authority) => {
-    const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
-      (target) => target.subscription,
-    );
-    return { start: () => send({ subscriptions, payload }) };
-  });
+  const results = await withCurrentWebPushAuthority(
+    { getRuntimeConfig, readSharedGatewaySessionGeneration },
+    (authority) => {
+      const subscriptions = listCurrentWebPushTargets({ ...authority, requiredScopes: [] }).map(
+        (target) => target.subscription,
+      );
+      return { start: () => send({ subscriptions, payload }) };
+    },
+  );
   return results ?? [];
 }
 
